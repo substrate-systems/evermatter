@@ -133,6 +133,9 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    # Before the probe below, whose refusal tells what stands at the path.
+    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+        raise CreateFileError(code="READONLY_PROTECTED", reason=protected)
     kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)
@@ -154,12 +157,6 @@ def create_file(
             ),
         )
 
-    # Read-only protection: a subtree marked `readonly`/`excluded` in
-    # _access.yaml is a hard refusal (no override). This replaces the old
-    # hardcoded curated-tree list (now empty) — see `vault.CURATED_TREES`.
-    access_reason = access.writable_reason(vault_root, rel_path)
-    if access_reason is not None:
-        raise CreateFileError(code="READONLY_PROTECTED", reason=access_reason)
     # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
     if kept is not None:
         raise CreateFileError(code="UNSAFE_PATH", reason=kept)
@@ -184,7 +181,9 @@ def create_file(
 
     existing_text: str | None = None
     existing_guard: vault_module.PathGuard | None = None
-    existing_file = abs_path.exists()
+    # The store answers for its own pages: a saved page is taken before its file is written, and a file that no
+    # page owns takes no path. The projector keeps the bytes of such a file for a review.
+    existing_file = store_read.page_exists(vault_root, rel_path)
     if not existing_file:
         from . import prior_claims
 
@@ -206,7 +205,7 @@ def create_file(
                     f"`append_to_file` for surgical changes."
                 ),
             )
-        if not abs_path.is_file():
+        if not store_read.holds_file(vault_root, rel_path):
             raise CreateFileError(
                 code="NOT_A_FILE",
                 reason=f"{rel_path} exists but is not a regular file",
@@ -513,7 +512,7 @@ def create_file(
             operation="file_create_commit",
             holder_kind="command",
         ):
-            if not existing_file and not overwrite and abs_path.exists():
+            if not existing_file and not overwrite and store_read.page_exists(vault_root, rel_path):
                 # Re-check under the boundary: a concurrent create landed
                 # after the pre-boundary existence check.
                 raise CreateFileError(

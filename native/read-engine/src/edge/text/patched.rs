@@ -100,7 +100,15 @@ pub(crate) fn others<'a>(fields: &'a V, field: &str) -> Vec<&'a (V, V)> {
 pub fn reads_alike(stored: &str) -> bool {
     let Some(header) = parse::split(stored).header else { return false };
     let is_odd = |c: char| c != '\n' && (c.is_control() || matches!(c, '\u{feff}' | '\u{fffe}' | '\u{ffff}'));
-    !header.contains(is_odd) && !(header.contains('?') && header.contains(['[', '{']))
+    !header.contains(is_odd) && !(header.contains('?') && header.lines().any(may_ask_in_brackets))
+}
+
+/// Whether a question mark may stand inside the brackets of this line, or brackets may go on behind it. Quotes and remarks
+/// hide a bracket, so a line with both is one of them.
+fn may_ask_in_brackets(line: &str) -> bool {
+    let Some(first) = line.find(['[', '{', ']', '}']) else { return false };
+    let count = |marks: [char; 2]| line.matches(marks).count();
+    line[first..].contains('?') || line.contains(['"', '\'', '#']) || count(['[', '{']) != count([']', '}'])
 }
 
 #[cfg(test)]
@@ -197,9 +205,13 @@ mod tests {
 
     #[test]
     fn a_header_that_the_two_readers_may_read_apart_is_told() {
-        for header in ["a: [b?c]\n", "a: b\tc\n", "a: \"\u{feff}\"\n", "a: {\n  b?c}\n"] {
+        for header in [
+            "a: [b?c]\n", "a: b\tc\n", "a: \"\u{feff}\"\n", "a: {\n  b?c}\n", "a: [b, # ]\n  ?c, d]\n", "a: [\"]\",\n  ?b, c]\n",
+        ] {
             assert!(!reads_alike(&page(header)), "{header:?}");
         }
-        assert!(reads_alike(&page("a: who?\nb: 港口\n")) && reads_alike(&page("a: [b, c]\n")));
+        for header in ["a: who?\nb: 港口\n", "a: [b, c]\n", "a: [b, \"c\"]\n", "a: who?\nb: [c, d]\ne: []\n"] {
+            assert!(reads_alike(&page(header)), "{header:?}");
+        }
     }
 }

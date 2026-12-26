@@ -26,7 +26,7 @@ from test_working_set_withheld_twins import _withhold
 
 from evermatter import context_catalogue, context_views, working_set_index
 from evermatter.collection_store import capability, runtime, views
-from evermatter.governance import principal
+from evermatter.governance import egress, principal
 from evermatter.vault_store import derivation, projector
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -223,6 +223,23 @@ def test_a_renamed_and_an_archived_collection_read_as_they_are_now(kept, monkeyp
         assert (listed, status) == later, files
 
 
+def test_a_collection_that_a_reader_may_not_see_leaves_its_map_as_it_was(kept, monkeypatch):
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()  # this empties the registry of changes too, and without one no lag of a vault of files can be named
+    if not kept.live:
+        pages._watched(kept.root)
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert "map" in before and ROPE_TITLE not in str(before), "control"
+    _freeze(monkeypatch)
+
+    kept.revise(ROPE, kept.manifest(ROPE_TITLE, HOISTS))
+    kept.write_files()
+
+    after = _recall(kept.root, "", _external())
+    assert after.get("map") == before["map"], after.get("abstention")
+
+
 @pytest.mark.parametrize("caller", [OWNER, _external()], ids=["owner", "restricted"])
 @pytest.mark.parametrize("change", ["edited", "removed"])
 def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, caller, change):
@@ -278,3 +295,18 @@ def test_a_store_tells_a_changed_collection_from_the_others_before_its_file_foll
     kept.revise(CRANE, kept.manifest(HOIST_TITLE, HOISTS, name=CRANE_TITLE))
     for files in kept.states_of_files():
         assert changed() == ({CRANE: True}, {CRANE}), files
+
+
+def test_the_reference_of_a_collection_is_shown_to_a_caller_who_may_see_it_and_to_no_other(kept):
+    """A store has no page row for a collection that was created in it, so its reference looked like that of a gone page."""
+    _withhold(kept.root, ROPE, ceiling=0)
+    _reset_caches()
+    crane, rope, gone = (f"evermatter://memory/{_ident(title)}" for title in (CRANE_TITLE, ROPE_TITLE, "No collection"))
+
+    def shown(text: str, caller) -> str:
+        with principal.request_scope(caller):
+            return egress.redact_withheld_references(kept.root, text, by_view=True)
+
+    assert shown(f"See {crane} first.", _external()) == f"See {crane} first."
+    assert shown(f"See {rope} first.", _external()) == shown(f"See {gone} first.", _external()) == "See [unavailable] first."
+    assert shown(f"See {rope} first.", OWNER) == f"See {rope} first."

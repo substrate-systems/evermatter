@@ -16,6 +16,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,6 +29,8 @@ from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
 from evermatter import (
+    context_refs,
+    epistemic_graph,
     media_brakes,
     private_state,
     save_audit,
@@ -50,7 +53,9 @@ from evermatter.vault_store import (
     projector,
     read,
     rederive,
+    relationships,
     sensitivity_lineage,
+    unit_anchors,
     write,
 )
 
@@ -267,8 +272,11 @@ def test_a_classified_page_is_judged_on_its_day_and_later_without_its_journal(st
     assert save_audit.audit_now(stored, stop=threading.Event())["kept"]["classes"] == {"store_pages.body:value": 1}
 
 
+@pytest.mark.parametrize("is_moved", [False, True], ids=["in its place", "moved since"])
 @pytest.mark.parametrize("is_settled", [True, False], ids=["settled", "still owed"])
-def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(stored, writer, is_settled):  # noqa: F811
+def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(  # noqa: F811
+    stored, writer, is_settled, is_moved,  # noqa: F811
+):
     """Catches a daily alarm over every page that links a file, whoever wrote it. The owner would then switch a healthy
     command back, and no longer see a real difference."""
     chart, data = "Knowledge Base/Notes/invented-chart.csv", b"tide,hour\n4,9\n"
@@ -276,6 +284,9 @@ def test_a_page_that_links_a_file_is_judged_with_the_classes_that_follow_a_save(
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "an invented file", binaries=(
         write.BinaryRecord(chart, hashlib.sha256(data).hexdigest(), len(data)),)))
     core_save(stored, writer, "create_note", GAMMA, body("Gamma log", f"See [[{chart}]]."))
+    if is_moved:
+        move = write.BinaryMove(chart, chart.replace("invented", "moved"), hashlib.sha256(data).hexdigest(), len(data))
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "an invented tidying", binary_moves=(move,)))
     if is_settled:
         while sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED:
             pass
@@ -728,3 +739,61 @@ def test_an_audit_falls_due_once_a_day_and_soon_again_when_it_was_ended(audits, 
     today = dt.datetime(2026, 5, 20, tzinfo=dt.UTC)
     kept = [{"at": (today + dt.timedelta(days=day, hours=at)).timestamp(), "stopped": stopped} for day, at, stopped in audits]
     assert save_audit.due(kept, today + dt.timedelta(hours=hour, minutes=30)) is expected
+
+
+def _claims_on(path: str) -> dict[str, str]:
+    """The claims on the page at ``path`` that a relation of the store makes: each key with the name that gives it."""
+    return {key: named for named in (path, epistemic_graph.page_file_key(path)) for key in sensitivity_lineage.claim_keys(named)}
+
+
+def _moved(root: Path, writer, change: str) -> None:  # noqa: F811
+    """Give the source that `GAMMA` cites, or the unit of it, another place."""
+    if change == "its page":
+        for old, new in ((BETA, DELTA), (DELTA, SIGMA)):
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "an invented tidying", moves=(write.PageMove(old, new),)))
+        return
+    held = dict(rows(root, "SELECT path, revision FROM store_pages WHERE path IN (?, ?)", BETA, OMEGA))
+    lamp = relationships.UnitIdentity("lamp-id", BETA, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "an invented tidying",
+        puts=(write.PagePut(BETA, b"# Beta\n\nThe lamp room.\n"), write.PagePut(OMEGA, b"# Omega\n\n- [rule] Light the lamp. ^lamp\n")),
+        expect={path: write.Expect(revision=revision) for path, revision in held.items()},
+        anchor_landings=(unit_anchors.AnchorLanding(
+            context_refs.vault_ref(BETA) + "#lamp", replace(lamp, parent_path=OMEGA), require_projected=False, previous=lamp),),
+    ))
+
+
+@pytest.mark.parametrize("fault", [None, "the save lost its claims", "the save claimed a place that the source had left"])
+@pytest.mark.parametrize("change", ["its page", "its unit"])
+def test_a_remark_is_judged_by_the_place_that_its_source_had(stored, writer, change, fault):  # noqa: F811
+    """Catches a daily alarm over each remark whose source was moved later. The owner would switch a healthy command back.
+    It also catches an audit that takes a move as an excuse for claims that the save never made right."""
+    remark, lamp = b"# Gamma\n\n- [rule] Check the tide. ^tide\n", b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "an invented remark",
+        puts=(write.PagePut(GAMMA, remark), write.PagePut(BETA, lamp), write.PagePut(OMEGA, b"# Omega\n\nThe duty log.\n")),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", GAMMA, "tide"), relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("to-unit", "tide-id", "cites", "lamp-id"),
+                   *([relationships.Relationship("to-page", "tide-id", "derived_from", target_page_path=BETA)]
+                     if change == "its page" else [])),
+        ),
+    ))
+    has_left = fault == "the save claimed a place that the source had left"
+    if has_left:
+        _moved(stored, writer, change)
+    core_save(stored, writer, "add_observation", GAMMA, remark + b"\nThe keeper agreed.\n")
+    stated = rows(stored, "SELECT lookup_key FROM sensitivity_claims JOIN sensitivity_items ON item_id = stater WHERE key = ?", GAMMA)
+    now = BETA if not has_left else SIGMA if change == "its page" else OMEGA
+    assert {key for (key,) in stated} == _claims_on(now).keys()
+    if not has_left:
+        _moved(stored, writer, change)
+    if fault is not None:
+        spoil(writer, ("DELETE FROM sensitivity_claims WHERE stater = (SELECT item_id FROM sensitivity_items WHERE key = ?)", (GAMMA,)))
+    if has_left:
+        spoil(writer, *(("INSERT INTO sensitivity_claims(stater, lookup_key, reverse, target) "
+                         "SELECT item_id, ?, 0, ? FROM sensitivity_items WHERE key = ?", (*claim, GAMMA)) for claim in _claims_on(BETA).items()))
+    judged = audited(stored)["commands"]["add_observation"]["rows"]
+    assert (judged["checked"], judged["unchecked"]) == (1, {})
+    assert judged["different"] == int(fault is not None), judged["classes"]

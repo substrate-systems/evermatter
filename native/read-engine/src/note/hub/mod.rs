@@ -184,7 +184,7 @@ pub fn decide(request: &Request, store: &Connection) -> Result<Decision, Refusal
     // A relation that Python passes over leads to a page that is not there.
     require(gained.len() == relations.len(), NameUnresolved)?;
 
-    let (route, basis) = rules.routing.advice(store, &page, &side, &units, rules)?;
+    let (route, basis) = rules.routing.advice(store, &page, &side, &units, inputs, rules)?;
     require(route.is_none(), PageUnported)?;
     let after = page.source_hash.clone();
     let mut writes = activity(store, &vault, listing, &call, &path, &given.day, &second)?;

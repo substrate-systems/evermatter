@@ -3,11 +3,14 @@
 
 pub mod append;
 pub mod edited;
+pub mod evidence;
 pub mod fields;
+pub mod filed;
 pub mod history;
 pub mod hub;
 pub mod note;
 pub mod observation;
+pub mod original;
 pub mod patched;
 pub mod prepared;
 pub mod recap;

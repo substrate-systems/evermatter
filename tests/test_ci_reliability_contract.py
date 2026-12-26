@@ -1261,8 +1261,8 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     assert gate["name"] == "required CI gate"
     assert gate["if"] == "${{ !cancelled() }}"
     # release-evidence-landed runs after the gate and depends on it.
-    # quality is the shared engineering-practices check, kept out of the required gate so the
-    # required checks stay unchanged; the merge guard reads it. The push-run
+    # quality and quality-report are the shared engineering-practices check and its report, kept out
+    # of the required gate so the required checks stay unchanged; the merge guard reads both. The push-run
     # cancel is a best-effort saving that must not decide evidence, and the tracking
     # issue and the merge queue verdict only report the gate's result. Without new test times, the
     # last published ones stay in use.
@@ -1274,7 +1274,13 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
         "merge-queue-verdict",
         "test-times",
         "quality",
+        "quality-report",
     }
+    # The gate part answers without waiting for a test job; the report part reads their run times.
+    assert workflow["jobs"]["quality"]["needs"] == ["scope"]
+    assert workflow["jobs"]["quality"]["steps"][-1]["with"] == {"part": "gate"}
+    assert "quality" in workflow["jobs"]["quality-report"]["needs"]
+    assert workflow["jobs"]["quality-report"]["steps"][-1]["with"] == {"part": "report"}
     assert {"core-tests", "harness-tests"} <= set(gate["needs"])
     assert "test" not in gate["needs"]
     assert gate["steps"][0]["env"]["RESULTS"] == "${{ toJSON(needs) }}"
@@ -1767,3 +1773,13 @@ def test_a_pull_request_builds_arm64_for_every_image_trigger_except_python_sourc
         sample = glob.replace("**", "example/file.py")
         is_python_source = glob == "src/**" or glob.endswith("/src/**")
         assert bool(arm64_paths.search(sample)) is not is_python_source, glob
+
+
+def test_every_checkout_step_has_its_own_limit():
+    # A runner that hangs inside the checkout otherwise uses up the whole job limit and fails the required gate.
+    workflow = _workflow()
+    unlimited = [
+        name for name, job in workflow["jobs"].items() for step in job.get("steps", ())
+        if str(step.get("uses", "")).startswith("actions/checkout@") and not step.get("timeout-minutes")
+    ]
+    assert unlimited == []

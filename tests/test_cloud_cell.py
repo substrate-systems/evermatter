@@ -1176,6 +1176,7 @@ def _cwd_with_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     # setenv first so monkeypatch restores (deletes) them even if a red run
     # lets `.env` write them into the process environment.
     for name in (_DOTENV_SENTINEL, "EVERMATTER_BASE_URL"):

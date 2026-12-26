@@ -92,7 +92,8 @@ impl Entry<'_> {
     }
 
     /// Take the place after the store's last transaction. The collection's own last one must be the one that Python
-    /// verified, and the store's head must be what the last row left.
+    /// verified, and the store's head must be what the last row left. The end of an import and a reconcile write a row
+    /// that moves neither the generation nor `audit_head`, so that head is the last row that moved them.
     pub fn link(&self, tx: &Connection) -> Result<Link, Refusal> {
         let held = self.target;
         let last: Option<(i64, i64, String, String)> = tx
@@ -107,9 +108,10 @@ impl Entry<'_> {
         let (recorded_seq, recorded_head): (String, String) = (recorded("commit_seq")?, recorded("store_head_hash")?);
         require(recorded_seq == seq.to_string() && recorded_head == head, StoreError)?;
         let verified: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM collections c JOIN txns t ON t.txn_id=c.verified_through_txn \
-             WHERE c.collection_id=?1 AND t.collection_id=?1 AND t.event_hash=c.audit_head \
-             AND t.txn_id=(SELECT MAX(txn_id) FROM txns WHERE collection_id=?1))",
+            "SELECT EXISTS(SELECT 1 FROM collections c JOIN txns t ON t.txn_id=(SELECT MAX(b.txn_id) FROM txns b \
+             WHERE b.collection_id=?1 AND b.generation_after!=b.generation_before) \
+             WHERE c.collection_id=?1 AND t.event_hash=c.audit_head \
+             AND c.verified_through_txn=(SELECT MAX(txn_id) FROM txns WHERE collection_id=?1))",
             [&held.found.id],
             |row| row.get(0),
         )?;

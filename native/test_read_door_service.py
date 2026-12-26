@@ -6,6 +6,7 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import os
@@ -33,9 +34,14 @@ from test_vault_store_default_migration import _lease_environment
 
 from evermatter import (
     access,
+    automatic_collection,
     commands,
+    connected_sources,
     kbdir,
     read_door_supervisor,
+    reply_volatile,
+    source_refresh,
+    source_schedule,
     write_intake_kept,
     write_intake_notice,
     writer_lease,
@@ -57,6 +63,10 @@ SHADOW = dict.fromkeys(ON, "shadow")
 UNFINISHED_NOTICE = re.compile("|".join([
     *map(re.escape, (write_intake_notice.UNKNOWN_LINE, commands._SEARCH_NOTICE_WARMING, commands._SEARCH_NOTICE_RECENT)),
     r"see review\.\\*\""]))
+#: The title of the collection that `query` makes.
+LEDGER = "Publications ledger"
+#: The collection of a connected source.
+PLAYS = "00000000-0000-4000-8000-0000000000c1"
 #: What the lease coordinator of these services wants, and another value. Both are made up.
 LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
 SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
@@ -133,14 +143,18 @@ def read(service: Service, page: str) -> tuple[dict, str]:
     return service.through(lambda: page_of(service, page))
 
 
+#: How a read ends that a busy machine left too little time. No way at all is among these: the worker asks nothing of a
+#: door that was silent until it answers a probe.
+BUSY = ("budget", "deadline", "receipt", "late", "slots", "door_silent", "")
+
+
 def in_time(service: Service, call) -> tuple:
-    """``service.through``, asked again for a while when a busy machine left the door or the engine too little time.
-    No way at all is among these: the worker asks nothing of a door that was silent until it answers a probe."""
+    """``service.through``, asked again for a while when a busy machine left the door or the engine too little time."""
     for _attempt in range(20):
         reply, way = service.through(call)
         if way == "resting":
             wake(service)
-        elif way not in ("budget", "deadline", "receipt", "late", "slots", "door_silent", ""):
+        elif way not in BUSY:
             break
         time.sleep(0.2)
     return reply, way
@@ -174,18 +188,16 @@ def answered(call) -> tuple[int, list[str], str]:
 def same_from_both(service: Service, calls: dict, on: dict = ON, *, ready=lambda: True) -> dict:
     """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply. ``ready``
     says when the worker, which has just started then, has read what the replies need."""
-    def replies():
-        return {name: answered(call) for name, (_, call) in calls.items()}
-
     service.running(**on)
-    ways = {name: in_time(service, call)[1] for name, (_, call) in calls.items()}
-    assert ways == {name: way for name, (way, _) in calls.items()}
-    through_the_door = replies()
+    # The reply of the read whose way is known. On a busy machine the worker can answer the next one of the same call.
+    taken = {name: in_time(service, lambda call=call: answered(call)) for name, (_, call) in calls.items()}
+    assert {name: way for name, (_, way) in taken.items()} == {name: way for name, (way, _) in calls.items()}
+    through_the_door = {name: reply for name, (reply, _) in taken.items()}
     service.running()
     assert service.door() == {"state": "off", "reason": "switch", "summary": service.door()["summary"]}
     service.until(ready, 120)
-    for name, reply in replies().items():
-        for by_the_worker, before in zip(reply, through_the_door[name], strict=True):
+    for name, (_, call) in calls.items():
+        for by_the_worker, before in zip(answered(call), through_the_door[name], strict=True):
             if by_the_worker != before:
                 at = max(0, len(os.path.commonprefix([str(by_the_worker), str(before)])) - 200)
                 pytest.fail(f"{name}: the worker {str(by_the_worker)[at:at + 500]!r}, "
@@ -419,10 +431,15 @@ def test_a_door_that_is_ready_had_the_vaults_folders_listed(service):
     assert not {"name_unresolved", "deadline"} & {*counted["not_served"], *counted["error"]}, counted
 
 
+def released(service) -> list[list[dict]]:
+    """What each receipt says of what was released. A worker's own warm-up leaves some that name nothing."""
+    logs = sorted((service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl"))
+    said = [json.loads(line).get("outcomes") for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    return [outcomes for outcomes in said if outcomes]
+
+
 def receipt_count(service) -> int:
-    """How many receipts say that something was released. A worker's own warm-up leaves some that name nothing."""
-    logs = (service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl")
-    return sum(bool(json.loads(line).get("outcomes")) for log in logs for line in log.read_text(encoding="utf-8").splitlines())
+    return len(released(service))
 
 
 @pytest.fixture(scope="module")
@@ -465,7 +482,7 @@ def test_a_records_query_gets_the_workers_reply(service, query):
         "sum": ("served", query(options={"aggregate": "sum:word_count"})),
         "title": ("served", titled("quarterly-note")),
         "title miss": ("served", titled("gannet")),
-        "list": ("served", listed),
+        "list": ("full_list", listed),
         "an unknown column": ("args_unported", query(columns=["gannet"])),
         "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
         "a page beside a collection": ("served", lambda: service.post_mcp(
@@ -605,7 +622,8 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
         assert "marks_unknown" not in found["not_compared"] and {"engine", "filter", "receipt", "worker", "door"} <= found["ms"].keys()
         assert found["reads"] == found["answered"]["count"] + sum(part["count"] for part in found["handed_back"].values())
     assert pages["handed_back"]["surface"]["count"] >= 1 and pages["not_an_owners_read"]["not_owner"] >= 1
-    assert records["handed_back"]["args_unported"]["count"] >= 1
+    # A copy that comes while another one still holds the copies' place is counted as ``slots``, so the read is asked again.
+    handed_back(service, "args_unported", calls["an unknown column"], "record_memory")
 
     service.fault({"body": "Text of the engine's own", "truncated": True})
     try:
@@ -733,6 +751,192 @@ def test_a_shadows_door_that_ends_again_and_again_costs_the_caller_nothing(servi
     assert status["ingress"]["served"] == 0 and status["ingress"]["passes"] == {}
 
 
+@pytest.fixture(scope="module")
+def beside_a_collection(service, query):
+    """The page of the collection itself, and a note that links it."""
+    linking = created(service, "Where to log", "Log each entry in [[Records/Publications/_collection]] #reliability")
+    return {"asked for": record_fixtures.LEDGER_COLLECTION_PATH, "linked": linking["path"]}
+
+
+def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collection):
+    """Catches a door that keeps back each page that the record store owns, although no rule withholds one: it decides the
+    page without the store that knows whose it is. And a receipt that says less of the page than the worker's."""
+    calls = {read: ("served", lambda page=page: service.post_mcp("read_page", {"page": page}, service.owner))
+             for read, page in beside_a_collection.items()}
+    # A worker that has just started may still show the stored text of a link.
+    replies = same_from_both(service, {"linked": calls["linked"]}, ready=lambda: LEDGER in calls["linked"][1]().text)
+    receipts = receipt_count(service)
+    replies |= same_from_both(service, {"asked for": calls["asked for"]})
+    assert all(LEDGER in text for _, _, text in replies.values())
+    said = {json.dumps(outcomes, sort_keys=True) for outcomes in released(service)[receipts:]}
+    assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
+
+
+def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_a_collection):
+    """Catches a door that lets go what its owner may not see: a collection, the collection's page alone, or a page whose
+    deletion has begun. Each is withheld between the engine's answer and the door's decision, and then before the read."""
+    service.running(**ON)
+    governance, aside = kbdir.managed_root(service.root / "vault") / "_Governance", service.root / "aside"
+
+    def rule(name: str, paths: str, audience: str) -> dict[Path, Path]:
+        """A rule that withholds ``paths`` from ``audience``: the place of each of its folders, and where that is until then."""
+        scope = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+        for kind, text in (
+                ("scopes", f'id: {scope}\nname: Closed\npaths: ["{paths}"]\n'),
+                ("rules", f'id: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nscope_ids: ["{scope}"]\naudience: {audience}\nceiling: 0\n')):
+            (aside / name / kind).mkdir(parents=True)
+            (aside / name / kind / "closed.yaml").write_text("governance_version: 1\n" + text, encoding="utf-8")
+        return {governance / kind: aside / name / kind for kind in ("scopes", "rules")}
+
+    def deletion() -> dict[Path, Path]:
+        """The marker of a deletion of the collection's page that has begun. Only a page that a rule closes to somebody has
+        one, so a rule for others stands beside it."""
+        moves = {**rule("deletion", "Records/Publications/**", "external"),
+                 governance / "deletion-tombstones": aside / "deletion" / "deletion-tombstones"}
+        assert service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import lifecycle\n"
+            f"*rules, marker = moves = {[(str(place), str(away)) for place, away in moves.items()]!r}\n"
+            "for place, away in rules: os.rename(away, place)\n"
+            "begun = lifecycle.begin_deletion(Path(os.environ['EVERMATTER_VAULT_PATH']),"
+            f" source_rel={record_fixtures.LEDGER_COLLECTION_PATH!r}, trash_rel='Knowledge Base/_trash/_collection.md')\n"
+            "for place, away in moves: os.rename(place, away)\n"
+            "print(json.dumps(begun.governed))") is True
+        return moves
+
+    def meanwhile(call, moves: dict[Path, Path]) -> tuple[dict, str]:
+        """``in_time``, where ``moves`` come into place once the engine has answered this very read."""
+        for _attempt in range(20):
+            with service.meanwhile(moves):
+                reply, way = service.through(call)
+            if way == "resting":
+                wake(service)
+            elif way not in (*BUSY, "governance"):
+                break
+            time.sleep(0.2)
+        return reply, way
+
+    withheld = {
+        "the collection": rule("collection", "Records/Publications/**", "owner"),
+        "its page alone": rule("page", "Records/Publications/_collection.md", "owner"),
+        "its deleted page": deletion(),
+    }
+    others = rule("others", "Records/Publications/**", "external")
+    for read, page in beside_a_collection.items():
+        call = lambda page=page: page_of(service, page)  # noqa: E731
+        assert in_time(service, call)[1] == "served", read
+        # The worker's answer to a sample of the served reads must not come after a rule does.
+        compared(service, "read_memory", call, "same", "python_cold_titles")
+        # What the door keeps back the worker answers, and it shows its owner the title of a linked page whatever the governance says.
+        for what, moves in withheld.items():
+            reply, way = meanwhile(call, moves)
+            assert way == "withheld" and (read == "linked" or LEDGER not in str(reply)), (read, what, way)
+            for place, away in moves.items():
+                away.rename(place)
+            try:
+                reply, way = in_time(service, call)
+            finally:
+                for place, away in moves.items():
+                    place.rename(away)
+            assert way == "governance" and (read == "linked" or LEDGER not in str(reply)), (read, what, way)
+        assert meanwhile(call, others)[1] == "governance_moved", f"control, {read}: a rule for others withholds nothing"
+        reply, way = in_time(service, call)
+        assert (way, LEDGER in str(reply)) == ("served", True), read
+
+
+#: When the plays of the next test were played, and how the source of a connected collection can stand: what its last
+#: runs left, and its schedule. ``ago`` seconds before now.
+PLAYED = [f"2026-03-0{day}T10:00:00Z" for day in range(1, 6)]
+
+
+def _sources(ago) -> dict[str, tuple[dict, dict | None]]:
+    oldest = int(dt.datetime.fromisoformat(PLAYED[0]).timestamp())
+    well = {"last_success": ago(600), "last_attempt": {"attempted_at": ago(600), "outcome": "up_to_date"},
+            "provider_count": 5, "provider_count_read_at": ago(600), "provider_oldest": oldest, "skipped_total": 0}
+    on = {"state": "on", "every_seconds": 86400, "next_due": time.time() + 86400}
+    return {
+        "never refreshed": ({}, None),
+        "complete": (well, on),
+        "history missing": ({**well, "provider_count": 9, "provider_oldest": oldest - 86400, "skipped_total": 1,
+                             "counting_since": ago(9000)}, on),
+        "behind": ({**well, "last_success": ago(9 * 86400), "last_attempt": {
+            "attempted_at": ago(60), "outcome": "failed", "error": "SOURCE_UNREACHABLE"}},
+            {"state": "paused", "reason": "owner_changed"}),
+        "twice": ({**well, "sweep": {"from": oldest}}, on),
+    }
+
+
+def test_a_connected_collection_gets_the_workers_coverage(service):
+    """Catches a coverage that the door computes in another way than the worker, for each state of its source."""
+    service.running(**ON)
+    source = next(row for row in connected_sources.rows() if row.role == "source")
+    fields = {name: {key: value for key, value in spec.items() if key != "required"}
+              for name, spec in source.item_schema["fields"].items()}
+    front = automatic_collection._minimal_front(
+        "Plays", PLAYS, automatic_collection.collections.SQLITE_STORAGE, source.item_schema["natural_key"], fields)
+    service.mcp("manage_memory", {"operation": "records.create", "arguments": {
+        "manifest_path": automatic_collection.manifest_path("Plays"), "scaffold": True, "why": "Track plays",
+        "manifest_text": source_refresh._with_query_shape(automatic_collection.manifest_text(front), source),
+    }}, service.owner)
+
+    def query(**more) -> dict:
+        ask = lambda: service.post_mcp("query_records", {"collection": PLAYS, **more}, service.owner)  # noqa: E731
+        while UNFINISHED_NOTICE.search((response := ask()).text):
+            time.sleep(0.2)
+        return {name: value for name, value in result_of(response)["structuredContent"].items() if name != "save_notice"}
+
+    service.until(lambda: "error" not in query(), 60)
+    for number, played in enumerate(PLAYED):
+        service.mcp("add_record", {"collection": PLAYS, "why": "Log a play", "item": {
+            "listened_at": played, "recording_msid": f"play-{number}", "artist": "Gannet", "track": f"Track {number}",
+        }}, service.owner)
+    service.until(lambda: len(query().get("rows", ())) == len(PLAYED), 120)
+
+    states = _sources(lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds)))
+
+    def replies(way: str | None) -> dict[tuple[str, str], dict]:
+        found = {}
+        for state, (run, schedule) in states.items():
+            service.run(
+                "import json, pathlib\nfrom evermatter import source_runs\n"
+                f"at = pathlib.Path({str(service.root / 'vault')!r}), {source.key!r}\n"
+                f"source_runs.write(*at, 'run', {{**json.loads({json.dumps(run)!r}), 'collection_id': {PLAYS!r}}})\n"
+                f"schedule = json.loads({json.dumps(schedule)!r})\n"
+                f"source_runs.write(*at, {source_schedule.KIND!r}, schedule) if schedule else "
+                f"source_runs.remove(*at, {source_schedule.KIND!r})\nprint('null')")
+            for name, more in {"rows": {"sort_by": "track", "limit": 2},
+                               "no row": {"filters": [{"column": "artist", "value": "Teal"}]},
+                               "count": {"options": {"aggregate": "count"}}}.items():
+                for page in ("first", "later"):
+                    if way is None:
+                        reply = query(**more)
+                    else:
+                        reply, by = in_time(service, lambda more=more: query(**more))
+                        assert by == way, (state, name, page)
+                    found[state, name, page] = reply
+                    if reply.get("continuation") is None:
+                        break
+                    more = {**more, "more": reply["continuation"]}
+        return found
+
+    through_the_door = replies("served")
+    service.running()
+    by_the_worker = replies(None)
+    assert list(through_the_door) == list(by_the_worker) and ("twice", "rows", "later") in by_the_worker
+    for case, reply in by_the_worker.items():
+        mine, its = (json.dumps(reply_volatile.normalise({"reply": one})["reply"], ensure_ascii=False)
+                     for one in (through_the_door[case], reply))
+        assert mine == its, case
+        assert (reply["coverage"] == source_refresh.ON_FIRST_PAGE) is (case[2] == "later")
+    first = {state: through_the_door[state, "rows", "first"]["coverage"] for state in states}
+    assert first["history missing"]["missing_at_least"] == 3 and first["behind"]["stale"] is True
+    assert first["never refreshed"]["last_success_age_seconds"] == source_refresh.UNKNOWN
+    assert {block["stored"] for block in first.values()} == {5} and "twice" in first["twice"]["note"]
+
+    # The comparison of the running service calls them the same, although each of them states its own second.
+    service.running(**SHADOW)
+    compared(service, "record_memory", lambda: query(limit=2), "same")
+
+
 def test_receipts_from_both_processes_make_one_chain(tmp_path, built_engine):  # noqa: F811
     """Catches two processes that append at once and fork the receipt chain, or a redaction only one of them makes."""
     with store_mode_service(tmp_path, built_engine) as service:
@@ -791,4 +995,5 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         # The manager starts an engine again that a busy machine kept from its answers.
         service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
         pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
+        assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
         assert pages["answered"]["count"] == 0, pages

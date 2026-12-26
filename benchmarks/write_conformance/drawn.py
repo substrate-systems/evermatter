@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from evermatter import entity_types, project_keys, sensitivity_classes
+from evermatter import entity_types, project_keys, sensitivity_classes, vault
 from evermatter.stored_rows import reader
 
 from .cases import ANY, READ, CaseError
@@ -76,6 +76,15 @@ def _loose(conn: Any, notes: list[str]) -> tuple[list[str], list[str], list[str]
     return [path for path in notes if is_loose(path)], papers, binned
 
 
+def _with_tables(schema: dict[str, Any], manifest: str) -> dict[str, Any]:
+    """The schema with the columns of each child table as the properties of its rows. Only the manifest's text has them."""
+    recipe = vault.parse_frontmatter(manifest)[0].get("record_presentation") or {}
+    for table in recipe.get("tables") or ():
+        schema["fields"][table["field"]]["items"].setdefault("properties", {
+            column["field"]: {"type": column["type"]} for column in table["columns"]})
+    return schema
+
+
 class _Draw:
     """One store's pages and collections, and the saves on them."""
 
@@ -92,12 +101,12 @@ class _Draw:
                 "SELECT path FROM identities WHERE status = 'valid' AND '/' || path LIKE '%/Sources/%' ORDER BY path")]
             overlay = conn.execute("SELECT body FROM store_pages WHERE '/' || path LIKE '%/\\_Schema/' || ? ESCAPE '\\'",
                                    (sensitivity_classes.registry_path(store).name,)).fetchone()
-            for kind, name, schema, filled in conn.execute(
-                "SELECT c.type_name, c.collection_id, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
+            for kind, name, text, schema, filled in conn.execute(
+                "SELECT c.type_name, c.collection_id, m.manifest_text, m.schema_json, EXISTS (SELECT 1 FROM item_rows r "
                 "WHERE r.collection_id = c.collection_id AND r.retracted_txn IS NULL) "
                 "FROM collections c JOIN collection_manifests m USING (collection_id, manifest_version) ORDER BY c.collection_id"
             ):
-                self._collections[kind].append((name, json.loads(schema), bool(filled)))
+                self._collections[kind].append((name, _with_tables(json.loads(schema), text), bool(filled)))
             self._loose, self._papers, self._binned = _loose(conn, self._pages)
             named = {(source, PurePosixPath(target.split("#")[0].strip()).name.casefold().removesuffix(".md"))
                      for source, target in conn.execute("SELECT source_path, raw_target FROM inbound_links ORDER BY source_path")}
@@ -155,11 +164,17 @@ class _Draw:
         made: dict[str, Callable[[], Any]] = {
             "string": lambda: f"Invented entry {number}", "date": lambda: day, "datetime": lambda: f"{day}T10:00:00Z",
             "integer": lambda: number, "number": lambda: number + 0.5, "boolean": lambda: number % 2 == 0,
-            "link": self._link, "object": dict, "array": lambda: [self._value(field["items"], number)] if "items" in field else [],
+            "link": self._link, "object": lambda: self._cells(field, number), "array": lambda: [self._value(field["items"], number)] if "items" in field else [],
         }
         if field["type"] not in made:
             raise CaseError(f"no value is drawn for a field of the type {field['type']}")
         return made[field["type"]]()
+
+    def _cells(self, field: dict[str, Any], number: int) -> dict[str, Any]:
+        """An object with a value for most of the names that are declared for it, in any order."""
+        names = [name for name in field.get("properties") or () if self._chance.random() < 0.8]
+        self._chance.shuffle(names)
+        return {name: self._value(field["properties"][name], number) for name in names}
 
     def _row(self, number: int) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """A collection, a new row for it, and a change of that row in a field that is no part of its key."""

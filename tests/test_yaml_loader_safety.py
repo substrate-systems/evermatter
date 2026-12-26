@@ -18,6 +18,10 @@ from evermatter import vault
     "ordinary text", "null", "true", "2026-10-02", "1.25", "a: b",
     "text\twith tab", "line\nnext", "你好",
     "!!python/object/apply:builtins.str [unsafe]",
+    # A text whose own construction fails: an impossible date or time, a tag without a value or with one of another
+    # type, a number without digits.
+    "2023-02-29", "2023-02-29T03:04:05", "2026-01-02T23:59:60", "2026-01-02T24:00:00Z", "!!int ", "!!int x", "!!bool x",
+    "!!timestamp x", "!!float x", "0b_", "-0x_",
 ])
 def test_scalar_rendering_preserves_authored_string_with_either_safe_parser(value):
     # Scalar-looking titles must stay strings; control characters must not make

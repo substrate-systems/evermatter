@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use rusqlite::Connection;
 
 use super::edited::relinked;
+use super::names::waiting;
 use super::page::{is_connectable, stored, with};
 use super::rules::{Editor, Rules};
 use super::{back, require, stated};
@@ -14,7 +15,8 @@ use crate::derive::page::Page;
 use crate::derive::resolve::{Found, Names};
 use crate::derive::text::masked_links;
 use crate::derive::unicode::{casefold, class, strip, Class};
-use crate::protocol::Reason::{ArgsUnported, PageUnported};
+use crate::derive::work;
+use crate::protocol::Reason::{ArgsUnported, DerivationBehind, PageUnported};
 use crate::save::Refusal;
 
 /// A caller's words with each link to a page as an editor shows it.
@@ -63,6 +65,33 @@ pub fn written(text: &str, names: &Names, layout: &Layout, editor: &Editor) -> R
     // Python goes from the last link to the first.
     warnings.reverse();
     Ok(Written { text, warnings })
+}
+
+/// Whether a link in the text of any page may name a unit of the page at `path`, the page's own links included
+/// (`unit_references.visible_referrers`). Python counts a link in a header or in code too, which the graph does not
+/// hold, and a name after a second `#`. It also asks which unit has that name; here each name after a `#` counts.
+pub fn may_name_a_unit(store: &Connection, layout: &Layout, rules: &Rules, path: &str) -> Result<bool, Refusal> {
+    require(waiting(store, rules)?.is_empty(), DerivationBehind)?;
+    let in_graph = "SELECT 1 FROM graph_unit_links WHERE fragment != '' AND ?1 IN (target_path, source_path)";
+    if store.prepare(in_graph)?.exists([path])? {
+        return Ok(true);
+    }
+    // The three names that a link can give the page (`vault.page_link_names`). A link inside a page names none.
+    let full = path.strip_suffix(".md").unwrap_or(path);
+    let short = full.rsplit('/').next().unwrap_or(full);
+    let written = "SELECT raw_target FROM inbound_links WHERE bucket_key IN (?1, ?2, ?3) \
+                   UNION ALL SELECT raw_target FROM inbound_links WHERE bucket_key = '' AND source_path = ?4";
+    let mut written = store.prepare(written)?;
+    let mut written = written.query([full, layout.relative(full), short, path])?;
+    while let Some(link) = written.next()? {
+        work::add(1);
+        let target: String = link.get(0)?;
+        let name = target.split_once('#').map_or("", |(_, name)| name.trim_start_matches(['#', '^']));
+        if !strip(name).is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// `vault.render_wikilink_target`: the text of a link to the page.

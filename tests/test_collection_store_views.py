@@ -298,6 +298,36 @@ def test_publication_scratch_is_private_on_egress(store, monkeypatch):
     assert aside.name not in str(listing)
 
 
+@pytest.mark.parametrize("made", [True, False], ids=["fails after its effect", "is refused"])
+def test_an_aside_that_the_list_of_private_files_lacks_ends_that_list(store, monkeypatch, made):
+    """Catches a list that counts as proved and lacks an aside, and a walk of the vault for each refused try."""
+    from evermatter import reserved_paths
+
+    create(store)
+    first = store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
+    store.reconcile_views()
+    path = store.root / first["affected_paths"][0]
+    path.write_bytes(path.read_bytes().replace(b"title: One", b"title: Private"))
+    update(store, first, "Two")
+    with held_fs.acquire(store.root).require() as fs:
+        filesystem = type(fs)
+    native = "rename" if os.name == "nt" else "link"
+    call, drop, ended = getattr(filesystem, native), reserved_paths.invalidate_identity_catalogue, []
+
+    def failing(self, file, parent, leaf, **how):
+        if not leaf.startswith(".exomem-collection-aside-"):
+            return call(self, file, parent, leaf, **how)
+        if made:
+            call(self, file, parent, leaf, **how).require()
+        return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk went away"))
+
+    monkeypatch.setattr(filesystem, native, failing)
+    monkeypatch.setattr(reserved_paths, "invalidate_identity_catalogue", lambda root: (ended.append(root), drop(root)))
+    store.reconcile_views()
+    assert bool(list(path.parent.glob(".exomem-collection-aside-*"))) == made
+    assert bool(ended) == made
+
+
 @pytest.mark.parametrize("interruption", ["before_install", "stage_unlink"])
 def test_restart_recovers_committed_stage_and_preserves_unknown_orphan_bytes(
     store, monkeypatch, interruption

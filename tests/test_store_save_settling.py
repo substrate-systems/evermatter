@@ -156,6 +156,14 @@ def test_a_core_that_keeps_the_boundary_and_the_turn_is_killed_and_the_save_land
     landed_once(running, token, NOTE, reply)
 
 
+def sent_after_a_start(service: Process, call: tuple) -> Any:
+    """The answer of a process that has just started. A client sends a save again that it refuses until it is warm."""
+    ends = time.monotonic() + 60
+    while refusal(answer := service.ask("call", *call)) == "MUTATION_WARMING" and time.monotonic() < ends:
+        time.sleep(0.2)
+    return answer
+
+
 @pytest.mark.parametrize("call", [NOTE, RECORD], ids=["page", "row"])
 @pytest.mark.parametrize("point", ["before", "whole", "committed"])
 def test_a_service_that_dies_serving_a_cancelled_save_leaves_it_to_the_next_one(service, point, call):
@@ -168,7 +176,7 @@ def test_a_service_that_dies_serving_a_cancelled_save_leaves_it_to_the_next_one(
         running.ask("call", *call)
     running = restarted()
     assert outcome(running, token) == ["saved" if point == "committed" else "cancelled"]
-    landed_once(running, token, call, running.ask("call", *call), reply_lost=point == "committed")
+    landed_once(running, token, call, sent_after_a_start(running, call), reply_lost=point == "committed")
 
 
 T, T2 = save_protocol.new_token(), save_protocol.new_token()
@@ -257,12 +265,32 @@ def test_a_redeem_that_died_after_it_asked_the_core_ends_at_the_next_sweep(claim
     redeem has none."""
     assert save_settle.claim(claims, "key", "digest", T)
     assert claims.dead_redeem_claim("key", None) == ("open", None), "a reader asks no store"
-    store = Store(saved=saved, result=mutation_terminal.committed_terminal(
-        {"path": PAGE}, request_id="request", receipt_id=None, idempotency_key=None))
-    standing, reply = claims.dead_redeem_claim("key", None, settle=store.settle)
+    store, followed = Store(saved=saved, result=mutation_terminal.committed_terminal(
+        {"path": PAGE}, request_id="request", receipt_id=None, idempotency_key=None) if saved else None), []
+    standing, reply = claims.dead_redeem_claim(
+        "key", None, settle=store.settle, follow=lambda settled: followed.append(settled.token) or settled.result)
     assert standing == ("applied" if saved else "uncommitted")
     assert reply is None or reply["path"] == PAGE
     assert store.asked == [T] and claims.open_token("key") is None
+    assert followed == [T] * saved
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_retry_that_settles_a_save_does_what_follows_a_commit_and_no_later_one_does(claims, fails):
+    """Catches a recap whose reply lacks what this process adds to the core's terminal, for this retry or for the next
+    one, and a save that stands and is answered with an error because a step after its commit failed."""
+    store, followed = Store(saved=True, result={"path": PAGE}), []
+
+    def follow(settled: save_settle.Settled) -> dict[str, Any]:
+        followed.append(settled.token)
+        if fails:
+            raise OSError("no space is left")
+        return {**settled.result, "ledger": "bound"}
+
+    assert save_settle.claim(claims, "key", "digest", T)
+    replies = [claims.run("key", "digest", lambda: "saved again", settle=store.settle, follow=follow) for _ in range(2)]
+    assert replies == [{"path": PAGE, "replayed": True, **({} if fails else {"ledger": "bound"})}] * 2
+    assert (store.asked, followed) == ([T], [T])
 
 
 def test_a_reused_key_with_other_input_does_not_cancel_the_save_that_holds_it(claims):

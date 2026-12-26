@@ -451,7 +451,7 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
     monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token: save_settle.Settled(token, saved=False))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: save_settle.Settled(token, saved=False))
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: None))
     while replies:
         with pytest.raises(save_route._Passed, match="engine_timeout"):

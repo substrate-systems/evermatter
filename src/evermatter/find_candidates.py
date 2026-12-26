@@ -281,6 +281,8 @@ class CandidateBundle:
     #: are the ones fusion used, so they no longer hold these pages.
     lexical_votes_withheld: dict[str, dict[str, int]] = field(default_factory=dict)
     frame_sources: dict[str, str] = field(default_factory=dict)
+    #: The pages in which a search restricted to pictures looks for the query's words (`picture_words.pages_to_check`).
+    word_pages: list[tuple[str, str]] = field(default_factory=list)
     ranking_pages: Mapping[str, RankingInputs | None] = field(default_factory=dict)
     neutral_prefix: tuple[str, ...] = ()
     #: The fused candidates in final order for a reader that walks them; `fused`
@@ -345,8 +347,14 @@ def collapse_frame_children(
     recall_paths: AbstractSet[str] | None = None,
     metadata_paths: AbstractSet[str] | None = None,
     frame_sources: dict[str, str] | None = None,
+    hides_parent: Callable[[str], bool] | None = None,
+    members: dict[str, set[str]] | None = None,
 ) -> list[str]:
-    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source."""
+    """Remap scene-frame candidates onto their parent video sidecar, and part pages onto their Source.
+
+    A parent that `hides_parent` names counts as absent. `members`, when given, collects every candidate that each
+    returned path stands for.
+    """
     if not ranking:
         return ranking
     out: list[str] = []
@@ -371,11 +379,13 @@ def collapse_frame_children(
             else page_of(rel)
         )
         parent_sidecar = page.emitted_parent if page is not None else None
+        member = rel
         if page is not None and page.part_of is not None and not extraction_parts.listed(vault_root / rel):
             continue  # a part left over from a longer extraction is no text of its Source
         if parent_sidecar:
             if (
                 admitted(parent_sidecar)
+                and not (hides_parent is not None and hides_parent(parent_sidecar))
                 and (
                     parent_sidecar in metadata_paths
                     if metadata_paths is not None
@@ -395,6 +405,8 @@ def collapse_frame_children(
                 # A part is its Source's text, never a memory of its own: with no
                 # admitted Source, no part is reported.
                 continue
+        if members is not None:
+            members.setdefault(rel, set()).add(member)
         if rel in seen:
             continue
         seen.add(rel)
@@ -511,11 +523,13 @@ def collect_candidates(
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
     media_restricted: bool = False,
+    picture_release: Callable[[str], bool] | None = None,
     admitted_paths: set[str] | None = None,
     capture_trace: bool = False,
     query_vector_provider: Callable[[], Any] | None = None,
     prepared_queries: PreparedQueryInputs | None = None,
     shadow: Callable[[list[str]], list[str]] | None = None,
+    waiting: AbstractSet[str] = frozenset(),
     status_basis: Any = None,
     type_basis: Any = None,
     ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
@@ -529,6 +543,11 @@ def collect_candidates(
     frame collapsing, eligibility, graph seeding, fusion and every lane cap
     consume it. The keyword lane is excluded because it arrives from the
     caller's own provider already shadowed. Default None is a strict no-op.
+
+    `waiting` holds every page under pending custody, also one that `shadow` keeps
+    because the word index holds its current text. Its vectors, image rows and graph
+    edges can still hold an older text, so those lanes leave it out before they take
+    their best rows, and it neither seeds the graph nor receives an edge.
 
     `filtered` says `eligible_paths` holds the caller's own filters, so the pool
     reaches their whole eligible set. Admission alone never deepens it: every
@@ -568,6 +587,8 @@ def collect_candidates(
     semantic_paths = (
         recall_paths if eligible_paths is None else (recall_paths & eligible_paths)
     )
+    if waiting:
+        semantic_paths = semantic_paths - waiting
 
     def _eligible(ranking: list[str]) -> list[str]:
         return [
@@ -724,8 +745,6 @@ def collect_candidates(
                     if level is None:
                         return None
                     allowed = set(paths) & semantic_paths
-                    if shadow is not None:
-                        allowed &= set(shadow(sorted(allowed)))
                     best = idx.best_chunks(query_vec, allowed, floor="named_pages") if allowed else {}
                     return None if best is None else ListedScores(level, best)
 
@@ -1037,8 +1056,6 @@ def collect_candidates(
         # own `keyword_match_paths` provider, which has already suppressed the
         # identities the caller shadows AND merged back the generations only it
         # can attest. Shadowing it again here would delete that attestation.
-        vector_ranking = shadow(vector_ranking)
-        clip_ranking = shadow(clip_ranking)
         bm25_ranking = shadow(bm25_ranking)
     raw_rankings = (vector_ranking, clip_ranking, bm25_ranking, keyword_ranking)
     admitted_raw_paths = set().union(*raw_rankings) & recall_paths
@@ -1103,6 +1120,10 @@ def collect_candidates(
     if ranking_metadata is not None:
         metadata_paths = (rows if rows is not None else ranking_pages).keys()
 
+    # A parent that the caller may not see counts as absent, so its child keeps its own place.
+    from .governance import egress
+
+    hides_parent = egress.hidden_parents(vault_root)
     vector_ranking = collapse_frame_children(
         vector_ranking,
         vault_root,
@@ -1112,6 +1133,7 @@ def collect_candidates(
         vector_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
@@ -1125,10 +1147,14 @@ def collect_candidates(
         clip_frame_ts_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
     )
     clip_ranking = _eligible(clip_ranking)
+    from . import picture_words
+
+    lexical_members: dict[str, set[str]] | None = {} if media_restricted and picture_words.enabled() else None
     bm25_ranking = collapse_frame_children(
         bm25_ranking,
         vault_root,
@@ -1137,8 +1163,10 @@ def collect_candidates(
         bm25_score_by_path,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        members=lexical_members,
     )
     bm25_ranking = _eligible(bm25_ranking)
     keyword_ranking = collapse_frame_children(
@@ -1148,10 +1176,18 @@ def collect_candidates(
         frame_attribution,
         parent_hints=parent_hints,
         recall_paths=recall_paths,
+        hides_parent=hides_parent,
         metadata_paths=metadata_paths,
         frame_sources=frame_sources,
+        members=lexical_members,
     )
     keyword_ranking = _eligible(keyword_ranking)
+    # Taken before the visibility guard below withholds votes: what a picture says does not depend on its votes.
+    word_pages = []
+    if lexical_members:
+        word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members, picture_release)
+        if rows is not None:
+            rows.ensure(page for _result, page in word_pages)
     visibility = _LEXICALLY_VISIBLE
     if mode != "vector" and vector_ranking:
         guard_weights = config.intent_weights(intent or find_policy.classify_intent(query))
@@ -1240,6 +1276,11 @@ def collect_candidates(
         # vault without the others; `recall_paths` is already that view. The
         # owner keeps the whole-vault resolution and its cost.
         link_view = recall_paths.__contains__ if admitted_paths is not None else None
+        graph_paths = recall_paths - waiting if waiting else recall_paths
+        # After its filter, a lane gets a waiting page back when a frame or a part of that page matches.
+        seed_lanes = tuple(
+            [path for path in lane if path not in waiting] for lane in (vector_ranking, bm25_ranking)
+        )
         with _span(timings, "graph"):
             primary_set: set[str] = set(vector_ranking) | set(bm25_ranking)
             vector_set: set[str] = set(vector_ranking)
@@ -1248,9 +1289,9 @@ def collect_candidates(
             with _span(timings, "graph.seeds"):
                 if rows is not None:
                     rows.ensure(
-                        p for r in (vector_ranking, bm25_ranking) for p in r[:config.graph_seed_cap]
+                        p for r in seed_lanes for p in r[:config.graph_seed_cap]
                     )
-                for r in (vector_ranking, bm25_ranking):
+                for r in seed_lanes:
                     for p in r[:config.graph_seed_cap]:
                         if p in seen_seed:
                             continue
@@ -1325,7 +1366,7 @@ def collect_candidates(
                     first_pos_for_target: dict[str, int] = {}
                     for pos, neighbor in enumerate(neighbors):
                         target_rel = neighbor.other_rel
-                        if target_rel not in recall_paths:
+                        if target_rel not in graph_paths:
                             continue
                         # An ended relation is no current connection: it adds no in-degree.
                         if not neighbor.history:
@@ -1381,10 +1422,10 @@ def collect_candidates(
                                 page,
                                 vault_root,
                                 resolver=resolver,
-                                allowed_paths=recall_paths,
+                                allowed_paths=graph_paths,
                                 visible=link_view,
                             ):
-                                if target_rel not in recall_paths:
+                                if target_rel not in graph_paths:
                                     continue
                                 graph_in_degree_by_path[target_rel] = (
                                     graph_in_degree_by_path.get(target_rel, 0) + 1
@@ -1432,10 +1473,10 @@ def collect_candidates(
                             page,
                             vault_root,
                             resolver=resolver,
-                            allowed_paths=recall_paths,
+                            allowed_paths=graph_paths,
                             visible=link_view,
                         ):
-                            if target_rel not in recall_paths:
+                            if target_rel not in graph_paths:
                                 continue
                             graph_in_degree_by_path[target_rel] = (
                                 graph_in_degree_by_path.get(target_rel, 0) + 1
@@ -1501,7 +1542,6 @@ def collect_candidates(
                 for lane, weight in zip(LANE_ORDER, weights, strict=True)
             )
         if shadow is not None:
-            graph_ranking = shadow(graph_ranking)
             temporal_ranking = shadow(temporal_ranking)
         lane_rankings = [
             vector_ranking,
@@ -1607,6 +1647,7 @@ def collect_candidates(
         lexical_crossing=visibility.crossing,
         lexical_votes_withheld=lexical_votes_withheld,
         frame_sources=frame_sources,
+        word_pages=word_pages,
         ranking_pages=rows if rows is not None else ranking_pages,
         neutral_prefix=neutral_prefix,
         ranked=ranked,

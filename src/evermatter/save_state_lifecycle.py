@@ -33,6 +33,7 @@ from . import (
     preserve,
     recover_from_trash,
     reserved_paths,
+    save_protocol,
     source_custody,
     trash_metadata,
     vault,
@@ -87,7 +88,7 @@ def is_asked(call: Mapping[str, Any]) -> bool:
 
 @contextmanager
 def placed(
-    vault_root: Path, call: Mapping[str, Any], unplaced: Callable[[Exception], Exception],
+    vault_root: Path, call: Mapping[str, Any], unplaced: Callable[[BaseException], Exception],
 ) -> Iterator[Placed]:
     """The state for ``call``, whose body asks the core and raises when the core did not save.
 
@@ -101,7 +102,7 @@ def placed(
             if placement is not None:
                 waiting = held.enter_context(place_side_file(root, placement))
                 stated["asked"]["placed"] = {"temporary": waiting.temporary, "text": placement.data.decode("utf-8")}
-        except Exception as error:  # noqa: BLE001 - the caller names it
+        except save_protocol.FAILED as error:  # the caller names it
             raise unplaced(error) from None
         kept = Placed(stated)
         yield kept

@@ -1,15 +1,20 @@
-//! Notes and edits that make a save slow: a long list that is looked through again for each of its entries.
+//! Notes and edits that make a save slow: a long list that is looked through again for each of its entries. And ones
+//! that would end the engine.
 //!
 //! The commit step waits for the plan under the vault's one writer, so such an edit would hold every other save.
 
 use std::collections::{BTreeSet, HashSet};
 
-use super::edited::{relinked, replaced, View};
+use super::args::Observation;
+use super::edited::{outline, relinked, replaced, sectioned, Position, View};
 use super::existing::dropped;
+use super::page::links_in;
 use super::words::matched;
 use crate::derive::units::{self, Unit};
 use crate::derive::work;
-use crate::edge::text::recap::Shown;
+use crate::edge::text::recap::{captured, scalar, Shown};
+use crate::edge::text::{append, edited, note, observation, patched, shared, superseded, take};
+use crate::letters::{answered, end_no_reader};
 
 /// How often each shape repeats its part.
 const FEW: usize = 200;
@@ -101,4 +106,63 @@ fn work_grows_with_the_edit_and_not_with_its_square() {
         }
     }
     assert!(slow.is_empty(), "{}", slow.join("\n"));
+}
+
+/// A page or a new text with a letter of several bytes, or with another end of a line, at the wrong place ends the engine
+/// while it plans the edit.
+#[test]
+fn a_letter_of_several_bytes_ends_no_edit() {
+    const PAGE: &str = "---\nupdated: 2026-10-24\n---\n\n# A\n\n- [fact] b ^c\n\n## Observations\n\n### Claim\n\n- id: d\n\ne\n\n## After";
+    let observation = |kind: Option<&str>, content: &str| Observation {
+        kind: kind.map(str::to_owned),
+        categories: vec!["fact".to_owned()],
+        content: content.to_owned(),
+        tags: vec!["tide".to_owned()],
+        context: None,
+        verdict: None,
+        check_by: None,
+        as_of: Some("2026-10-24".to_owned()),
+        until: None,
+    };
+    let placed = |page: &str, content: &str| {
+        for (kind, is_nested) in [(None, false), (Some("claim"), false), (Some("claim"), true)] {
+            answered(observation::added(page, &observation(kind, content), is_nested, "a-1", "2026-10-24"));
+        }
+    };
+    let sections = |body: &str, content: &str| {
+        for heading in ["After", "Observations", "Another"] {
+            for position in [Position::Append, Position::Prepend, Position::Replace] {
+                answered(sectioned(body, heading, position, true, content));
+            }
+        }
+    };
+    end_no_reader(&[
+        ("a new unit on the page", &|text| placed(text, "f")),
+        ("the text of a new unit", &|text| placed(PAGE, text)),
+        ("a section of the page", &|text| sections(edited::body(text), "f")),
+        ("the text of a section", &|text| sections(edited::body(PAGE), text)),
+        ("the name of a section", &|text| answered(sectioned(edited::body(PAGE), text, Position::Append, true, "f"))),
+        ("the headings", &|text| answered(outline(text))),
+        ("the links", &|text| answered(links_in(text))),
+        ("the view", &|text| {
+            let view = View::of(text, |target| Ok(Some(format!("{target} –")))).ok();
+            for old in ["the pier", " ", "[["] {
+                answered(view.as_ref().map(|view| replaced(text, view, (old, "é", true), |new| Ok(new.to_owned()))));
+            }
+        }),
+        ("the old text of an edit", &|text| {
+            let view = View::of(PAGE, |_| Ok(None)).ok();
+            answered(view.map(|view| replaced(PAGE, &view, (text, "é", true), |new| Ok(new.to_owned()))));
+        }),
+        ("another body", &|text| answered(edited::edited(text, "f", "2026-10-25", Some(&["tide".to_owned()])))),
+        ("a citation", &|text| answered(note::cited(text, "Pier"))),
+        ("a patch", &|text| answered(patched::reads_alike(text))),
+        ("the words of a recap", &|text| answered(captured(text))),
+        ("a value of a header", &|text| answered(scalar(text))),
+        ("a value of a list", &|text| answered(shared::value_of(text, "id"))),
+        ("a page that another one replaces", &|text| answered(superseded::marked(text, "Pier", "2026-10-25"))),
+        ("a field of a list", &|text| answered(take::filled(text, "id", "é", true))),
+        ("the name of a field", &|text| answered(take::filled(PAGE, text, "é", true))),
+        ("an addition", &|text| answered(append::appended(text, text))),
+    ]);
 }

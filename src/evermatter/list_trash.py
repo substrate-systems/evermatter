@@ -29,8 +29,8 @@ class TrashEntry:
     trashed_at: str       # ISO datetime
     kind: str             # "file" | "directory"
     file_count: int | None
-    inbound_link_count_at_trash: int
-    force_orphan_used: bool
+    inbound_link_count_at_trash: int | None
+    force_orphan_used: bool | None
     force_superseded_used: bool
     allow_curated_used: bool
 
@@ -90,6 +90,13 @@ def list_trash(
     if root_identity.kind != "directory":
         return ListTrashResult(entries=[], count=0, orphan_sidecars=[], orphan_files=[])
 
+    from .governance import egress
+    from .vault_store import directory as store_directory
+    from .vault_store import mode
+
+    # The record of a deletion shows to a restricted caller only with what was deleted.
+    keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    stored_mode = mode.store_mode_for_reads(vault_root)
     entries: list[TrashEntry] = []
     orphan_sidecars: list[str] = []
     orphan_files: list[str] = []
@@ -124,7 +131,14 @@ def list_trash(
         except reserved_paths.ReservedPathLeafError:
             continue
 
+        if keep is not None:
+            records = (child.relative_path for child in children if child.relative_path.endswith(METADATA_SUFFIX))
+            hidden = {name for name in records if not keep(f"{date_rel}/{name}")}
+            hidden |= {name.removesuffix(METADATA_SUFFIX) for name in hidden}
+            children = tuple(child for child in children if child.relative_path not in hidden)
         by_name = {child.relative_path: child for child in children}
+        # A deleted page is in the store at its trash path; its file there may not be written yet.
+        in_store = store_directory.stored_children(vault_root, date_rel) if stored_mode else {}
         sidecar_names = {
             child.relative_path
             for child in children
@@ -155,7 +169,9 @@ def list_trash(
             target_rel = f"{date_rel}/{target_name}"
             from .originals import binding_for, original_state
 
-            if target is None:
+            if target_name in in_store:
+                target_kind = "directory" if in_store[target_name].directory else "file"
+            elif target is None:
                 binding = binding_for(vault_root)
                 try:
                     stored = binding is not None and original_state(vault_root, target_rel, binding=binding).state == "evicted"
@@ -189,10 +205,12 @@ def list_trash(
                 trashed_at=str(meta.get("trashed_at", "")),
                 kind=target_kind,
                 file_count=meta.get("file_count_at_trash"),
-                inbound_link_count_at_trash=int(
+                # The number counts links from every page, so it goes to a caller that may see every page.
+                inbound_link_count_at_trash=None if keep is not None else int(
                     meta.get("inbound_link_count_at_trash", 0) or 0
                 ),
-                force_orphan_used=bool(meta.get("force_orphan_used", False)),
+                # So does the flag: it is set only when such links were left.
+                force_orphan_used=None if keep is not None else bool(meta.get("force_orphan_used", False)),
                 force_superseded_used=bool(meta.get("force_superseded_used", False)),
                 allow_curated_used=bool(meta.get("allow_curated_used", False)),
             ))

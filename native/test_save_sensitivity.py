@@ -30,7 +30,7 @@ pytestmark = [
     pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
 ]
 
-_SAVES = ("create_note", "save_episode")
+_SAVES = ("create_note", "edit_note", "save_episode")
 #: Why the engine left the saves of each case to Python, in their order, and None for a save of its own.
 _WRITERS: dict[str, list[str | None]] = {
     "sensitivity/note_none": [None] * 3,
@@ -39,6 +39,9 @@ _WRITERS: dict[str, list[str | None]] = {
     # The class of the second page also goes to the first one, whose link has waited for it, and to the third one.
     # The engine takes it to the first one in the same save, and leaves a new note that cites a page with a class to Python.
     "sensitivity/note_cited": [None, None, "class_scope", None],
+    "sensitivity/page_marked": [None, "lineage_owed", None, "lineage_owed", None],
+    # A removal leaves the counts of the index pages to the next save, which is Python's.
+    "sensitivity/page_removed": [None, None, "vault_layout", None, None, None],
     "sensitivity/note_unknown": ["args_unported", "args_unported", None],
     # A turn that declares other classes than the page has, or one that nobody knows, is Python's to refuse.
     "sensitivity/recap_classes": [*[None] * 4, *["args_unported"] * 2, *[None] * 3, *["args_unported"] * 2],
@@ -162,14 +165,14 @@ from evermatter.governance import policy
 
 confirmed = save_protocol._confirmed
 
-def arriving(question, confirm):
+def arriving(question, confirm, place):
     arrives = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("arrives")
     if arrives.exists():
         scope = policy.governance_root(Path(os.environ["EVERMATTER_VAULT_PATH"])) / "scopes/oar-ledgers.yaml"
         scope.parent.mkdir(parents=True, exist_ok=True)
         scope.write_text(arrives.read_text())
         arrives.unlink()
-    return confirmed(question, confirm)
+    return confirmed(question, confirm, place)
 
 save_protocol._confirmed = arriving
 """

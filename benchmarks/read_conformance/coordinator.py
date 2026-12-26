@@ -76,15 +76,32 @@ def _views_due(vault: Path, pending: int) -> bool:
     return settles or thread._views_after is not None or (pending > 0 and thread._views_passes < 2)
 
 
+def due_state_work() -> dict[str, int]:
+    """In how many vaults a thread of the due-state queue still has something to do.
+
+    No file moves while a thread works out an item or a rebuild, or puts together the payload that it writes. In a large
+    vault each of them takes seconds.
+    """
+    from evermatter import due_state_queue
+
+    queues = tuple(due_state_queue._RUNTIMES.values())
+    return {
+        "due-state work": sum(queue.done < queue.next_seq or queue.building > 0 or queue.rebuilding or queue._replay_due()
+                              for queue in queues),
+        # The saver takes the payload out of ``to_save`` before it writes it.
+        "due-state save": sum(queue.to_save is not None or (queue.published is not None and queue.saved < queue.taken)
+                              for queue in queues),
+    }
+
+
 def owed(store: Path, vault: Path) -> dict[str, int]:
     """What each of the store's queues and passes still has to do; an intent that failed for good is not owed."""
-    from evermatter import due_state_queue
     from evermatter.collection_store import authority
     from evermatter.vault_store import rederive, scope_pass
 
     with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)) as conn:
         work = {
-            "due-state save": sum(queue.to_save is not None for queue in tuple(due_state_queue._RUNTIMES.values())),
+            **due_state_work(),
             "registry pass": int(rederive.pending(conn, vault) != rederive.IDLE),
             # Asked at a time before any retry is due: a row that stays unresolved is no work of an earlier save.
             "scope pass": int(scope_pass.pending(conn, vault, scope_pass.Retry(), now=-1.0) != rederive.IDLE),

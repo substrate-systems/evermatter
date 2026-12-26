@@ -31,7 +31,15 @@ from test_vault_store_default_migration import (  # noqa: F401 - a vault that ca
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import planning, record_governance, vault, working_set_index, working_set_runtime
+from evermatter import (
+    context_catalogue,
+    planning,
+    record_governance,
+    vault,
+    view_lag,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.collection_store import capability, runtime
 from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
@@ -74,20 +82,30 @@ def layout(request) -> str:
 
 @pytest.fixture
 def kept(layout, vault_root, monkeypatch, caplog):  # noqa: F811
-    """A store vault of the layout with its service: two plans of four items and a ledger.
+    """A store vault of the layout with its service: two plans of four items and a ledger."""
+    yield from _with_plans(layout, vault_root, monkeypatch, caplog, items=slice(2, 6))
+
+
+@pytest.fixture
+def bare(layout, vault_root, monkeypatch, caplog):  # noqa: F811
+    """The same vault, and no plan holds an item yet."""
+    yield from _with_plans(layout, vault_root, monkeypatch, caplog, items=slice(0))
+
+
+def _with_plans(layout: str, root, monkeypatch, caplog, items: slice):
+    """Serve a store vault with the two plans, and with these of their named items.
 
     A store creates no plan that lives in files, and still has each one that the vault had before it became a store. So
     that plan is made here in a vault of files, which the default migration then moves, as an upgrade does.
     """
     # A pass that cannot read a plan leaves its items out and says why only here.
     caplog.set_level(logging.DEBUG, logger=working_set_index.__name__)
-    root = vault_root
     init_vault(root, vault_layout=layout)
     vault.resolve_vault()
     kept = Collections(root)
     kept.base = BASES[layout]
     plan_memory(root, "create", why="New.", **_new_plan(kept, "markdown-items"))
-    for title in PLANS["markdown-items"][2:6]:
+    for title in PLANS["markdown-items"][items]:
         plan_memory(root, "add", why="Agreed.", **_new_item(kept, "markdown-items", title))
     stop_writer()
     _recording_backup(monkeypatch, [])
@@ -99,7 +117,7 @@ def kept(layout, vault_root, monkeypatch, caplog):  # noqa: F811
     monkeypatch.setattr(runtime.StoreServer, "_views_tick", lambda _server: 3600.0)
     with store_thread(root):
         kept.run("plan_memory", action="create", why="New.", **_new_plan(kept, "sqlite"))
-        for title in PLANS["sqlite"][2:6]:
+        for title in PLANS["sqlite"][items]:
             _add(kept, "sqlite", title)
         kept.run("record_memory", action="create", manifest_path=_ledger(kept), why="New.",
                  manifest_text=_manifest("sqlite", "Crane log", "Lifts by the harbour crane."))
@@ -443,6 +461,35 @@ def test_a_restricted_reader_does_not_hear_of_a_plan_it_may_not_see(kept, monkey
     plan = PLANS["markdown-items"]
     for title in (plan.finished, plan.renamed, plan.archived):
         assert not _as_open(later, title), title
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
+def test_a_map_behind_the_index_by_a_plan_is_told_to_those_who_may_see_the_plan(kept, monkeypatch):
+    """The rows of the map mirror the plans from the index, so they trail an index that followed a plan already."""
+    hidden = _path(kept, "sqlite")
+    _withhold(kept.root, hidden, ceiling=0)
+    _reset_caches()
+    kept.warm()
+    before = _recall(kept.root, "", _external())
+    assert not _listed(before, kept, "sqlite"), "control"
+    _freeze(monkeypatch)
+
+    _change_all(kept, "sqlite")
+    kept.write_files()
+    with (
+        closing(working_set_index.WorkingSetIndex(kept.root)) as index,
+        closing(context_catalogue.ContextCatalogue(kept.root)) as catalogue,
+    ):
+        index.update(freshness_stamp=working_set_runtime._live_stamp(kept.root))
+        assert not index.plans_behind(), "control: the index has the plan as it is now"
+
+        def withheld(visible) -> bool:
+            return view_lag.catalogue_only_withheld(kept.root, catalogue, index, visible, registry_visible=False)
+
+        assert withheld(lambda path: path != hidden)
+        assert not withheld(lambda path: True), "a reader who may see the plan is told"
+    after = _recall(kept.root, "", _external())
+    assert after["map"] == before["map"] and after.get("limits") == before.get("limits")
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)

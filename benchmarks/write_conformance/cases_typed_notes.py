@@ -17,6 +17,16 @@ def _typed(title: str, expect: str = SAVED, *, type: str = "insight", fields: di
     return _create(title, f"Seen from the pier.{_UNIT.format(title.lower())}", expect, type=type, **given, **more)
 
 
+#: As many bytes as a file name may have, without the month before it.
+_CUT_BY_ITS_MONTH = "Hull " + "\u6e2f\u53e3" * 31 + " rinse"
+
+
+def _tried(title: str, expect: str = SAVED, **fields: Any) -> Step:
+    """A note that is filed by its domain, under the month in which the work started."""
+    given = {"started": "2026-02-03", "duration": "nine days", "domain": "equipment", **fields}
+    return _typed(title, expect, type="experiment", fields=given)
+
+
 def _summed(title: str, summary: str) -> Step:
     return _typed(title, fields={"summary": summary})
 
@@ -68,6 +78,16 @@ CASES = (
         _typed("Keel reel", type="production-log", fields={"medium": "Posts"}), _read("Keel film"),  # the name is taken
         _typed("Keel rules", type="profile", domain="food", expect="PROFILE_PREVIEW_REQUIRED"),
     )),
+    # A name that starts with a month: taken, free in another month, too long, and with a mark that no file name holds.
+    Case("create_note/typed_filed", (
+        _tried("Hull rub"), _tried("Hull rub", started="2026-02-20"), _tried("Hull rub", started="2026-03-01"),
+        _tried(_CUT_BY_ITS_MONTH), _tried(_CUT_BY_ITS_MONTH),
+        _tried("Hull: dry?", domain="travel"), _read("Hull: dry?"),
+        _tried("Hull oil", domain="Equipment"),  # another spelling of a key
+        _tried("Hull pitch", domain="hull nets"),  # a domain that no registry has
+        _typed("Hull cord", type="experiment", expect="INVALID_NOTE", fields={"started": "2026-02-03", "domain": "travel"}),
+        _search("hull rub"),
+    )),
     # Python answers each of these but the first, which only shows that the engine is there.
     Case("create_note/typed_refused", (
         _typed("Net line", domain="food", fields={"summary": "A line."}),
@@ -88,5 +108,43 @@ CASES = (
         _typed("Net review", expect="INVALID_ARGUMENT", review="no such preview", domain="food"),
         _typed("Net choice", domain="food", vocabulary_decision={
             "evidence_fingerprint": "0" * 64, "outcome": "create", "canonical": "nets"}),
+    )),
+)
+
+#: Types that a vault adds: one of its own, one that a domain files, and one that a project files.
+OWN: dict[str, dict[str, Any]] = {
+    "pier-round": {"label": "Pier round", "description": "What one round of the pier showed.",
+                   "attributes": {"role": "compiled", "folder": "Notes/Pier rounds"}},
+    "hull-trial": {"label": "Hull trial", "description": "One trial of a coat for the hull.", "parent": "experiment",
+                   "attributes": {"folder": "Notes/Hull trials"}},
+    "tar-study": {"label": "Tar study", "description": "What the books say of tar.", "parent": "research-note",
+                  "attributes": {"folder": "Notes/Tar studies"}},
+}
+
+
+def _added() -> list[Step]:
+    asked = {"operation": "schema.inspect", "arguments": {"subject": "note-types"}}
+    return [Step("inspect_memory", asked, READ), Step("manage_memory", lambda replies: {
+        "operation": "schema.save", "arguments": {
+            "subject": "note-types", "proposal": {"upsert": OWN}, "why": "Invented types of the piers.",
+            "expected_hash": replies[0]["content_hash"]}}, READ)]
+
+
+def _coated(title: str, domain: str) -> Step:
+    return _typed(title, type="hull-trial", fields={"started": "2026-02-03", "duration": "nine days", "domain": domain})
+
+
+#: `cases` puts this one last, since the vault keeps its types.
+OF_OWN_TYPES = (
+    Case("create_note/own_type", (
+        *_added(),
+        _typed("First round", type="pier-round"),
+        _typed("Second round", type="pier-round", domain="travel", tags=["harbor"], fields={"summary": "All lamps burn."}),
+        _coated("Red coat", "equipment"), _coated("Blue coat", "food"),
+        _typed("Pine tar", type="tar-study", project="harbor"),
+        # From here on each of these types has a page.
+        _typed("Third round", type="pier-round"), _coated("Green coat", "equipment"),
+        _typed("Birch tar", type="tar-study", project="harbor"),
+        _read("Second round"), _read("Red coat"), _read("Pine tar"), _search("which coat held on the hull"),
     )),
 )

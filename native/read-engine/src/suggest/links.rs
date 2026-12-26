@@ -122,7 +122,7 @@ fn written(body: &str, prefix: &str) -> Result<HashSet<String>, Reason> {
 /// The keys of the pages that a stored page links (`find._outbound_wikilink_paths`). A link that Python may read in
 /// another way refuses only when it can name one of the `hits`.
 fn outbound(from: &Snapshot, targets: &[String], hits: &HashSet<String>) -> Result<HashSet<String>, Reason> {
-    let links = Links::new(from.reader, from.pages.silence()?, from.pages.behind()?, from.pages.passages);
+    let links = Links::new(from.reader, from.pages.silence()?, from.pages.behind()?, from.pages.passages).with_files();
     let prefix = from.reader.state.vault.managed_prefix.as_str();
     let mut keys = HashSet::new();
     for target in targets {

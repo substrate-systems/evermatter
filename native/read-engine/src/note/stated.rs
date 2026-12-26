@@ -33,6 +33,10 @@ const SELF: &str = "self_target";
 
 /// What an id in the header of a page is to Python.
 const ID_KIND: &str = "exomem_id";
+/// The statuses of a relation in use: a shipped one, one that the vault adds, and either by another name.
+const IN_USE: [&str; 3] = [CORE, "extension", "alias"];
+/// The registry that all pages of a vault read beside the shipped one (`instances.PUBLIC_INSTANCE`).
+const PUBLIC: &str = "public";
 /// The status of a relation at a place where its registry does not allow it.
 const OUTSIDE: &str = "scope_violation";
 
@@ -93,26 +97,35 @@ impl Row {
         [Some(&self.label), Some(&self.target), self.anchor.as_deref(), Some(&self.kind)]
     }
 
-    /// The relation that the shipped vocabulary makes of it. A vault's own words and a retired one give the call back.
-    pub fn meaning<'i>(&self, inputs: &'i Inputs, rules: &Rules) -> Result<&'i Meaning, Refusal> {
+    /// The relation that the registries make of it. A word that none of them knows, a retired relation and one that Python
+    /// alone judges give the call back.
+    pub fn meaning<'i>(&self, inputs: &'i Inputs, rules: &'i Rules) -> Result<&'i Meaning, Refusal> {
         let label = normalized(&self.label);
-        require(!rules.own_relations.contains(&label), PageUnported)?;
+        let own = rules.own_relations.get(&label);
         let second = (self.origin == MARKDOWN_RELATION).then_some(SEMANTIC_RELATION);
         let mut meanings = [Some(self.origin), second].into_iter().flatten();
         let meaning = meanings.find_map(|origin| {
-            inputs.relations.meaning(&label, origin).filter(|meaning| meaning.status != OUTSIDE)
+            let meaning = own.map_or_else(|| inputs.relations.meaning(&label, origin), |own| own.get(origin));
+            meaning.filter(|meaning| meaning.status != OUTSIDE)
         });
         let meaning = meaning.ok_or_else(|| back(PageUnported))?;
-        let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
+        let is_active = IN_USE.contains(&&*meaning.status) && meaning.replacement.is_none() && meaning.findings.is_empty();
         require(is_active, PageUnported)?;
         Ok(meaning)
     }
 
+    /// The instance of the registry that Python counts to what tells a relation apart. The shipped registry has none.
+    fn instance(&self, inputs: &Inputs, rules: &Rules) -> Option<&'static str> {
+        let label = normalized(&self.label);
+        let is_shipped = inputs.relations.meaning(&label, SEMANTIC_RELATION).is_some();
+        (!is_shipped || rules.own_relations.contains_key(&label)).then_some(PUBLIC)
+    }
+
     /// What tells the relation from every other one that a text states.
-    fn identity(&self, by: &Side) -> String {
+    fn identity(&self, by: &Side, inputs: &Inputs, rules: &Rules) -> String {
         let text = |value: Option<&str>| value.map_or(J::Null, J::str);
         let unit = self.unit.as_ref().map(|name| reference(STORED_MEMORY, &by.id, Some(name)));
-        let bound = J::obj([
+        let mut bound = vec![
             ("authored_identity_kind", J::str(ID_KIND)),
             ("authored_identity", J::str(&by.id)),
             ("origin", J::str(self.origin)),
@@ -123,8 +136,9 @@ impl Row {
             ("source_kind", J::str(&self.kind)),
             ("reverse", J::Bool(self.is_reverse)),
             ("occurrence", J::Int(self.occurrence)),
-        ]);
-        hex_digest(dumps(&bound, UNICODE_COMPACT_SORTED).as_bytes())
+        ];
+        bound.extend(self.instance(inputs, rules).map(|instance| ("registry_instance", J::str(instance))));
+        hex_digest(dumps(&J::obj(bound), UNICODE_COMPACT_SORTED).as_bytes())
     }
 }
 
@@ -175,9 +189,10 @@ pub fn in_prose(
             is_sound = false;
             continue;
         };
-        require(!rules.own_relations.contains(&note.kind), PageUnported)?;
+        let own = rules.own_relations.get(&note.kind);
+        require(own.is_none_or(|meanings| !meanings.is_empty()), PageUnported)?;
         // Of the lines outside a section for relations, only one with a known word or a colon states any.
-        if !note.canonical && !note.has_colon && !relations.labels.contains(&note.kind) {
+        if !note.canonical && !note.has_colon && own.is_none() && !relations.labels.contains(&note.kind) {
             continue;
         }
         if note.target.is_empty() {
@@ -366,7 +381,7 @@ pub fn gained(
     let (inputs, rules) = (others.inputs, others.rules);
     let compared = |(rows, by): (&[Row], &Side)| {
         let mut rows: Vec<Row> = rows.iter().filter(|row| row.is_compared()).cloned().collect();
-        rows.sort_by_cached_key(|row| row.identity(by));
+        rows.sort_by_cached_key(|row| row.identity(by, inputs, rules));
         rows
     };
     let (mut old, mut new) = (before.map_or_else(Vec::new, compared), compared((own, note)));
@@ -401,7 +416,7 @@ pub fn gained(
         let to = key.to.clone();
         let count = seen.entry(key).or_insert(0);
         *count += 1;
-        let mut place: Vec<J> = [from.as_str(), &to, canonical, CORE].map(J::str).into();
+        let mut place: Vec<J> = [from.as_str(), &to, canonical, &relation.instance].map(J::str).into();
         place.push(J::Int(*count));
         gained.push(J::obj([
             ("endpoint_class", class.map_or(J::Null, J::str)),
@@ -410,7 +425,7 @@ pub fn gained(
             ("origin", J::str(row.origin)),
             ("reason", J::Null),
             ("reason_recorded", J::Bool(false)),
-            ("registry_instance", J::str(CORE)),
+            ("registry_instance", J::str(&relation.instance)),
             ("relation", J::str(canonical)),
             ("source", J::str(&from)),
             ("source_path", J::str(&note.path)),
@@ -498,7 +513,7 @@ fn said(
 
     let (source, target) = if row.is_reverse { (there, here) } else { (here, there) };
     let (from, to) = (source.0 == note.path, target.0 == note.path);
-    let identity = row.identity(by);
+    let identity = row.identity(by, inputs, rules);
     let fragment = words.fragment.map(|name| format!("#{name}")).unwrap_or_default();
     let fact = told(&Fact {
         identity: &identity,
@@ -508,7 +523,8 @@ fn said(
         kind: &row.kind,
         label: &row.label,
         canonical: &meaning.canonical,
-        family: &relation.family,
+        status: &meaning.status,
+        relation,
         origin: row.origin,
         source,
         target,

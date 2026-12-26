@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
-use super::page::Side;
+use super::page::{self, Side};
 use super::rules::Rules;
 use super::words::{matched, Words};
 use super::{back, require};
 use crate::cells::{Fault, Memo};
+use crate::derive::inputs::Inputs;
 use crate::derive::page::Page;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::unicode::strip;
@@ -23,7 +24,7 @@ use crate::derive::units::Unit;
 use crate::derive::value::V;
 use crate::derive::Derived;
 use crate::json::J;
-use crate::protocol::Reason::{CollectionShape, PageUnported, Surface};
+use crate::protocol::Reason::{CollectionShape, Surface};
 use crate::rows::Stored;
 use crate::save::Refusal;
 
@@ -121,7 +122,7 @@ impl Routing {
 
     /// What the answer says of the page's collection, if anything, and which rows that rests on.
     pub fn advice(
-        &self, store: &Connection, page: &Page, note: &Side, units: &[&Unit], rules: &Rules,
+        &self, store: &Connection, page: &Page, note: &Side, units: &[&Unit], inputs: &Inputs, rules: &Rules,
     ) -> Result<(Option<J>, Basis), Refusal> {
         if self.is_quiet {
             return Ok((None, Basis::default()));
@@ -131,8 +132,8 @@ impl Routing {
         let title = page.title_as_written();
         let written = [title.as_str()].into_iter().chain(tags.iter().map(String::as_str)).chain(unit_tags);
         let mut categories = strings(page.field("category"))?;
-        for (_, key) in units.iter().flat_map(|unit| &unit.categories) {
-            categories.push(rules.category(key).ok_or_else(|| back(PageUnported))?.0.to_owned());
+        for unit in units {
+            categories.extend(page::categories(unit, inputs, rules)?.into_iter().map(str::to_owned));
         }
         let stated = [
             (TYPE, strings(page.field(TYPE))?),

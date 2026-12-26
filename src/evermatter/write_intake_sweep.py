@@ -121,8 +121,17 @@ def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored:
     return (
         _keep_claim(root, key, stored, committed, cancelled=decided is not None,
                     within_window=lambda: started <= manager.idempotency.clock() <= expires)
-        and manager.idempotency.settle_dead_claim(key, holder, evidence, decided)
+        and manager.idempotency.settle_dead_claim(
+            key, holder, evidence, decided, follow=partial(_follow, root, stored))
     )
+
+
+def _follow(root: Path, stored: str, settled: save_settle.Settled) -> dict[str, Any]:
+    """Do what comes after the commit of a save that the core made for the dead claim of the input ``stored``."""
+    from . import save_door, write_intake_kept
+
+    captured = write_intake_kept.Capture.decode(stored)
+    return save_door.follow_settled(root, captured.command, settled, login=captured.principal)
 
 
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
@@ -148,7 +157,9 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
                                      outcome={"swept": True, "inferred": True})
     elif cancelled or target == "absent" and within_window():
         uncommitted = cli_ops.OpError(
-            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            write_intake_settle.NOT_LANDED_CODE,
+            # What the store holds as cancelled may have been for a page that exists.
+            "Nothing was saved." if cancelled else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
         )
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,

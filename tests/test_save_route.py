@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import functools
 import json
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +13,10 @@ import pytest
 
 from evermatter import __main__ as cli
 from evermatter import (
+    access,
+    activation_manifest,
     commands,
+    corpus_aware,
     metrics,
     mode,
     public_surface,
@@ -19,15 +24,19 @@ from evermatter import (
     resource_status,
     save_protocol,
     save_route,
+    semantic_contract,
     vault,
+    writer_lease,
 )
-from evermatter.collection_store import connection
-from evermatter.governance import policy
+from evermatter.collection_store import connection, runtime
+from evermatter.governance import catalog_publication, policy
+from evermatter.governance import store as governance_store
 from evermatter.governance.principal import owner_principal, request_scope
 
 PORTED = (
     "add_observation", "add_plan_item", "add_record", "change_records", "connect_memory", "create_note", "edit_note", "edit_plan_item",
-    "edit_record", "manage_memory_file", "manage_packs", "save_episode", "schema_memory", "supersede_note",
+    "edit_record", "manage_memory_file", "manage_packs", "save_episode", "save_evidence", "save_source", "schema_memory",
+    "supersede_note",
 )
 
 
@@ -190,6 +199,89 @@ def test_python_saves_where_the_owner_chose_another_size_for_the_log(
     assert str(refused.value) == passed
 
 
+@pytest.fixture
+def before_the_page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Callable[[str], str]:
+    """Why the route keeps a save of the named command from the core, in a vault that is sound but for what a test breaks."""
+    monkeypatch.setattr(writer_lease, "active_mutation_trace", lambda: ("request", "remember", "none"))
+    monkeypatch.setattr(save_route, "_route", lambda _root: SimpleNamespace(grant=lambda _manager: {}))
+    monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: "a policy")
+
+    def state(*_: object, **__: object) -> None:
+        raise save_route._Passed("the core is asked")
+
+    monkeypatch.setattr(save_route, "_state", state)
+    manager = SimpleNamespace(
+        _mutation_coordinator_for=lambda _root: SimpleNamespace(current_thread_holds_boundary=lambda: False))
+
+    def why(command: str) -> str:
+        with request_scope(owner_principal(surface="mcp")), pytest.raises(save_route._Passed) as passed:
+            save_route._request(manager, tmp_path, command, "token", {}, key="key", public_key=None)  # type: ignore[arg-type]
+        return str(passed.value)
+
+    assert [why(command) for command in GATED] == ["the core is asked"] * len(GATED)
+    return why
+
+
+#: A save of a page, of a row, and of what Python stores without a look at the manifest or the corpus.
+GATED = ("add_observation", "add_record", "save_episode", "save_source", "save_evidence")
+
+
+@pytest.mark.parametrize(("rules", "passed"), [
+    ("excluded: [Private]\n", "excluded_pages"), ("readonly: [Archive]\n", "the core is asked"),
+])
+def test_python_saves_for_a_vault_that_excludes_a_folder(
+    rules: str, passed: str, before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a core that links a new page to one in an excluded folder, or that takes a name for held or ambiguous
+    because a page there has it. Python lets no name lead to such a page, and the core reads the names of every page."""
+    path = access.access_config_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(rules, encoding="utf-8")
+    assert [before_the_page(command) for command in GATED] == [passed] * len(GATED)
+
+
+def test_python_refuses_a_page_while_nobody_can_read_the_activation_manifest(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page that the core saves while Python's own save would refuse it for the manifest."""
+    path = activation_manifest.manifest_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[an invented list that never ends")
+    with pytest.raises(activation_manifest.ActivationManifestError):
+        activation_manifest.load_manifest(tmp_path)
+    assert [before_the_page(command) for command in GATED] == ["activation_manifest"] + ["the core is asked"] * 4
+
+
+def test_python_refuses_pages_and_sources_while_the_governance_catalog_does_not_open(
+    before_the_page: Callable[[str], str], tmp_path: Path,
+) -> None:
+    """Catches a page or a source that the core saves and that a catalog which must hold it never hears of."""
+    path = governance_store.sidecar_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"An invented text where the catalog should be." * 40)
+    with pytest.raises(catalog_publication.CatalogPublicationError, match="cannot be opened"):
+        catalog_publication.prepare_planned_markdown_batch(tmp_path, writes=())
+    assert [before_the_page(command) for command in GATED] == [
+        "governance_catalog", "the core is asked", *["governance_catalog"] * 3]
+
+
+def test_python_refuses_a_page_while_the_corpus_is_not_read_yet(
+    before_the_page: Callable[[str], str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a page that the core saves after a start, or after a wide change, while Python's own save would have its
+    caller wait. Where Python would build the corpus itself, it refuses nothing and the route builds none."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setattr(runtime, "_WORKER_WRITES", True)
+    semantic_contract.reset_corpus_context_cache()
+    built = []
+    build = semantic_contract.build_corpus_context
+    monkeypatch.setattr(semantic_contract, "build_corpus_context", lambda *given, **more: built.append(1) or build(*given, **more))
+    assert before_the_page("add_observation") == "the core is asked" and not built
+    monkeypatch.setattr(runtime, "on_store_thread", lambda _root: True)
+    assert [before_the_page(command) for command in GATED] == ["corpus_warming"] + ["the core is asked"] * 4
+    assert built == [1]
+
+
 def test_the_status_says_what_the_serving_process_counted(
     state_dir: Path, sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -247,24 +339,111 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
     def confirm(_fencing_token: int) -> str:
         return "a policy"
 
+    def place(_moves: object, _until: float) -> tuple[str, None]:
+        return "all", None
+
     def save(
-        _command: str, _wire: dict, *, token: str, budget_ms: int, state: set[str], confirm: object,
+        _command: str, _wire: dict, *, token: str, budget_ms: int, state: dict[str, dict], confirm: object, place: object,
     ) -> save_protocol.SaveReply:
-        asks.append((token, budget_ms, confirm))
+        asks.append((token, budget_ms, confirm, place))
+        assert state["file"] == held, "a later ask lost the file of the save"
         if missing := [page for page in lacking if page not in state]:
             return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=missing[:1])
         return save_protocol.SaveReply(save_protocol.SAVED, None)
 
-    known: set[str] = set()
+    held, known = {"path": "a staged file"}, dict[str, dict]()
 
-    def state(_owners: tuple[str, ...], pages: list[str]) -> set[str]:
-        known.update(set(pages) - {placeless})
-        return {*known}
+    def state(_owners: tuple[str, ...], pages: list[str]) -> dict[str, dict]:
+        known.update({page: {} for page in pages if page != placeless})
+        return {**known}
 
     route = SimpleNamespace(client=SimpleNamespace(save=save), state=state)
-    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": set()}, confirm)
+    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": {"file": held}}, confirm, place)
 
     assert (reply.status == save_protocol.SAVED) is (asked == pages + 1 and not placeless)
     assert len(asks) == asked
-    assert {(token, asker) for token, _budget, asker in asks} == {("a token", confirm)}
-    assert max(budget for _token, budget, _asker in asks) <= save_route.BUDGET_MS
+    assert {(token, asker, placer) for token, _budget, asker, placer in asks} == {("a token", confirm, place)}
+    assert max(budget for _token, budget, *_asker in asks) <= save_route.BUDGET_MS
+
+
+def test_a_governance_store_that_another_write_locks_sends_the_save_to_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a save that is refused before Python tried it, and a core that waits in its transaction for an answer
+    that never comes. The store tells of its lock with a cut, which is no `Exception`."""
+    def busy(*_: object, **__: object) -> str:
+        raise governance_store.GovernanceStoreBusy
+
+    route = SimpleNamespace(state=busy, client=SimpleNamespace(save=lambda *_, **__: save_protocol.SaveReply(
+        save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=["Page.md"])))
+    assert save_route._ask(route, "add_observation", {}, "a token", {}, busy, busy).reason == save_protocol.UNPLACED
+    assert save_protocol._confirmed({"op": "confirm", "fencing_token": 1}, busy, None)["holds"] is False
+    monkeypatch.setattr(save_route, "_request", busy)
+    with pytest.raises(save_route._Passed, match="^error$"):
+        save_route._save(SimpleNamespace(), Path(), "add_observation", {}, "a token", key="key", public_key=None)
+
+
+@pytest.mark.parametrize("by", ["core", "core refused", "only python"])
+def test_the_files_of_a_save_are_held_once_around_both_writers(
+    by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an upload that is claimed twice when the core gives its save back, a file that is let go before Python
+    has kept it, and a save of the core after which nobody does the late steps of a file."""
+    steps: list[str] = []
+    file = None if by == "only python" else {"path": "a staged file"}
+
+    @contextmanager
+    def hold(_manager: object, root: Path, wire: Mapping[str, object]) -> Iterator[save_route.Filed]:
+        assert (root, wire["files"]) == (tmp_path.resolve(), ["an upload"])
+        steps.append("held")
+        yield save_route.Filed(file, lambda terminal: steps.append(f"followed {terminal['leaf_result']}"))
+        steps.append("let go")
+
+    def save(*_arguments: object, file: object, **_named: object) -> dict:
+        assert file == {"path": "a staged file"}
+        steps.append("core")
+        if by == "core refused":
+            raise save_route._Passed("page_unported")
+        return {"leaf_result": "a reply"}
+
+    def leaf(_root: Path, **_arguments: object) -> str:
+        steps.append("python")
+        return "a reply"
+
+    monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda _command, arguments: ("save_source", arguments))
+    monkeypatch.setattr(save_route, "_save", save)
+    monkeypatch.setitem(save_route._FILED, "save_source", hold)
+    command = SimpleNamespace(name="capture_source", leaf=leaf)
+
+    answer, terminal = save_route.run(None, command, (tmp_path,), {"files": ["an upload"]}, key=None, public_key=None)
+
+    assert (answer, terminal is not None) == ("a reply", by == "core")
+    assert steps == {"core": ["held", "core", "followed a reply", "let go"],
+                     "core refused": ["held", "core", "python", "let go"],
+                     "only python": ["held", "python", "let go"]}[by]
+
+
+def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a text that the core stored beside one that the person has already, with no word of it."""
+    steps: list[object] = []
+
+    def save(*_arguments: object, file: object, **_named: object) -> dict:
+        steps.append(("core", file))
+        return {"warnings_count": 1, "leaf_result": {"source": {"path": "Sources/boats.md", "warnings": ["a name was cut"]}}}
+
+    def compared(_root: Path, **draft: str) -> list[str]:
+        steps.append(draft)
+        return ["near to another"]
+
+    monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda _command, arguments: ("save_source", arguments))
+    monkeypatch.setattr(save_route, "_save", save)
+    monkeypatch.setattr(corpus_aware, "capture_warnings", compared)
+    monkeypatch.setitem(save_route._FILED, "save_source", lambda *_arguments: pytest.fail("nothing is to be held"))
+    command = SimpleNamespace(name="capture_source", leaf=None)
+
+    answer, terminal = save_route.run(
+        None, command, (tmp_path,), {"title": "Boats", "content": "Nine boats."}, key=None, public_key=None)
+
+    assert steps == [("core", None), {"self_path": "Sources/boats.md", "title": "Boats", "body": "Nine boats."}]
+    assert answer["source"]["warnings"] == ["a name was cut", "near to another"]
+    assert terminal is not None and terminal["warnings_count"] == 2

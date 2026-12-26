@@ -2635,12 +2635,26 @@ def _dependency_records(
     body: str, candidates: semantic_units.SemanticUnitCandidates, frontmatter: Mapping[str, Any],
 ) -> list[tuple[str, str, bool]]:
     """Deduplicated authored link targets and their conservative lookup keys."""
-    notes = markdown_relations.interpret_markdown_relations(
-        candidates.note_relations,
-        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
-    canonical_lines = {relation.line for relation in notes.relations if relation.canonical}
+    records: list[tuple[str, str, bool]] = []
+    for raw_target, body_link in _authored_targets(body, candidates, frontmatter).items():
+        keys = _dependency_lookup_keys(raw_target)
+        if not keys:
+            page, fragment = _split_target_fragment(raw_target)
+            if not page and fragment:
+                keys.add("")  # A local fragment has no external name to look up.
+        for lookup_key in sorted(keys):
+            records.append((lookup_key, raw_target, body_link))
+    return records
+
+
+def _authored_targets(
+    body: str,
+    candidates: semantic_units.SemanticUnitCandidates,
+    frontmatter: Mapping[str, Any],
+) -> dict[str, bool]:
+    """Each link target as written, and whether a body link outside the relation section has it."""
+    notes = _note_relations(candidates)
+    canonical_lines = {relation.line for relation in notes if relation.canonical}
     targets: dict[str, bool] = {}
     line, previous = 1, 0
     for match in vault_module.find_body_wikilinks(body):
@@ -2658,18 +2672,56 @@ def _dependency_records(
         ),
     ):
         targets.setdefault(raw, False)
-    records: list[tuple[str, str, bool]] = []
-    for raw_target, body_link in targets.items():
-        if not raw_target or raw_target.endswith("/"):
-            continue
-        keys = _dependency_lookup_keys(raw_target)
-        if not keys:
-            page, fragment = _split_target_fragment(raw_target)
-            if not page and fragment:
-                keys.add("")  # A local fragment has no external name to look up.
-        for lookup_key in sorted(keys):
-            records.append((lookup_key, raw_target, body_link))
-    return records
+    return {raw: body_link for raw, body_link in targets.items() if raw and not raw.endswith("/")}
+
+
+def _note_relations(
+    candidates: semantic_units.SemanticUnitCandidates,
+) -> list[markdown_relations.MarkdownRelation]:
+    """The page's own relation bullets.
+
+    The note grammar admits every grammar-valid row with a target; membership of a legacy row
+    without a colon is the selected interpretation's choice.
+    """
+    return markdown_relations.interpret_markdown_relations(
+        candidates.note_relations,
+        relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
+        retain_unknown=True,
+    ).relations
+
+
+def _unit_relation_label(relation: semantic_blocks.SemanticRelation) -> str:
+    """The label that a unit's relation is stored under, normalized so a reader can look it up."""
+    return relation_registry.normalize_relation(relation.raw.split(":", 1)[0])
+
+
+class AuthoredReferences(NamedTuple):
+    """What a page's body names, as written: each relation as `(label, target)`, and every link."""
+
+    relations: tuple[tuple[str, str], ...]
+    links: tuple[str, ...]
+
+
+def authored_references(rel: str, source: str) -> AuthoredReferences:
+    """The references that `page_graph_rows` stores for the body of the page `source` at `rel`.
+
+    It reads the text alone, through the parse and the rules of that derivation, and resolves no
+    target. A reader of a page whose graph rows are still to come sees here what they will name. It
+    raises where the parse does.
+    """
+    from . import semantic_contract
+
+    _, body, _ = vault_module.parse_frontmatter(vault_module.markdown_lf(source))
+    body, _ = semantic_contract.authored_body(body, rel)
+    candidates = semantic_units.scan_semantic_units(body, path=rel)
+    relations = [
+        (_unit_relation_label(relation), relation.target)
+        for unit in semantic_units.candidate_units(candidates) for relation in unit.relations
+    ]
+    relations.extend((relation.kind, relation.target) for relation in _note_relations(candidates))
+    return AuthoredReferences(
+        tuple(dict.fromkeys(relations)), tuple(_authored_targets(body, candidates, {})),
+    )
 
 
 def fragment_dependency_targets(
@@ -11280,6 +11332,7 @@ class EpistemicGraphIndex:
         on rows that the caller is not released, so no part of it is served.
         """
         from .vault_store import read as store_read
+        from .vault_store import read_ahead
 
         if not seeds:
             return []
@@ -11325,6 +11378,10 @@ class EpistemicGraphIndex:
             if not seed_rel_by_key:
                 return []
             keys = list(seed_rel_by_key)
+            if isinstance(conn, store_read._Lend):
+                stored_edges = f"WHERE NOT {derived_edge_sql('e')}"
+                reads = (f"{sql} {stored_edges}" for sql in read_ahead.GRAPH_EDGES)
+                read_ahead.start(self.vault_root, keys, *reads)
             key_placeholders = ",".join("?" for _ in keys)
             # `reads_placeholders=False` is safe only because every caller
             # drops a neighbour outside the reader's view before using it:
@@ -13998,6 +14055,8 @@ def graph_context(
     """
     replaced = source_corrections.silence(vault_root)
 
+    from .governance import egress
+
     def _allowed(rel_path: str) -> bool:
         return (
             not replaced.covers(rel_path)
@@ -14057,6 +14116,14 @@ def graph_context(
             check=check_deadline if budget is not None else None,
             governed=governed,
             replaced=replaced,
+        )
+        # A restricted caller's edges end on pages that it may see. A link to a withheld page and
+        # one to an absent page are both left out before any cap or count.
+        held_ends = (
+            (lambda edge: _edge_recall_allowed(
+                conn, vault_root, edge, keep=keep, placeholders=False, replaced=replaced
+            ))
+            if keep is not None and egress.caller_restricted(vault_root) else None
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -14308,6 +14375,7 @@ def graph_context(
             rows, inspection_overflow = view.neighbor_edges(
                 frontier,
                 limit=max(0, edge_inspection_budget - inspected_edges),
+                accept=held_ends,
             )
             if parent_records is not None and rows:
                 # These two fields are the graph edge protocol's fixed endpoint keys.
@@ -14335,7 +14403,9 @@ def graph_context(
             for edge in rows:
                 if not _current_record(
                     edge, parent_path=str(edge.get("source_path") or "")
-                ) or not _edge_recall_allowed(conn, vault_root, edge, keep=keep, replaced=replaced):
+                ) or held_ends is None and not _edge_recall_allowed(
+                    conn, vault_root, edge, keep=keep, replaced=replaced
+                ):
                     continue
                 status = edge.get("registry_status")
                 if status == "unregistered":
@@ -16403,10 +16473,7 @@ def _structural_edges_for_page(
                     "semantic_relation",
                     source_path=rel,
                     source_anchor=anchor,
-                    # Normalized so a reader can look candidates up by label.
-                    raw_relation=relation_registry.normalize_relation(
-                        relation.raw.split(":", 1)[0]
-                    ),
+                    raw_relation=_unit_relation_label(relation),
                     dst_page_key=dst_page_key,
                     target_kind=target_kind,
                     metadata={
@@ -16419,17 +16486,10 @@ def _structural_edges_for_page(
                     },
                 )
             )
-    # The note grammar admits every grammar-valid row with a target; membership
-    # of a legacy row without a colon is the selected interpretation's choice.
-    notes = markdown_relations.interpret_markdown_relations(
-        state.candidates.note_relations,
-        relation_types=frozenset(item.kind for item in state.candidates.note_relations.candidates),
-        retain_unknown=True,
-    )
     colon = {item.line: item.has_colon for item in state.candidates.note_relations.candidates}
     core_labels = core.keys | frozenset(core.aliases)
     canonical_lines: set[int] = set()
-    for relation in notes.relations:
+    for relation in _note_relations(state.candidates):
         destination = _relation_target(
             vault_root, relation.target, resolver, visible,
             source_path=rel, check=check, landing=landing, target_exists=target_exists,
@@ -19813,14 +19873,17 @@ def _edge_recall_allowed(
     edge: dict[str, Any],
     *,
     keep: Callable[[str], bool] | None = None,
+    placeholders: bool = True,
     replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> bool:
     """Reject an edge before it can reconstruct a suppressed endpoint.
 
     `keep` is the caller's release decision: an edge a withheld page authored,
     or one that ends on a withheld page, is rejected like an excluded one, and so
-    is one with a `replaced` Source at an end.
+    is one with a `replaced` Source at an end. Without `placeholders`, so is one
+    that ends on a page that does not exist.
     """
+    from .vault_store import read as store_read
 
     def _allowed(rel_path: str) -> bool:
         return (
@@ -19839,7 +19902,13 @@ def _edge_recall_allowed(
                 return False
         else:
             path = _path_for_node_key(conn, key)
-            if path is not None and not _placeholder_path_allowed(vault_root, path):
+            if path is None:
+                continue
+            if not _placeholder_path_allowed(vault_root, path):
+                return False
+            if not placeholders and not (
+                store_read.holds_file(vault_root, path) and _allowed(path)
+            ):
                 return False
     return True
 

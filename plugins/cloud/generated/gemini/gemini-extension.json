@@ -1,6 +1,6 @@
 {
   "name": "evermatter",
-  "version": "0.259.2",
+  "version": "0.261.1",
   "description": "Evermatter is living memory and knowledge for your AI assistants. It keeps decisions, sources, evidence and conclusions as organised knowledge, brings the relevant context forward as you work, and preserves what matters, with answers that point back to their evidence.",
   "mcpServers": {
     "evermatter": {

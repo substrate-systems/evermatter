@@ -98,8 +98,9 @@ _CHECKS = ("text", "rows")
 #: What a save stores of a page and no audit can make again: when it was, why, what is drawn at random, and what the caller said
 #: that the text of the page does not hold. A row's own `unjudged` adds what could not be judged of that page alone. A row of
 #: `store_path_keys` that is gone stays unseen too: a store fills it in when it opens, the copy of the audit as well.
+#: `files_on_the_disk` stands for the bytes of each file that is no page: the store has only their hash, and the audit opens none.
 NOT_COMPARED = (  # nosemgrep: ep-word-set -- the closed column names of the store's schema, not vocabulary.
-    "pages.mtime_ns", "projection_state.stat_identity", "store_audit.at", "store_audit.reason",
+    "files_on_the_disk", "pages.mtime_ns", "projection_state.stat_identity", "store_audit.at", "store_audit.reason",
     "store_canonicity.derived_from_path", "store_canonicity.superseded_revision", "store_manifest.mtime_ns",
     "store_pages.mtime_ns", "store_path_keys.path", "store_relationship_history", "store_relationships",
     "store_unit_aliases", "store_unit_ids", "unit_revisions.revision",
@@ -388,7 +389,7 @@ def _judge(order: Order, scratch: Path, report: Report, stop: threading.Event) -
     errors = scratch / "errors.txt"
     with errors.open("wb") as told:
         child = subprocess.Popen(  # noqa: S603 - fixed interpreter and module
-            [sys.executable, "-m", "evermatter.save_audit_child"], env=env, text=True, encoding="utf-8",
+            [sys.executable, "-P", "-m", "evermatter.save_audit_child"], env=env, text=True, encoding="utf-8",
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=told,
         )
     lines: queue.Queue[str | None] = queue.Queue()

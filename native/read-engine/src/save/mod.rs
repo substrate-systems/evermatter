@@ -16,6 +16,7 @@ pub mod lease;
 mod lineage;
 pub mod moved;
 mod names;
+mod original;
 pub mod plan;
 #[cfg(test)]
 pub(crate) mod proof;
@@ -106,6 +107,8 @@ fn decider(command: Command) -> Option<Decide> {
         Command::EditNote => Some(crate::note::edit_note),
         Command::SupersedeNote => Some(crate::note::supersede_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
+        Command::SaveSource => Some(crate::source::save_source),
+        Command::SaveEvidence => Some(crate::source::save_evidence),
         Command::AddRecord => Some(crate::record::add_record),
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
@@ -115,9 +118,7 @@ fn decider(command: Command) -> Option<Decide> {
         Command::SchemaMemory => Some(crate::schema::schema_memory),
         Command::ConnectMemory => Some(crate::note::connect_memory),
         Command::ManagePacks => Some(crate::packs::export::export),
-        Command::SaveSource
-        | Command::SaveEvidence
-        | Command::DecideReviewItem
+        Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
         | Command::ConfigureMemory
@@ -146,6 +147,10 @@ pub enum Refusal {
     Engine(Reason),
     /// The save would move a class of the access policy from one page to another.
     ClassScope,
+    /// Python has still to derive the names or the classes of a page that the save writes, or could not read its file.
+    LineageOwed,
+    /// The store does not say that its items have their names by the rule that this engine follows.
+    NameRule,
     /// The save writes in a reserved tree.
     #[allow(dead_code)] // no ported command writes there
     ReservedTree,
@@ -198,6 +203,9 @@ pub enum Refusal {
     TokenOld,
     /// COMMIT failed in a way that does not say whether the save stands.
     CommitUnknown,
+    /// A file of the save may have its name in the vault, and the save has no commit. Whoever settles the token takes the
+    /// file back (`save_place.py`).
+    FilesUnsettled,
 }
 
 impl From<Reason> for Refusal {
@@ -212,6 +220,8 @@ impl Refusal {
         match self {
             Refusal::Engine(reason) => reason.as_str(),
             Refusal::ClassScope => "class_scope",
+            Refusal::LineageOwed => "lineage_owed",
+            Refusal::NameRule => "name_rule",
             Refusal::ReservedTree => "reserved_tree",
             Refusal::PathHeld => "path_held",
             Refusal::PathFailed => "path_failed",
@@ -237,12 +247,13 @@ impl Refusal {
             Refusal::TokenUsed => "token_used",
             Refusal::TokenOld => "token_old",
             Refusal::CommitUnknown => "commit_unknown",
+            Refusal::FilesUnsettled => "files_unsettled",
         }
     }
 
     pub fn status(self) -> Status {
         match self {
-            Refusal::TokenUsed | Refusal::TokenOld | Refusal::CommitUnknown => Status::Unsettled,
+            Refusal::TokenUsed | Refusal::TokenOld | Refusal::CommitUnknown | Refusal::FilesUnsettled => Status::Unsettled,
             _ => Status::Refused,
         }
     }
@@ -679,7 +690,7 @@ mod tests {
     /// Calling one of these refused would let Python save again beside a save that stands.
     #[test]
     fn a_token_whose_outcome_is_not_known_is_never_called_free() {
-        for refusal in [Refusal::TokenUsed, Refusal::TokenOld, Refusal::CommitUnknown] {
+        for refusal in [Refusal::TokenUsed, Refusal::TokenOld, Refusal::CommitUnknown, Refusal::FilesUnsettled] {
             assert_eq!(refusal.status(), Status::Unsettled, "{}", refusal.as_str());
         }
     }

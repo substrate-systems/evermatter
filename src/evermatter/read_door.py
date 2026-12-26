@@ -33,16 +33,20 @@ from typing import Any
 LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
            "review_memory", "compile_source")
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory", "ask_memory", "activate_context", *LOOKUPS)  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
+    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest", *LOOKUPS)
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
+#: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
+#: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
+RECALL_REST = "activate_context_rest"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
 CONTROL_ENV = "EVERMATTER_READ_DOOR_CONTROL"
 SOCKET_NAME = "read-door.sock"
 CONTROL_SOCKET_NAME = "door-control.sock"
-#: The exit status of a door whose worker took too long for a renewal (``read_door_control.REPLY_SECONDS``). It tells the
+#: The exit status of a door whose worker took too long for a renewal (``read_door_control.RENEWAL_SECONDS``). It tells the
 #: manager a busy worker from one that is gone.
 WORKER_SLOW = 4
 _CLIENT_META = "io.modelcontextprotocol/clientInfo"  # where an MCP request names its client
@@ -76,13 +80,19 @@ OWNER = "owner"
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
 #: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
-#: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
-#: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
-#: A late engine costs its limit and the worker's time, so a search and a recall get a limit well past the engine's own
-#: slow tail.
-BUDGETS_MS = {"ask_memory": (2000, 5000), RECALL: (2000, 5000), **dict.fromkeys(LOOKUPS, (1000, 5000))}
+#: What a copy of a request may take. It keeps nobody waiting, and the time that it needed says which budget a caller
+#: should have (``read_door_shadow``, ``if_on_ms``).
+COPY_MS = 5000
+#: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
+#: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
+#: wait for.
+BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
 SILENCE_MS = 200
-#: What the door leaves of that wait for a finished reply to reach the ingress.
+#: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
+#: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
+#: with ``SEND_MS`` for a reply on its way.
+SILENCES_MS = {RECALL_REST: 90}
+#: What the door leaves of either wait for a finished reply to reach the ingress.
 SEND_MS = 10
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
@@ -119,6 +129,16 @@ def switch(command: str) -> str:
     return value if value in _SWITCH_MODES else "off"
 
 
+def command_of(name: str | None) -> str | None:
+    """The command that runs for one of ``COMMANDS``."""
+    return RECALL if name == RECALL_REST else name
+
+
+def name_of(command: str, *, rest: bool) -> str:
+    """The door's name for a command that is asked for over MCP, or over ``rest``."""
+    return RECALL_REST if rest and command == RECALL else command
+
+
 def commands_in(*modes: str) -> tuple[str, ...]:
     """The commands whose switch is in one of ``modes``."""
     return tuple(command for command in COMMANDS if switch(command) in modes)
@@ -126,7 +146,12 @@ def commands_in(*modes: str) -> tuple[str, ...]:
 
 def budget_ms(command: str | None, *, copy: bool = False) -> int:
     """What a request for ``command`` may take in the door, or a copy of one."""
-    return BUDGETS_MS.get(command or "", (BUDGET_MS, BUDGET_MS))[copy]
+    return COPY_MS if copy else BUDGETS_MS.get(command or "", BUDGET_MS)
+
+
+def silence_ms(command: str | None) -> int:
+    """How long past the budget of ``command`` the ingress still waits for the door."""
+    return SILENCES_MS.get(command or "", SILENCE_MS)
 
 
 @dataclass(frozen=True)
@@ -188,6 +213,8 @@ class Attempt:
     shadow: bool = False
     #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
     sampled: bool = False
+    #: The second look at a served reply that was wrong: a copy that waits for its place in the door.
+    confirms: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
@@ -211,11 +238,11 @@ class Attempt:
         """What is left of the budget. A door that stood still gets its request late, and then less is left than it
         used itself."""
         left = budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
-        return left if self.until is None else min(left, (self.until - time.monotonic()) * 1000 - SILENCE_MS)
+        return left if self.until is None else min(left, (self.until - time.monotonic()) * 1000 - silence_ms(self.command))
 
     def late(self, needs_ms: float = 0) -> bool:
         """Whether the ingress stops waiting before ``needs_ms`` more have passed. The worker answers then."""
-        return self.remaining_ms() < needs_ms - SILENCE_MS
+        return self.remaining_ms() < needs_ms - silence_ms(self.command)
 
     def take_back(self) -> None:
         """Undo what a reply claimed that does not leave."""

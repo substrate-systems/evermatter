@@ -257,10 +257,11 @@ def test_the_engine_stores_and_answers_what_python_does(layout, tmp_path, capsys
     assert (board["different"], board["broken"]) == (0, [])
     assert {audit["state"] for audit in board["audits"].values()} == {"checked_pages_equal"}
     made = board["layouts"][layout]["commits"]
-    # Python makes the edit that drops a line which a page links to.
-    assert made.pop("core") == sum(step.expect == SAVED for case in SERVED for step in case.steps) - 1 > 0
+    # Python makes each edit that drops a line of a page while a page links to a line of it, and the page after another
+    # writer's.
+    assert made.pop("core") == sum(step.expect == SAVED for case in SERVED for step in case.steps) - 14 > 0
     assert made == {f"Python: {EDIT} args_unported": 3, f"Python: {EDIT} name_unresolved": 2,
-                    f"Python: {EDIT} page_unported": 1}
+                    f"Python: {EDIT} page_unported": 13, "Python: create_note vault_layout": 1}
 
 
 @pytest.fixture(scope="module", autouse=True)

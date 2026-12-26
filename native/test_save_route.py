@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from read_door_service import Service
+from read_door_service import Service, result_of
 from test_read_door_service import created, store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 
@@ -42,6 +42,8 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 #: the core made one. Three points are no failures, but changes while the core holds the store for the save: with
 #: ``policy`` the owner adds a scope to the policy, with ``title`` another program brings a collection that is kept in
 #: files and has the title of one in the store, and with ``involvement`` the owner turns Evermatter down on this machine.
+#: With ``stuck`` the core stops there and does not run on. While the file ``unkillable`` is there, no process of the
+#: service can kill its core.
 #: A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and the changes wait for the
 #: question that brings it. A busy machine makes the core take a save back as too long in the store. Python then makes
 #: it, which is no fault that these tests are about, so the worker asks for it again. The file ``pauses`` holds how many
@@ -49,8 +51,9 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
-from evermatter import capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
-from evermatter.governance import policy
+from evermatter import activation_manifest, capture_sweep, kbdir, prominence, read_engine_client, save_protocol, save_route
+from evermatter import semantic_contract
+from evermatter.governance import catalog_publication, policy
 
 save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 sent = save_protocol.SaveClient.save
@@ -62,7 +65,23 @@ def ask(self, *arguments, **options):
             break
     return reply
 
-def change(point):
+unkillable = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("unkillable")
+
+def spared(kill, answer):
+    return lambda *arguments: answer if unkillable.exists() else kill(*arguments)
+
+os.killpg = spared(os.killpg, None)
+read_engine_client.ReadEngineClient._kill_engine = spared(read_engine_client.ReadEngineClient._kill_engine, False)
+
+def stop(engine):
+    os.kill(engine, signal.SIGSTOP)
+    while Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] != "T":
+        pass
+
+def change(point, engine):
+    if point == "stuck":
+        stop(engine)
+        return
     if point == "involvement":
         prominence.write_prominence("off")
         return
@@ -84,11 +103,11 @@ def asking(self, *arguments, **options):
     engine = self._engine[0]
     if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
-    is_change, changed = point in ("policy", "title", "involvement"), []
+    is_change, changed = point in ("policy", "title", "involvement", "stuck"), []
     if is_change:
         confirm = options["confirm"]
         def changing(fencing_token):
-            change(point)
+            change(point, engine)
             changed.append(point)
             return confirm(fencing_token)
         options = {**options, "confirm": changing}
@@ -102,12 +121,32 @@ def asking(self, *arguments, **options):
         assert reply.status == save_protocol.SAVED, reply
         os.kill(os.getpid() if point == "after" else engine, signal.SIGKILL)
         return save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_exit")
-    os.kill(engine, signal.SIGSTOP)
-    while Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] != "T":
-        pass
+    stop(engine)
     if point == "gone":
         threading.Timer(0.3, os.kill, (engine, signal.SIGKILL)).start()
     return ask(self, *arguments, **options)
+
+def refusing(gate, asked, refuse):
+    # What Python's save asks, refused as Python refuses it while the file names the gate.
+    def asking(vault, *arguments, **options):
+        try:
+            is_shut = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("refuses").read_text() == gate
+        except OSError:
+            is_shut = False
+        # A reader's thread may build the corpus, so only the thread that saves is refused one.
+        if is_shut and (gate != "corpus" or semantic_contract.refuses_build(vault)):
+            raise refuse(vault)
+        return asked(vault, *arguments, **options)
+    return asking
+
+activation_manifest.load_manifest = refusing(
+    "manifest", activation_manifest.load_manifest,
+    lambda _: activation_manifest.ActivationManifestError("ACTIVATION_MANIFEST_INVALID", "an invented fault"))
+catalog_publication._prepare_markdown_batch = refusing(
+    "catalog", catalog_publication._prepare_markdown_batch,
+    lambda _: catalog_publication.CatalogPublicationError("an invented fault"))
+semantic_contract._build_corpus_context_with_census = refusing(
+    "corpus", semantic_contract._build_corpus_context_with_census, semantic_contract._store_corpus_warming)
 
 def later():
     pauses = Path(os.environ["EVERMATTER_LOG_DIR"]).with_name("pauses")
@@ -205,6 +244,12 @@ def _queue(service: Service) -> list[tuple[str, int]]:
         return store.execute("SELECT state, attempts FROM intake ORDER BY seq").fetchall()
 
 
+def _logged(service: Service, page: str) -> int:
+    """How many saves of the page the service's log of the saves holds."""
+    lines = (service.root / "logs" / "writes.jsonl").read_text(encoding="utf-8").splitlines()
+    return sum(line["written_path"] == page for line in map(json.loads, lines))
+
+
 def _queued_for(service: Service) -> list[str]:
     """Why each save was queued that got a receipt in place of an answer, in the order of the service's journal."""
     journal = (service.root / "logs" / "mutations.jsonl").read_text(encoding="utf-8").splitlines()
@@ -291,9 +336,43 @@ def test_a_policy_that_changes_in_a_save_gives_the_save_to_python(service: Servi
     assert _times(service, page, text) == 1
 
 
+@pytest.mark.parametrize(("gate", "reason"), [
+    ("manifest", "activation_manifest"), ("catalog", "governance_catalog"), ("corpus", "corpus_warming")])
+def test_a_save_that_python_refuses_whatever_its_page_is_not_the_cores(service: Service, gate: str, reason: str) -> None:
+    """Catches a page that the core saves while Python would refuse it, another answer than Python's own for it, and a
+    refusal that keeps every later save from the core."""
+    page, text = service.pages[1], f"The invented winch met a shut {gate}"
+    _on_core(service, page)
+
+    def asked(end: str) -> tuple[str, Counter[str]]:
+        before = _made(service)
+        result = result_of(service.post_mcp("add_observation", {
+            "note": page, "category": "finding", "text": f"{text} {end}.",
+            "unlinked_reason": "An invented remark stands alone."}, service.owner))
+        # Python's save stops at the manifest with an error of the tool, which has a text and no fields.
+        reply = result.get("structuredContent") or {"state": result["content"][0]["text"]}
+        return (reply.get("error") or {}).get("code") or reply["state"], _made(service) - before
+
+    refuses = service.root / "refuses"
+    refuses.write_text(gate)
+    try:
+        said, made = asked("once")
+        assert {*made} == {reason}, (said, made, service.tail())
+        assert _times(service, page, text) == 0
+        _switch(service, "off", "add_observation")
+        assert asked("twice")[0] == said
+    finally:
+        refuses.unlink()
+        _switch(service, "on", "add_observation")
+    _until_none_waits(service)
+    assert _times(service, page, text) == (2 if said == "queued" else 0)
+    _on_core(service, page)
+
+
 def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(service: Service) -> None:
     """Catches a core that still reads a link by the title of an excluded page: an edit then takes a guessed title for
-    the text of the link, and the caller learns that the guess is right."""
+    the text of the link, and the caller learns that the guess is right. Python saves while a folder is excluded, and the
+    core again as soon as none is."""
     def edited(old: str, new: str) -> str:
         return str(service.mcp("edit_note", {
             "note": page, "action": "replace_text", "old_text": old, "new_text": new, "why": "An invented change.",
@@ -309,16 +388,15 @@ def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(servi
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{hidden.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
     try:
-        # On another page: a note that links to an excluded page goes back to Python, whatever the save changes in it.
-        _on_core(service, service.pages[0])
         before = _made(service, "edit_note")
         assert "STRING_NOT_FOUND" in edited("Sealed as in [[Night rota]]", "Sealed by nobody")
         stamped = edited("Sealed as in", "Stamped as in")
         assert "STRING_NOT_FOUND" not in stamped and "Night rota" not in stamped, stamped
         now = _made(service, "edit_note") - before
-        assert now["page_unported"] and not now["core"], now
+        assert now["excluded_pages"] and not now["core"], now
     finally:
         rules.unlink()
+    _on_core(service, service.pages[0])
 
 
 def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
@@ -345,6 +423,74 @@ def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
     assert 4 <= sum(now.values()) <= 4 + turns, (now, turns)
     # The manager may have replaced the core after its first time-out. After the second one no save waits for it.
     assert now["engine_timeout"] < 2 or now["engine_timeout"] == 2 and now["core_silent"], now
+
+
+#: What a commit moves in the store: how many the core has made, and the revision.
+MOVED = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])))
+print(json.dumps(store.execute("SELECT (SELECT value FROM store_meta WHERE key = 'core.commits'), revision FROM store_mode").fetchone()))
+"""
+#: Whether another process has a transaction open that writes to the store.
+WRITING = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(connection.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])), timeout=0, isolation_level=None)
+try:
+    store.execute("BEGIN IMMEDIATE")
+except sqlite3.OperationalError as error:
+    print(json.dumps(str(error)))
+else:
+    store.execute("ROLLBACK")
+    print(json.dumps("nobody writes"))
+"""
+
+
+def test_a_core_that_the_service_cannot_stop_saves_nothing_once_the_service_is_gone(service: Service) -> None:
+    """Catches a save that nobody follows, and that the next service makes a second time, because its caller was told that
+    it waits in the queue. The core stands in the middle of its transaction, the service can neither close nor kill it and
+    shuts down, and then the core runs on."""
+    page, text, key = service.pages[0], "The invented pump met a core that nobody could stop.", "pump-unstoppable"
+    _on_core(service, page)
+    engine, unkillable = service.pid("engine"), service.root / "unkillable"
+    unkillable.touch()
+    (service.root / "fault").write_text("stuck")
+    try:
+        said = service.mcp("add_observation", {
+            "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
+        }, service.owner, key=key)
+        assert said.get("state") == "queued", said
+
+        service.process.kill()  # the manager, which would start the worker again
+        service.process.wait()
+        for pid in service.left():
+            if pid != engine:
+                os.kill(pid, signal.SIGTERM)
+        ends = time.monotonic() + 120
+        while service.left() != [engine] and time.monotonic() < ends:
+            time.sleep(0.1)
+        assert service.left() == [engine], "the service did not end beside a core that it cannot stop"
+        assert service.run(WRITING) == "database is locked", "control: the core stands in no transaction"
+
+        before = service.run(MOVED)
+        os.kill(engine, signal.SIGCONT)
+        ends = time.monotonic() + 30
+        while service.left() and time.monotonic() < ends:
+            time.sleep(0.1)
+        assert (service.left(), service.run(MOVED)) == ([], before), "the core outlives its service, or saved without it"
+    finally:
+        unkillable.unlink()
+        (service.root / "fault").unlink(missing_ok=True)
+        service.stop()
+    _on_core(service, page)
+    _until_none_waits(service, 120)
+    assert _times(service, page, text) == 1
+    _observe(service, page, text, key)
+    _until_none_waits(service)
+    assert _times(service, page, text) == 1
 
 
 def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) -> None:
@@ -383,13 +529,36 @@ def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) ->
     assert (_made(service)["core"], _times(service, page, text)) == (before + 1, 1)
 
 
+def test_words_that_a_carriage_return_breaks_are_refused_and_kept(service: Service) -> None:
+    """Catches a core that ends at a carriage return without a line feed in the words of a remark, one that saves what
+    Python refuses, and a page that takes no remark from the core after that."""
+    page = created(service, "Tarred rope", "The invented rope is green.")["path"]
+
+    def on_the_disk() -> bytes:
+        return (service.root / "vault" / page).read_bytes()
+
+    _on_core(service, page)
+    engine, before = service.pid("engine"), _made(service)
+    refused = service.mcp("add_observation", {
+        "note": page, "category": "finding", "text": "The invented rope was tarred.\rIt smells of tar.",
+        "as_of": "2026-03-04", "unlinked_reason": "An invented remark stands alone."}, service.owner)["error"]
+    assert (refused["code"], refused["diagnostics"]["kept_state"]) == ("AMBIGUOUS_SEMANTIC_UNIT_CONTENT", "kept"), refused
+    assert not (_made(service) - before)["core"]
+
+    asked = on_the_disk().count(b"core was asked")
+    _on_core(service, page)
+    service.until(lambda: on_the_disk().count(b"core was asked") > asked, 60)
+    assert b"tar." not in on_the_disk() and b"\r" not in on_the_disk()
+    assert service.pid("engine") == engine, service.tail()
+
+
 @pytest.mark.parametrize("stops", ["nowhere", "before", "after"])
 def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) -> None:
     """Catches a queued save that is given up because its first turn met a busy store, and one that the service makes a
     second time, or not at all, when its worker stopped right before or right after the core's commit."""
     page, text = service.pages[1], f"The invented winch waited in the queue and the worker stopped {stops}."
     _on_core(service, page, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
-    before, worker = _made(service), service.pid("worker")
+    before, worker, logged = _made(service), service.pid("worker"), _logged(service, page)
     leases = Path(service.environment["EVERMATTER_WRITER_LEASE_STATE_DIR"])
     with VaultMutationCoordinator(leases, service.root / "vault").lock_path.open("rb+") as boundary:
         fcntl.flock(boundary, fcntl.LOCK_EX)
@@ -411,6 +580,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
         # What the core gives back while it is busy.
         assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, (now, service.tail())
     assert _times(service, page, text) == 1
+    assert _logged(service, page) == logged + 1, "the log of the saves hears of each save once"
 
 
 #: What the store, its two chains and the files of its pages say about themselves.
@@ -554,6 +724,60 @@ def test_the_reminder_after_a_pause_comes_once_whoever_makes_the_saves(service: 
     _switch(service, "on", "add_observation", "add_record")
     told("add_observation", "core", paused=False)
     told("add_record", "core", paused=True)
+
+
+#: The files of refused rows whose classes the store has marked as unknown.
+REFUSED = """
+import json, os, sqlite3
+from pathlib import Path
+from evermatter.collection_store import connection
+store = sqlite3.connect(f"file:{connection.store_path(Path(os.environ['EVERMATTER_VAULT_PATH']))}?mode=ro", uri=True)
+print(json.dumps([path for (path,) in store.execute(
+    "SELECT p.path FROM projection_state p JOIN sensitivity_items i ON i.key = p.path JOIN sensitivity_support s "
+    "USING (item_id) WHERE p.kind = 'held' AND i.retired = 0 AND s.basis = 'own' AND s.class = '?unknown'")]))
+"""
+
+
+def test_the_file_of_a_refused_row_leaves_the_notes_to_the_core(service: Service) -> None:
+    """Catches a vault in which one refused row gives every later note to Python, and a note that the core saves though
+    Python may refuse all notes, because the file of that row has a header with two ids."""
+    def moor(buoy: str, tons: object, **more: object) -> dict:
+        return service.mcp("add_record", {"collection": "Invented lockers", "why": "An invented round.",
+                                          "item": {"buoy": buoy, "tons": tons}, **more}, service.owner)
+
+    def remark() -> tuple[str | None, Counter[str]]:
+        """The code of the refusal, and who made the save or gave it back."""
+        before = _made(service)
+        while True:
+            result = result_of(service.post_mcp("add_observation", {
+                "note": service.pages[0], "category": "finding", "text": "The invented locker was opened.",
+                "unlinked_reason": "An invented remark stands alone."}, service.owner))
+            # An error of the tool has a text and no fields.
+            reply = result.get("structuredContent") or {"error": {"code": result["content"][0]["text"]}}
+            if not (reply.get("error") or {}).get("retryable"):
+                return (reply.get("error") or {}).get("code"), _made(service) - before
+
+    _on_core(service, service.pages[0])
+    first = moor("first buoy", 3, new_collection={"natural_key": ["buoy"]})
+    assert "error" not in first, (first, service.tail())
+    assert "error" in moor("second buoy", "many")
+    service.until(lambda: service.run(REFUSED), 60)
+    _on_core(service, service.pages[0])
+
+    (path,) = service.run(REFUSED)
+    file = service.root / "vault" / path
+    service.until(file.exists, 60)
+    whole = file.read_text(encoding="utf-8")
+    ids = "".join(f"evermatter_id: 00000000-0000-4000-8000-00000000000{number}\n" for number in (1, 2))
+    try:
+        file.write_text(whole.replace("---\n", f"---\n{ids}", 1), encoding="utf-8")
+        assert file.read_text(encoding="utf-8") != whole
+        code, made = remark()
+        print("Python answers a note beside a torn file with", code, made)
+        assert made["page_unported"] and not made["core"], (code, made)
+    finally:
+        file.write_text(whole, encoding="utf-8")
+    _on_core(service, service.pages[0])
 
 
 @pytest.mark.parametrize(("point", "title", "code"), [

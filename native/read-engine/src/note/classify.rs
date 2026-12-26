@@ -384,7 +384,7 @@ impl Turn<'_> {
         // It also finds each fault of a relation that the page states.
         let stated = stated(store, (&after, &side), &BTreeSet::new(), names.names(), &mut others)?;
         let relations = Relations::of([].iter(), stated, &side, &mut others)?;
-        let (route, basis) = rules.routing.advice(store, &after, &side, &units, rules)?;
+        let (route, basis) = rules.routing.advice(store, &after, &side, &units, inputs, rules)?;
 
         let [now, second] = clock(given)?;
         let id = dashed(given.ids().take()?)?;

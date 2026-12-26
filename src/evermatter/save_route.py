@@ -24,10 +24,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     __version__,
@@ -36,6 +37,7 @@ from . import (
     public_surface,
     read_engine_client,
     save_door,
+    save_place,
     save_protocol,
     save_settle,
     save_state_move,
@@ -60,6 +62,8 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_note": ("inputs", "note", "new_page"),
     "supersede_note": ("inputs", "note", "new_page"),
     "save_episode": ("inputs", "source"),
+    "save_source": ("inputs", "source"),
+    "save_evidence": ("inputs", "note", "source", "evidence"),
     "add_record": ("record",),
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
@@ -94,6 +98,9 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "edit_memory": ("edit_note",),
     "replace_memory": ("supersede_note",),
     "episode_memory": ("save_episode",),
+    "capture_source": ("save_source",),
+    "preserve_evidence": ("save_evidence",),
+    "preserve_artifacts": ("save_evidence",),
     "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
     "manage_memory_file": ("manage_memory_file",),
@@ -127,6 +134,34 @@ def _pointer_writes(root: Path) -> Path | None:
         return private_state.store(root, pointer_write.STORE)
     except OSError:
         return None
+
+
+class Filed(NamedTuple):
+    """The files of one save, held for whoever makes it: the core, or this process after the core gave the save back."""
+
+    state: dict[str, Any] | None
+    """What the core reads as ``state.file``. None where only this process can keep the files."""
+    follow: Callable[[dict[str, Any]], None]
+    """Does for a terminal of the core what this process does after it kept such files itself."""
+
+
+def _source_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
+    from . import save_state_files
+
+    return save_state_files.hold(manager, root, wire)
+
+
+def _evidence_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
+    from . import save_state_files
+
+    return save_state_files.hold_evidence(manager, root, wire)
+
+
+_FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {
+    "save_source": _source_files,
+    "save_evidence": _evidence_files,
+}
+"""Who holds the files of a save, by its public command. It stands around both writers, so that no file is claimed twice."""
 
 
 class _Passed(Exception):
@@ -323,7 +358,7 @@ class Route:
             self._stale.clear()
             try:
                 self.state(tuple({owner for command in commands() if is_on(command) for owner in _PORTED[command]}))
-            except Exception:  # noqa: BLE001 - the next save reads it itself, or passes
+            except save_protocol.FAILED:  # the next save reads it itself, or passes
                 logger.debug("the save core's state could not be read ahead", exc_info=True)
 
 
@@ -383,35 +418,57 @@ def run(
     public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
-    token = save_protocol.new_token()
-    try:
-        if tool is None:
-            raise _Passed("args_unported")
-        terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
-        return terminal["leaf_result"], terminal
-    except _Passed as passed:
-        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
-    # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for it:
-    # over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was saved.
-    held = key is not None and manager.idempotency.holds(key, token)
-    with save_settle.serving(token if held else None):
-        return command.leaf(*injected, **arguments), None
+    root = Path(injected[0]).resolve()
+    holder = _FILED.get(public) if tool is not None and wire.get("files") else None
+    with nullcontext() if holder is None else holder(manager, root, wire) as filed:
+        token = save_protocol.new_token()
+        try:
+            if tool is None or filed is not None and filed.state is None:
+                raise _Passed("args_unported")
+            terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
+                             file=None if filed is None else filed.state)
+            if filed is not None:
+                filed.follow(terminal)
+            elif public == "save_source":
+                _advise_text(root, wire, terminal)
+            return terminal["leaf_result"], terminal
+        except _Passed as passed:
+            metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+        # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
+        # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
+        # saved.
+        held = key is not None and manager.idempotency.holds(key, token)
+        with save_settle.serving(token if held else None):
+            return command.leaf(*injected, **arguments), None
+
+
+def _advise_text(root: Path, wire: Mapping[str, Any], terminal: dict[str, Any]) -> None:
+    """Say of a kept text what it is near to. The core has no vectors, and says nothing of it. The hook of a file does this
+    for a file."""
+    from . import corpus_aware
+
+    source = terminal["leaf_result"]["source"]
+    source["warnings"] = [*source["warnings"], *corpus_aware.capture_warnings(
+        root, self_path=source["path"], title=wire["title"], body=wire["content"])]
+    terminal["warnings_count"] = len(source["warnings"])
 
 
 def _save(
     manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], token: str,
-    *, key: str | None, public_key: str | None,
+    *, key: str | None, public_key: str | None, file: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
         request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
     except _Passed:
         raise
-    except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
+    except save_protocol.FAILED as error:  # the core knows nothing of this save yet, so it is served here
         logger.warning("a save could not be put to the save core (%s)", type(error).__name__,
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
     route, frame, stands = request
+    if file is not None:
+        frame["state"] = {**frame["state"], "file": file}
     confirm: Callable[[int], str | None] = partial(_confirm, manager, root)
     if stands is not None:
         confirm = partial(_unless_moved, confirm, stands)
@@ -431,7 +488,7 @@ def _save(
     return save_door.follow_saved(root, reply)
 
 
-def _unplaced(manager: LeaseManager, key: str | None, error: Exception) -> _Passed:
+def _unplaced(manager: LeaseManager, key: str | None, error: BaseException) -> _Passed:
     """Give the claim back for a save whose file could not be placed: the core was not asked, so it is served here."""
     assert key is not None
     manager.idempotency.core_refused(key)
@@ -445,13 +502,14 @@ def _settled(
     confirm: Callable[[int], str | None], *, key: str | None,
 ) -> save_protocol.SaveReply:
     """The reply of a save that the core committed. Raises `_Passed` once it is certain that it did not."""
-    reply = _ask(route, public, dict(wire), token, frame, confirm)
+    made: list[Any] = []
+    reply = _ask(route, public, dict(wire), token, frame, confirm, partial(save_place.place, route.root, made))
     route.heard(reply.reason)
     if reply.skew is not None:
         logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
     if reply.status == save_protocol.UNSETTLED or (
             reply.status != save_protocol.SAVED and save_settle.stands(route.root, token)):
-        settled = save_settle.settle(route.root, token)
+        settled = save_settle.settle(route.root, token, made)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if reply.status != save_protocol.SAVED:
@@ -463,28 +521,27 @@ def _settled(
 
 def _ask(
     route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
-    confirm: Callable[[int], str | None],
+    confirm: Callable[[int], str | None], place: save_protocol.Place,
 ) -> save_protocol.SaveReply:
     """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
     until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
-    reply = route.client.save(public, wire, token=token, budget_ms=BUDGET_MS, confirm=confirm, **frame)
+    reply = route.client.save(public, wire, token=token, budget_ms=BUDGET_MS, confirm=confirm, place=place, **frame)
     for _ in range(_ASKS_AGAIN):
         # A page that is named once more has no place, so asking again would not end.
         if reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
             break
         named.update(reply.unplaced)
         try:
-            state = _state(route, public, reply.unplaced, wire)
-            if "lifecycle" in frame["state"]:  # the part of the one call stays: it names the file that was placed for it
-                state = {**state, "lifecycle": frame["state"]["lifecycle"]}
-            frame = {**frame, "state": state}
-        except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
+            # The parts of the one call stay: they name the files that are held or placed for it.
+            held = {name: part for name, part in frame["state"].items() if name in {"file", "lifecycle"}}
+            frame = {**frame, "state": {**_state(route, public, reply.unplaced, wire), **held}}
+        except save_protocol.FAILED as error:  # the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
             break
         if (left := int((until - time.monotonic()) * 1000)) <= 0:
             break
-        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, **frame)
+        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, place=place, **frame)
     return reply
 
 
@@ -503,6 +560,45 @@ def _unless_moved(confirm: Callable[[int], str | None], stands: Callable[[], boo
     return confirm(fencing_token) if stands() else None
 
 
+def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
+    """Why Python refuses every such save as things stand, whatever its page is, or None. The core knows none of these
+    reasons, so each one is asked of the function by which Python's own save refuses."""
+    from . import (
+        activation_manifest,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
+    from .governance import catalog_publication
+
+    # Python's save of Evidence reads no manifest, and a corpus only for a vault whose catalog refused already.
+    is_page = "note" in owners and "evidence" not in owners
+    if not is_page and "source" not in owners:
+        return None
+    try:
+        # A vault without an enrolled catalog publishes nothing. In every other one a batch of no pages is refused, and
+        # the core would leave the catalog behind its pages.
+        catalog_publication.prepare_planned_markdown_batch(root, writes=())
+    except catalog_publication.CatalogPublicationError:
+        return "governance_catalog"
+    if not is_page:
+        return None
+    try:
+        activation_manifest.load_manifest(root)
+    except activation_manifest.ActivationManifestError:
+        return "activation_manifest"
+    if semantic_contract.refuses_build(root):  # elsewhere Python builds a corpus that is missing, and refuses nothing
+        registry, language = semantic_contract.corpus_registry_overrides(
+            root, relation_registry.load_registry(root), semantic_language_registry.load_registry(root))
+        try:
+            semantic_contract.build_corpus_context(root, registry=registry, language_registry=language)
+        except OpError as error:
+            if error.code != "MUTATION_WARMING":
+                raise
+            return "corpus_warming"
+    return None
+
+
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
     key: str | None, public_key: str | None,
@@ -510,7 +606,7 @@ def _request(
     """The route of this save and what it tells the core, once the save's claim holds ``token``.
 
     The third part tells of a row whether what its state was read from beside the store is still the same."""
-    from . import save_state_records, save_state_rows, vault, write_intake, writer_lease
+    from . import access, save_state_records, save_state_rows, vault, write_intake, writer_lease
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -525,6 +621,12 @@ def _request(
         raise _Passed("wide_boundary")
     route = _route(root)
     store = route.grant(manager)
+    if refusal := _python_refuses(root, _PORTED[public]):
+        raise _Passed(refusal)
+    if access.indexable_filter(root)[1] is not None:
+        # No name, title or link leads to a page in an excluded folder, and the core reads them over every page of the
+        # store. The engine reads nothing from such a vault either.
+        raise _Passed("excluded_pages")
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:

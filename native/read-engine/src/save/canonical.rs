@@ -2,18 +2,19 @@
 //! row, custody, path keys, the relations and the two queues, in Python's order.
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
 
 use super::plan::{Base, PackRecord, Plan, RegistryPage, Write};
 use super::{bin, moved, names, relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::registry::overlay;
-use crate::edge::text::{shared, superseded, Body};
+use crate::edge::text::{evidence, shared, superseded, Body};
 use crate::model::{HistoryId, PageRef};
 use crate::protocol::Reason;
 use crate::sha256::hex_digest;
 
-/// `write.Origin.GOVERNED`.
+/// How the audit row names a governed save (`write.Origin`).
 pub(super) const ORIGIN: &str = "governed write";
 /// `path_keys.FOLD_VERSION`: the rule of the stored case keys, which the store records with its Unicode version.
 const FOLD: i64 = 2;
@@ -64,8 +65,8 @@ pub(super) fn matches(before: Option<&Stored>, base: Option<&Base>) -> bool {
     before.map(|held| (held.revision, held.sha256.as_str())) == base.map(|base| (base.revision, base.sha256.as_str()))
 }
 
-/// Every page of the plan as the turn finds it and leaves it. Refuses a page that is not what the command read, and
-/// one whose old text the same plan does not keep.
+/// Every page of the plan as the turn finds it and leaves it. A file that is no page has no image. Refuses a page that is
+/// not what the command read, and one whose old text the same plan does not keep.
 pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     for (page, base) in &plan.reads {
         if !matches(stored(tx, page)?.as_ref(), Some(base)) {
@@ -84,6 +85,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     let mut trim = None;
     for (at, write) in first.chain(last) {
         let page = write.page();
+        if matches!(write, Write::Original { .. }) {
+            untaken(tx, plan, at)?;
+            continue;
+        }
         if images.iter().flatten().any(|image| image.page == *page) {
             return Err(Refusal::Conflict); // the second change was decided without the first
         }
@@ -109,6 +114,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body).ok();
                 held.and_then(|held| superseded::marked(held, link, second)).ok_or(Refusal::EdgeCheck)?
             }
+            Write::Original { .. } => continue,
             Write::Prepared { record, .. } => {
                 let written = |page: &PageRef| images.iter().flatten().find(|image| image.page == *page);
                 record
@@ -193,6 +199,17 @@ fn whole(tx: &Connection, plan: &Plan, pack: &PackRecord) -> Result<(), Refusal>
     plan.writes.iter().filter(|write| matches!(write, Write::Replace { .. })).try_for_each(|write| bin::unruled(tx, write.page()))
 }
 
+/// Refuse a file at a path that the store knows already, or that the plan names twice.
+fn untaken(tx: &Connection, plan: &Plan, at: usize) -> Result<(), Refusal> {
+    let page = plan.writes[at].page();
+    if in_schema(page) || page.is_markdown() {
+        return Err(Refusal::ReservedTree);
+    }
+    let held = "SELECT 1 FROM store_binaries WHERE path = ?1 UNION ALL SELECT 1 FROM store_pages WHERE path = ?1";
+    let twice = plan.writes.iter().enumerate().any(|(other, write)| other != at && write.page() == page);
+    if twice || exists(tx, held, [page.as_str()])? { Err(Refusal::Conflict) } else { Ok(()) }
+}
+
 pub(super) fn in_schema(page: &PageRef) -> bool {
     page.as_str().split('/').any(|part| part == SCHEMA_FOLDER)
 }
@@ -266,7 +283,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         Write::Moved { .. } => true,
         // `keeps_version` proved it, for an overlay that the store does not hold too.
         Write::Registry(RegistryPage::Overlay { .. } | RegistryPage::Listing { .. }) => true,
-        Write::Create { .. } | Write::History(_) | Write::Pack(_) | Write::Registry(RegistryPage::Kept(_)) => false,
+        Write::Create { .. } | Write::History(_) | Write::Pack(_) | Write::Original { .. } => false,
+        Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
 }
@@ -291,7 +309,12 @@ pub fn write(
     if let Some(side) = side {
         free(tx, &side.page)?;
     }
+    let originals = plan.writes.iter().filter(|write| matches!(write, Write::Original { .. })).map(Write::page);
+    created.extend(originals.clone());
     let folders = new_folders(tx, &created)?;
+    for page in originals {
+        free(tx, page)?;
+    }
     for image in images {
         free(tx, &image.page)?;
         if let Some(from) = &image.from {
@@ -309,16 +332,29 @@ pub fn write(
     let mut queued = Vec::with_capacity(images.len());
     let mut names_entities = false;
     // Python writes the pages first and moves then, and the audit and the queues keep that order.
-    let (moves, writes): (Vec<_>, Vec<_>) = images.iter().partition(|image| image.from.is_some());
-    for image in writes.into_iter().chain(moves) {
+    let (moves, writes): (Vec<_>, Vec<_>) =
+        plan.writes.iter().partition(|write| matches!(write, Write::Moved { .. }));
+    for write in writes.into_iter().chain(moves) {
+        if let Write::Original { page, sha256, size, .. } = write {
+            original(tx, page, (sha256, *size as i64), stamp, &reason)?;
+            continue;
+        }
+        if matches!(write, Write::Pack(_)) {
+            continue; // `record` writes its rows, after those of the pages
+        }
+        let image = images.iter().find(|image| image.page == *write.page()).ok_or(Reason::StoreError)?;
         let (path, bytes) = (image.page.as_str(), image.body.bytes());
         let (sha256, size) = (hex_digest(bytes), bytes.len() as i64);
-        let held = fields(&image.page, &image.body)?;
         if let Some(from) = &image.from {
+            let held = fields(&image.page, &image.body)?;
             moved::write(tx, image, held.json.as_deref(), &sha256, stamp, &reason)?;
             queued.extend([(from.as_str().to_owned(), String::new()), (path.to_owned(), held.claim)]);
             continue;
         }
+        let held = match plan.writes.iter().find(|write| is_original_of(write, path)) {
+            Some(file) if image.before.is_none() => evidence::fields(&image.page, &image.body, file.page())?,
+            _ => fields(&image.page, &image.body)?,
+        };
         if path.starts_with(&plan.entities) {
             names_entities = true;
             let before = image.before.as_ref().and_then(|before| before.fields.as_deref());
@@ -445,6 +481,58 @@ fn record(tx: &Connection, pack: &PackRecord, stamp: &Stamp, reason: &str) -> Re
     Ok(())
 }
 
+/// Whether `write` is the file whose page is at `path` (`originals.sidecar_key`).
+fn is_original_of(write: &Write, path: &str) -> bool {
+    matches!(write, Write::Original { page, .. } if path.strip_suffix(".md") == Some(page.as_str()))
+}
+
+/// `write._record_binary`: the rows of a file that is no page. Nothing projects or derives it.
+fn original(tx: &Connection, page: &PageRef, (sha256, size): (&str, i64), stamp: &Stamp, reason: &str) -> Result<(), Refusal> {
+    let path = page.as_str();
+    tx.execute(
+        "INSERT INTO store_binaries(path, sha256, size, revision) VALUES (?1, ?2, ?3, ?4)",
+        params![path, sha256, size, stamp.revision],
+    )?;
+    // The file is there when this commits, so a queued removal of an earlier one must not run.
+    tx.execute("DELETE FROM store_projection_queue WHERE path = ?1", [path])?;
+    tx.execute(
+        "INSERT INTO store_audit(revision, path, operation, origin, sha256, reason, at, from_path) \
+         VALUES (?1, ?2, 'write', ?3, ?4, ?5, ?6, NULL)",
+        params![stamp.revision, path, ORIGIN, sha256, reason, stamp.at],
+    )?;
+    let stated = companion(tx, path, sha256, size)?;
+    tx.execute(
+        "INSERT INTO store_canonicity(path, origin, sha256, size, format, derivation, revision) \
+         VALUES (?1, ?2, ?3, ?4, ?5, 'original', ?6) ON CONFLICT(path) DO UPDATE SET origin = excluded.origin, \
+         sha256 = excluded.sha256, size = excluded.size, format = excluded.format, revision = excluded.revision",
+        params![path, ORIGIN, sha256, size, stated.as_deref().unwrap_or(format(page)), stamp.revision],
+    )?;
+    Ok(())
+}
+
+/// The format that the file's page states of these very bytes (`canonicity.custody_for_binary`).
+fn companion(tx: &Connection, path: &str, sha256: &str, size: i64) -> Result<Option<String>, Refusal> {
+    let page = "SELECT frontmatter_json FROM store_pages WHERE path = ?1 || '.md'";
+    let held: Option<String> = tx.query_row(page, [path], |row| row.get(0)).optional()?.flatten();
+    let Some(Value::Object(fields)) = held.and_then(|held| serde_json::from_str(&held).ok()) else { return Ok(None) };
+    let descriptor = fields.get("governance_companion").and_then(Value::as_object);
+    let within = |name: &str| descriptor.and_then(|descriptor| descriptor.get(name));
+    // A frame of a film names the bytes that it comes from, and has other rows.
+    if within("parent_sha256").is_some() {
+        return Err(Reason::PageUnported.into());
+    }
+    // `originals.binary_binding`: every field that names the file, its hash or its size says the same.
+    let agree = |stated: [Option<&Value>; 3], is: Value| {
+        let mut stated = stated.into_iter().flatten().peekable();
+        stated.peek().is_some() && stated.all(|value| *value == is)
+    };
+    let is_bound = agree([fields.get("evidence_file"), fields.get("data_file"), within("artifact_path")], path.into())
+        && agree([fields.get("binary_sha256"), within("artifact_sha256"), None], sha256.into())
+        && agree([fields.get("binary_size"), within("artifact_size"), None], size.into());
+    let stated = ["media_type", "format"].into_iter().filter_map(|name| fields.get(name)?.as_str());
+    Ok(stated.filter(|stated| is_bound && !stated.is_empty()).map(str::to_owned).next())
+}
+
 /// Refuse a page whose file, or whose derived rows, wait for something that Python settles first.
 fn free(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     let path = [page.as_str()];
@@ -457,10 +545,16 @@ fn free(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     still(tx, page)
 }
 
-/// Refuse a page whose file waits for its rename.
+/// Refuse a page whose file waits for its rename, or whose lineage waits for Python: this save would derive it too, and
+/// take away the mark by which Python comes back to it.
 fn still(tx: &Connection, page: &PageRef) -> Result<(), Refusal> {
     let moving = "SELECT 1 FROM store_projection_queue WHERE operation = 'move' AND (path = ?1 OR from_path = ?1)";
-    if exists(tx, moving, [page.as_str()])? { Err(Refusal::MovePending) } else { Ok(()) }
+    if exists(tx, moving, [page.as_str()])? {
+        return Err(Refusal::MovePending);
+    }
+    let owed = "SELECT 1 FROM sensitivity_owed WHERE key = ?1 UNION ALL \
+                SELECT 1 FROM store_meta WHERE key IN ('sensitivity_unread:' || ?1, 'sensitivity_untold:' || ?1)";
+    if exists(tx, owed, [page.as_str()])? { Err(Refusal::LineageOwed) } else { Ok(()) }
 }
 
 /// The last part of a page's name after its last dot, which custody records (`canonicity.custody_for_page`).
@@ -537,7 +631,7 @@ fn single_spelling(tx: &Connection, created: &[&PageRef], folders: &[&str]) -> R
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::edge::text::history::{Change, HistoryEntry};
     use crate::edge::text::registry::Kept;
@@ -591,7 +685,11 @@ mod tests {
             let held = params![path, 3, hex_digest(text.as_bytes()), text.as_bytes()];
             store.execute("INSERT INTO store_pages VALUES (?1, ?2, ?3, ?4, NULL)", held).unwrap();
         }
-        let plan = Plan {
+        images(&store, &plan(writes)).map(|images| images.len())
+    }
+
+    pub fn plan(writes: Vec<Write>) -> Plan {
+        Plan {
             operation: "edit_memory".into(),
             writes,
             reads: Vec::new(),
@@ -604,8 +702,7 @@ mod tests {
             collection_free,
             intents: Vec::new(),
             finish: Box::new(|_| J::Null),
-        };
-        images(&store, &plan).map(|images| images.len())
+        }
     }
 
     /// The type only names an entry. A wrong one would lose the page's text for good, with every hash in order.

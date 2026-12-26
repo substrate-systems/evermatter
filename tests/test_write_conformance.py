@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import random
 import sqlite3
 from collections import Counter
-from collections.abc import Callable, Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from typing import Any
 
 import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
-from write_conformance import cli, compare, report
+from write_conformance import between, cli, compare, drawn, report
 from write_conformance import score as scoring
 from write_conformance.cases import CASES, OF_A_FILE, SAVED, Case, CaseError, Edit, saves
 from write_conformance.change_capture import (
@@ -36,6 +37,8 @@ from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
 from evermatter import save_audit
+from evermatter.collection_store import preview
+from evermatter.vault_store import media, projector
 
 PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
 COLUMNS = {
@@ -281,6 +284,18 @@ def test_what_the_core_need_not_write_is_still_asked_of_a_save_that_it_handed_ba
         for why in (None, "args_unported")
     }
     assert classes == {None: set(), "args_unported": {"state:.deferred-index.sqlite/full_upserts:missing"}}
+
+
+@pytest.mark.parametrize(("signature", "found"), [
+    ("a1|8:588", set()), ("b2|8:588", {"source_signature.manifest:value"}), ("a1|8:589", {"source_signature.size:value"}),
+])
+def test_only_the_time_of_a_collection_page_may_differ_in_the_catalogue(signature: str, found: set[str]) -> None:
+    # A catalogue that keeps an older manifest serves the collection as it was before the save.
+    entry = Address("state:.context-catalogue.sqlite", "entries", ("Records/Log/_collection.md",))
+    columns = {**COLUMNS, (entry.sink, entry.table): ("entry_id", "source_signature", "entry_digest")}
+    python, candidate = ({"changed": {**SAVE, entry: (*entry.key, signed, digest)}}
+                         for signed, digest in (("a1|7:588", "c3"), (signature, "d4")))
+    assert set(_board(python, candidate, columns)["classes"]) == {f"{entry.sink}/{entry.table}.{name}" for name in found}
 
 
 def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:
@@ -730,3 +745,44 @@ def test_a_served_run(arguments: list[str], tmp_path: Path, capsys: pytest.Captu
     code = cli.main([*arguments, "--out", str(tmp_path / "out")])
     told = capsys.readouterr()
     assert code == 0, told.out[-3000:] + told.err[-3000:]
+
+
+@pytest.mark.parametrize("held", [0, 2, 10_000])
+def test_another_writers_commit_waits_for_background_work(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, held: int) -> None:
+    """A commit that gave up at once came to the caller as a save of unknown outcome, and the run called that a difference."""
+    asked, made = [], []
+
+    @contextmanager
+    def boundary(_vault: Path, operation: str) -> Iterator[None]:
+        asked.append(operation)
+        if len(asked) <= held:
+            raise projector.BoundaryBusy("background work has the boundary")
+        yield
+
+    monkeypatch.setattr(projector, "_holding_boundary", boundary)
+    monkeypatch.setattr(preview, "bound_writer", lambda _vault: "writer")
+    monkeypatch.setattr(media, "BUSY_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(media, "BUSY_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(between, "_commit", lambda writer, edits: made.append((writer, edits)))
+    edits = (Edit(PAGE, "high", "low"),)
+    commit = between.on_store_thread(tmp_path, edits)
+    if held > 10:
+        with pytest.raises(projector.BoundaryBusy):
+            commit()
+        assert (len(asked), made) == (10, [])
+    else:
+        commit()
+        assert (len(asked), made) == (held + 1, [("writer", edits)])
+
+
+def test_the_draws_fill_the_rows_of_a_child_table() -> None:
+    """Catches draws that leave each such row empty, as the schema alone does, which has none of the table's columns."""
+    schema = {"fields": {"boat": {"type": "string"}, "soundings": {"type": "array", "items": {"type": "object"}}}}
+    manifest = ("---\nrecord_presentation:\n  tables:\n    - field: soundings\n      columns:\n        - {field: name, type: string}\n"
+                "        - {field: depth, type: number}\n---\n")
+    draw = object.__new__(drawn._Draw)  # noqa: SLF001
+    draw._chance = random.Random(1)  # noqa: SLF001
+    field = drawn._with_tables(schema, manifest)["fields"]["soundings"]  # noqa: SLF001
+    rows = [draw._value(field, number)[0] for number in range(40)]  # noqa: SLF001
+    assert {tuple(row) for row in rows} >= {("name", "depth"), ("depth", "name"), ("name",), ("depth",)}
+    assert all(row.get("depth", number + 0.5) == number + 0.5 for number, row in enumerate(rows))

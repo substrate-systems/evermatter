@@ -42,6 +42,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -156,8 +157,11 @@ log = logging.getLogger(__name__)
 #: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
 #: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
 #: sidecar holds no identity and must rebuild once.
-# Refresh project membership even when the page bytes have not changed.
-SCHEMA_VERSION = 16
+#: v16 refreshes project membership even when the page bytes have not changed.
+#: v17 names a plan anchor by its collection and the item's own key instead of its title, and signs it with the item's
+#: version: in an older sidecar two items that differ only in capitals are one, and a recall that trails the index
+#: leaves out each item with a page of its own, so it must rebuild once.
+SCHEMA_VERSION = 17
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EVERMATTER_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -1177,11 +1181,24 @@ def _source_signature(path: Path, stored: tuple[Any, ...] | None = None) -> str:
     return f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
 
 
-def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
-    """Each page's signature now, as the index and the context catalogue key it; empty for a page that the vault no longer has.
+def _stored_identity(meta: Any) -> tuple[int, str]:
+    """What the index signs a page of the store by: its revision and hash.
 
-    One read answers for all the pages that the store holds, at the request's own snapshot. A page that a file answers
-    for costs one stat.
+    Not its time: the projector moves that after a commit without a change-log row, so a patched listing holds the old
+    one, and nothing derived here reads it.
+    """
+    return meta.revision, meta.sha256
+
+
+def page_signatures(
+    vault_root: Path, paths: Iterable[str], *,
+    identity: Callable[[Any], tuple[Any, ...]] | None = None,
+) -> dict[str, str]:
+    """Each page's signature now; empty for a page that the vault no longer has.
+
+    `identity` says what signs a page that the store holds. The index signs it by `_stored_identity`, and the context
+    catalogue by the default, `find_corpus._stored_signature`. A signature compares only with one of the same kind. One
+    read answers for all those pages, at the request's own snapshot. A page that a file answers for costs one stat.
     """
     from .vault_store import read
 
@@ -1193,12 +1210,12 @@ def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
         served = read.serves_many(root, wanted)
         with read.snapshot(root) as view:
             metas = view.page_metas(rel for rel in wanted if served[rel])
+    signed = identity or find_corpus._stored_signature  # noqa: SLF001 - the store's page signature
     out: dict[str, str] = {}
     for rel in wanted:
         if served.get(rel):
             meta = metas.get(rel)
-            stored = None if meta is None else find_corpus._stored_signature(meta)  # noqa: SLF001 - the store's page signature
-            out[rel] = "" if stored is None else _source_signature(root / rel, stored)
+            out[rel] = "" if meta is None else _source_signature(root / rel, signed(meta))
         else:
             out[rel] = _source_signature(root / rel)
     return out
@@ -1661,14 +1678,13 @@ def _corpus_items(
 ) -> Iterator[tuple[str, Path | None, tuple[int, str] | None]]:
     """`corpus` in its order as `(vault-relative path, path, stored identity)`.
 
-    A stored page comes with no path, made only when the page is read again, and with its identity:
-    its revision and hash, as the page cache keys a stored page. Not its mtime: the projector moves
-    that after a commit without a change-log row, so a patched listing holds the old one, and
-    nothing derived here reads it. A file comes with its path and no identity.
+    A stored page comes with no path, made only when the page is read again, and with its identity
+    (`_stored_identity`), as the page cache keys a stored page. A file comes with its path and no
+    identity.
     """
     if isinstance(corpus, find_corpus.StoreCorpus):
         for meta in corpus.pages:
-            yield meta.path, None, (meta.revision, meta.sha256)
+            yield meta.path, None, _stored_identity(meta)
         paths: Iterable[Path] = corpus.other_paths()
     else:
         paths = corpus
@@ -2160,7 +2176,8 @@ def _plan_candidates(
         title = str(values.get("title") or "").strip()
         if not title:
             continue
-        item_path = str(row.get("path") or "") if isinstance(row, Mapping) else ""
+        # In a flat row, `path` is a field of the item's own and says nothing about its page.
+        item_path = str(row.get("path") or "") if row is not values else ""
         # The item's own page is what the anchor REPORTS (task 6.12): a turn
         # about one intended item is served that item, never the manifest it
         # is filed under. The collection stays the anchor's `path`, its home:
@@ -2376,6 +2393,11 @@ def _project_candidates(
         if rows:
             edges[anchor_id] = rows
     return out, edges
+
+
+def projects_now(vault_root: Path) -> dict[str, _Candidate]:
+    """The anchor of each project that the registry has now, by anchor id, without the project's member pages."""
+    return {candidate.anchor_id: candidate for candidate in _project_candidates(vault_root, {})[0]}
 
 
 def _resolve_links(
@@ -2816,10 +2838,28 @@ _CATALOGUE_TABLES: tuple[str, ...] = (*(table for table, _columns in _ANCHOR_TAB
 _AnchorRows = tuple[frozenset[Any], ...]
 
 
+def log_entry_at(root: Path, freshness_stamp: str | None) -> str:
+    """The entry of the store's change log that a build records beside its freshness key (`read.log_entry_at`)."""
+    from .vault_store import read as store_read
+
+    return store_read.log_entry_at(root, freshness_stamp)
+
+
+def _record_state(conn: sqlite3.Connection, freshness_stamp: str | None, log_entry: str) -> None:
+    """Record, inside the caller's transaction, the vault's state that this build read: its freshness key, and the
+    entry of the store's change log there, which says which store the key counts in (`log_entry_at`)."""
+    if freshness_stamp is not None:
+        conn.executemany(
+            "INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)",
+            (("freshness_key", freshness_stamp), ("freshness_entry", log_entry)),
+        )
+
+
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too. So does the state of one that it could not read whole."""
+    before, so the states of before stand too. So does the state of one that it could not read whole, with the
+    time since when the index is behind it."""
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
@@ -2835,6 +2875,22 @@ def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
             (json.dumps(heads, sort_keys=True),),
         )
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+        since, now = json.loads(row[0]) if row else {}, datetime.now(UTC).isoformat(timespec="seconds")
+        behind = {path: since.get(path, now) for path in sorted(found.plans_failed)
+                  if heads.get(path) != found.plan_heads.get(path)}
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plans_behind_since', ?)",
+                     (json.dumps(behind),))
+
+
+def plans_behind_since(vault_root: Path) -> dict[str, str]:
+    """The Planning collections that the builds since this time could not read whole, by manifest path. For the
+    owner's doctor alone: no reply may name one, for its caller may not be allowed to know of it."""
+    if not (path := sidecar_path(vault_root)).is_file():
+        return {}
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+    return json.loads(row[0]) if row else {}
 
 
 def _begin_discovery(vault_root: Path) -> _Discovery:
@@ -3322,6 +3378,16 @@ class WorkingSetIndex:
             return ""
         return str(row[0]) if row else ""
 
+    def built_at(self) -> tuple[str, str]:
+        """The `freshness_stamp`, and the newest entry that the store's change log had at it (`read.log_entry_at`)."""
+        conn = self._connect()
+        try:
+            found = {} if conn is None else dict(conn.execute(
+                "SELECT key, value FROM index_meta WHERE key IN ('freshness_key', 'freshness_entry')").fetchall())
+        except sqlite3.Error:
+            found = {}
+        return str(found.get("freshness_key", "")), str(found.get("freshness_entry", ""))
+
     def store_unread(self) -> bool:
         """Whether the last build could not read collections that a collection store owns.
 
@@ -3507,7 +3573,8 @@ class WorkingSetIndex:
         restricted caller's own filter is its `asked`, so no page it may not see takes one of its reads.
 
         With `collections`, only they are compared: an index at a store's freshness key has every page as it is, but
-        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`).
+        that key covers no collection's manifest. The Planning items are always compared (`follow_the_plans`). A project
+        that left the registry has no row, and a renamed one has its names of now.
         """
         from . import record_governance
 
@@ -3518,7 +3585,8 @@ class WorkingSetIndex:
         ]
         # A manifest that the store holds is signed by its hash (`_collection_candidates`).
         stored = record_governance.stored_manifest_hashes(self.vault_root)
-        now = page_signatures(self.vault_root, (row.path for row in rows if row.path not in stored))
+        now = page_signatures(
+            self.vault_root, (row.path for row in rows if row.path not in stored), identity=_stored_identity)
         self._moved = {}
         read = 0
         for row in rows:
@@ -3536,11 +3604,28 @@ class WorkingSetIndex:
                 entity_type=candidate.entity_type, relationship=candidate.relationship,
                 source_signature=candidate.source_signature,
             )
+        if not collections:  # an index of now was built with the projects of now (`working_set_runtime.ensure_index`)
+            self._moved |= self._projects_moved()
         try:
             self._moved |= self._plans_now()
         except Exception:  # noqa: BLE001 - what cannot be compared is left out, and the pages still answer
             log.warning("the Planning items could not be compared with the vault, so recall names none", exc_info=True)
             self._moved |= {row.anchor_id: None for row in self._anchor_rows() if row.kind == PLAN_ANCHOR_KIND}
+
+    def _projects_moved(self) -> dict[str, AnchorRow | None]:
+        """The rows of the projects that the registry names otherwise than the last build; None for one that left it."""
+        rows = [row for row in self._anchor_rows() if row.kind == PROJECT_ANCHOR_KIND]
+        now = projects_now(self.vault_root) if rows else {}
+        moved: dict[str, AnchorRow | None] = {}
+        for row in rows:
+            project = now.get(row.anchor_id)
+            if project is None:
+                moved[row.anchor_id] = None
+            elif project.signature != row.signature:
+                moved[row.anchor_id] = replace(
+                    row, title=project.title, signature=project.signature, terms=project.terms, aliases=project.aliases,
+                )
+        return moved
 
     def follow_the_plans(self, asked: Collection[str] | None = None) -> None:
         """From here on `anchors` of this reader gives each Planning item as it is now, by the store.
@@ -3897,6 +3982,7 @@ class WorkingSetIndex:
         diff = _catalogue_diff(base, build)
         changed = full or registry_moved or not diff.empty
         plan = self._plan_vectors(conn, candidates, load_encoder=load_encoder)
+        log_entry = log_entry_at(self.vault_root, freshness_stamp)
         # Cancellation ends preparation, never an open publication transaction.
         foreground_priority.check_cancelled()
         if not changed and plan is not None and plan.changed:
@@ -3906,11 +3992,7 @@ class WorkingSetIndex:
                 conn.execute("BEGIN IMMEDIATE")
                 current = sidecar_store.read_meta_token(conn) == base.token
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
-                if freshness_stamp is not None:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('freshness_key', ?)",
-                        (freshness_stamp,),
-                    )
+                _record_state(conn, freshness_stamp, log_entry)
                 _record_discovery(conn, found)
                 generation = sidecar_store.bump_meta(conn, "generation")
                 vector_token = sidecar_store.read_meta_token(conn)
@@ -3950,12 +4032,7 @@ class WorkingSetIndex:
                 conn.execute("DELETE FROM index_meta WHERE key = 'activation_encoder_fingerprint'")
             else:
                 self._apply_vectors(conn, plan, base=plan.stored if current else None)
-            if freshness_stamp is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
-                    "('freshness_key', ?)",
-                    (freshness_stamp,),
-                )
+            _record_state(conn, freshness_stamp, log_entry)
             _record_discovery(conn, found)
             conn.execute(
                 "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
@@ -4441,13 +4518,9 @@ class WorkingSetIndex:
     def _stamp(self, conn: sqlite3.Connection, freshness_stamp: str | None, found: _Discovery) -> None:
         """Record the freshness key and what the build found of the store's collections, without touching the
         write generation."""
+        log_entry = log_entry_at(self.vault_root, freshness_stamp)
         try:
-            if freshness_stamp is not None:
-                conn.execute(
-                    "INSERT OR REPLACE INTO index_meta (key, value) VALUES "
-                    "('freshness_key', ?)",
-                    (freshness_stamp,),
-                )
+            _record_state(conn, freshness_stamp, log_entry)
             _record_discovery(conn, found)
             conn.commit()
         except sqlite3.Error:

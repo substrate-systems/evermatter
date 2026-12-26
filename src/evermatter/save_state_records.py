@@ -117,6 +117,7 @@ def _plans(vault_root: Path) -> dict[str, object]:
         "shipped_parents": parents(shipped),
         "committed": [value for value in _registered(values, "commitment")
                       if planning._committed({"commitment": value})],  # noqa: SLF001
+        "inbox": [value for value in _registered(values, "horizon") if planning._in_inbox({"horizon": value})],  # noqa: SLF001
         "done": done,
         "no_result": planning.completion_advisory(vault_root, asks_for_a_result, {}, {"status": done[0]}),
     }

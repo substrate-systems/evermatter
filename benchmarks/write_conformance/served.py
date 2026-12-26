@@ -54,6 +54,8 @@ _BUDGET_MS = 60_000
 #: The engine takes back a save that held the store too long or waited too long for it, as a busy machine makes it do. The
 #: comparison is about what the engine writes, so it asks for that save this often before the save is Python's.
 _ASKS, _BUSY = 20, {"deadline", "boundary_busy"}
+#: The same, after the files of the save got their names. These go before the save is asked for again.
+_LATE = "files_unsettled"
 #: Ids that Python draws for the call and for its advice, and not for the save itself.
 _OUTSIDE = ("command_surface.", "write_advice.")
 #: Where the draws of another writer and of no save start.
@@ -285,6 +287,8 @@ class Served(Python):
         self._derives = self._prunes = False
         #: What another writer commits inside this step's save, until it did.
         self._edits: Sequence[Edit | Row] = ()
+        #: Why that commit failed. The route tells its caller only that the save's outcome is not known.
+        self._broken: Exception | None = None
 
     def install(self) -> None:
         """Switch the commands on, and put this twin's grant, clock and ids where the route asks for its own."""
@@ -300,7 +304,7 @@ class Served(Python):
             semantic_contract,
             writer_lease,
         )
-        from evermatter.collection_store import connection
+        from evermatter.collection_store import connection, preview
 
         connection.wal_reset_fixed = lambda *_version: True  # as `planned.frame` says of it
         core, vault, stated_now, asks = self.core, self.vault, stated, count()
@@ -340,21 +344,27 @@ class Served(Python):
 
             def now() -> None:
                 self._edits = ()
-                commit()
+                try:
+                    commit()
+                except Exception as error:
+                    self._broken = error
+                    raise
 
             return now
 
         def asking(command: str, *arguments: Any, **options: Any) -> Any:
             again = partial(ask, command, *arguments, **options)
-            for _ in range(_ASKS):
+            for left in reversed(range(_ASKS)):
                 reply = core.between(again, another()) if self._edits else again()
-                if reply.reason not in _BUSY:
+                if reply.reason == _LATE and left:
+                    save_settle._take_back(vault, preview.bound_writer(vault).connection, options["token"], [])
+                elif reply.reason not in _BUSY:
                     break
             if reply.status == save_protocol.SAVED:
                 self.timings.append(reply.timings)
                 self._derives = any(said.get("wrote") for said in reply.intents)
                 self._prunes = command == "schema_memory"
-            elif reply.status not in (save_protocol.ANSWERED, save_protocol.REFUSED):
+            elif reply.status not in (save_protocol.ANSWERED, save_protocol.REFUSED) and reply.reason != _LATE:
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
 
@@ -373,6 +383,7 @@ class Served(Python):
             return serving(token)
 
         core.client.save, save_protocol.Given.here = asking, replayed
+        save_settle._journal = lambda _root, token: core.private / "journal" / f"{token}.jsonl"
         save_settle.serving = handed_back
         # Neither twin keeps the pages in memory (`environment.isolate`), and Python's saves read them for their advice.
         save_door._corpus_at_hand = semantic_contract.build_corpus_context
@@ -389,6 +400,8 @@ class Served(Python):
     async def call(self, at: At, step: Step, arguments: Mapping[str, Any]) -> Outcome:
         made, self._at, self._edits = self.made, at, step.meanwhile
         outcome = await super().call(at, step, arguments)
+        if self._broken is not None:
+            raise RuntimeError(f"the other writer's commit in {at.case}#{at.step} failed, so nothing came between") from self._broken
         if self._edits:
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
         for by in self.made - made:

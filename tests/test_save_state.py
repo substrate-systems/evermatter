@@ -6,6 +6,7 @@ one change through Python's own commands, on a store that a service serves.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
@@ -25,6 +26,7 @@ from evermatter import (
     access,
     due_state,
     due_state_queue,
+    held_fs,
     indexes,
     relation_registry,
     review_state,
@@ -32,14 +34,18 @@ from evermatter import (
     save_state,
     save_state_notes,
     save_state_rows,
+    save_state_typed,
     semantic_contract,
     semantic_language_registry,
     structured_collections,
+    vocabulary_resolution,
 )
+from evermatter import vault as vault_module
 from evermatter.collection_store import admission, capability, connection, replica, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import kb_root
 from evermatter.vault_store import projector, read, rederive, write
+from evermatter.vocabulary import instances
 
 FAUNA = manifest_path().replace("Work", "Fauna")
 WHY = "an invented census"
@@ -247,6 +253,70 @@ def test_the_engine_gets_no_vault_whose_pages_it_reads_otherwise(words, is_as_sh
     assert save_state_notes._reads_as_shipped(language) is is_as_shipped
 
 
+@pytest.mark.parametrize(("definition", "is_known"), [
+    ({}, True),
+    ({"traits": ["position"], "teach": "What the sky did that day.", "skill": "sky-watch"}, True),
+    ({"traits": ["standing"]}, True),
+    ({"traits": ["standing", "page_claim"]}, False),
+    ({"traits": ["question"]}, False),
+    ({"aliases": ["sky"]}, False),
+    ({"scope": {"projects": ["burrows"]}}, False),
+    ({"scope": {"page_types": ["insight"]}}, False),
+    ({"status": "deprecated", "replaced_by": "fact"}, False),
+])
+def test_the_engine_gets_a_category_of_the_vault_only_when_it_reads_it_as_python_does(definition, is_known):
+    """Catches a unit that the engine files under a category which Python reads otherwise on some page or by some name."""
+    language = semantic_language_registry.load_registry(proposal={"schema_version": 1, "kinds": {}, "categories": {
+        "weather": {"description": "What the sky did", **definition}}})
+    assert not language.findings
+
+    known, others = save_state_notes._own_categories(language)
+
+    assert (known, others) == (({"weather"}, []) if is_known else (set(), sorted({"weather", *definition.get("aliases", [])})))
+    named = save_state_notes._categories(language, known).get("weather")
+    assert named == (["weather", "extension"] if is_known else None)
+
+
+def govern(door: Door, overlay: Path, document: dict[str, Any]) -> None:
+    """Write a registry of the vault as another writer does."""
+    path = overlay.relative_to(door.root).as_posix()
+    projector.store_thread_runner(door.root, operation="test")(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, WHY, puts=(write.PagePut(path, json.dumps(document).encode()),))))
+
+
+def test_a_vault_whose_pages_differ_in_their_registries_gives_its_own_words_to_python(door, monkeypatch):
+    """Catches a page that has registries of its own, whose units the engine files by the words of the public ones."""
+    govern(door, kb_root(door.root) / "_Schema/semantic-language-registry.yaml", {
+        "schema_version": 1, "kinds": {}, "categories": {"weather": {"description": "What the sky did"}}})
+    govern(door, relation_registry.extension_registry_path(door.root), {
+        "schema_version": 1, "extensions": {"vault.leans_on": LEANS_ON}})
+    public = door.now()
+    assert "weather" in public["categories"] and public["own_categories"] == []
+    assert public["own_relations"]["vault.leans_on"]["semantic_relation"]["status"] == "extension"
+
+    def bound(_root: Path) -> dict[str, Any]:
+        return {"public": {}, "private": {"an-invented-scope": {}}}
+
+    with monkeypatch.context() as patched:
+        patched.setattr(instances, "configuration", bound)
+        assert not instances.is_every_page_public(door.root)
+    monkeypatch.setattr(instances, "is_every_page_public", lambda _root: False)
+    private = Door(door.root).now()
+
+    assert "weather" not in private["categories"] and private["own_categories"] == ["weather"]
+    assert private["own_relations"] == {"vault.leans_on": {}}
+    assert private["is_sound"]  # a save without such a word still goes to the engine
+
+
+def test_a_vault_that_no_owner_has_assigned_yet_is_all_public(tmp_path, monkeypatch):
+    """Catches a vault that never goes to the engine with its own words, though each page there reads the public ones."""
+    def unassigned(_root: Path) -> None:
+        raise instances.AssignmentRequired("an invented vault")
+
+    monkeypatch.setattr(instances, "configuration", unassigned)
+    assert instances.is_every_page_public(tmp_path)
+
+
 def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
     """Catches a vault that still goes to the engine after its owner gave it a kind of its own."""
     assert door.settled()["is_sound"]
@@ -286,6 +356,49 @@ def test_a_warning_about_the_vaults_relations_leaves_its_saves_with_the_engine(t
     assert save_state_notes._lets_the_engine_relate(relations, save_state_notes._own_relations(relations)) is lets
 
 
+@pytest.mark.parametrize(("extension", "is_known"), [
+    ({}, True),
+    ({"parent": "derived_from"}, True),
+    ({"parent": "relates_to"}, True),
+    ({"parent": "supersedes"}, False),
+    ({"scope": {"projects": ["burrows"]}}, False),
+    ({"scope": {"page_types": ["insight"]}}, False),
+    ({"source_kinds": ["page"]}, False),
+    ({"target_kinds": ["page"]}, False),
+    ({"status": "deprecated", "replaced_by": "vault.rests_on"}, False),
+])
+def test_the_engine_gets_a_relation_of_the_vault_only_when_it_reads_it_as_python_does(tmp_path, extension, is_known):
+    """Catches a relation that the engine counts on a page where Python does not, or whose older note it leaves as it is."""
+    overlay = relation_registry.extension_registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps({"schema_version": 1, "extensions": {
+        "vault.leans_on": {**LEANS_ON, "aliases": ["lies_against"], **extension}, "vault.rests_on": LEANS_ON}}), encoding="utf-8")
+    relations = relation_registry.load_registry(tmp_path)
+    assert not relations.findings
+
+    own = save_state_notes._own_relations(relations)
+
+    assert set(own) == {"vault.leans_on", "vault.rests_on", "lies_against"}
+    named = {label: meanings.get("semantic_relation") for label, meanings in own.items()}
+    whole = {"canonical": "vault.leans_on", "parent": extension.get("parent", "supports"), "replacement": None, "findings": []}
+    assert named["vault.leans_on"] == ({**whole, "status": "extension"} if is_known else None)
+    assert named["lies_against"] == ({**whole, "status": "alias"} if is_known else None)
+    assert named["vault.rests_on"]["status"] == "extension"
+
+
+def test_a_relation_that_a_place_does_not_allow_says_so_there(tmp_path):
+    """Catches a relation that the engine counts at a place where the vault does not allow it."""
+    overlay = relation_registry.extension_registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps({"schema_version": 1, "extensions": {
+        "vault.leans_on": {**LEANS_ON, "origins": ["markdown_relation"]}}}), encoding="utf-8")
+
+    (own,) = save_state_notes._own_relations(relation_registry.load_registry(tmp_path)).values()
+
+    assert {origin: meaning["status"] for origin, meaning in own.items() if meaning["status"] != "scope_violation"} \
+        == {"markdown_relation": "extension"}
+
+
 def test_a_warning_about_the_vaults_relations_is_stated_with_the_next_save(door):
     """Catches an answer of the engine that says nothing of a relation of the vault that hides a shipped one."""
     assert door.settled()["registry_findings"] == []
@@ -315,6 +428,76 @@ def test_a_type_of_entities_that_the_vault_adds_is_known_to_the_next_save(door):
     after = door.now("inputs")["entity_types"]
     assert set(after["folders"]) - set(before["folders"]) == {"Burrow wardens"}
     assert set(after["tokens"]) > set(before["tokens"])
+
+
+DOMAINS = """version: 1
+domains:
+  nets: {label: Nets, path_label: Net shed, aliases: [mesh]}
+  cords: {label: Cords, status: deprecated, replaced_by: nets}
+"""
+
+
+@pytest.mark.parametrize(("there", "moved"), [
+    ((), {}),
+    (("equipment", "Pier food"), {"equipment": "equipment"}),
+    (("mesh",), {"nets": "mesh"}),
+    (("Nets", "Net shed"), {"nets": None}),
+    (("Netshed",), {"nets": None}),
+])
+def test_the_engine_files_a_note_by_its_domain_where_python_does(tmp_path, there, moved):
+    """Catches a second folder beside the one that a domain has, and a note in one of two that would both do.
+
+    Between two folders Python chooses by what they hold, which the engine does not know, so such a note stays with Python.
+    Python also files by a domain that is out of use, and says no word of it.
+    """
+    overlay = vocabulary_resolution.source_taxonomy.KIND_SPEC.overlay(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(DOMAINS, encoding="utf-8")
+    parent = vocabulary_resolution._experiments_parent(tmp_path)
+    for name in there:
+        (parent / name).mkdir(parents=True)
+
+    stated = save_state_typed.domains(tmp_path)
+
+    known = vocabulary_resolution._strict_taxonomy(tmp_path)[0].domains
+    assert {"nets", "cords", "food", *moved} <= set(known)
+    asked = {}
+    for key in (*known, "mesh"):
+        with contextlib.suppress(vocabulary_resolution.VocabularyResolutionError):
+            asked[key] = vocabulary_resolution.resolve_notes_domain(tmp_path, key).as_dict()
+    assert stated["places"] == {key: bound["destination"] for key, bound in asked.items() if bound["match_kind"] == "exact"
+                                and bound["canonical"] == key and moved.get(key, "") is not None}
+    assert {stated["snapshot"]} == {bound["snapshot"] for bound in asked.values()}
+    assert {key: stated["places"].get(key) for key in ("nets", "food", *moved)} == {"nets": "Net shed", "food": "Food", **moved}
+    assert "mesh" not in stated["places"]
+
+
+@pytest.mark.parametrize(("text", "entries"), [("domains: [", 0), (DOMAINS, vocabulary_resolution.MAX_PARENT_ENTRIES + 1)])
+def test_the_engine_files_no_note_by_its_domain_where_python_refuses_to(tmp_path, text, entries):
+    """Catches a note that the engine saves in a vault whose registry is broken, or whose folder holds too much to watch."""
+    overlay = vocabulary_resolution.source_taxonomy.KIND_SPEC.overlay(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(text, encoding="utf-8")
+    parent = vocabulary_resolution._experiments_parent(tmp_path)
+    parent.mkdir(parents=True)
+    for number in range(entries):
+        (parent / f"Trial {number}.md").touch()
+
+    assert save_state_typed.domains(tmp_path) is None
+    with pytest.raises((vocabulary_resolution.VocabularyResolutionError, vault_module.PathGuardError)):
+        vocabulary_resolution.resolve_notes_domain(tmp_path, "food")
+
+
+def test_the_folder_of_a_domain_is_known_to_the_next_save(door):
+    """Catches a note beside the folder that another program just made for its domain."""
+    def folder() -> str:
+        return door.now()["new"]["types"]["experiment"]["by_part"]["equipment"]
+
+    assert folder().endswith("/Equipment")
+
+    (kb_root(door.root) / "Notes" / "Experiments" / "equipment").mkdir(parents=True)
+
+    assert folder().endswith("/equipment")
 
 
 def test_the_index_pages_are_the_ones_that_the_last_save_left(door):
@@ -366,6 +549,38 @@ def test_an_empty_folder_of_sources_is_listed_while_the_disk_has_it(door):
 
     folder.rmdir()
     assert folder.name not in door.now("source")["on_disk"]
+
+
+def test_the_folder_of_a_domain_counts_before_its_page_is_on_the_disk(door):
+    """Catches a source that the engine files under the registry's name beside the folder that Python files into. Between
+    two folders Python chooses by what they hold, so such a source stays with Python."""
+    stated = door.now("source")["originals"]
+    name, kind = next(iter(stated["kinds"].items()))
+    domain, label = next(iter(stated["domains"].items()))
+    folder = (kb_root(door.root) / "Sources" / kind["folder"]).relative_to(door.root).as_posix()
+    seen = []
+
+    def beside(writer: Any) -> None:
+        for spelled, title in ((label.upper(), "Old reed"), (f"({label})", "New reed")):
+            page = f"{folder}/{spelled}/{title}.md"
+            write.commit(writer, write.StoreChange(
+                write.Origin.GOVERNED, WHY, puts=(write.PagePut(page, f"# {title}\n".encode()),)))
+            assert not (door.root / page).exists(), "control: the page has no file yet"
+            seen.append(door.now("source")["originals"]["kinds"][name]["domain_folders"])
+
+    projector.store_thread_runner(door.root, operation="test")(beside)
+    assert seen == [{domain: label.upper()}, {domain: None}]
+
+
+def test_only_a_folder_that_python_lists_is_a_folder_of_sources(door):
+    """Catches a row in the index of sources for a scratch folder, or for an empty folder that is named like a page."""
+    names = ("Burrow drawings", ".left", "_left", ".exomem-batch-left", f"{held_fs.PROBE_ENTRY_PREFIX}{'0f' * 16}", "Old burrows.md")
+    sources = kb_root(door.root) / "Sources"
+    for name in names:
+        (sources / name).mkdir(parents=True)
+    found = set(indexes._count_sources(sources, vault_root=door.root))
+    assert {name for name in names if name in found} == {"Burrow drawings", ".left"}
+    assert set(door.now("source")["on_disk"]) & {*names} == found & {*names}
 
 
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):

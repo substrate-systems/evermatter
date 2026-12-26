@@ -28,6 +28,8 @@ use crate::protocol::Reason;
 pub const CATALOGUE_SCHEMA: &str = "23";
 /// How many pages outside the save, whose links it moves, one save derives again (`derivation.BATCH_PAGES`).
 pub const DEPENDENTS: usize = 32;
+/// The tier of a folder that its owner protects (`access.TIER_READONLY`).
+const READONLY: &str = "readonly";
 /// The full-text tables whose rows take the number of the page's row.
 const PAGE_TEXTS: [&str; 4] = ["fts", "name_mention_fts", "title_fts", "tri"];
 /// The key of a full-text row, which its number stands for.
@@ -65,6 +67,12 @@ pub fn write(tx: &Connection, known: Known, revision: i64, moved: Option<Paths>)
     let mut written = queued(tx, revision, moved)?;
     // No page stands at the old path any more, so there is nothing to derive.
     written.retain(|path| moved.is_none_or(|(from, _)| path != from));
+    // Python tells the owner which folder is protected. It decides there for every kind of page that a save makes.
+    for path in &written {
+        if inputs.place(tx, path)?.tier == READONLY {
+            return Err(Reason::PageUnported.into());
+        }
+    }
     let texts = written.iter().map(|path| text(tx, path)?.ok_or(Reason::StoreError.into()));
     let texts = texts.collect::<Result<Vec<_>, Refusal>>()?;
     let sources = written.iter().zip(&texts).map(|(path, text)| source(tx, path, text, inputs));
@@ -127,7 +135,7 @@ pub fn write(tx: &Connection, known: Known, revision: i64, moved: Option<Paths>)
         lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?, &mut classed)?;
     }
     lineage::finish(tx, &classed)?;
-    lineage::keep_naming(tx, naming)?;
+    lineage::keep_naming(tx, &naming)?;
     for page in &pages {
         tx.execute("DELETE FROM sensitivity_owed WHERE key = ?1", [page.path()])?;
     }

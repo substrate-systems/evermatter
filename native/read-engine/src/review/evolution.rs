@@ -150,7 +150,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window, reside
     }
     let chains = Chains {
         loader: Loader::new(&reader, &control)?,
-        links: Links::new(&reader, pages.silence()?, pages.behind()?, pages.passages),
+        links: Links::new(&reader, pages.silence()?, pages.behind()?, pages.passages).with_files(),
         control: &control,
         pages: &pages,
         review,

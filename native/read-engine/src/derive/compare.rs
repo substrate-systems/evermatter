@@ -3,6 +3,9 @@
 //!
 //! The store is opened read-only and nothing is written. The report names tables, columns and refusal reasons, and
 //! never a page's text, title or path; `--show` prints those too, for a vault made for tests.
+//!
+//! The rows of a page that the engine refuses are not compared. So the caller states how many such pages there may be
+//! (`--refused-at-most`, none unless it says so), and more of them are a failure.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -147,12 +150,11 @@ const TABLES: [Table; 30] = [
         key: &["parent_ref"],
         orphans: "SELECT count(*) FROM graph_parent_refs WHERE path NOT IN (SELECT path FROM store_pages)",
     },
-    // A key that begins `stored:` is an edge of a relationship record, which no page's bytes give.
     Table {
         name: "graph_edges",
-        select: "SELECT * FROM graph_edges WHERE source_path = ?1 AND edge_key NOT LIKE 'stored:%'",
+        select: "SELECT * FROM graph_edges WHERE source_path = ?1",
         key: &["edge_key"],
-        orphans: "SELECT count(*) FROM graph_edges WHERE source_path NOT IN (SELECT path FROM store_pages) AND edge_key NOT LIKE 'stored:%'",
+        orphans: "SELECT count(*) FROM graph_edges WHERE source_path NOT IN (SELECT path FROM store_pages)",
     },
     Table {
         name: "graph_dependencies",
@@ -191,7 +193,9 @@ const TABLES: [Table; 30] = [
         key: &["scope_set_id"],
         orphans: "SELECT 0",
     },
-    // The lineage tables hold rows of Records and files too, which are no page's.
+    // The lineage tables hold rows of Records and files too, which are no page's. The item of a page that was removed
+    // is marked as retired, and stays until a later pass has told the pages that cite it (`sensitivity_lineage._remove`).
+    // No text gives its rows any longer.
     Table {
         name: "sensitivity_items",
         select: "SELECT key, content, label FROM sensitivity_items WHERE key = ?1 AND retired = 0",
@@ -224,15 +228,19 @@ const TABLES: [Table; 30] = [
     },
 ];
 
-/// The projector restamps the stored page after it has written the file, so the time a page row holds is the one its
-/// commit gave it, which nothing in the store still says.
-const NOT_COMPARED: &str = "mtime_ns";
+/// The column of `pages` that is counted apart and is no difference. The projector restamps the stored page after it
+/// has written the file, so the time a page row holds is the one its commit gave it, which nothing in the store still
+/// says.
+/// Python orders the pages with the same payload or address by it. In a store made from files the two are equal.
+const TIME: (&str, &str) = ("pages", "mtime_ns");
 
 #[derive(Default)]
 struct Count {
     stored: u64,
     derived: u64,
     unequal: u64,
+    /// Rows with another time than the stored page (`TIME`).
+    restamped: u64,
     /// How many rows differ in which way: the names of the columns that differ, `missing`, `extra`, or that an older
     /// release wrote no such table.
     causes: BTreeMap<String, u64>,
@@ -250,24 +258,30 @@ impl Count {
 struct Options {
     store: PathBuf,
     inputs: PathBuf,
+    refused_at_most: u64,
     show: bool,
 }
 
 fn options(arguments: &[String]) -> Result<Options, String> {
-    let (mut store, mut inputs, mut show) = (None, None, false);
+    let (mut store, mut inputs, mut refused_at_most, mut show) = (None, None, 0, false);
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--store" => store = arguments.next().map(PathBuf::from),
             "--inputs" => inputs = arguments.next().map(PathBuf::from),
+            "--refused-at-most" => {
+                let number = arguments.next().and_then(|number| number.parse().ok());
+                refused_at_most = number.ok_or("--refused-at-most takes a number")?;
+            }
             "--show" => show = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok(Options { store: store.ok_or("--store is required")?, inputs: inputs.ok_or("--inputs is required")?, show })
+    let (store, inputs) = (store.ok_or("--store is required")?, inputs.ok_or("--inputs is required")?);
+    Ok(Options { store, inputs, refused_at_most, show })
 }
 
-/// Whether every row that was compared is equal.
+/// Whether every row that was compared is equal, and no more pages than stated were left out.
 pub fn run(arguments: &[String]) -> Result<bool, String> {
     let options = options(arguments)?;
     let text = fs::read_to_string(&options.inputs).map_err(|error| format!("the inputs do not read: {error}"))?;
@@ -278,13 +292,15 @@ pub fn run(arguments: &[String]) -> Result<bool, String> {
     let unread = |error| format!("the store does not read: {error}");
     match standing::behind(&store, &inputs).map_err(unread)? {
         Some(Refusal(reason)) => Err(format!("a save of this store is Python's: {reason}")),
-        None => compare(&store, &inputs, options.show).map_err(unread),
+        None => compare(&store, &inputs, &options).map_err(unread),
     }
 }
 
-fn compare(store: &Connection, inputs: &Inputs, show: bool) -> rusqlite::Result<bool> {
+fn compare(store: &Connection, inputs: &Inputs, options: &Options) -> rusqlite::Result<bool> {
+    let show = options.show;
     let mut counts: BTreeMap<&str, Count> = TABLES.iter().map(|table| (table.name, Count::default())).collect();
     let mut refused: BTreeMap<Refusal, u64> = BTreeMap::new();
+    let mut unlisted: BTreeMap<&str, u64> = BTreeMap::new();
     let mut unplaced = 0;
     let mut times = Vec::new();
     let mut tokens = Tokenizer::default();
@@ -324,6 +340,9 @@ fn compare(store: &Connection, inputs: &Inputs, show: bool) -> rusqlite::Result<
         for link in unfound.iter().filter(|_| show) {
             println!("{path}\n  no key of {link}");
         }
+        for name in not_listed(&derived) {
+            *unlisted.entry(name).or_default() += 1;
+        }
         for table in &TABLES {
             let count = counts.entry(table.name).or_default();
             let mine: Vec<&Row> = derived.iter().filter(|row| row.table == table.name).collect();
@@ -345,8 +364,20 @@ fn compare(store: &Connection, inputs: &Inputs, show: bool) -> rusqlite::Result<
         counts.entry(table.name).or_default().unequal("without a page", orphans);
     }
     report(total, unplaced, &refused, &counts, &mut times);
+    let refused: u64 = refused.values().sum();
+    println!("refused {refused}, and at most {} may be", options.refused_at_most);
+    for (name, rows) in &unlisted {
+        println!("{name} is no table of this comparison: derived {rows}");
+    }
     println!("links to a page {links}, not found when that page moves {missed}");
-    Ok(unplaced == 0 && missed == 0 && counts.values().all(|count| count.unequal == 0))
+    let is_whole = unplaced == 0 && refused <= options.refused_at_most && unlisted.is_empty();
+    Ok(is_whole && missed == 0 && counts.values().all(|count| count.unequal == 0))
+}
+
+/// The table of each derived row that no entry of `TABLES` compares.
+fn not_listed(derived: &[Row]) -> impl Iterator<Item = &'static str> + '_ {
+    let is_listed = |name: &str| TABLES.iter().any(|table| table.name == name);
+    derived.iter().map(|row| row.table).filter(move |name| !is_listed(name))
 }
 
 /// How many pairs of a link and a page it can lead to the derived rows of one page hold, and the pairs that a save of
@@ -437,8 +468,13 @@ fn differences(table: &Table, mine: &[&Row], theirs: &[Vec<(String, Cell)>], cou
         let row = left.swap_remove(at);
         let mut names: Vec<&str> = stored.iter().map(|(name, _)| name.as_str()).collect();
         names.extend(row.cells.iter().map(|(name, _)| *name).filter(|name| !stored.iter().any(|(known, _)| known == name)));
-        let differ: Vec<&str> = names.into_iter().filter(|name| *name != NOT_COMPARED && cell(&row.cells, name) != cell(stored, name))
-            .collect();
+        let mut differ: Vec<&str> =
+            names.into_iter().filter(|name| cell(&row.cells, name) != cell(stored, name)).collect();
+        if table.name == TIME.0 {
+            let before = differ.len();
+            differ.retain(|name| *name != TIME.1);
+            count.restamped += (before - differ.len()) as u64;
+        }
         count.unequal(&differ.join("+"), u64::from(!differ.is_empty()));
         for name in differ {
             let (python, rust) = (cell(stored, name), cell(&row.cells, name));
@@ -483,7 +519,21 @@ fn report(
             causes.join(", ")
         );
     }
+    println!("page rows with another time than the stored page {}", counts[TIME.0].restamped);
     times.sort_unstable();
     let at = |share: usize| times.get((times.len() * share).div_ceil(100).saturating_sub(1)).copied().unwrap_or_default();
     println!("derive time per page: p50 {:?}, p95 {:?}, longest {:?}", at(50), at(95), at(100));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches a table that the engine learns to write while this comparison says nothing of its rows.
+    #[test]
+    fn a_row_of_a_table_that_is_not_listed_is_named() {
+        let row = |table| Row { table, cells: Vec::new() };
+        let derived = [row("pages"), row("tide_tables"), row("graph_edges"), row("tide_tables")];
+        assert_eq!(not_listed(&derived).collect::<Vec<_>>(), ["tide_tables", "tide_tables"]);
+    }
 }

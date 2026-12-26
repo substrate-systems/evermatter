@@ -34,7 +34,7 @@ const AREA: &str = "area";
 const ACTIVE: &str = "active";
 const RESULTS: &str = "results";
 /// What the hierarchy reads of an item.
-const PLACE: [&str; 5] = [KIND, LIFECYCLE, COMMITMENT, PARENT, AREA];
+const PLACE: [&str; 6] = [KIND, LIFECYCLE, COMMITMENT, HORIZON, PARENT, AREA];
 
 type Values = Vec<(String, J)>;
 
@@ -62,6 +62,8 @@ pub struct Rules {
     shipped_parents: BTreeMap<String, Vec<String>>,
     /// The commitments by which an item needs its parent.
     committed: Vec<String>,
+    /// The horizons at which such an item still waits for its place, and needs no parent.
+    inbox: Vec<String>,
     /// The statuses of a finished item, and what the answer says of one that links no result.
     done: Vec<String>,
     no_result: BTreeMap<String, String>,
@@ -208,8 +210,7 @@ impl Rules {
                 self.shipped_parents.get(kind)
             };
             let Some(parent) = parent else {
-                let needs_parent = is_active(item) && self.is_committed(item) && rule.is_some_and(|rule| !rule.is_empty());
-                require(!needs_parent, ArgsUnported)?;
+                require(!self.needs_parent(item, rule), ArgsUnported)?;
                 continue;
             };
             let parent = above(parent).filter(|above| rule.is_none_or(|rule| is_one_of(rule, text(above, KIND))));
@@ -232,12 +233,24 @@ impl Rules {
         is_one_of(&self.committed, text(values, COMMITMENT))
     }
 
+    /// Whether an item waits in the inbox (`planning._in_inbox`).
+    fn is_in_inbox(&self, values: &[(String, J)]) -> bool {
+        is_one_of(&self.inbox, text(values, HORIZON))
+    }
+
+    /// Whether an item of a kind whose parents `rule` lists may not stand alone.
+    fn needs_parent(&self, item: &[(String, J)], rule: Option<&Vec<String>>) -> bool {
+        let is_promised = is_active(item) && self.is_committed(item) && !self.is_in_inbox(item);
+        is_promised && rule.is_some_and(|rule| !rule.is_empty())
+    }
+
     /// Whether a write can bring an item under a rule for its parent that it was not under before (`planning._tightens`).
     fn tightens(&self, id: &str, before: Option<&Values>, item: &Values) -> Result<bool, Refusal> {
         let Some(before) = before else { return Ok(true) };
         Ok(value(before, KIND) != value(item, KIND)
             || self.named(id, before, PARENT)? != self.named(id, item, PARENT)?
             || (self.is_committed(item) && !self.is_committed(before))
+            || (self.is_committed(item) && self.is_in_inbox(before) && !self.is_in_inbox(item))
             || (is_active(item) && !is_active(before)))
     }
 
@@ -290,4 +303,45 @@ fn others(store: &Connection, target: &Target) -> Result<HashMap<String, Values>
         found.insert(row.get(0)?, item);
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules() -> Rules {
+        let given = serde_json::json!({
+            "file_titles": [], "prefixes": ["evermatter://plan/", "exomem://plan/"], "defaults": {}, "governed": {}, "required": [],
+            "standings": {}, "areas": [], "parents": {}, "shipped_parents": {}, "committed": ["committed"], "inbox": ["inbox"],
+            "done": [], "no_result": {},
+        });
+        serde_json::from_value(given).unwrap()
+    }
+
+    fn item(commitment: &str, horizon: &str) -> Values {
+        let values = [(KIND, "phase"), (LIFECYCLE, ACTIVE), (COMMITMENT, commitment), (HORIZON, horizon)];
+        values.map(|(name, value)| (name.to_owned(), J::str(value))).to_vec()
+    }
+
+    /// Catches a promise in the inbox that goes to Python because it has no parent yet, and one outside that needs none.
+    #[test]
+    fn a_promise_needs_its_parent_outside_the_inbox() {
+        let (rules, parents) = (rules(), vec!["outcome".to_owned()]);
+        assert!(!rules.needs_parent(&item("committed", "inbox"), Some(&parents)));
+        assert!(rules.needs_parent(&item("committed", "quarter"), Some(&parents)));
+        assert!(!rules.needs_parent(&item("considering", "quarter"), Some(&parents)));
+        assert!(!rules.needs_parent(&item("committed", "quarter"), Some(&Vec::new())));
+    }
+
+    /// Catches a promise of a kind of the vault's own that leaves the inbox and is judged by the release's kinds alone:
+    /// it would be saved without the parent that Python asks for.
+    #[test]
+    fn a_promise_that_leaves_the_inbox_is_under_the_rule_of_its_vault() {
+        let rules = rules();
+        let (inbox, outside) = (item("committed", "inbox"), item("committed", "quarter"));
+        assert_eq!(rules.tightens("", Some(&inbox), &outside), Ok(true));
+        assert_eq!(rules.tightens("", Some(&outside), &inbox), Ok(false));
+        assert_eq!(rules.tightens("", Some(&outside), &outside), Ok(false));
+        assert_eq!(rules.tightens("", Some(&item("considering", "inbox")), &item("considering", "quarter")), Ok(false));
+    }
 }

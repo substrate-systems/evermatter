@@ -16,6 +16,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from pathlib import Path, PurePosixPath
@@ -1282,7 +1283,7 @@ def _schedule_media(  # noqa: ANN001
                 commit_guard=_media_commit_guard(manager, vault_root, operation),
                 defer_fanout_to_terminal=True,
             )
-    except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the committed original stays, recoverable
         # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
         _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
@@ -2306,8 +2307,9 @@ def stage_source_inputs(
     *,
     directory: Path | None = None,
     reserve_bytes: Callable[[int], None] | None = None,
+    lane: str = "source",
 ) -> tuple[dict[int, StagedArtifact], list[dict | None]]:
-    """Stage one validated list of Source handles with its file-by-file refusals."""
+    """Stage one validated list of file handles for a save of ``lane``, with its file-by-file refusals."""
     budget = fetch_budget()
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
@@ -2323,7 +2325,7 @@ def stage_source_inputs(
             _content_type(file.get("mime_type"))
             target = {} if directory is None else {"directory": directory, "reserve_bytes": reserve_bytes}
             staged[index] = stage_artifact(
-                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane="source", index=index, **target,
+                file, budget, batch_deadline=batch_deadline, vault_root=vault_root, lane=lane, index=index, **target,
             )
         except SafeFetchError as error:
             file_id = str(file.get("file_id") or "") if isinstance(file, Mapping) else ""
@@ -2695,6 +2697,21 @@ def capture_source_correction(
     )
 
 
+_EVIDENCE_SOURCE_ACCESS: ContextVar[Callable[[], tuple[bool, list[str]]] | None] = ContextVar(
+    "evidence_source_access", default=None,
+)
+
+
+@contextmanager
+def evidence_source_access(resolve: Callable[[], tuple[bool, list[str]]]) -> Iterator[None]:
+    """Resolve restrictions on related Sources inside the Evidence commit guard."""
+    token = _EVIDENCE_SOURCE_ACCESS.set(resolve)
+    try:
+        yield
+    finally:
+        _EVIDENCE_SOURCE_ACCESS.reset(token)
+
+
 @_names_unapplied_files
 def preserve_artifacts(
     vault_root: Path,
@@ -2811,7 +2828,12 @@ def preserve_artifacts(
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
-    for index, file in enumerate(files):
+    from .write_intake_inputs import BorrowedSource, current_source_attempt
+
+    if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
+        # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
+        staged, outcomes = {**borrowed.files}, borrowed.refusals
+    for index, file in enumerate([] if is_claimed else files):
         if not isinstance(file, Mapping):
             outcomes[index] = _failed("", SafeFetchError("INVALID_FILE", "file handle is invalid"))
             continue
@@ -2877,19 +2899,23 @@ def preserve_artifacts(
                         vault_root, artifact, scope=scope, category=category, guard=commit_guard
                     )
                     continue
-                protected = validate_raw_capture(
-                    artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
-                    raw_protection=raw_protection,
-                )
                 transcription = transcribed.get(index)
                 with commit_guard():
+                    resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
+                    current_protection, current_sensitivity = (
+                        resolve_access() if resolve_access is not None else (raw_protection, declared_sensitivity)
+                    )
+                    protected = validate_raw_capture(
+                        artifact.filename, destination=_destination(vault_root, "Evidence", scope, category),
+                        raw_protection=current_protection,
+                    )
                     # A retry under a new identity must report what is already there rather than write a
                     # second copy of one fact into an append-only tree, and two identical files, in this
                     # batch or two calls, must not both find nothing. So the lookup runs under the same hold
                     # that stores a miss.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename, description=description, sensitivity=declared_sensitivity,
+                        filename=artifact.filename, description=description, sensitivity=current_sensitivity,
                         title=page_title if title is not None else None, domain=domain,
                     )
                     if held.duplicate is None:
@@ -2902,12 +2928,12 @@ def preserve_artifacts(
                                 stream=stream,
                                 content_type=artifact.content_type,
                                 max_bytes=budget.max_file_bytes,
-                                raw_protection=raw_protection,
+                                raw_protection=current_protection,
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
                                 description=description,
-                                sensitivity=declared_sensitivity,
+                                sensitivity=current_sensitivity,
                                 title=page_title,
                                 domain=domain,
                                 **(

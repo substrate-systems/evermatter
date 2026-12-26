@@ -46,6 +46,10 @@ class Save:
     #: The old and the new path of each page that it moved, and the file in the bin that came or went with the page.
     moved: tuple[tuple[str, str], ...] = ()
     beside: str | None = None
+    #: The hash of each file that it placed and that is no page, as the journal has it.
+    originals: dict[str, str] = field(default_factory=dict)
+    #: The pages of `wrote` that it made new.
+    created: frozenset[str] = frozenset()
 
     @property
     def named(self) -> frozenset[str]:
@@ -103,12 +107,14 @@ def _read_result(token: str, raw: bytes) -> Save:
     path, leaf, revision = reply.get("path"), reply.get("leaf_result") or {}, result.get("revision")
     named = [intent["wrote"] for intent in result.get("intents", ()) if "wrote" in intent]
     wrote = {each for pages in named for each in pages} if named else {path} - {None}
+    created = {path for intent in result.get("intents", ()) for path in intent.get("created", ())}
     moved = tuple((old, new) for intent in result.get("intents", ()) for old, new in intent.get("moved", ()))
     beside = next((intent["beside"] for intent in result.get("intents", ()) if "beside" in intent), None)
-    paths = [*wrote, *(path for move in moved for path in move), *([] if beside is None else [beside])]
+    paths = [*wrote, *created, *(path for move in moved for path in move), *([] if beside is None else [beside])]
     if not (all(isinstance(each, str) for each in paths) and isinstance(leaf, dict) and type(revision) in (int, type(None))):
         raise ValueError("not a result of the save core")
-    return Save(token, NO_JOURNAL, path, tuple(_hashes(reply)), leaf, frozenset(wrote), revision, moved=moved, beside=beside)
+    return Save(token, NO_JOURNAL, path, tuple(_hashes(reply)), leaf, frozenset(wrote), revision, moved=moved, beside=beside,
+                created=frozenset(created))
 
 
 def _lines(order: Order, token: str) -> list[dict[str, Any]]:
@@ -126,7 +132,9 @@ def _with_journal(order: Order, save: Save, unread: list[tuple[str, str]]) -> Sa
     try:
         request, *pages = _lines(order, save.token)
         return replace(save, command=str(request["command"]), replaced={
-            line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest()) for line in pages})
+            line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest())
+            for line in pages if "original" not in line
+        }, originals={str(line["original"]): str(line["sha256"]) for line in pages if "original" in line})
     except FileNotFoundError:
         unread.append(("journal_missing", save.token))
     except (OSError, *_DAMAGED):
@@ -210,7 +218,7 @@ def unanswered(order: Order, found: Found, revision: int) -> tuple[list[str], li
 
     def ahead(token: str) -> bool:
         try:
-            return any(line["revision"] > revision for line in _lines(order, token)[1:])
+            return any(line["revision"] > revision for line in _lines(order, token)[1:] if "original" not in line)
         except (OSError, *_DAMAGED):
             return False
 

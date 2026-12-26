@@ -2,8 +2,8 @@
 
 Antigravity documents its payloads: `PostToolUse` carries `toolCall`, a string `result`, an optional `error`
 and `rootConversationId`; `Stop` carries `conversationId`, `rootConversationId`, `terminationReason`,
-`fullyIdle`, `continuationActive` and the common field `lastUserInput`, and no reply text. Grok Build
-publishes its source (xai-org/grok-build), and the builders below name the Rust type that each payload
+`fullyIdle`, `continuationActive` and the common field `lastUserInput`, and no reply text. The cases here come
+without a log; `test_antigravity_log_hooks.py` has those with one. Grok Build publishes its source (xai-org/grok-build), and the builders below name the Rust type that each payload
 mirrors. No payload here was recorded from a client; the real-client proof is a separate step.
 """
 
@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import episode_capture
+from evermatter._hooks import evermatter_antigravity as antigravity
 from evermatter._hooks import evermatter_capture_nudge as hook
 from evermatter._hooks import evermatter_continuation_checkpoint as core
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
@@ -90,6 +91,8 @@ def _run(
     *flags: str,
 ) -> str:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    for nudge in (hook, retrieve_hook):
+        monkeypatch.setattr(nudge, "_account_level", False)  # `main` sets it for the process; a later test must not see it
     if module is tool_result_hook:
         monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")  # as `--activation-mode mcp` in both editions' commands
     else:
@@ -99,6 +102,11 @@ def _run(
         flags = (*OWN_TOOLS[client], *flags)  # as the edition's command
     assert module.main(["--client", client, *flags]) == 0
     return capsys.readouterr().out.strip()
+
+
+def _state(folder: Path, client: str = "antigravity") -> Path:
+    """Where the client's hooks keep their state. Antigravity's have a folder for each connection."""
+    return antigravity.connection_home(folder / "state") if client == "antigravity" else folder / "state"
 
 
 # ---- Antigravity ----
@@ -231,15 +239,15 @@ def test_a_subagent_write_quiets_nothing_it_never_asked_and_is_marked_under_the_
 ) -> None:
     agy.tool("create_note", SAVED, conversation=SUBAGENT, args={"title": "n"})
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == ["write"]
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", SUBAGENT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == ["write"]
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", SUBAGENT) == []
 
 
 def test_a_failed_antigravity_tool_call_leaves_no_mark(agy: Agy, tmp_path: Path) -> None:
     agy.tool("create_note", SAVED, error="tool call failed: permission denied")
     agy.tool("create_note", json.dumps({"success": False, "error": {"code": "rejected"}}))
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == []
 
 
 def test_a_call_without_a_root_conversation_records_no_mark(agy: Agy, tmp_path: Path) -> None:
@@ -248,7 +256,7 @@ def test_a_call_without_a_root_conversation_records_no_mark(agy: Agy, tmp_path: 
 
     _run(tool_result_hook, "antigravity", event, agy.monkeypatch, agy.capsys)
 
-    assert core.take_nudge_marks(tmp_path / "state", "antigravity", ROOT) == []
+    assert core.take_nudge_marks(_state(tmp_path), "antigravity", ROOT) == []
 
 
 def test_the_saved_level_in_a_result_string_reaches_the_hooks(agy: Agy, tmp_path: Path) -> None:
@@ -281,13 +289,14 @@ def test_at_off_a_stop_asks_nothing_and_still_answers_json(
     assert [agy.stop() for _ in range(_k() + 2)] == [{}] * (_k() + 2)
 
 
-def test_a_capture_reminder_never_waits_for_a_next_turn_that_no_hook_delivers(
-    agy: Agy, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_only_a_client_whose_prompt_hook_adds_text_lets_a_reminder_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_CAPTURE_NUDGE_DELIVERY", "next-turn")
-    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "antigravity")
+    found = {}
+    for client in ("antigravity", "grok"):
+        monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+        found[client] = hook._delivery()
 
-    assert hook._delivery() == "stop"
+    assert found == {"antigravity": "next-turn", "grok": "stop"}
 
 
 @pytest.mark.parametrize("level", ["light", "balanced"])
@@ -609,7 +618,7 @@ def test_a_cut_reply_reads_no_file_outside_the_conversation_and_survives_a_missi
 
     _run(tool_result_hook, client, event, monkeypatch, capsys)
 
-    assert core.stored_hook_cadence(tmp_path / "state") is None
+    assert core.stored_hook_cadence(_state(tmp_path, client)) is None
 
 
 @pytest.mark.parametrize(
@@ -668,7 +677,7 @@ def test_a_refused_save_that_names_a_file_leaves_no_mark(
 
     _run(tool_result_hook, client, event, monkeypatch, grok.capsys)
 
-    assert core.take_nudge_marks(tmp_path / "state", client, session) == []
+    assert core.take_nudge_marks(_state(tmp_path, client), client, session) == []
 
 
 @pytest.mark.parametrize(

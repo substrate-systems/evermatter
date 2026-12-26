@@ -140,11 +140,13 @@ const MAX_UNCLEAR: usize = 64;
 
 /// The pages whose header has no strict reading, up to one more than `MAX_UNCLEAR`. Nothing else marks them but the
 /// unknown class. A page whose class alone is unknown says so in `label`, and the rows of Records, which can have the
-/// class too, have keys that start with a slash, as no page has.
+/// class too, have keys that start with a slash, as no page has. The file of a row that Records refused has the class too
+/// (`sensitivity_lineage._kept_by_collections`), but it is no page of the store: `Rules::has_torn_file` speaks of it.
 fn unclear(store: &Connection) -> Result<Vec<String>, Refusal> {
     let unclear = "SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) \
                    WHERE s.class = ?1 AND s.basis = 'own' AND i.retired = 0 AND i.label IS NULL \
-                   AND i.key NOT GLOB '/*' LIMIT ?2";
+                   AND i.key NOT GLOB '/*' \
+                   AND NOT EXISTS(SELECT 1 FROM projection_state p WHERE p.path = i.key AND p.kind = 'held') LIMIT ?2";
     let mut unclear = store.prepare(unclear)?;
     let unclear = unclear.query_map(params![UNKNOWN_CLASS, MAX_UNCLEAR as i64 + 1], |row| row.get(0))?;
     Ok(unclear.collect::<Result<_, _>>()?)
@@ -173,6 +175,7 @@ pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(),
         });
         require(is_same?, DerivationBehind)?;
     }
+    require(!rules.has_torn_file, PageUnported)?;
     let unclear = unclear(store)?;
     require(unclear.len() <= MAX_UNCLEAR, PageUnported)?;
     for path in unclear {
@@ -186,8 +189,8 @@ pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(),
 mod tests {
     use super::*;
 
-    /// Catches a vault in which no note is ever saved here, because a row of its Records or a page with a class that
-    /// the vault does not have counts as a page whose header nobody can read.
+    /// Catches a vault in which no note is ever saved here, because a row of its Records, the file of a refused row or a
+    /// page with a class that the vault does not have counts as a page whose header nobody can read.
     #[test]
     fn only_a_page_without_a_strict_header_is_unclear() {
         let store = Connection::open_in_memory().unwrap();
@@ -195,14 +198,17 @@ mod tests {
             .execute_batch(
                 "CREATE TABLE sensitivity_items(item_id INTEGER PRIMARY KEY, key TEXT, retired INTEGER, label TEXT);
                  CREATE TABLE sensitivity_support(item_id, class, basis);
+                 CREATE TABLE projection_state(path TEXT PRIMARY KEY, kind TEXT);
+                 INSERT INTO projection_state VALUES ('Records/held/8.md', 'held'), ('Records/9.md', 'item');
                  INSERT INTO sensitivity_items VALUES (1, '/row/7', 0, NULL), (2, '/history/7', 0, NULL),
                      (3, 'Notes/Labelled.md', 0, '\"tidal\"'), (4, 'Notes/Torn.md', 0, NULL),
-                     (5, 'Notes/Gone.md', 1, NULL), (6, 'Notes/Cites.md', 0, NULL), (7, 'Notes/Health.md', 0, NULL);
+                     (5, 'Notes/Gone.md', 1, NULL), (6, 'Notes/Cites.md', 0, NULL), (7, 'Notes/Health.md', 0, NULL),
+                     (8, 'Records/held/8.md', 0, NULL), (9, 'Records/9.md', 0, NULL);
                  INSERT INTO sensitivity_support
-                     SELECT item_id, '?unknown', 'own' FROM sensitivity_items WHERE item_id < 6;
+                     SELECT item_id, '?unknown', 'own' FROM sensitivity_items WHERE item_id NOT IN (6, 7);
                  INSERT INTO sensitivity_support VALUES (6, '?unknown', 'cited'), (7, 'health', 'own');",
             )
             .unwrap();
-        assert_eq!(unclear(&store).unwrap(), ["Notes/Torn.md"]);
+        assert_eq!(unclear(&store).unwrap(), ["Notes/Torn.md", "Records/9.md"]);
     }
 }

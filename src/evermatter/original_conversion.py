@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     held_fs,
     maintenance_jobs,
     media_bindings,
@@ -170,6 +171,8 @@ def _read_inventory(vault: Path) -> _Inventory:
             continue
         if originals.is_note_path(binary.path) or "data_file" in fields:
             continue  # Notes and datasets stay ordinary files (design D1), as new filings do.
+        if access.holds_access_rules(vault, binary.path):
+            continue  # The access file is no page's original (`originals.bound_companion`).
         digest = hashlib.sha256(data).hexdigest()
         # The verdict that reads take once no file holds the original, so the conversion never pools a filing that
         # reads would then take for deleted.

@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
 from hard_kill import KILLED  # noqa: E402
+from test_derive_rows import compared  # noqa: E402
+from test_derive_rows import engine as read_engine  # noqa: E402, F401
 from test_managed_collections_migration import coordinator_url  # noqa: E402, F401
 from test_store_save_settling import (  # noqa: E402, F401
     NOTE,
@@ -188,11 +190,14 @@ FENCES = {
     authority.PENDING_CREATE: (an_export, "COLLECTION_STORE_EXPORT_PENDING"),
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
-#: passes have come. The last two are the ends of the range that a read of all the other rows leaves out.
+#: passes have come. The two named "legacy" are the ends of the range that a read of all the other rows leaves out. The
+#: last three say which release derived the rows. The thread that saves a row asks for them between two calls, where it
+#: looks once a second for derived rows that are behind (`rederive.pending`), so not every run sees them.
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
     "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
     "legacy-original:", "legacy-original;",
+    "vault_store_owner_schema", "vault_store_parser_version", "vault_store_admission_version",
 }
 
 
@@ -251,18 +256,21 @@ def test_python_asks_for_no_row_that_the_core_does_not_know(template, call):  # 
 
 
 def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(template):  # noqa: F811
-    """Catches a store that names every item again after each save, and one that vouches for names which nobody gave,
-    where a page that cites a private one by part of its path opens. A trigger deletes the statement with each save."""
-    stated = {"the pass ended": "[2, 3, null]", "the pass is at work": "[2, 0, 17]", "an earlier rule": "[1, 3, null]",
-              "nothing": None, "a trigger is gone": "[2, 3, null]"}
+    """Catches a store that names every item again after each save, and holds back each answer that a class restricts until
+    then. Catches one that vouches for names which nobody gave, where a page that cites a private one by part of its path
+    opens. A trigger deletes the statement with each save, and the second save here finds what the first one left."""
+    stated = {"the pass ended": "[3, 3, null]", "a second save": None, "the pass is at work": "[3, 0, 17]",
+              "an earlier rule": "[2, 3, null]", "a newer rule": "[4, 3, null]", "nothing": "", "a trigger is gone": "[3, 3, null]"}
     left: dict[str, dict[str, str | None]] = {"core": {}, "derive": {}}
+    by_name = set()
     for writer, said in left.items():
         with arranged(template) as (root, url):
             read = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule'"
-            assert in_store(root, read) == [("[2, 3, null]",)], "the vault of these tests does not say that its names are whole"
+            assert in_store(root, read) == [("[3, 3, null]",)], "the vault of these tests does not say that its names are whole"
             for number, (case, value) in enumerate(stated.items()):
-                in_store(root, "DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
                 if value is not None:
+                    in_store(root, "DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
+                if value:
                     in_store(root, "INSERT INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?)", value)
                 if case == "a trigger is gone":
                     in_store(root, "DROP TRIGGER sensitivity_name_rule_retired")
@@ -271,11 +279,16 @@ def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(
                 with Process(writer, root, url) as process:
                     answer = process.ask(*asked)
                 saved = in_store(root, "SELECT count(*) FROM store_pages WHERE path = ?", f"Insights/Kelp survey {number}.md")
+                if writer == "core" and answer == {"refused": "name_rule"}:
+                    assert saved == [(0,)], case
+                    by_name.add(case)
+                    continue
                 assert saved == [(1,)], (writer, case, answer)
                 said[case] = next((held for (held,) in in_store(root, read)), None)
-    assert left["core"] == left["derive"] == {
-        **stated, "an earlier rule": None, "a trigger is gone": None,
-    }
+    kept = {"the pass ended": "[3, 3, null]", "a second save": "[3, 3, null]", "the pass is at work": "[3, 0, 17]"}
+    assert left["core"] == kept
+    assert left["derive"] == {**dict.fromkeys(stated), **kept}
+    assert by_name == stated.keys() - kept.keys()
 
 
 def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(template):  # noqa: F811
@@ -293,6 +306,38 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(tem
             with Process("core", root, url) as process:
                 said = process.ask("core", "none", save_protocol.new_token(), None, *call)
             assert "revision" in said if is_saved else said == {"refused": "store_schema"}, (marks, said)
+
+
+def test_the_edges_of_stored_relationships_are_those_that_python_writes(template, read_engine, tmp_path):  # noqa: F811
+    """Catches a save that leaves a page without the edge of a relationship that the store holds beside its text, or with
+    another one, and a comparison of rows that does not look at these edges."""
+    of_stored = "FROM graph_edges WHERE edge_key LIKE 'stored:%'"
+    with arranged(template) as (root, url):
+        with serve(root, url) as service:
+            for number, relation in enumerate(("supports", "contradicts")):
+                call = {**OBSERVE[1], "text": f"Kelp was counted on day {number}.",
+                        "links": [{"relation": relation, "page": "Lighthouse keeper roster"}]}
+                assert refusal(service.ask("call", OBSERVE[0], call, f"kelp-{number}")) is None
+            assert service.ask("settle")
+        store = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
+        copy, inputs = tmp_path / "store.sqlite", tmp_path / "inputs.json"
+        with closing(sqlite3.connect(store)) as held, closing(sqlite3.connect(copy)) as copied:
+            held.backup(copied)
+        subprocess.run([sys.executable, ROOT / "native/read-engine/tools/derive_inputs.py", "--vault", root / "vault",
+                        "--store", copy, "--out", inputs], check=True,
+                       env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "EVERMATTER_STATE_ROOT": str(root / "state")})
+        with closing(sqlite3.connect(copy)) as copied:
+            (edges,), = copied.execute(f"SELECT count(*) {of_stored}").fetchall()
+        assert edges == 2
+
+        equal = compared(read_engine, copy, inputs)
+        print(equal.stdout)
+        assert equal.returncode == 0, equal.stdout + equal.stderr
+        with closing(sqlite3.connect(copy)) as copied, copied:
+            copied.execute(f"DELETE FROM graph_edges WHERE edge_key = (SELECT min(edge_key) {of_stored})")
+        lost = compared(read_engine, copy, inputs)
+        assert lost.returncode == 1, lost.stdout + lost.stderr
+        assert re.search(r"^graph_edges .* unequal +1 +extra 1$", lost.stdout, re.MULTILINE), lost.stdout
 
 
 def test_the_engine_writes_the_schema_that_python_writes():

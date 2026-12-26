@@ -83,15 +83,17 @@ def test_every_kind_occurs_in_each_history(seed: int) -> None:
     assert [kind for kind in wanted if not found[kind]] == []
     steps = [made.case.steps[save.step] for save in made.saves]
     asked = Counter(save.command for save in made.saves)
-    assert asked.keys() == {*save_route.commands(), "save_source", "manage_memory", "change_records"}
-    assert {command for command, _ in asked.most_common(3)} == {"add_observation", "save_episode", "edit_note"}
+    assert asked.keys() == {*save_route.commands(), "manage_memory"}
+    assert {command for command, _ in asked.most_common(3)} == {"add_observation", "save_episode", "create_note"}
     calls = [call for call, step in zip(_shown(made), made.case.steps, strict=True) if step.expect == SAVED]
     remarks = [call[1] for call in calls if call[0] == "add_observation"]
     assert max(Counter(str(remark["note"]) for remark in remarks).values()) >= REMARKS
     assert max(Counter((str(remark["note"]), remark["text"]) for remark in remarks).values()) > 1
     assert {"files.move", "files.delete"} <= {call[1].get("operation") for call in calls}
-    # A second writer comes in one save of eight, and as often between two; one save of twenty is refused.
-    assert len(made.between) == STEPS // 8 and sum(bool(save.other) for save in made.saves) >= STEPS // 8 - 1
+    # A second writer comes in one save of eight, and as often between two; one save of twenty is refused. A header that a
+    # person has edited comes before each note that cites its source, besides those.
+    drawn = [kind for kind in made.between.values() if kind not in histories._BY_HAND]
+    assert len(drawn) == STEPS // 8 and sum(bool(save.other) for save in made.saves) >= STEPS // 8 - 1
     assert STEPS // 25 <= sum(step.expect not in (SAVED, READ) for step in steps) <= STEPS // 10
 
 

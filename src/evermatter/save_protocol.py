@@ -26,11 +26,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import __version__, read_engine_client
+from . import __version__, read_engine_client, request_budget, save_place
 from .governance.principal import effective_principal
 from .read_engine_client import EngineFailure
 
 logger = logging.getLogger(__name__)
+
+#: What a check or a read of a save raises when it fails. The governance store tells of another write's lock with a cut,
+#: which is no `Exception`, so that no read answers without the store.
+FAILED = (Exception, request_budget.ReadBudgetExhausted)
 
 #: The public commands that the core knows. Rust's ``save::Command`` holds the same set.
 COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
@@ -65,6 +69,9 @@ SAVED, ANSWERED, REFUSED, UNSETTLED = "saved", "answered", "refused", "unsettled
 UNPLACED = "unplaced"
 #: How many random ids a save gets. One that needs more is refused, and Python serves it.
 IDS = 32
+#: Makes the moves that the core names, each before a point of `time.monotonic`, and says how much of them stands and
+#: why not all of it (`save_place.place`).
+Place = Callable[[Any, float], tuple[str, str | None]]
 #: How long a grant waits for the core's answer. A grant that is not answered is not held.
 GRANT_BOUND_SECONDS = 1.0
 
@@ -163,11 +170,13 @@ class SaveClient(read_engine_client.ReadEngineClient):
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         confirm: Callable[[int], str | None] | None = None,
+        place: Place | None = None,
     ) -> SaveReply:
         """Ask for one save. The caller has written ``token`` into the save's claim before this.
 
         The core asks ``confirm`` inside its transaction, right before the commit, with the grant's fencing token. It
-        returns ``digests.governance`` as it is now, and raises when this process does not hold the lease any more.
+        returns ``digests.governance`` as it is now, and raises when this process does not hold the lease any more. The
+        same question names the files of the save that wait for their names, and ``place`` gives them these.
         """
         deadline = time.monotonic() + (budget_ms + self.hard_bound_ms) / 1000
         frame = {
@@ -197,7 +206,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
         try:
             answer = connection.call(frame, deadline, body=body)
             if answer.get("op") == "confirm":
-                answer = connection.call(_confirmed(answer, confirm), deadline)
+                answer = connection.call(_confirmed(answer, confirm, place), deadline)
             reply = _read(answer, token)
         except (EngineFailure, OSError) as failure:
             reason = getattr(failure, "reason", "engine_exit")
@@ -266,15 +275,32 @@ class SaveClient(read_engine_client.ReadEngineClient):
             connection.close()
 
 
-def _confirmed(question: dict[str, Any], confirm: Callable[[int], str | None] | None) -> dict[str, Any]:
-    """The answer to the core's question. Whatever goes wrong here ends the save, not the call: Python then serves it."""
+def _confirmed(
+    question: dict[str, Any], confirm: Callable[[int], str | None] | None, place: Place | None,
+) -> dict[str, Any]:
+    """The answer to the core's question. Whatever goes wrong here ends the save, not the call: Python then serves it.
+
+    ``moves`` are the files that wait for their names (`save_place`), and ``within_ms`` is what is left of the time for
+    which the core holds the store. No file gets its name unless the lease holds and the policy is the one that the core
+    decided under, which ``governance`` names for a save that rests on it.
+    """
+    within = question.get("within_ms", 0)
+    is_known = type(within) is int
+    until = time.monotonic() + (within / 1000 if is_known else 0)
     holds, governance = False, None
-    if confirm is not None:
+    if confirm is not None and is_known:
         try:
             governance, holds = confirm(question["fencing_token"]), True
-        except Exception as error:  # noqa: BLE001 - a lease that was taken over, and a coordinator that is not there
+        except FAILED as error:  # a lease that was taken over, and a coordinator that is not there
             logger.info("a save was not confirmed to the save core (%s)", type(error).__name__)
-    return {**{name: question.get(name) for name in ("id", "op", "token")}, "holds": holds, "governance": governance}
+    placed, refused = save_place.NONE, None
+    if holds and question.get("moves"):
+        if question.get("governance") not in (None, governance):
+            refused = "conflict"
+        elif place is not None:
+            placed, refused = place(question["moves"], until)
+    return {**{name: question.get(name) for name in ("id", "op", "token")}, "holds": holds, "governance": governance,
+            "placed": placed, "refused": refused}
 
 
 def _read(answer: dict[str, Any], token: str) -> SaveReply:

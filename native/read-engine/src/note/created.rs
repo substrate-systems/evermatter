@@ -4,7 +4,7 @@
 use super::draft::NamedIn;
 use super::relations::{Cited, Direction};
 use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED, UNREVIEWED};
-use super::rules::NewType;
+use super::rules::{Bound, NewType};
 use super::terminal::{none, object, text, texts, Note, Route};
 use crate::json::J;
 use crate::save::{terminal, Given, Refusal};
@@ -58,6 +58,12 @@ pub struct Saved<'a> {
     pub after: &'a str,
     pub written: &'a [String],
     pub sensitivity: &'a J,
+    pub bound: Option<Bound<'a>>,
+}
+
+/// What an answer says of the domain that filed the page.
+pub(super) fn resolution(bound: &Option<Bound>) -> Option<(&'static str, J)> {
+    bound.map(|bound| ("vocabulary_resolution", J::obj(bound.map(|(name, value)| (name, J::str(value))))))
 }
 
 /// What Python tells the caller of a note without a source, of a type that asks for one.
@@ -79,16 +85,18 @@ impl Saved<'_> {
         if self.has_reason && !matches!(self.ground, Ground::Reviewed { .. }) {
             warnings.push(UNREVIEWED.to_owned());
         }
-        let leaf = object(vec![
+        let mut leaf = vec![
             ("path", J::str(&side.path)),
             ("ref", J::Str(side.reference(None))),
             ("warnings", texts(&warnings)),
             ("slug", J::str(self.slug)),
             ("write_feedback", self.feedback()),
             ("creation", self.creation(route)?),
-            ("sensitivity", self.sensitivity.clone()),
-        ]);
-        Ok(terminal::committed(self.given, ("path", J::str(&side.path)), warnings.len(), leaf, &[route.mark()]))
+        ];
+        leaf.extend(resolution(&self.bound));
+        leaf.push(("sensitivity", self.sensitivity.clone()));
+        let (path, leaf) = (("path", J::str(&side.path)), object(leaf));
+        Ok(terminal::committed(self.given, path, warnings.len(), leaf, &[route.mark()]))
     }
 
     fn creation(&self, route: &Route) -> Result<J, Refusal> {
@@ -120,7 +128,9 @@ impl Saved<'_> {
         if let Route::Known(Some(route)) = *route {
             creation.push(("records_routing", route.clone()));
         }
-        creation.extend([("_relation_advisory_context", self.note.registry()), ("after_hash", J::str(self.after))]);
+        creation.push(("_relation_advisory_context", self.note.registry()));
+        creation.extend(resolution(&self.bound));
+        creation.push(("after_hash", J::str(self.after)));
         Ok(object(creation))
     }
 

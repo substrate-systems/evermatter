@@ -5,6 +5,7 @@
 //! rows that a second process owes (`super::rows`), and checks just before COMMIT that the lease still stands.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -30,7 +31,16 @@ pub struct Base {
     pub sha256: String,
 }
 
-/// One stored page that the save writes.
+/// Where the bytes of a file are before the save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Bytes {
+    Here(Body),
+    /// A file that Python keeps for the save. The core only reads it.
+    #[allow(dead_code)] // the ported command has its text in the call
+    Staged(PathBuf),
+}
+
+/// One stored page that the save writes, or one file.
 ///
 /// No variant replaces a page's text without its old text: `Replace` names the history entry that keeps it, and
 /// `Shared` and `Anchors` only add to it. `Superseded` names what a page's header says of the page that takes its place.
@@ -89,6 +99,11 @@ pub enum Write {
     /// One of the two pages that change a registry, both of which the plan holds or the commit refuses, or the one list that
     /// a binding changes.
     Registry(RegistryPage),
+    /// A file that is no page (`super::original`). `page` is its path in the vault, which nothing has yet, and `stage` is
+    /// the private folder on the vault's own file system where it waits for its name (`upload_stage.stage_root`). The store
+    /// keeps its hash and its size, and neither its bytes nor a derived row. It stands after the plan's pages, as in
+    /// Python's commit.
+    Original { page: PageRef, stage: PathBuf, bytes: Bytes, sha256: String, size: u64 },
 }
 
 /// The record of an installed pack as a save leaves it. The store holds its hash and its size, and the disk its bytes, so
@@ -160,6 +175,7 @@ impl Write {
             | Write::Relinked { page, .. }
             | Write::State { page, .. }
             | Write::Prepared { page, .. }
+            | Write::Original { page, .. }
             | Write::Registry(RegistryPage::Overlay { page, .. } | RegistryPage::Listing { page, .. }) => page,
             Write::Registry(RegistryPage::Kept(kept)) => kept.page(),
             Write::Pack(pack) => pack.page(),
@@ -197,7 +213,7 @@ impl Write {
             Write::State { base, .. }
             | Write::Prepared { base, .. }
             | Write::Registry(RegistryPage::Overlay { base, .. }) => base.as_ref(),
-            Write::Create { .. } | Write::History(_) | Write::Shared { .. } => None,
+            Write::Create { .. } | Write::History(_) | Write::Shared { .. } | Write::Original { .. } => None,
             Write::Registry(RegistryPage::Kept(_)) => None,
         }
     }

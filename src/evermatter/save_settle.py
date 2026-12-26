@@ -13,12 +13,16 @@ A commit here leaves `BY_PYTHON` in that place.
 
 from __future__ import annotations
 
+import contextlib
+import errno
+import hashlib
 import json
 import logging
+import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -139,26 +143,28 @@ def not_known() -> OpError:
     )
 
 
-def settle(vault_root: Path, token: str) -> Settled:
+def settle(vault_root: Path, token: str, made: Sequence[Any] = ()) -> Settled:
     """Cancel ``token`` unless it is saved, and return the outcome that stands.
 
     A core that keeps the boundary or the store's write lock past `CORE_HOLD_SECONDS` is killed, and the settling
     is tried once more. Raises `not_known` for every failure to decide, and nothing else: another holder, a store
     that is closed or not served here, a lease that is gone, a core that does not die. The core may have saved, so
     an error that says otherwise lets the caller save a second time. The claim stands, and its retry settles.
+
+    ``made`` are the folders that this process made for the files of the save (`save_place.place`). They go with these.
     """
     from . import save_door
 
     root = Path(vault_root).resolve()
     _token(token)
     try:
-        return _decide(root, token)
+        return _decide(root, token, made)
     except Exception as error:  # noqa: BLE001 - see the docstring
         failure = error
     try:
         # No core keeps a store that is not served here from this process, so it lives on.
         if _kept_out(failure) and save_door.kill(root):
-            return _decide(root, token)
+            return _decide(root, token, made)
     except Exception as error:  # noqa: BLE001 - a kill that fails decides nothing either
         failure = error
     logger.warning("a save that the core was asked for could not be settled (%s)", _named(failure))
@@ -194,7 +200,7 @@ def _kept_out(error: Exception) -> bool:
     return getattr(error, "code", None) == "MUTATION_BUSY"
 
 
-def _decide(root: Path, token: str) -> Settled:
+def _decide(root: Path, token: str, made: Sequence[Any]) -> Settled:
     """Insert ``cancelled`` under the boundary and the store's write lock, and read what stands."""
     from . import write_intake, writer_lease
     from .collection_store import connection, preview, runtime
@@ -212,6 +218,8 @@ def _decide(root: Path, token: str) -> Settled:
                     tx.execute(_INSERT, (OUTCOME + token, CANCELLED))
                     found = dict(tx.execute("SELECT key, value FROM store_meta WHERE key IN (?, ?)",
                                             (OUTCOME + token, RESULT + token)))
+                    if found[OUTCOME + token] != SAVED:
+                        _take_back(root, tx, token, made)
             finally:
                 raw.execute(f"PRAGMA busy_timeout={connection.BUSY_TIMEOUT_MS}")
         kept = json.loads(found.get(RESULT + token, '{"terminal": null, "intents": []}'))
@@ -226,6 +234,84 @@ def _decide(root: Path, token: str) -> Settled:
     with write_intake.uncapped():  # the save has spent the cap on the core that went silent
         return server.call(lambda: work(preview.bound_writer(root)), wake_maintenance=False,
                            _accept_until=time.monotonic() + 3 * CORE_HOLD_SECONDS)
+
+
+def _journal(root: Path, token: str) -> Path:
+    """What the core wrote down of the save before it changed anything (`save/journal.rs`)."""
+    from . import save_audit
+    from .collection_store import connection
+
+    return connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME) / f"{token}.jsonl"
+
+
+def _take_back(root: Path, tx: sqlite3.Connection, token: str, made: Sequence[Any]) -> None:
+    """Remove the files that `save_place` gave their names for a core that then made no commit.
+
+    This is the only place that takes one back, whether the core died, refused, or heard the answer too late, and
+    whether only some of the files were placed. It is inside the transaction that cancels the token, so the core cannot
+    commit any more, and the save that is served here afterwards finds the names free.
+
+    The core's journal names each file before it is placed. By then the store may have been free for others, so a file
+    goes only while it is the staged one, by its number and its bytes, and no row of the store has it. The folders in
+    ``made`` go where they are empty. After a process that died, an empty folder may stay.
+    """
+    from . import held_fs, vault
+
+    try:
+        written = _journal(root, token).read_bytes().splitlines()
+    except FileNotFoundError:
+        return
+    placed: dict[str, tuple[str, int | None]] = {}
+    for line in written:
+        with contextlib.suppress(ValueError):  # a core that died may have left half a line
+            entry = json.loads(line)
+            if "command" in entry:
+                placed.clear()  # the plan before this one was not committed
+            elif "original" in entry:
+                placed[entry["original"]] = (entry["sha256"], entry.get("inode"))
+    if not placed:
+        return
+    with held_fs.acquire(root).require() as filesystem:
+        for path, staged in placed.items():
+            if tx.execute("SELECT 1 FROM store_binaries WHERE path = ?", (path,)).fetchone() is None:
+                _remove(filesystem, path, staged)
+    vault._remove_empty_created_dirs(list(made))
+
+
+#: The errors of a path on which no placed file is: nothing is there, or a link or another disk, which nothing is placed on.
+_NOT_PLACED_THERE = frozenset({"MISSING", "UNSAFE_PATH", "CROSS_DEVICE"})
+
+
+def _nothing_placed(error: Any) -> bool:
+    """Whether ``error`` proves that no file was placed at its path. A name that is too long comes without a code of its own."""
+    return error is not None and (error.code in _NOT_PLACED_THERE
+                                  or (error.cause is not None and error.cause.errno == errno.ENAMETOOLONG))
+
+
+def _remove(filesystem: Any, path: str, staged: tuple[str, int | None]) -> None:
+    """Remove the file at ``path`` if it has the hash and the number of ``staged``. A link is never followed.
+
+    A file that cannot be looked at now, for want of a descriptor or a right, raises: the token stays open then, and a
+    later settling takes the file back.
+    """
+    from . import held_fs
+
+    folder, name = held_fs.split_relative(path)
+    above = filesystem.parent(folder, access="mutate")
+    if _nothing_placed(above.error):
+        return
+    with above.require() as parent:
+        opened = filesystem.file(parent, name, access="mutate")
+        if _nothing_placed(opened.error):
+            return
+        with opened.require() as file:
+            if file.identity.inode != staged[1]:
+                return
+            with os.fdopen(os.dup(file.descriptor), "rb") as held:
+                if hashlib.file_digest(held, "sha256").hexdigest() != staged[0]:
+                    return  # someone has written in it since
+            filesystem.unlink(file).require()
+        filesystem.flush_directory(parent).require()
 
 
 def claim(store: IdempotencyStore, key: str, digest: str, token: str) -> bool:

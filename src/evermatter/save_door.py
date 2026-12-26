@@ -21,6 +21,7 @@ from .collection_store import connection
 
 if TYPE_CHECKING:
     from .save_protocol import SaveReply
+    from .save_settle import Settled
     from .semantic_contract import SemanticCorpusContext
 
 logger = logging.getLogger(__name__)
@@ -292,7 +293,9 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         if logged is not None:
             query_log.log_write_call(written_path=_page_of(terminal), **logged)
             working_set_heat.note_citations(root, logged["cited_sources"])
-        terminal["leaf_result"] = _advised(root, terminal, said)
+        # Only a save that says which advice it went without has a place for it: evidence has none in its answer.
+        if "advice_skipped" in said:
+            terminal["leaf_result"] = _advised(root, terminal, said)
     if wrote:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))
@@ -342,6 +345,31 @@ def _follow_registry(root: Path, saved: Mapping[str, Any]) -> None:
             server.call(work)
     except Exception:  # noqa: BLE001 - the save stands, and a later save prunes again
         logger.debug("the work after a registry's save was not done", exc_info=True)
+
+
+def follow_settled(
+    vault_root, command: str, settled: Settled, *, login: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Follow a save of the core whose own call died, or did not learn of the commit, and return its terminal.
+
+    The call or the sweep that ends the save's claim does this, once. Nobody waits for the advice on the page any more,
+    so only what the advice stores is done. A sweep has no caller, and gives the save's as ``login``, the stored record
+    of its principal. A call that died after its own `follow_saved` and before its terminal was stored is followed
+    twice, which leaves one line too many in a log. A process that dies after it ended the claim and before this ran
+    leaves the save without it: the save and its answer stay, and only the line in the log and the heat are lost.
+    """
+    from . import save_protocol, write_advice, write_intake, writer_lease
+    from .governance.principal import request_scope
+
+    terminal = settled.result or {}
+    reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=settled.intents)
+
+    def work() -> dict[str, Any]:
+        with nullcontext() if login is None else request_scope(write_intake.restore_principal(login)), \
+                write_advice.suspended():
+            return follow_saved(vault_root, reply)
+
+    return writer_lease.run_after_terminal((str(terminal.get("request_id") or ""), command, "none"), work)
 
 
 @contextmanager

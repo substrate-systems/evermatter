@@ -19,7 +19,8 @@ import tempfile
 import time
 import tomllib
 import venv
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,9 @@ FAULT_FILE = "engine-fault.json"
 #: never leaves that to the decision alone: the engine answers no recall of a vault that hides a page, and the door looks
 #: once more whether the rules moved while it decided.
 CLOSED_FILE = "closed-pages.json"
+#: What comes into place once the engine has answered and before the door decides, while this file is there: each path
+#: with the one that it is moved from. The engine refuses a vault that has rules, so only then does the door decide by one.
+MEANWHILE_FILE = "meanwhile.json"
 #: Settings that the door's process alone starts with, while this file is there.
 DOOR_SETTINGS_FILE = "door-settings.json"
 FAULT = f"""
@@ -53,7 +57,7 @@ if "evermatter.read_door_process" in sys.orig_argv:
         os.environ.update(json.loads(settings.read_text()))
     from evermatter import read_engine_client
     ask, fault = read_engine_client.ReadEngineClient.request, pathlib.Path(__file__).with_name({FAULT_FILE!r})
-    closed, release = fault.with_name({CLOSED_FILE!r}), []
+    closed, release, meanwhile = fault.with_name({CLOSED_FILE!r}), [], fault.with_name({MEANWHILE_FILE!r})
     def released(*args, **how):
         return release[0](*args, **how) - {{*(json.loads(closed.read_text()) if closed.exists() else ())}}
     def request(*args, **frame):
@@ -62,6 +66,10 @@ if "evermatter.read_door_process" in sys.orig_argv:
             release.append(egress.release_among)
             egress.release_among = released
         answer = ask(*args, **frame)
+        if answer.reply is not None and meanwhile.exists():
+            for place, aside in json.loads(meanwhile.read_text()).items():
+                if os.path.exists(aside):
+                    os.rename(aside, place)
         if answer.reply is None or not fault.exists():
             return answer
         return dataclasses.replace(answer, reply={{**answer.reply, **json.loads(fault.read_text())}})
@@ -107,6 +115,11 @@ def result_of(response: httpx.Response) -> dict[str, Any]:
     return json.loads(text)["result"]
 
 
+def _any_route(advertised: dict[str, Any]) -> bool:
+    """Whether a door asks for any request. Raises ``TypeError`` while there is none, which ``Service.until`` waits out."""
+    return bool(advertised["tools"] or advertised["paths"])
+
+
 class Service:
     def __init__(self, root: Path, python: Path, environment: dict[str, str]):
         self.root, self.python = root, python
@@ -119,6 +132,7 @@ class Service:
             "XDG_CONFIG_HOME": str(root / "config"),
             "EVERMATTER_CONFIG_PATH": str(root / "config.json"),  # never the machine's own
             "EVERMATTER_LOG_DIR": str(root / "logs"),
+            "EVERMATTER_DISABLE_QUERY_LOG": "",
             "EVERMATTER_CALL_LEDGER_DIR": str(root / "ledger"),
             "EVERMATTER_BASE_URL": ISSUER,
             "GITHUB_CLIENT_ID": "fixture-client",
@@ -242,6 +256,18 @@ class Service:
         """Have the door's release decision keep back these pages, or none that it lets go by itself."""
         self._plant(CLOSED_FILE, pages)
 
+    @contextmanager
+    def meanwhile(self, moves: dict[Path, Path]) -> Iterator[None]:
+        """Have each path of ``moves`` come from the other one after the engine's next answer, until the block ends."""
+        self._plant(MEANWHILE_FILE, {str(place): str(aside) for place, aside in moves.items()})
+        try:
+            yield
+        finally:
+            self._plant(MEANWHILE_FILE, None)
+            for place, aside in moves.items():
+                if place.exists():
+                    place.rename(aside)
+
     def door_settings(self, settings: dict[str, str] | None) -> None:
         """Give the next door that starts settings that its worker does not have, or the worker's again."""
         self._plant(DOOR_SETTINGS_FILE, settings)
@@ -255,7 +281,7 @@ class Service:
         return self.door()["door"]["shadow"][command]
 
     def wait_for_door(self, seconds: float = READY_SECONDS) -> None:
-        self.until(lambda: self.door()["ingress"]["advertised"]["tools"], seconds)
+        self.until(lambda: _any_route(self.door()["ingress"]["advertised"]), seconds)
 
     def running(self, **settings: str) -> None:
         """Have the service run with these settings, and with its door ready when they switch it on."""
@@ -266,7 +292,7 @@ class Service:
         if any(name.startswith("EVERMATTER_READ_DOOR_") and value == "on" for name, value in settings.items()):
             self.wait_for_door()
         if "shadow" in settings.values():
-            self.until(lambda: self.door()["ingress"]["shadow"]["advertised"]["tools"], READY_SECONDS)
+            self.until(lambda: _any_route(self.door()["ingress"]["shadow"]["advertised"]), READY_SECONDS)
 
     # -- the callers --------------------------------------------------------------------------------------------
 
@@ -328,7 +354,7 @@ class Service:
         assert "structuredContent" in result, (result, self.tail())
         return result["structuredContent"]
 
-    def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
+    def post_rest(self, command: str, arguments: dict[str, Any], **headers: str) -> httpx.Response:
         return self.ask(
             "POST", f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
-            headers={"authorization": f"Bearer {REST_KEY}"})
+            headers={"authorization": f"Bearer {REST_KEY}", **headers})

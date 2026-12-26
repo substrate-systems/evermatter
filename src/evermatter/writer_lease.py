@@ -35,7 +35,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
-from contextvars import ContextVar, Token
+from contextvars import ContextVar, Token, copy_context
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property, partial, wraps
@@ -174,6 +174,8 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # Its leaf holds the boundary around the duplicate lookup and the write (`commands.op_preserve`).
+        "preserve_evidence",
         # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
         # absorbing guard itself, so only its acquire waits and the commit body runs once.
         UPLOAD_PRESERVE,
@@ -509,6 +511,21 @@ def defer_until_terminal_persisted(work: Callable[[], list[object]]) -> bool:
         return False
     queue.append(work)
     return True
+
+
+def run_after_terminal(trace: tuple[str, str, str], work: Callable[[], Any]) -> Any:
+    """Run ``work`` as a late step of the mutation ``trace``, whose terminal is stored already.
+
+    What it defers has no terminal left to wait for, so that is done or dropped at once, as outside a mutation. Nothing
+    that it marks reaches the caller, which may be a mutation of its own.
+    """
+    def bound() -> Any:
+        _ACTIVE_MUTATION_TRACE.set(trace)
+        _ACTIVE_POST_TERMINAL_FANOUT.set(None)
+        _ACTIVE_POST_TERMINAL_HOUSEKEEPING.set(None)
+        return work()
+
+    return copy_context().run(bound)
 
 
 def terminal_follows() -> bool:
@@ -2079,7 +2096,7 @@ def parts_unconfirmed() -> Iterator[None]:
         yield
     except _PartialResultLost:
         raise
-    except Exception as error:
+    except (Exception, request_budget.ReadBudgetExhausted) as error:
         if _raised_after_commit(error, _ACTIVE_MUTATION_COMMITTED.get(), even_if_reported=True):
             raise _PartialResultLost(None) from error
         raise
@@ -2110,6 +2127,44 @@ def post_leaf_refusal(error: BaseException) -> BaseException:
         details={"status": "uncertain", "committed": None,
                  "post_leaf_refusal": str(refusal.get("code") or "OP_ERROR")},
     )
+
+
+def _continues_when_resent(command: Any, kwargs: dict[str, Any]) -> bool:
+    """Whether a resend of this action does its next step, so the call's own request id joins its implicit scope."""
+    return command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
+
+
+def resend_replays(command: Any, kwargs: dict[str, Any], *, key: str | None, scope: str | None) -> bool:
+    """Whether the same request, sent again, returns the outcome kept under its `key` or its implicit `scope`."""
+    from .maintenance_jobs import JOB_MODES
+
+    if _replay_route(command, kwargs).bypass_generic_replay:
+        return False
+    return bool(key) or bool(scope) and not (
+        _continues_when_resent(command, kwargs)
+        # Each start of a job is a new job (`invoke_command`).
+        or command.name == "maintain_memory" and kwargs.get("mode") in JOB_MODES
+    )
+
+
+def stopped_answer(stopped: request_budget.ReadBudgetExhausted, *, write: bool, replayable: bool = False) -> OpError:
+    """The refusal of a call that `stopped` ended at a point that does not tell whether a write committed.
+
+    A resend of a `replayable` write returns the save that was made, or makes it now.
+    """
+    from .collection_store import connection
+
+    if not write:
+        return connection.stopped_read(stopped)
+    refusal = post_leaf_refusal(connection.stopped_read(stopped))
+    refusal.message = "a check around this save was stopped, so its outcome is not reported"
+    refusal.args = (f"{refusal.code}: {refusal.message}",)
+    if replayable:
+        refusal.details["fate"] = (
+            "Whether it was saved is not known. Send the same request again: a save that was made is returned, "
+            "not made twice."
+        )
+    return refusal
 
 
 @dataclass
@@ -4680,6 +4735,7 @@ class IdempotencyStore:
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         head_receipt: Callable[[str], Any] | None = None,
         settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
@@ -4694,7 +4750,9 @@ class IdempotencyStore:
         the named request, or None. It raises that leaf's error again while the coordinator lacks the head, and a lost
         outcome once the live store lacks the commit. `head_receipt` reads that receipt again for every later retry of
         a settled record. `settle` decides the outcome of a save that the save core was asked for
-        (`save_settle.settle`), so it runs here only once the core can no longer commit it.
+        (`save_settle.settle`), so it runs here only once the core can no longer commit it. `follow` does what comes
+        after the commit of such a save and returns its terminal (`save_door.follow_settled`), when this call is the
+        one that ends its claim: the call that asked the core has not come that far.
         """
         from . import source_result_custody
 
@@ -4739,6 +4797,8 @@ class IdempotencyStore:
                     raise
                 settled = settle(claim.token)
                 continue
+            if disposition == "settled" and settled is not None:
+                disposition, stored = "completed", self._followed(key, digest, settled, follow)
             if disposition == "owner":
                 break
             if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
@@ -5115,6 +5175,7 @@ class IdempotencyStore:
             if row is None and settled is not None and settled.saved:
                 return self._saved_disposition(settled)
             if row is not None:
+                was_open = row[1] == "executing"
                 try:
                     row = self._abandon_if_dead(
                         conn,
@@ -5136,6 +5197,8 @@ class IdempotencyStore:
                     if source_result is not None and row[5] and row[6]:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
+                    if was_open and settled is not None and disposition[0] == "completed":
+                        return "settled", disposition[1]  # by this call, so no other one follows the save
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
@@ -5250,6 +5313,7 @@ class IdempotencyStore:
         self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
@@ -5265,7 +5329,7 @@ class IdempotencyStore:
         every pass reads it again. The sweep gives `report_head`, which checks the head without waiting: the claim
         reads "applied" once the coordinator has acknowledged it, as a retry's does, and "unknown" once the live store
         no longer holds the commit. The sweep gives `settle` too, which asks the store about a save that the save core
-        was asked for; without it such a claim reads "open".
+        was asked for; without it such a claim reads "open". `follow` is `run`'s.
         """
         if not self.path.exists():
             return "missing", None
@@ -5292,7 +5356,7 @@ class IdempotencyStore:
                 except OpError:
                     settled = None  # the store cannot be asked now
                 if settled is None or not self.settle_dead_claim(
-                        key, holder, commit_evidence, settled, input_kept=False):
+                        key, holder, commit_evidence, settled, input_kept=False, follow=follow):
                     return "open", None
             stands = self.dead_redeem_claim(key, commit_evidence, report_head=report_head)
             return stands if settled.saved or stands[0] != "missing" else ("uncommitted", None)
@@ -5422,6 +5486,25 @@ class IdempotencyStore:
         token = None if row is None else row[0]
         return token if token is not None and save_settle.asked_at(token) > now - save_settle.CLAIM_SECONDS else None
 
+    def _followed(
+        self, key: str, digest: str, settled: save_settle.Settled,
+        follow: Callable[[save_settle.Settled], Any] | None,
+    ) -> Any:
+        """The terminal of a save whose claim this process has just ended, once `follow` did what comes after a commit.
+
+        A step of it that fails leaves the terminal as the core stored it, because the save stands.
+        """
+        if follow is None:
+            return settled.result
+        try:
+            terminal = follow(settled)
+            if terminal != settled.result:
+                self._replace_completed(key, digest, terminal)
+        except (Exception, request_budget.ReadBudgetExhausted):
+            logger.warning("what follows a settled save could not be done", exc_info=True)
+            return settled.result
+        return terminal
+
     @staticmethod
     def _saved_disposition(settled: save_settle.Settled) -> tuple[str, Any]:
         """How a claim reads whose save the store proves, with the reply that the core stored or without one."""
@@ -5464,12 +5547,13 @@ class IdempotencyStore:
 
     def settle_dead_claim(
         self, key: str, holder: _ExecutionAttempt, commit_evidence: Any, settled: save_settle.Settled | None = None,
-        *, input_kept: bool = True,
+        *, input_kept: bool = True, follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> bool:
         """Apply the retry path's transition to the `executing` claim that `dead_claim` holds; False for any other.
 
         Its terminal update clears the claim's input. A claim whose token was cancelled ends as one without a token
         where a row of the intake keeps its input, which then decides its retry. Without such a row the claim goes.
+        `follow` is `run`'s.
         """
         now = self.clock()
         with self._connect() as conn:
@@ -5482,8 +5566,10 @@ class IdempotencyStore:
             if settled is not None and not settled.saved and input_kept:
                 conn.execute("UPDATE mutations SET core_token = NULL WHERE key = ? AND core_token = ?",
                              (key, settled.token))
-            self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence, settled=settled)
-            return True
+            ended = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence, settled=settled)
+        if settled is not None and settled.result is not None and ended is not None and ended[1] == "completed":
+            self._followed(key, row[0], settled, follow)
+        return True
 
     def _abandon_if_dead(
         self,
@@ -8709,7 +8795,7 @@ class LeaseManager:
                     # client can correlate the pair on `operation_id` and see `terminal`
                     # is false, instead of reading the first response as the outcome.
                     return attach_evidence(needs_review_terminal(leaf_result), gate_context)
-            except Exception as error:
+            except (Exception, request_budget.ReadBudgetExhausted) as error:
                 if isinstance(error, _HeadUnreported):
                     # The call's own identity names the receipt a settled retry returns, not a step's.
                     error.request_id = request_id
@@ -8721,6 +8807,11 @@ class LeaseManager:
                     )
                     # A leaf that returned before this raise keeps naming the parts it left out.
                     raise _lost_result_error(leaf_result) from error
+                if isinstance(error, request_budget.ReadBudgetExhausted):
+                    # An `Exception` gives the claim back, so the same request under the same key can run.
+                    from .collection_store import connection
+
+                    raise connection.stopped_save(error) from error
                 raise
             finally:
                 commit_state["observed"] = _ACTIVE_MUTATION_COMMITTED.get()
@@ -9326,13 +9417,14 @@ class LeaseManager:
         # stages client handles first -- up to eight network fetches against a
         # batch deadline -- and its leaf takes the mutation boundary itself,
         # once per committed artifact (`client_artifacts.capture_source_artifacts`),
-        # exactly as `preserve_artifacts` does. Its text lane routes to `add`,
-        # which guards nothing and depends on this outer boundary. So the name
-        # cannot join `_NARROW_BOUNDARY_COMMANDS`: narrowing it wholesale would
-        # leave a text capture unguarded, and leaving it out holds the vault
-        # lock across every fetch and blocks all other writers for the
-        # duration. The boundary follows the invocation, not the command.
+        # exactly as `preserve_artifacts` does. Its text lane takes it around
+        # the duplicate lookup and the commit (`commands._add_source`). Its
+        # other lanes, an adoption, a reserved capture and a correction of the
+        # metadata alone, still depend on this outer boundary, so the name cannot join
+        # `_NARROW_BOUNDARY_COMMANDS`. The boundary follows the invocation, not
+        # the command.
         narrow_source_artifact_commit = _narrow_source_artifact_commit(command, kwargs)
+        narrow_source_text_commit = _narrow_source_text_commit(command, kwargs)
         narrow_relation_registry_commit = (
             command.name == "schema_memory"
             and kwargs.get("subject", "contract") == "relations"
@@ -9424,6 +9516,7 @@ class LeaseManager:
             narrow_media_commit
             or narrow_tier2_file_commit
             or narrow_source_artifact_commit
+            or narrow_source_text_commit
             or narrow_relation_registry_commit
             or narrow_registry_save
             or narrow_new_entity
@@ -9552,9 +9645,13 @@ class LeaseManager:
                             receipt_id=None, idempotency_key=None,
                         ),
                     )
-                except Exception as error:
+                except (Exception, request_budget.ReadBudgetExhausted) as error:
                     if _raised_after_commit(error, commit_state["observed"]):
                         raise _PostCommitOutcomeUncertain() from error
+                    if isinstance(error, request_budget.ReadBudgetExhausted):
+                        from .collection_store import connection
+
+                        raise connection.stopped_save(error) from error
                     raise
 
             def run_idempotent() -> Any:
@@ -9571,6 +9668,11 @@ class LeaseManager:
                     from . import capture_attempts
 
                     return capture_attempts.pending(self, mutation_subject, kwargs["reservation"])
+
+            def follow_settled(settled: save_settle.Settled) -> Any:
+                from . import save_door
+
+                return save_door.follow_settled(mutation_subject, command.name, settled)
 
             def run_source_idempotent() -> Any:
                 def record_definite_validation_refusal(error: Exception) -> None:
@@ -9619,6 +9721,7 @@ class LeaseManager:
                         report_head=self.report_collection_head,
                         head_receipt=self.collection_receipt,
                         settle=lambda token: save_settle.settle(mutation_subject, token),
+                        follow=follow_settled,
                 )
 
             try:
@@ -11536,6 +11639,31 @@ def active_direct_mutation_guard(vault_root: os.PathLike[str] | str, *, state_ro
     return boundary in _ACTIVE_DIRECT_MUTATION_GUARDS.get()
 
 
+def _answers_stopped_reads(function: Callable[..., Any]) -> Callable[..., Any]:
+    """Answer a stopped read as a refusal at the one dispatcher of MCP, REST, the CLI and the transfer routes.
+
+    A `ReadBudgetExhausted` that leaves here is no `Exception`: no surface answers it, and it ends the MCP endpoint for
+    every caller. A caller that set an allowance of its own gets the error, because it holds the answer.
+    """
+    @wraps(function)
+    def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
+        try:
+            return function(command, *injected, **kwargs)
+        except request_budget.ReadBudgetExhausted as stopped:
+            if request_budget.current_checkpoint() is not None:
+                raise
+            from .commands import invocation_writes_outside_writer
+
+            raise stopped_answer(
+                stopped,
+                write=not _invocation_reads_only(command, kwargs) or invocation_writes_outside_writer(command, kwargs),
+                replayable=resend_replays(command, kwargs, key=kwargs.get("idempotency_key"),
+                                          scope=kwargs.get("implicit_idempotency_scope")),
+            ) from stopped
+
+    return wrapped
+
+
 def _invocation_provenance(
     function: Callable[..., Any],
 ) -> Callable[..., Any]:
@@ -12142,6 +12270,19 @@ def _prepare_heading_registry(
         pass
 
 
+@contextmanager
+def _before_dispatch(write: bool) -> Iterator[None]:
+    """Refuse a write that a stopped read ends before its dispatch: nothing ran, so nothing was saved."""
+    try:
+        yield
+    except request_budget.ReadBudgetExhausted as stopped:
+        if not write:
+            raise
+        from .collection_store import connection
+
+        raise connection.stopped_save(stopped) from stopped
+
+
 def _collection_store_thread(func):
     """Run a store-routed collection request on the store thread of the service serving its
     vault, in the caller's context (``collection_store.runtime.route``)."""
@@ -12204,8 +12345,9 @@ def _collection_store_thread(func):
                 # A title names a collection that the store may own; the request routes by the one it names.
                 entry = time.monotonic()
                 try:
-                    kwargs = store_runtime.titled_arguments(command.name, injected[0], kwargs,
-                                                            write=not (read_only or import_status))
+                    with _before_dispatch(not (read_only or import_status)):
+                        kwargs = store_runtime.titled_arguments(command.name, injected[0], kwargs,
+                                                                write=not (read_only or import_status))
                 except Exception as error:
                     if not (read_only or import_status):
                         # This refusal leaves before `invoke` runs, so a refused write records itself here.
@@ -12230,9 +12372,10 @@ def _collection_store_thread(func):
                     control = invoke_control_arguments()
                     arguments = {key: value for key, value in kwargs.items() if key not in control}
                     # `invoke_command` refuses a reserved path before any dispatch, and that refusal comes first.
-                    refusal = None if reserved_preflight(command, arguments) else refusal_before_waiting(
-                        command, Path(injected[0]), arguments
-                    )
+                    with _before_dispatch(True):
+                        refusal = None if reserved_preflight(command, arguments) else refusal_before_waiting(
+                            command, Path(injected[0]), arguments
+                        )
                     if refusal is not None:
                         _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), refusal,
                                                     time.monotonic() - entry)
@@ -12520,6 +12663,8 @@ def _worker_write_reply(
                 )
             )
         except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - never emit an unfiltered error
+            if committed is False and isinstance(failure, request_budget.ReadBudgetExhausted):
+                raise store_connection.stopped_save(failure) from None
             if committed is False and not isinstance(failure, TerminalReadUnavailable):
                 # A filter fault fails each retry the same way. Use the store-thread behavior.
                 raise
@@ -12587,6 +12732,7 @@ def _command_field(command: Any, name: str) -> Any:
     return getattr(command, name, getattr(Command, name))
 
 
+@_answers_stopped_reads
 @_invocation_provenance
 @_read_only_guard
 @_busy_write_intake
@@ -12757,9 +12903,7 @@ def invoke_command(
         # stored handle for 600 s after a cancel would hand back a dead job.
         implicit_idempotency_scope = None
         dispatch_command = replace(command, leaf=maintenance_jobs.start_leaf(command, injected, kwargs))
-    if implicit_idempotency_scope is not None and (
-        command.name == "manage_packs" or curation_module.continues_when_repeated(command.name, kwargs)
-    ):
+    if implicit_idempotency_scope is not None and _continues_when_resent(command, kwargs):
         # A continuing action (resume, relocate, a paused pack install) advances as far as one call's budget allows, and
         # every call carries the same arguments, so the call's own request id joins the scope: a
         # new call runs the next steps instead of replaying the last reply for 600 s, while a
@@ -12885,14 +13029,26 @@ def invoke_command(
                 with call_spans.span("command.terminal_filter"):
                     try:
                         return postfilter(command.name, result, injected[0], request_kwargs=kwargs)
+                    except request_budget.ReadBudgetExhausted as stopped:
+                        raise stopped_answer(
+                            stopped, write=True, replayable=not job_start and resend_replays(
+                                command, kwargs, key=idempotency_key, scope=implicit_idempotency_scope),
+                        ) from stopped
                     except Exception as error:
                         converted = post_leaf_refusal(error)
                         if converted is error:
                             raise
                         raise converted from error
             except BaseException as error:
-                with call_spans.span("command.terminal_filter"):
-                    postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
+                try:
+                    with call_spans.span("command.terminal_filter"):
+                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
+                except request_budget.ReadBudgetExhausted as stopped:
+                    if isinstance(error, OpError) and (error.details or {}).get("committed") is False:
+                        from .collection_store import connection
+
+                        raise connection.stopped_save(stopped) from None
+                    raise
                 raise
     # The try lives INSIDE the boundary so `collector` is still bound when the
     # filter runs: `disclosure_boundary`'s `finally` resets the contextvar on
@@ -13234,6 +13390,20 @@ def _narrow_source_artifact_commit(command: Any, kwargs: Mapping[str, Any]) -> b
     return (
         command.name == "capture_source"
         and bool(kwargs.get("files"))
+        and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+    )
+
+
+def _narrow_source_text_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:
+    """A source capture of a text: its leaf takes the guard around the duplicate lookup and the commit.
+
+    It fetches nothing before that, so unlike a capture of files it may run again after a busy refusal (`rerun_safe`).
+    """
+    return (
+        command.name == "capture_source"
+        and bool(kwargs.get("content"))
+        # A reservation is judged with the vault held, before any of its text is.
+        and not any(kwargs.get(other) for other in ("files", "adoption", "upload", "capture_reservation"))
         and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
     )
 

@@ -830,6 +830,8 @@ class _Projection:
             self.publishes += 1
             again = self.lost_count != lost_count
             if not again:
+                # With the mark goes the payload that lacked the lost update: no reader finds one without the other.
+                self.published, self.version = payload, self.version + 1
                 self.lost, self.pin = False, None
             elif not self.lost:
                 # A newer build cleared the mark. This build may lack any commit after its own points, also one that

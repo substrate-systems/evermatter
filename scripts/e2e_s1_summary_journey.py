@@ -636,7 +636,7 @@ async def protected_members(journey: Journey, owner: Session, recipient: Session
             try:
                 await recipient.call("read_memory", path=candidate)
             except Refused as refusal:
-                expect(refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ") == "[withheld]",
+                expect(refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ") == "[unavailable]",
                        "the member read disclosed a protected path or existence", refusal.message)
             else:
                 raise RuntimeError("the recipient read a protected member or manifest")
@@ -1677,7 +1677,7 @@ async def field_release_journey(journey: Journey) -> None:
                     except Refused as refusal:
                         # The terminal RAW gate serves this fixed opaque token on MCP, including errors.
                         message = refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ")
-                        expect(refusal.code == "UNKNOWN" and message == "[withheld]",
+                        expect(refusal.code == "UNKNOWN" and message == "[unavailable]",
                                "the RAW read did not return its opaque refusal", refusal.message)
                         messages.append(refusal.message)
                     else:

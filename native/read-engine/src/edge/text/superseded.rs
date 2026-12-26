@@ -110,8 +110,8 @@ mod tests {
                 let (id, tags) = (("evermatter_id", "00000000-0000-4000-8000-000000000001"), std::slice::from_ref(&tag));
                 New {
                     note_type: "insight", id, title: "Bell chain", top: &[], classes: Classes { field: "sensitivity", names: &[] },
-                    project: None, status: "active", made: &at, lead: &[], sources: &[], projects: &[], tail: &[], tags, supersedes,
-                    content: "Hang a chain.\n\n---\n\nsupersedes: nothing",
+                    project: None, status: "active", made: &at, lead: &[], sources: &[], projects: &[], filed: None, tail: &[], tags,
+                    supersedes, content: "Hang a chain.\n\n---\n\nsupersedes: nothing",
                 }
                 .page()
                 .map(text)

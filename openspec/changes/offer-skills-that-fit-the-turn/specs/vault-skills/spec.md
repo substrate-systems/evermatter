@@ -106,7 +106,7 @@ It SHALL report a skill over a scanned connector's limits — 100 KB a text file
 
 The `skill` block SHALL carry `files`: the files in the skill's folder other than `SKILL.md`, each by its path in the folder with the ref that the read tool opens.
 It SHALL list at most 50, by path, and give the count left out. A file that egress withholds SHALL NOT appear or be counted.
-A file below a folder with its own `SKILL.md` SHALL NOT appear. A file that is no UTF-8 text SHALL be marked `binary`, with no ref.
+A file of a nested folder with its own `SKILL.md` SHALL NOT appear. A file that is not UTF-8 SHALL be marked `binary`, with no ref.
 When the files cannot be listed, `files_unchecked` SHALL say so in their place.
 
 #### Scenario: An image in a skill's folder is marked binary

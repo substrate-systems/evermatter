@@ -151,6 +151,12 @@ pub fn normalized(raw: &str) -> String {
     out
 }
 
+/// `_dedupe_edges`: only the first edge of each key stays. What a page links is read from these.
+pub fn keep_first(edges: &mut Vec<Edge>, path: &str) {
+    let mut seen = HashSet::new();
+    edges.retain(|edge| seen.insert(edge.key(path)));
+}
+
 /// The first edge of each key, in order: the ones that the table keeps.
 pub fn rows(edges: Vec<Edge>, page: &Page) -> Derived<Vec<Row>> {
     let page_type = page.text_field("type")?;

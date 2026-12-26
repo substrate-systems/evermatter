@@ -1,9 +1,10 @@
 //! The private journal: each save's request and the bytes that it replaces, written before the save starts.
 //!
 //! One file per save, named by its token, with one JSON object on each line: the request first, then every page that
-//! the save changes, as it was. A save that begins anew, or whose plan is made anew, writes its request again, so what
-//! counts is the last request and the pages after it. It lies outside the vault and is kept as long as the save's
-//! outcome.
+//! the save changes, as it was, and the path, the hash and the file number (inode) of every file that is no page, by
+//! which Python takes back a file that it placed for no commit. A save that begins anew, or whose plan is made anew,
+//! writes its request again, so what counts is the last request and what follows it. It lies outside the vault and is
+//! kept as long as the save's outcome.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -26,6 +27,8 @@ pub struct Journal {
     kept: BTreeMap<PageRef, i64>,
     /// How much an earlier save under the same token had written.
     start: u64,
+    /// Whether a line names a file, which only this journal can take back.
+    noted: bool,
 }
 
 fn failed(_: io::Error) -> Refusal {
@@ -38,7 +41,7 @@ impl Journal {
         let file = boundary::private(OpenOptions::new().append(true), &path).map_err(failed)?;
         let start = file.metadata().map_err(failed)?.len();
         let request = format!("{}\n", json!({"token": token.as_str(), "command": command, "args": args}));
-        Journal { path, file, request, kept: BTreeMap::new(), start }.begun()
+        Journal { path, file, request, kept: BTreeMap::new(), start, noted: false }.begun()
     }
 
     /// The journal with its request in it. Where the disk has no room for that, no part of it stays: the audit takes a
@@ -72,8 +75,22 @@ impl Journal {
         Ok(true)
     }
 
+    /// Say which file Python is about to place for the save, with the number that it keeps under its new name, so that
+    /// it can be taken back when no commit follows (`save_settle`). The line has no `path`, which the line of a page has.
+    pub fn note(&mut self, page: &PageRef, sha256: &str, inode: i64) -> Result<(), Refusal> {
+        let line = json!({"original": page.as_str(), "sha256": sha256, "inode": inode});
+        self.noted = true;
+        self.file.write_all(format!("{line}\n").as_bytes()).map_err(failed)
+    }
+
+    /// Put the lines on the disk, and the name of a journal that names a file: without the name, a file that Python
+    /// placed before the power failed would lie in the vault, and nothing would say that no save has it.
     pub fn sync(&self) -> Result<(), Refusal> {
-        self.file.sync_data().map_err(failed)
+        self.file.sync_data().map_err(failed)?;
+        match self.path.parent().filter(|_| self.noted) {
+            Some(folder) => File::open(folder).and_then(|folder| folder.sync_all()).map_err(failed),
+            None => Ok(()),
+        }
     }
 
     /// Drop the lines of a save that changed nothing.
@@ -154,6 +171,20 @@ mod tests {
         assert_eq!(left, written);
     }
 
+    /// The folder is gone here, so the name of the journal cannot get to the disk any more, while its lines still can.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_journal_that_names_a_file_is_on_the_disk_with_its_own_name() {
+        let folder = std::env::temp_dir().join(format!("evermatter-journal-name-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let token = Token::try_from("0123456789ab7000800000000000abcd".to_owned()).unwrap();
+        let mut journal = Journal::begin(&folder, &token, Command::SaveEvidence, &json!({"title": "Fog at the pier"})).unwrap();
+        journal.note(&PageRef::new("fog.png").unwrap(), "a", 7).unwrap();
+        journal.sync().unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(matches!(journal.sync(), Err(Refusal::Journal)));
+    }
+
     /// A file that stays is read as a save that may be lost, for a save that never began.
     #[cfg(target_os = "linux")]
     #[test]
@@ -162,7 +193,8 @@ mod tests {
         let on_a_full_disk = |start| {
             fs::write(&path, "").unwrap();
             let file = OpenOptions::new().append(true).open("/dev/full").unwrap();
-            let journal = Journal { path: path.clone(), file, request: "{}\n".into(), kept: BTreeMap::new(), start };
+            let request = "{}\n".into();
+            let journal = Journal { path: path.clone(), file, request, kept: BTreeMap::new(), start, noted: false };
             assert!(matches!(journal.begun(), Err(Refusal::Journal)));
             path.exists()
         };

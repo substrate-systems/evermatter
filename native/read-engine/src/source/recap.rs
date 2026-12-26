@@ -70,13 +70,12 @@ pub fn read(args: &Value, secrets: &Secrets) -> Result<Recap, Refusal> {
     require(wire.episode.as_deref().is_none_or(is_key), ArgsUnported)?;
     let one = |text: &String| line(text).ok_or_else(|| back(ArgsUnported));
     let many = |list: Option<Vec<String>>| list.unwrap_or_default().iter().map(one).collect::<Result<Vec<_>, _>>();
-    let recap = Recap {
+    let mut recap = Recap {
         key: wire.episode,
         title: one(&wire.subject)?,
         summary: one(&wire.summary)?,
         lists: [many(wire.worked_on)?, many(wire.decided)?, many(wire.open)?, many(wire.said)?],
         about: many(wire.about)?,
-        // Python drops a label that is none, after it has looked for a secret in it.
         client: wire.client,
         classes: wire.sensitivity,
     };
@@ -86,7 +85,8 @@ pub fn read(args: &Value, secrets: &Secrets) -> Result<Recap, Refusal> {
         let is_plain = !text.contains("[[") && !carriers::may_carry(text);
         require(is_plain && !may_hold_a_secret(text, secrets), ArgsUnported)?;
     }
-    require(recap.client.as_deref().is_none_or(is_label), ArgsUnported)?;
+    // Python looks for a secret in any name of a client, and then keeps only a name that is a label.
+    recap.client = recap.client.filter(|name| is_label(name));
     let bytes = recap.summary.len() + recap.body().len();
     let is_short = recap.title.chars().count() <= MAX_SUBJECT && bytes <= MAX_BYTES;
     let is_few = recap.decided().len() <= MAX_DECIDED && recap.about.len() <= MAX_ABOUT;
@@ -229,7 +229,7 @@ mod tests {
             serde_json::json!({"decided": vec!["a"; 21]}),
             serde_json::json!({"summary": "a".repeat(MAX_BYTES)}),
             serde_json::json!({"episode": format!("ep-{}", digits.to_uppercase())}),
-            serde_json::json!({"client": "Two words"}),
+            serde_json::json!({"client": format!("key {digits}AB")}),
             serde_json::json!({"sensitivity": "health"}),
             serde_json::json!({"sensitivity": ["health", null]}),
         ] {
@@ -237,6 +237,14 @@ mod tests {
         }
         let kept = asked(serde_json::json!({"episode": format!("ep-{digits}"), "open": [" a\u{2028}\tb\u{a0} c "]})).unwrap();
         assert_eq!(kept.body(), "### Worked on\n\n- a\n\n### Open\n\n- a b c");
+    }
+
+    /// Catches a recap that is lost, or that names a client as Python does not, since the name is no label.
+    #[test]
+    fn a_client_is_named_by_a_label_only() {
+        for (client, kept) in [("harbor-desk", Some("harbor-desk")), ("Harbor desk", None), ("harbor-desk\n", None), ("", None)] {
+            assert_eq!(asked(serde_json::json!({"client": client})).unwrap().client.as_deref(), kept, "{client:?}");
+        }
     }
 
     /// A page that somebody edited holds no decisions that a later note could have taken from this recap.

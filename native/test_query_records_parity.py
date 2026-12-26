@@ -12,13 +12,20 @@ import asyncio
 import dataclasses
 import datetime as dt
 import functools
+import io
 import json
+import time
 from pathlib import Path
 
 import pytest
 from _public_call import public_call
 from fastmcp import Client
 from test_collection_claims import _write_observation
+from test_collection_store_derived import DAYS, DERIVED, _archive
+from test_collection_store_derived import PATH as SAMPLED
+from test_collection_store_derived import TEXT as SAMPLED_TEXT
+from test_collection_store_import_exports import SAMPLES
+from test_collection_store_service import imported
 from test_governance_egress import write_rule, write_scope
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
@@ -42,6 +49,7 @@ from evermatter import (
     read_engine_client,
     record_currency,
     records,
+    server_transfer,
     structured_collections,
 )
 from evermatter import server as server_module
@@ -382,6 +390,43 @@ def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
     ask(scenario)
 
 
+def test_a_row_is_found_by_its_id_and_shows_what_stands_beside_every_row_where_it_is_named(ask):
+    """An agent that saved a row reads it again by its id, and names the id or the version among the columns."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        rows = (await python_query(client, {"collection": CID}))["rows"]
+        ids = [row["record_id"] for row in rows]
+        for op, value, count in (
+            ("eq", ids[0], 1), ("ne", ids[0], 6), ("in", ids[2:5], 3), ("nin", ids[2:5], 4), ("in", ids[1], 1),
+            ("startswith", ids[1].upper(), 1), ("contains", ids[1][9:], 1), ("contains", "-", 7), ("eq", ids[0].upper(), None),
+            ("gte", ids[3], None), ("gt", 12, 0), ("eq", 12, 0), ("eq", None, 0), ("exists", None, 7), ("missing", None, 0),
+        ):
+            found = await asker.compare({"collection": CID, "filters": [{"column": "record_id", "op": op, "value": value}]}, op)
+            assert count is None or found["total_matched"] == count, (op, value)
+        known = {"column": "record_id", "value": ids[0]}
+        await asker.compare({"collection": CID, "filters": [known, {"column": "vessel", "value": "Gannet"}]}, "and another")
+        others = {"filters": [{**known, "op": "ne"}]}
+        for args in ({"sort_by": "tons", "limit": 2}, {"columns": ["note", "record_id"], "limit": 4}):
+            await walk(asker, {"collection": CID, **others, **args}, 6)
+        for aggregate in ("count", "sum:tons", "group:rig"):
+            await asker.compare({"collection": CID, **others, "options": {"aggregate": aggregate}}, aggregate)
+
+        for columns in (
+            ["record_id", "vessel"], ["vessel", "ambiguous"], ["item_version"], ["vessel", "record_id", "vessel", "record_id"],
+            ["item_version", "ambiguous", "note", "inferred", "record_id", "collection_id"],
+        ):
+            shown = await asker.compare({"collection": CID, "columns": columns, "sort_by": "vessel"}, str(columns))
+            assert list(shown["rows"][0])[:len(set(columns))] == list(dict.fromkeys(columns)), "control"
+        for args in (
+            {"columns": ["vessel", "parent_record_id"]}, {"columns": ["child_index"]}, {"columns": ["berth"]},
+            {"sort_by": "record_id"}, {"filters": [{"column": "item_version", "value": rows[0]["item_version"]}]},
+            {"filters": [{"column": "berth", "value": "north"}]},
+        ):
+            assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+
+    ask(scenario)
+
+
 def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_browse_left_out(ask, vault_root, monkeypatch):  # noqa: F811
     """Rows in the store's order, a row without the file that it came from, or a browse that hides its cut."""
     async def scenario(client, asker):
@@ -407,6 +452,12 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
 
         listed = await asker.compare({"collection": LOGGED}, "log")
         assert [row["day"] for row in listed["rows"]] == ["2026-01-09"] * 2 + ["2026-01-02"] * 2 + ["2026-01-05"] * 2
+        every = {"column": "record_id", "op": "exists"}
+        await walk(asker, {"collection": LOGGED, "filters": [every], "limit": 4}, 6)
+        await walk(asker, {"collection": CID, "filters": [every], "columns": ["record_id", "note"]}, len(rows))
+        # To compare a key, Python reads every row, and it names the files in that order, however the rows are sorted.
+        for args in ({"sort_by": "tons", "descending": True}, {"sort_by": "vessel", "limit": 3, "columns": ["vessel"]}):
+            await walk(asker, {"collection": CID, "filters": [every], **args}, len(rows))
         for args in ({"limit": 4}, {"sort_by": "berth"}, {"filters": [{"column": "day", "op": "gte", "value": "2026-01-05"}]}):
             await walk(asker, {"collection": LOGGED, **args}, 4 if "filters" in args else 6)
         await asker.compare({"collection": LOGGED, "filters": [{"column": "berth", "value": "west"}]}, "no entry")
@@ -416,6 +467,20 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
         write_rule(vault_root, ceiling=0)
         for named, count in ((CID, len(rows)), (LOGGED, 6)):
             await walk(asker, {"collection": named, "sort_by": "tons" if named == CID else "day", "limit": 4}, count)
+
+    ask(scenario)
+
+
+@pytest.mark.parametrize("given", [{"nope": None}, {"options": {"nope": False}}, {"options": {"scaffold": False}}],
+                         ids=["a_name", "an_option", "an_option_of_another_action"])
+def test_a_name_that_no_query_has_is_left_to_python_whatever_it_holds(ask, given):
+    """Catches rows that leave for a caller who misspelled what would have kept some of them back."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        await asker.compare({"collection": CID, "limit": 2, "options": {"view": None, "expand_children": False}}, "known names")
+        oracle, served = await asker.both({"collection": CID, "limit": 2, **given})
+        assert "rows" not in oracle, oracle
+        assert (served.status, served.reason, served.reply) == ("not_served", "args_unported", None)
 
     ask(scenario)
 
@@ -458,6 +523,10 @@ def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault
         assert await asker.agree({**picked("[[Lost quay]]"), "columns": ["pilot"]}) is None
         # Python read the dead link in another row, and its note names the same text here.
         oracle, served = await asker.both(picked("[[Lost quay]]"))
+        assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
+        # To find a row by its id Python reads the links of other rows, whatever columns the caller names.
+        lost = {"column": "record_id", "value": oracle["rows"][0]["record_id"]}
+        oracle, served = await asker.both({"collection": LINKED, "filters": [lost], "columns": ["pilot"]})
         assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
 
     ask(scenario)
@@ -881,6 +950,36 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         # The door's time ended before it had compared the notes with the rows.
         late = {"change": lambda state: {**state, "list": {**state["list"], "unreflected": None}}}
         assert await asker.agree({}, **late) == "deadline"
+
+    ask(scenario)
+
+
+def import_days(root: Path) -> None:
+    """Fill the derived collection as its owner does: upload an archive of three days, and import its files."""
+    data = _archive(DAYS)
+    with request_scope(owner_principal(surface="mcp")):
+        kept, _ = server_transfer._preserve_members_under_guard(  # noqa: SLF001
+            root, scope="harbor", category="export", filename="days.zip", stream=io.BytesIO(data), max_bytes=len(data),
+            verified="upload")
+    job = imported(root, collection=DERIVED, mode="start", source_ref=kept["path"], format="json-document",
+                   members="samples/*", mapping=SAMPLES)
+    given_up = time.monotonic() + 120
+    while (state := imported(root, collection=DERIVED, mode="status", continuation=job["continuation"]))["state"] != "complete":
+        assert time.monotonic() < given_up, state
+        time.sleep(0.1)
+
+
+def test_the_list_counts_the_rows_of_a_derived_collection_as_python_does(ask, vault_root):  # noqa: F811
+    """Catches a collection that imports fill and that reads as empty in the list: its rows lie in a file of their own, not
+    beside the rows of every other collection."""
+    async def scenario(client, asker):
+        await collection(client, SAMPLED, SAMPLED_TEXT, [])
+        await published(vault_root)
+        committed = lambda listed: [row["committed"] for row in listed["collections"]]  # noqa: E731
+        assert committed(await asker.compare({}, "before the first import")) == [0]
+        await asyncio.to_thread(import_days, vault_root)
+        assert committed(await asker.compare({}, "three days of four rows")) == [12]
+        assert await asker.agree({"collection": DERIVED}) == "collection_shape", "Python answers a query of it"
 
     ask(scenario)
 

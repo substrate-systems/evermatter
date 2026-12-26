@@ -1050,9 +1050,13 @@ def test_repository_task_sentence_follows_the_level(monkeypatch, capsys, level, 
     assert ("A task in the user's own repository or project" in out) is has_repo_task
 
 
-FETCH_ENTRIES = [("SessionStart", "--session-start"), ("PostToolUse", "--repository-switch")]
+FETCH_ENTRIES = [
+    ("SessionStart", "--session-start"), ("SessionStart", "--session-profile"), ("PostToolUse", "--repository-switch"),
+]
 # Codex has no `if` filter, so a repository-switch entry would start an interpreter after every tool call.
-FETCH_CLIENTS = {"--session-start": ("claude", "codex"), "--repository-switch": ("claude",)}
+FETCH_CLIENTS = {
+    "--session-start": ("claude", "codex"), "--session-profile": ("claude", "codex"), "--repository-switch": ("claude",),
+}
 
 
 def _fetch_entries(settings: Path, event: str, flag: str) -> list[tuple[dict, dict]]:
@@ -1069,8 +1073,9 @@ def test_claude_gets_one_of_each_fetch_beside_the_other_entries_on_its_event(tmp
             hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp", refresh_bindings=bindings,
         )
 
-    (start,), (switch,) = (_fetch_entries(settings, *entry) for entry in FETCH_ENTRIES)
-    assert "matcher" not in start[0] and start[1]["timeout"] == 10
+    (start,), (profile,), (switch,) = (_fetch_entries(settings, *entry) for entry in FETCH_ENTRIES)
+    for group, entry in (start, profile):
+        assert "matcher" not in group and entry["timeout"] == 10
     # Without the filter the hook starts an interpreter after every tool call.
     assert switch[0]["matcher"] == "Bash" and switch[1]["if"] == "Bash(cd *)"
     assert "compact|resume" in [g.get("matcher") for g in json.loads(settings.read_text())["hooks"]["SessionStart"]]
@@ -1080,13 +1085,14 @@ def test_claude_gets_one_of_each_fetch_beside_the_other_entries_on_its_event(tmp
     )["success"]
 
 
-def test_codex_gets_one_session_start_fetch_and_no_repository_switch(tmp_path):
+def test_codex_gets_both_session_start_entries_once_and_no_repository_switch(tmp_path):
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
     for _ in range(2):
         installer.install_hook(hook_dir=hooks, settings_path=settings, client="codex", activation_mode="mcp")
 
-    (start,) = _fetch_entries(settings, "SessionStart", "--session-start")
-    assert "matcher" not in start[0] and start[1]["timeout"] == 10
+    for flag in ("--session-start", "--session-profile"):
+        ((group, entry),) = _fetch_entries(settings, "SessionStart", flag)
+        assert "matcher" not in group and entry["timeout"] == 10
     assert _fetch_entries(settings, "PostToolUse", "--repository-switch") == []
     assert installer.check_hooks(
         clients=("codex",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
@@ -1107,12 +1113,39 @@ def test_another_mode_removes_a_fetch_entry(tmp_path, event, flag, client):
     assert _fetch_entries(settings, event, flag) == []
 
 
-def test_the_session_start_entry_outlasts_its_own_budget(tmp_path):
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_the_hook_check_names_a_missing_profile_entry(tmp_path, client):
+    """An installation from before the entry must read as incomplete, or its sessions stay without the whole profile."""
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="mcp")
+    data = json.loads(settings.read_text(encoding="utf-8"))
+    groups = data["hooks"]["SessionStart"]
+    data["hooks"]["SessionStart"] = [
+        group for group in groups if not any("--session-profile" in hook["command"] for hook in group["hooks"])
+    ]
+    assert len(data["hooks"]["SessionStart"]) == len(groups) - 1
+    settings.write_text(json.dumps(data), encoding="utf-8")
+
+    report = installer.check_hooks(clients=(client,), hook_dir=hooks, settings_path=settings, activation_mode="mcp")
+
+    assert report["success"] is False and "config.SessionStart.session_profile" in json.dumps(report)
+
+
+def test_no_plugin_edition_registers_the_profile_entry():
+    """A plugin's hooks have no route to a service, or make no recall before the person switches that on."""
+    plugins = Path(__file__).resolve().parents[1] / "plugins"
+    manifests = [path for path in plugins.rglob("*.json") if "hooks" in path.read_text(encoding="utf-8")]
+
+    assert manifests and not [path for path in manifests if "--session-profile" in path.read_text(encoding="utf-8")]
+
+
+@pytest.mark.parametrize("flag", ["--session-start", "--session-profile"])
+def test_a_session_start_entry_outlasts_its_own_budget(tmp_path, flag):
     """A hook entry timed out before the fetch's own budget would end the call with no answer either way."""
     settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
     installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
 
-    ((_, start),) = _fetch_entries(settings, "SessionStart", "--session-start")
+    ((_, start),) = _fetch_entries(settings, "SessionStart", flag)
     assert start["timeout"] > retrieve.SESSION_START_BUDGET_SECONDS
     assert installer.check_hooks(
         clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"

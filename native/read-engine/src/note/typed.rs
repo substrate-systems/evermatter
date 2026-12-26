@@ -13,12 +13,14 @@ use super::{back, require};
 use crate::derive::text::is_line_end;
 use crate::derive::unicode::{casefold, strip};
 use crate::derive::units::calendar_date;
-use crate::edge::text::typed::{line, top, Spelling};
+use crate::edge::text::typed::{is_bare, line, top, Spelling};
 use crate::protocol::Reason::ArgsUnported;
 use crate::save::Refusal;
 
 /// `note.summary_refusal`.
 const MAX_SUMMARY: usize = 1_024;
+/// How much of a date says its month.
+const MONTH: usize = "2026-03".len();
 
 /// What a new note of one type takes.
 #[derive(Deserialize)]
@@ -27,6 +29,8 @@ pub struct Takes {
     fields: Vec<Field>,
     /// The registered topics. Any other word changes a registry, or stands for one of these.
     topics: BTreeSet<String>,
+    /// The field with the domain by which the type files its pages.
+    filed_by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -39,6 +43,8 @@ struct Field {
     /// Whether the line follows the dates of the page, and not its projects.
     is_lead: bool,
     is_required: bool,
+    /// Whether the file name starts with the month of the value.
+    opens_name: bool,
     /// The line of a note whose call does not give the field.
     absent: Option<String>,
     /// Whether the line of the note in the index names the value.
@@ -70,6 +76,10 @@ pub struct Typed {
     pub listed: Option<String>,
     /// What the log says of the fields.
     pub logged: String,
+    /// The field that files the page, and its value.
+    pub filed: Option<(String, String)>,
+    /// The month with which the file name starts.
+    pub month: Option<String>,
 }
 
 /// `is_plain` says whether Python stores a text as it is.
@@ -91,12 +101,21 @@ pub fn read(
     let topics = takes.topics(given("topics"), domain)?;
     let top = top(summary.as_deref(), topics.as_deref()).ok_or_else(|| back(ArgsUnported))?;
     let mut typed = Typed { top, ..Typed::default() };
+    if let Some(name) = &takes.filed_by {
+        let value = text(given(name).ok_or_else(|| back(ArgsUnported))?)?;
+        // Python writes the value into the header, the index and the log as it stands.
+        require(is_plain(&value) && is_bare(&value) && !value.contains("[["), ArgsUnported)?;
+        typed.filed = Some((name.clone(), value));
+    }
     for field in &takes.fields {
         let line = match given(&field.name) {
             Some(value) => {
                 let value = field.read(value)?;
                 require(is_plain(&value), ArgsUnported)?;
                 let line = line(&field.name, &value, field.spelling).ok_or_else(|| back(ArgsUnported))?;
+                if field.opens_name {
+                    typed.month = Some(value.chars().take(MONTH).collect());
+                }
                 if field.is_logged {
                     typed.logged.push_str(&format!(" {}={value}.", field.name));
                 }
@@ -220,8 +239,10 @@ mod tests {
             let takes = Takes::deserialize(&call["takes"]).expect("what a type takes");
             let fields = call["fields"].as_object().cloned();
             match read(fields, call["domain"].as_str().map(str::to_owned), Some(&takes), |_| true) {
-                Ok(Typed { top, lead, tail, listed, logged }) => {
-                    J::Arr([top, lead, tail, listed.into_iter().collect(), vec![logged]].map(lines).into())
+                Ok(Typed { top, lead, tail, listed, logged, filed, month }) => {
+                    let filed = filed.map_or(Vec::new(), |(name, value)| vec![name, value]);
+                    let listed = listed.into_iter().collect();
+                    J::Arr([top, lead, tail, listed, vec![logged], filed, Vec::from_iter(month)].map(lines).into())
                 }
                 Err(refusal) => J::str(refusal.as_str()),
             }
@@ -243,7 +264,7 @@ mod tests {
     #[test]
     fn a_text_that_python_changes_gives_the_call_back() {
         let field = json!({"name": "hull", "kind": "text", "spelling": "quoted", "values": null, "is_lead": true,
-                           "is_required": false, "absent": null, "is_listed": false, "is_logged": false});
+                           "is_required": false, "opens_name": false, "absent": null, "is_listed": false, "is_logged": false});
         let takes = Takes::deserialize(json!({"fields": [field], "topics": []})).expect("what a type takes");
         for name in ["summary", "hull"] {
             let made = |text: &str| {

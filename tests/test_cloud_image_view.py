@@ -17,6 +17,7 @@ import sys
 import time
 import traceback
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +216,21 @@ def test_decode_child_environment_holds_no_credential(vault, cloud_images, monke
         leaked = [name for name in env if "TOKEN" in name or "SECRET" in name
                   or "KEY" in name or "DSN" in name or name.startswith("EVERMATTER_")]
         assert not leaked, f"credentials leaked to the decode child: {leaked}"
+
+
+def test_a_waiting_heic_photo_starts_no_decode_child(vault, cloud_images, monkeypatch, libheif):
+    """Failure caught: a view starts a process for a photo that it cannot show, or calls the photo damaged."""
+    from evermatter import preserve
+
+    libheif("1.23.6")
+    sample = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.heic"
+    path = preserve.preserve(
+        vault, scope="Test", category="photo", filename="pic.heic", content_stream=io.BytesIO(sample.read_bytes()),
+        text="A photo.",
+    ).path
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: pytest.fail("the decode child started"))
+    with pytest.raises(ValueError, match="IMAGE_TYPE_NOT_SHOWN_YET: the photo is saved, but this version"):
+        _read(vault, path=path, max_side=256)
 
 
 def test_a_decode_timeout_keeps_the_images_already_shown(vault, cloud_images, monkeypatch):

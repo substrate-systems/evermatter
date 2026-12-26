@@ -40,7 +40,7 @@ from evermatter.stored_rows import (
 )
 
 from .declared import NORMALISED
-from .image import FILE, fields, taken_apart
+from .image import FILE, fields, signed_apart, taken_apart
 from .parts import whole
 
 LOST = "lost"
@@ -65,7 +65,7 @@ class Twin(stored_rows.Twin):
                 self.rows[address] = whole(row, self.before[address])
 
     def named(self, address: Address, row: Row | None) -> dict[str, Any]:
-        values = {} if row is None else fields(self.columns[address.sink, address.table], row)
+        values = {} if row is None else signed_apart(fields(self.columns[address.sink, address.table], row))
         # Equal bytes say more than equal fields, so a value is opened only where a field of one is declared.
         return values if self.declared is NORMALISED else taken_apart(values, is_file=address.table == FILE)
 

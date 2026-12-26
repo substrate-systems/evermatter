@@ -120,8 +120,10 @@ def answer(root: Path) -> None:
 
 
 def store_thread_looks(root: Path) -> None:
-    runtime.StoreServer._follow_core(SimpleNamespace(
-        root=root.resolve(), runtime=SimpleNamespace(_publisher=None), _idle_released=lambda: False))
+    store = SimpleNamespace(_publisher=None, root=root.resolve())
+    store._tell_followers = lambda: runtime.CollectionStoreRuntime._tell_followers(store)
+    store._note_commit = lambda: runtime.CollectionStoreRuntime._note_commit(store)
+    runtime.StoreServer._follow_core(SimpleNamespace(root=store.root, runtime=store, _idle_released=lambda: False))
 
 
 def names(root: Path) -> set[str]:
@@ -227,6 +229,20 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
         due_state_queue.stop(root)
 
 
+def test_a_saved_row_of_the_core_reaches_what_follows_the_collection_store(followed, writer, monkeypatch):  # noqa: F811
+    """The index of the words of rows starts its next pass when a commit is told. A row that only the core saved would
+    stay out of a search until this service itself writes a row."""
+    root, _dropped = followed
+    told = []
+    monkeypatch.setattr(runtime, "_FOLLOWERS", [told.append])
+    monkeypatch.setattr(due_state, "refresh_after_rows", lambda _root, _rows, *, points: None)
+    with another_process(monkeypatch, marked=True), writer.handle.transaction() as tx:
+        save_row(tx, "Records/Tides/_collection.md", "0" * 24)
+    answer(root)
+    store_thread_looks(root)
+    assert told == [root.resolve()]
+
+
 @pytest.mark.parametrize("ends", ["the service is killed", "the service closes", "the look fails and it closes"])
 def test_a_save_of_this_service_does_not_cover_a_core_commit_that_is_not_offered(followed, writer, monkeypatch, ends):  # noqa: F811
     """The core commits, and before the store thread looks, a save of this service queues its own item. An item whose
@@ -313,7 +329,7 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
         write.commit(writer, put(tide, identified("Tide table").replace(b"---\n", b"---\nproject: harbour\n", 1)))
     reply = save_protocol.SaveReply(
         save_protocol.SAVED, None, terminal={"path": tide, "leaf_result": {}},
-        intents=[{"wrote": [tide], "created": [tide] if created else []}])
+        intents=[{"wrote": [tide], "created": [tide] if created else [], "advice_skipped": ["ownership"]}])
 
     def follow() -> None:
         writer_lease._ACTIVE_MUTATION_TRACE.set(("a-request", "create_note", "none"))
@@ -345,7 +361,7 @@ def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, write
         write.commit(writer, put(tide, page("Tide table", "See the [[Lantern ferry]].")))
     terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "path": tide,
                 "leaf_result": {"path": tide, "semantic": {"kept": True}}}
-    said = {"wrote": [tide], "created": [], "page_ref": REFERENCE,
+    said = {"wrote": [tide], "created": [], "page_ref": REFERENCE, "advice_skipped": ["ownership"],
             "named_before": ["lantern ferry"] if linked == "before the save too" else []}
     if linked == "before, and names take long":
         del said["named_before"]  # as the engine says of a save that links no new name

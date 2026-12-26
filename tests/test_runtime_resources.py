@@ -198,6 +198,7 @@ def test_server_bootstrap_applies_dotenv_resource_budget_before_numpy_import(
     env = os.environ | {
         "EVERMATTER_HOSTED_CELL": "0",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)
@@ -233,6 +234,7 @@ def test_server_bootstrap_keeps_hosted_dotenv_resource_budget_isolated(tmp_path:
     env = os.environ | {
         "EVERMATTER_HOSTED_CELL": "1",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)
@@ -274,6 +276,7 @@ def test_server_bootstrap_keeps_cloud_dotenv_resource_budget_isolated(tmp_path: 
     env = os.environ | {
         "EVERMATTER_CLOUD_CELL": "1",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)

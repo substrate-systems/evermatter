@@ -38,7 +38,8 @@ _SECOND = ("winch", "pulley", "anchor", "barrel", "beacon", "capstan", "cradle",
            "keel", "lantern", "mast", "oar", "paddle", "rudder", "sail", "slipway", "tiller")
 _THIRD = ("ledger", "notes", "survey", "round", "report", "inventory", "schedule", "review")
 _DONE = ("measured", "oiled", "painted", "repaired", "counted", "moved", "weighed", "cleaned")
-_TAGS = ("harbor", "ropes", "tides", "timber", "lamps", "winter")
+#: One has a tab, for which Python puts a text of a header in quotes.
+_TAGS = ("harbor", "ropes", "tides", "timber", "lamps", "winter", "low\ttide")
 _HEADING = "\n## Observations\n"
 
 #: How many saves of each kind a deck has. One page collects ten remarks from each deck. A command that is newly ported gets
@@ -46,13 +47,13 @@ _HEADING = "\n## Observations\n"
 _DECK: dict[str, int] = {
     "crowd": 10, "remark": 1, "linked_remark": 2, "repeat": 1,
     "recap": 2, "later_recap": 5,
-    "note": 1, "linked_note": 1, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
+    "note": 1, "linked_note": 1, "cited_note": 2, "taken_note": 1, "freed_note": 1, "replaced_page": 2,
     "replace_text": 1, "tags_or_section": 1, "claim": 1, "replaced_claim": 1, "removed_claim": 1, "revert": 1,
     "appended_text": 1,
     "row": 2, "corrected_row": 1, "row_again": 1, "retracted_row": 1,
     "plan": 1, "replan": 1,
     "registry_entry": 1,
-    "source": 1, "removal_or_move": 1,
+    "source": 2, "evidence": 1, "removal_or_move": 1,
     "refusal": 2,
 }
 #: The command that a kind counts for where its call goes through the write door. Every other kind counts for the tool it calls.
@@ -62,6 +63,17 @@ _INSIDE = ("same_page", "other_page", "linked_page", "same_name", "rename", "rem
 _BETWEEN = ("same_page", "other_page", "new_page", "rename", "removal", "row")
 #: Few saves have a link or a new name. So once a second writer is due, a save of these kinds comes next for it.
 _MEETS = {"linked_page": ("linked_remark", "linked_note"), "same_name": ("recap", "note")}
+_LISTED = f'ingested_into:\n  - "[[{cases._TIDE}]]"\n'
+#: What a person's editor leaves in the header of a source before a note cites it: the words there, and what stands in their
+#: place. Python reads a time with a blank before its offset, adds the note above an empty last line, and leaves a header
+#: with a tab as it is.
+_BY_HAND = {
+    "empty end": ("ingested_into: []\n---\n", f"{_LISTED}\n---\n"),
+    "time with a blank": ("type: source\n", "type: source\nupdated: 2026-10-24 09:30:05 +0200\n"),
+    "two empty lines": ("ingested_into: []\n---\n", f"{_LISTED}# so far\n\n\n---\n"),
+    "tab": ("type: source\n", "type: source\nkeeper: two\twords\n"),
+    "time without seconds": ("type: source\n", "type: source\nupdated: 2026-10-24 09:30 +02:00\n"),
+}
 
 
 @dataclass(eq=False)
@@ -83,6 +95,7 @@ class _Page:
     #: that Python refuses the name once another hand has changed or renamed the page.
     anchored: set[str] = field(default_factory=set)
     links: bool = False  # it names another page
+    named: list[tuple[_Page, str | None]] = field(default_factory=list)  # the pages it names, each with its file name then
     cites: bool = False  # it names a source, which names it back
     replaced: bool = False  # another page took its place, so Python refuses to change it
     #: The text and the claims before the last save, while nothing but that save has changed the page since.
@@ -207,7 +220,9 @@ class _Vault:
         self.recaps: list[_Recap] = []
         self.rows: list[_Row] = []
         self.plans: list[_Plan] = []
+        #: Sources that a note cites, and those that none does yet.
         self.sources: list[str] = []
+        self.uncited: list[str] = []
         #: Titles of pages that are gone, and that no page has now.
         self.freed: list[str] = []
         #: Claims that an edit changed and that no save has replaced yet.
@@ -252,6 +267,12 @@ class _Vault:
     def own(self) -> list[_Page]:
         """The pages that this history made."""
         return [page for page in self.current() if page.made is not None]
+
+    def is_connected(self, page: _Page) -> bool:
+        """Whether one of the pages that it names still stands, and no other page has its title. When none does, Python wants a
+        reason with the next save, for which an append has no place."""
+        return not page.named or any(
+            each in self.pages and each.file == file and self.twins(each.title) == 1 for each, file in page.named)
 
     def replace(self, page: _Page) -> None:
         page.replaced, page.before = True, None
@@ -323,7 +344,7 @@ class _Writer:
         self.steps.append(Step(tool, lambda replies: _filled(arguments, replies), expect, meanwhile=meanwhile))
         return len(self.steps) - 1
 
-    def _turn(self, name: str, kinds: Sequence[str]) -> str:
+    def _turn(self, name: str, kinds: Sequence[Any]) -> Any:
         """The next one of these kinds, one after the other."""
         turn = self._turns.get(name, 0)
         self._turns[name] = turn + 1
@@ -403,7 +424,7 @@ class _Writer:
         """What the second writer commits inside the save that is drawn now: nothing, unless a commit is due.
 
         ``page`` is the page that the save changes, ``link`` one that it links to, and ``title`` a new page's.
-        ``by_path`` says that the call names the page by its path.
+        ``by_path`` says that the call names the page by its path, as an append does. Then the pages that this one names stay.
         The model takes the commit as made before the save, as it is in Python's twin.
         """
         if not self._inside_due:
@@ -411,12 +432,13 @@ class _Writer:
         vault = self.vault
         # A save that names its page by path would no longer mean this page once it has another file name.
         by_title = page is not None and not page.fixed and not by_path and vault.twins(page.title) == 1
+        others = self._movable(page, link, *(each for each, _file in (page.named if page and by_path else ())))
 
         def able(kind: str) -> bool:
             return {
                 "same_page": page is not None, "linked_page": link is not None, "other_page": True, "row": True,
                 "same_name": title is not None and not vault.twins(title),
-                "rename": by_title or bool(self._movable(page, link)), "removal": bool(self._movable(page, link)),
+                "rename": by_title or bool(others), "removal": bool(others),
             }[kind]
 
         if (kind := self._next_other(_INSIDE, able)) is None:
@@ -431,7 +453,6 @@ class _Writer:
             return (self._page_of_another(title),)  # type: ignore[arg-type]
         if kind == "row":
             return (self._other_row(self.draw.choice([None, *vault.rows])),)
-        others = self._movable(page, link)
         if kind == "rename":
             return (self._renamed(page if by_title and (not others or self.draw.random() < 0.5) else self.draw.choice(others)),)  # type: ignore[arg-type]
         if may_go and by_title and page in self._movable() and self.draw.random() < 0.5:
@@ -468,6 +489,7 @@ class _Writer:
             page.versions.append(step)
             if link:
                 page.links = True
+                page.named.append((link, link.file))
                 return True
             if text in page.claims:
                 page.claims.remove(text)  # it stands there twice now, so no edit can name it by its words
@@ -505,7 +527,9 @@ class _Writer:
         summary = vault.sentence()
         lists = {name: [vault.sentence() for _ in range(self.draw.randrange(1, 4))]
                  for name in ("worked_on", *self.draw.sample(("decided", "open", "said"), self.draw.randrange(3)))}
-        return self._call("save_episode", SAVED, meanwhile, subject=subject, summary=summary, **lists, **more), summary
+        # The second name is no label, so Python leaves it out.
+        client = self._turn("client", ({"client": "harbor-desk"}, {"client": "Harbor desk"}, {}))
+        return self._call("save_episode", SAVED, meanwhile, subject=subject, summary=summary, **lists, **client, **more), summary
 
     def _recap(self) -> bool:
         subject = self.vault.title()
@@ -542,12 +566,13 @@ class _Writer:
         occupied = any(page.type == kind and (page not in vault.pages or page.file != title) for page in there)
         step = self._call(
             "create_note", "DRAFT_DESTINATION_OCCUPIED" if occupied else SAVED, meanwhile, title=title, type=kind,
-            content=f"{told}\n{_HEADING}- [finding] {claim} #harbor", **({} if link else {"unlinked_reason": cases._ALONE}), **more)
+            content=f"{told}\n{_HEADING}- [finding] {claim} #harbor", tags=self.draw.sample(_TAGS, 2),
+            **({} if link else {"unlinked_reason": cases._ALONE}), **more)
         if occupied:
             return True
         taken = vault.twins(title)
         page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim],
-                     links=link is not None or bool(more), cites="sources" in more)
+                     links=link is not None or bool(more), named=[(link, link.file)] if link else [], cites="sources" in more)
         vault.freed = [each for each in vault.freed if each != title]
         vault.pages.append(page)
         return True
@@ -555,6 +580,18 @@ class _Writer:
     def _note(self) -> bool:
         cited = {"sources": [f"[[{self.draw.choice(self.vault.sources)}]]"]} if self.vault.sources and self.draw.random() < 0.5 else {}
         return self._create(self.vault.title(), **cited)
+
+    def _cited_note(self) -> bool:
+        """A note about a source whose header a person has edited before."""
+        vault = self.vault
+        if not vault.uncited:
+            return False
+        source, kind = vault.uncited.pop(0), self._turn("cited_note", tuple(_BY_HAND))
+        vault.sources.append(source)
+        edit = Edit(f"%{source.lower().replace(' ', '-')}%", *_BY_HAND[kind])
+        self.steps.append(Step(ANOTHER, {}, READ, meanwhile=(edit,)))
+        self.between[len(self.steps) - 1] = kind
+        return self._create(vault.title(), sources=[f"[[{source}]]"])
 
     def _linked_note(self) -> bool:
         vault = self.vault
@@ -585,7 +622,8 @@ class _Writer:
         step = self._call("supersede_note", SAVED, meanwhile, note=name, title=title, type=kind, why="An invented change.",
                           content=f"{text}.\n{_HEADING}- [finding] {claim} #harbor", unlinked_reason=cases._ALONE)
         vault.replace(page)
-        vault.pages.append(_Page(title, None if vault.twins(title) else title, step, type=kind, text=text, claims=[claim], links=True))
+        vault.pages.append(_Page(title, None if vault.twins(title) else title, step, type=kind, text=text, claims=[claim], links=True,
+                                 named=[(page, page.file)]))
         return True
 
     # -- edits
@@ -697,7 +735,7 @@ class _Writer:
     def _appended_text(self) -> bool:
         """A claim at the end of a page, under a heading of its own, so that no later save of another section takes it away."""
         vault = self.vault
-        pages = vault.own()
+        pages = [page for page in vault.own() if vault.is_connected(page)]
         if not pages:
             return False
         page = self.draw.choice(pages)
@@ -801,13 +839,21 @@ class _Writer:
         self._registry = step, key
         return True
 
-    # -- saves that only Python makes
+    # -- sources and evidence
 
     def _source(self) -> bool:
         title = f"{self.vault.title()} letter"
-        self._call("save_source", title=title, source_kind="letter", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
-        self.vault.sources.append(title)
+        self._call("save_source", title=title, source_kind="correspondence", content=f"Dear harbor,\n\n{self.vault.sentence()}.\n")
+        self.vault.uncited.append(title)
         return True
+
+    def _evidence(self) -> bool:
+        more = {"description": f"{self.vault.sentence()}."} if self.draw.random() < 0.5 else {}
+        self._call("save_evidence", scope=self.draw.choice(("Harbor watch", "Pier office")), category="Lamp logs",
+                   name=f"{self.draw.choice(_SECOND)}-{self.vault.number()}.txt", text=f"{self.vault.sentence()}\n", **more)
+        return True
+
+    # -- saves that only Python makes
 
     def _removal_or_move(self) -> bool:
         vault = self.vault

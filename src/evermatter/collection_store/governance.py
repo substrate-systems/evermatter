@@ -743,6 +743,21 @@ def _seal_metadata_projection(value, evidence):
     return _CanonicalMetadataProjection(value, evidence)
 
 
+def with_unproven_changed(value, change):
+    """A sealed answer after `change(value, proven)`, a pass that may replace text and never moves a part.
+
+    `proven` holds the places that the seal vouches for, which the pass must leave alone. The seal is checked before the
+    change, so an answer that anything else altered is refused here as it is at its release.
+    """
+    evidence = _metadata_evidence(value)
+    if evidence is None:
+        return change(value, frozenset())
+    if evidence.payload_hash != hashlib.sha256(_json(value).encode()).hexdigest():
+        OperationAuthorization.refuse()
+    changed = change(value, frozenset(location for location, _path in evidence.references))
+    return value if changed is value else _seal_metadata_projection(changed, evidence)
+
+
 def subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
              view_path=None, include_sensitivity=False) -> tuple[CanonicalSubject, ...]:
     return tuple(iter_subjects(conn, cid, logical_vault_id, identity=identity, view_path=view_path,
@@ -2419,9 +2434,12 @@ class OperationAuthorization:
             # Before UNDECIDED, which holds its base class.
             if basis.subject.sensitivity != () and not egress.caller_restricted(self.root, principal=self.who):
                 # Nothing is withheld from this caller, so classes that the store cannot prove decide nothing: the
-                # owner reads and writes a row whose lineage is pending or unreadable as before.
-                unclassified = replace(basis.subject, sensitivity=())
-                return self._subject_decision(replace(subject, basis=replace(basis, subject=unclassified)),
+                # owner reads and writes a row whose lineage is pending or unreadable as before. A rule for the owner
+                # still meets the classes that the row is known to hold beside an unknown one.
+                known = () if membership.unproven_class_scopes(self.policy, self.who.audience_id) is None else tuple(
+                    key for key in basis.subject.sensitivity or () if key != sensitivity_classes.UNKNOWN)
+                proven = replace(basis.subject, sensitivity=known)
+                return self._subject_decision(replace(subject, basis=replace(basis, subject=proven)),
                                               session=session, mutation=mutation)
             # Withheld for this operation only, as UNDECIDED: the row tick proves the classes soon.
             self.undecided += 1
@@ -4119,14 +4137,18 @@ class OperationAuthorization:
                 scope_ids = membership.evaluate_metadata(metadata, self.policy)
             else:
                 # A caller's proof must name the bytes classified here, or the caller would use other bytes.
-                try:
-                    scope_ids, placed = egress.file_scopes(self.root, path, self.policy)
-                except membership.ClassesUnproven:
-                    if egress.caller_restricted(self.root, principal=self.who):
-                        raise
-                    # As `egress` decides it: classes that the store cannot prove decide nothing for a caller from
-                    # whom nothing is withheld, so the owner binds a Source whose lineage is pending or unknown.
-                    scope_ids, placed = frozenset(), None
+                placed = None
+
+                def place(unproven):
+                    nonlocal placed
+                    scopes, placed = egress.file_scopes(self.root, path, self.policy, unproven=unproven)
+                    return scopes
+
+                # As `egress` decides it, so the owner binds a Source whose lineage is pending or unknown unless a
+                # rule for the owner holds it.
+                scope_ids = egress.deciding_scopes(self.root, self.who, self.policy, place)
+                if scope_ids is None:
+                    return False
                 if placed is not None:
                     proved = content_sha256() if callable(content_sha256) else content_sha256
                     if proved is not None and proved != placed:

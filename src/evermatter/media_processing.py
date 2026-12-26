@@ -28,6 +28,7 @@ from . import (
     evidence_title,
     foreground_priority,
     held_fs,
+    image_codecs,
     media_engines,
     media_jobs,
     media_types,
@@ -466,7 +467,7 @@ def reconcile_media(
         if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
             if not explicit:
                 return None
-            raise MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", "media path is not writable")
+            raise _protected_media(tier, rel_binary)
         if _declare_reader(vault, stored.sidecar_path, media_type, rel_binary, commit_guard):
             stored = originals.original_state(vault, binary)
         if explicit and stored.state == "evicted":
@@ -520,10 +521,7 @@ def reconcile_media(
     if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
         if not explicit:
             return None
-        raise MediaProcessingError(
-            "MEDIA_PATH_ACCESS_DENIED",
-            f"media path is {tier} under _access.yaml: {rel_binary}",
-        )
+        raise _protected_media(tier, rel_binary)
 
     sidecar = stored.sidecar_path if stored is not None else originals.sidecar_path(binary)
     _confine_sidecar(vault, sidecar)
@@ -669,10 +667,7 @@ def reconcile_media(
         if commit_tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
             if not explicit:
                 return True, None
-            raise MediaProcessingError(
-                "MEDIA_PATH_ACCESS_DENIED",
-                f"media path is {commit_tier} under _access.yaml: {rel_binary}",
-            )
+            raise _protected_media(commit_tier, rel_binary)
         _confine_sidecar(vault, sidecar)
         _verify_binary_identity(vault, binary, resolved_binary, provenance)
         current = _read_sidecar_text(vault, sidecar)
@@ -1320,14 +1315,18 @@ def _is_nonnegative_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _protected_media(tier: str, rel_binary: str) -> MediaProcessingError:
+    """The refusal of a media file that `_access.yaml` protects. An excluded one is answered as an absent one."""
+    if tier == access.TIER_EXCLUDED:
+        return MediaProcessingError("MEDIA_NOT_FOUND", "media artifact does not exist")
+    return MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", f"media path is {tier} under _access.yaml: {rel_binary}")
+
+
 def _require_media_access(vault: Path, binary: Path) -> str:
     rel_binary = binary.relative_to(vault).as_posix()
     tier = access.access_tier(vault, rel_binary)
     if tier in {access.TIER_EXCLUDED, access.TIER_READONLY}:
-        raise MediaProcessingError(
-            "MEDIA_PATH_ACCESS_DENIED",
-            f"media path is {tier} under _access.yaml: {rel_binary}",
-        )
+        raise _protected_media(tier, rel_binary)
     return rel_binary
 
 
@@ -1809,6 +1808,17 @@ def held_path(vault: Path, binary: Path) -> Path:
     """Where the bytes of `binary` are: its own file, or the immutable pool object of a shared original."""
     shared = originals.pooled(vault, binary)
     return shared.local_path if shared is not None else binary
+
+
+def picture_waits(vault: Path, picture: Path) -> bool:
+    """`image_codecs.withheld_decoder` of a filed picture, judged by its bytes also where they are a shared original."""
+    if image_codecs.decodes_heif():
+        return False
+    try:
+        held = picture if picture.is_file() else held_path(vault, picture)
+    except Exception:  # noqa: BLE001 - one picture that cannot be looked up must not end a pass over the others
+        held = picture  # The read that follows reports it.
+    return image_codecs.withheld_decoder(held, picture.suffix)
 
 
 def _confine_to_knowledge_base(vault: Path, binary: Path) -> Path:

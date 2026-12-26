@@ -64,29 +64,46 @@ def test_domain_binding_reuses_a_registered_alias_legacy_projection(vault: Path)
     )
 
 
-def test_domain_binding_refuses_canonical_and_alias_legacy_siblings(vault: Path) -> None:
+def test_domain_binding_prefers_the_registry_label_among_equivalent_folders_with_files(vault: Path) -> None:
     registry = vault / "Knowledge Base" / "_Schema" / "source-taxonomy.yaml"
     registry.parent.mkdir(exist_ok=True)
     registry.write_text("domains:\n  health:\n    aliases: [wellness]\n", encoding="utf-8")
     parent = vault / "Knowledge Base" / "Notes" / "Experiments"
     (parent / "Health").mkdir(parents=True)
     (parent / "Wellness").mkdir()
+    (parent / "Wellness" / "sleep.md").write_text("# Sleep\n", encoding="utf-8")
+    (parent / "Wellness" / "walk.md").write_text("# Walk\n", encoding="utf-8")
 
-    with pytest.raises(vocabulary_resolution.VocabularyResolutionError) as error:
-        vocabulary_resolution.resolve_notes_domain(vault, "wellness")
+    assert vocabulary_resolution.resolve_notes_domain(vault, "wellness").destination == "Wellness"
 
-    assert error.value.code == "AMBIGUOUS_DOMAIN_DESTINATION"
+    (parent / "Health" / "diet.md").write_text("# Diet\n", encoding="utf-8")
+
+    assert vocabulary_resolution.resolve_notes_domain(vault, "wellness").destination == "Health"
 
 
-def test_domain_binding_refuses_equivalent_legacy_siblings(vault: Path) -> None:
+@pytest.mark.parametrize(
+    ("files", "lands"),
+    [
+        ({"Garden": 2, "garden": 0}, "Garden"),
+        ({"Garden": 0, "garden": 2}, "garden"),
+        ({"Garden": 1, "garden": 3}, "garden"),
+        ({"Garden": 0, "garden": 0}, "Garden"),
+    ],
+    ids=["the other twin is empty", "the label's own twin is empty", "both hold files", "both are empty"],
+)
+def test_a_domain_with_two_folders_that_differ_by_case_takes_the_write(
+    vault: Path, files: dict[str, int], lands: str
+) -> None:
+    """Defect (25 Dec 2026): an empty folder beside a domain's real one refused every note of that domain."""
     parent = vault / "Knowledge Base" / "Notes" / "Experiments"
-    (parent / "Health").mkdir(parents=True)
-    (parent / "health").mkdir()
+    for name, count in files.items():
+        (parent / name).mkdir(parents=True)
+        for number in range(count):
+            (parent / name / f"trial-{number}.md").write_text("# Trial\n", encoding="utf-8")
+    if len(list(parent.iterdir())) < 2:
+        pytest.skip("this volume folds case, so the two folders are one")
 
-    with pytest.raises(vocabulary_resolution.VocabularyResolutionError) as error:
-        vocabulary_resolution.resolve_notes_domain(vault, "health")
-
-    assert error.value.code == "AMBIGUOUS_DOMAIN_DESTINATION"
+    assert vocabulary_resolution.resolve_notes_domain(vault, "garden").destination == lands
 
 
 def test_domain_binding_refuses_duplicate_alias_owners(vault: Path) -> None:

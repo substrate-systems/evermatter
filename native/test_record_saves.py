@@ -336,6 +336,11 @@ CASES = [
     replan("no_parent_left", "Étude of the piles", "args_unported", changes={"parent": None}),
     replan("no_status_left", "Étude of the piles", "args_unported", changes={"status": None}),
     replan("now_an_area", "Dredge the harbor basin", "args_unported", changes={"kind": "area"}),
+    # A promise waits in the inbox without a parent. Once it leaves, the parents of its kind in this vault count.
+    plan("a_promise_in_the_inbox", "Phase four", kind="phase", commitment="committed"),
+    replan("a_promise_leaves_the_inbox_alone", "Phase four", "args_unported", changes={"status": "planned", "horizon": "quarter"}),
+    replan("a_promise_leaves_the_inbox", "Phase four", changes={
+        "status": "planned", "horizon": "quarter", "parent": "@a_phase"}),
 ]
 
 
@@ -387,6 +392,11 @@ def captured(
         with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
             shutil.copytree(vault_root, held / f"{name}.files", dirs_exist_ok=True)
 
+    def is_drained() -> bool:
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+            waiting = "SELECT EXISTS(SELECT 1 FROM store_projection_queue) OR EXISTS(SELECT 1 FROM store_derivation_queue)"
+            return conn.execute(waiting).fetchone() == (0,)
+
     def is_published(kept_id: str) -> bool:
         with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
             page = "SELECT p.state FROM held_candidates h JOIN projection_state p ON p.path=h.view_path WHERE h.held_id=?"
@@ -429,11 +439,15 @@ def captured(
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as server:
             await prepare(server)
-            # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
-            await asyncio.to_thread(until, lambda: all((vault_root / folder).is_dir() for folder in (RECORDS, PLANNING)), 60)
+            # The projectors write the pages of the collections and the saved ones, and on a busy machine they come after the
+            # first cases. The engine gives a save back that links to a page without its file.
+            with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+                written = [vault_root / path for (path,) in conn.execute("SELECT manifest_path FROM collections")]
+            await asyncio.to_thread(until, lambda: is_drained() and all(page.is_file() for page in written), 60)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
+            corrected = {case.corrects for case in cases}
             for case in cases:
                 args = case.args.get("arguments", case.args)
                 if case.row is not None:
@@ -479,6 +493,10 @@ def captured(
                 kept["given"] = _given(
                     held / f"{case.name}.after", kept.get("terminal"), args.get("held"))
                 (held / f"{case.name}.json").write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
+                if case.name in corrected:
+                    # The store keeps the second of a save. A value that another save followed in the same second can no longer
+                    # be corrected, because its place in the timeline would be the later one's.
+                    await asyncio.sleep(1.01 - time.time() % 1)
 
     asyncio.run(run())
     return held

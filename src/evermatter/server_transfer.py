@@ -293,6 +293,7 @@ def _preserve_under_guard(
     )
     limit = kwargs["max_bytes"]
     staged_seen: list[tuple[str, int]] = []
+    kept: list[dict] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -300,16 +301,23 @@ def _preserve_under_guard(
             pooled=preserve_module.pools_evidence_original(vault_root, artifact.name),
         ) as staged:
             staged_seen.append((staged.sha256, staged.size))
-            return _commit_on_writer(
-                vault_root, writer_lease.UPLOAD_PRESERVE,
-                lambda: preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict(),
-            )
+
+            def preserve() -> dict:
+                kept[:] = [preserve_stream(vault_root, staged=staged, defer_fanout_to_terminal=True, **kwargs).as_dict()]
+                return dict(kept[0])
+
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_PRESERVE, preserve)
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    recovered = _committed_reply_receipt(
-        result,
-        recover=lambda: _recovered_evidence_receipt(
+
+    def recover() -> dict | None:
+        # What the save itself says of the file that it stored spares a second read of the original. Its warnings
+        # can name other folders, which this reply may not release. A save that raised after its commit said
+        # nothing, so its file is looked up.
+        if kept:
+            return {**kept[0], "warnings": []}
+        return _recovered_evidence_receipt(
             vault_root, scope=kwargs["scope"], category=kwargs["category"], filename=kwargs["filename"],
             sha256=staged_seen[-1][0] if staged_seen else "",
             size=staged_seen[-1][1] if staged_seen else None,
@@ -317,8 +325,9 @@ def _preserve_under_guard(
             raw_protection=bool(kwargs.get("raw_protection")),
             description=kwargs.get("description"),
             diarize=kwargs.get("diarize"),
-        ),
-    )
+        )
+
+    recovered = _committed_reply_receipt(result, recover=recover)
     receipt = result if recovered is None else recovered
     return {**receipt, "derived_sync": fanout.derived_sync}
 
@@ -328,15 +337,18 @@ def _committed_reply_receipt(result: Any, *, recover: Callable[[], dict | None])
 
     On a store-mode vault the worker answers `{request_id, withheld, committed: true}` when the
     read that releases a committed save's reply gets no turn, so a door never indexes that reply
-    for receipt fields it does not carry. The save's outcome is recovered where it wrote
+    for receipt fields it does not carry. The release answers None when this caller may not read what
+    it saved: an upload token names no reader, so that is every raw-protected upload. A save that did
+    not commit raises instead. The save's outcome is recovered where it wrote
     (`recover`); a save that nothing finds gets an honest `unknown` receipt, never `failed`.
     Its code is `REPLY_WITHHELD`; the worker's internal reason stays in diagnostics.
     """
-    if not (
-        isinstance(result, Mapping)
-        and result.get("committed") is True
-        and isinstance(result.get("withheld"), Mapping)
-    ):
+    if result is None:
+        withheld = {"state": "unavailable", "reason": "not_released"}
+    elif (isinstance(result, Mapping) and result.get("committed") is True
+            and isinstance(result.get("withheld"), Mapping)):
+        withheld = dict(result["withheld"])
+    else:
         return None
     recovered = recover()
     if recovered is not None:
@@ -345,7 +357,7 @@ def _committed_reply_receipt(result: Any, *, recover: Callable[[], dict | None])
         "state": "unknown",
         "code": "REPLY_WITHHELD",
         "reason": "the save committed but where it was filed is not known yet",
-        "diagnostics": {"withheld": dict(result["withheld"])},
+        "diagnostics": {"withheld": withheld},
     }
 
 
@@ -486,6 +498,7 @@ def _capture_source_under_guard(
 
     source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
     inspected: list[Any] = [None]
+    captured: list[dict] = []
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -495,29 +508,36 @@ def _capture_source_under_guard(
         ) as staged:
             # Before the commit, which installs the stage where the file lives, and outside its boundary.
             inspected[0] = table_calls.file_inspection(staged.path, filename)
-            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
-                vault_root,
-                source_schema,
-                content="",
-                title=title,
-                source_type=source_type,
-                domain=domain,
-                artifact=add_module.SourceArtifact(
-                    staged_path=staged.path,
-                    filename=filename,
-                    content_type=content_type,
-                    staged=staged,
-                    diarize=diarize,
-                ),
-                raw_protection=raw_protection,
-                defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
-            ).as_dict())
+
+            def capture() -> dict:
+                captured[:] = [add_module.add(
+                    vault_root,
+                    source_schema,
+                    content="",
+                    title=title,
+                    source_type=source_type,
+                    domain=domain,
+                    artifact=add_module.SourceArtifact(
+                        staged_path=staged.path,
+                        filename=filename,
+                        content_type=content_type,
+                        staged=staged,
+                        diarize=diarize,
+                    ),
+                    raw_protection=raw_protection,
+                    defer_fanout_to_terminal=True, custody_before_commit=True, corpus_advisories=False,
+                ).as_dict()]
+                return dict(captured[0])
+
+            return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, capture)
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
     # A digest lookup cannot recover a Source capture's page: every upload writes its own page
-    # even for bytes already stored, so a digest hit names another capture. Answer the honest unknown.
-    receipt = _committed_reply_receipt(result, recover=lambda: None)
+    # even for bytes already stored, so a digest hit names another capture. The capture itself says what
+    # it filed, and the receipt takes only the closed upload fields from it, as where no release runs.
+    receipt = _committed_reply_receipt(result, recover=lambda: (
+        _source_upload_receipt(vault_root, captured[0], inspected[0]) if captured else None))
     if receipt is None:
         receipt = _source_upload_receipt(vault_root, result, inspected[0])
     return {**receipt, "derived_sync": fanout.derived_sync}
@@ -610,6 +630,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
 
     delegated = upload_sessions.delegated_source(record["id"])
     capture = source_imports.resumable_capture(vault_root, record) if delegated else None
+    published: list[dict] = []
 
     def recovered_receipt() -> dict | None:
         if capture is None:
@@ -650,7 +671,8 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
                 # Canonical bytes may remain, so the replay store must never execute this leaf again.
                 raise _PostCommitOutcomeUncertain() from error
             raise
-        return _source_upload_receipt(root, result)
+        published[:] = [_source_upload_receipt(root, result)]
+        return dict(published[0])
 
     if (recovered := recovered_receipt()) is not None:
         return recovered
@@ -689,7 +711,11 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         # Signed receipt recovery can prove a commit without recovering its complete leaf result.
         if (recovered := recovered_receipt()) is not None:
             return recovered
-        raise _source_outcome_unknown()
+        # The attempt that stored the file answers what its own save returned, as `/upload` does. A replay stored
+        # nothing itself, so its receipt stays withheld, and a delegated session proves its receipt above.
+        if delegated or not published:
+            raise _source_outcome_unknown()
+        result = published[0]
     # Also project older cached results before they leave the transfer principal's scope.
     return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}
 
@@ -1226,6 +1252,11 @@ class _HeldFileResponse(FileResponse):
         await send({"type": "http.response.body", "body": f"--{boundary}--".encode("latin-1"), "more_body": False})
 
 
+def _link_unavailable(reason: str) -> JSONResponse:
+    return JSONResponse({"code": artifact_recovery.LINK_UNAVAILABLE, "reason": reason}, status_code=403,
+                        headers=_RECOVERY_HEADERS)
+
+
 def _original_busy() -> JSONResponse:
     return JSONResponse({"code": "ORIGINAL_BUSY", "reason": "other downloads are in progress; retry shortly"},
                         status_code=503, headers={**_RECOVERY_HEADERS, "retry-after": "5"})
@@ -1589,6 +1620,8 @@ class _OriginalDownloadResponse(Response):
                 raise
             if isinstance(error, artifact_recovery.RecoveryDeferred):
                 refusal = await _issued_restore_notice(self.vault_root, self.capability, who, error)
+            elif isinstance(error, artifact_recovery.RecoveryLinked):
+                refusal = _link_unavailable(error.reason)
             else:
                 refusal = JSONResponse({"code": "ORIGINAL_UNAVAILABLE", "reason": "original recovery is unavailable"},
                     status_code=404, headers=_RECOVERY_HEADERS)
@@ -3294,6 +3327,7 @@ def register_transfer_routes(
                     headers=exc.headers,
                 )
             return JSONResponse(held, status_code=201)
+        from . import add as add_module
         from . import archive_members
 
         preserve_module = _preserve_module()
@@ -3322,7 +3356,6 @@ def register_transfer_routes(
                 # The lane came off the token; the title is ordinary data and may
                 # come off the form, falling back to the filename so a capture is
                 # never refused for want of a label.
-                from . import add as add_module
                 from . import schema as schema_module
 
                 title = str(form.get("title") or "").strip() or filename
@@ -3367,6 +3400,11 @@ def register_transfer_routes(
             return JSONResponse(
                 {"code": exc.code, "reason": exc.reason, "missing": exc.missing},
                 status_code=status,
+            )
+        except add_module.AddError as exc:
+            return JSONResponse(
+                {"code": exc.code, "reason": exc.reason, "missing": exc.missing},
+                status_code=413 if exc.code == "TOO_LARGE" else http_status_for(exc.code),
             )
         except archive_members.ArchiveError as exc:
             return JSONResponse(
@@ -3616,6 +3654,10 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
             if not egress.release_allows_download(
                 vault_root, rel, principal=who, snapshot=snapshot.data
             ):
+                # The caller may see this file, so only its links are left to tell, and those one answer covers.
+                if (reason := egress.download_refusal(
+                        vault_root, rel, principal=who, snapshot=snapshot.data)) is not None:
+                    return _link_unavailable(reason)
                 raise VaultPathError("NOT_FOUND", f"path does not exist: {rel}")
         except VaultPathError as exc:
             if exc.code in ("NOT_FOUND", "NOT_A_FILE"):

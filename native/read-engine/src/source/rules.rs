@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use super::listing::Listed;
+use super::listing::{Listed, Scratch};
 use crate::save::secrets::Secrets;
 
 #[derive(Deserialize)]
@@ -15,6 +15,8 @@ pub struct Rules {
     pub is_sound: bool,
     /// Whether the editor opens the managed folder as its root, although the vault is above it.
     pub is_inside: bool,
+    /// The Markdown files that an editor lists besides the pages. Empty where a link is a whole path.
+    pub others: Vec<String>,
     /// The file that says the vault is installed.
     pub manifest: String,
     /// The kind of source that a recap is.
@@ -22,10 +24,11 @@ pub struct Rules {
     /// The folder of the owner's recaps, and its name.
     pub folder: String,
     pub folder_name: String,
-    /// The folder of all sources, those of its folders that the disk has, and what the index says of each folder, or of
-    /// one that nothing describes.
+    /// The folder of all sources, those of its folders that the disk has, which others are none, and what the index says of
+    /// each folder, or of one that nothing describes.
     pub sources: String,
     pub on_disk: BTreeSet<String>,
+    pub scratch: Scratch,
     pub folder_texts: BTreeMap<String, String>,
     pub other_text: String,
     pub listed: Listed,

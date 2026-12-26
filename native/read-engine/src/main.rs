@@ -25,6 +25,8 @@ mod frame;
 mod held;
 mod journal;
 mod json;
+#[cfg(test)]
+mod letters;
 mod links;
 mod list;
 mod listing;
@@ -69,7 +71,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: evermatter-read --socket PATH [--memory-grant-bytes N] [--watch-stdin]
        evermatter-read prove-operands COPY_OF_A_STORE_FILE
-       evermatter-read derive --store PATH --inputs PATH [--show]";
+       evermatter-read derive --store PATH --inputs PATH [--refused-at-most N] [--show]";
 
 /// The release version. Only `pyproject.toml` carries it, so a release changes neither `Cargo.toml` nor `Cargo.lock`.
 fn version() -> &'static str {

@@ -28,7 +28,8 @@ PRIVATE_SIGNING_ROOT = "synthetic-private-signing-root-0123456789abcdef"
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 WITHHELD = "Knowledge Base/Notes/Patterns/kill-switch-for-risky-releases.md"
-RELEASED = "Knowledge Base/index.md"
+#: A released page that names no page: a restricted caller may not download one that names a page it cannot open.
+RELEASED = "Knowledge Base/Sources/Books/2026-05-03-elimination-diet.md"
 
 OAUTH_ISSUER = "https://issuer.example"
 OAUTH_SUBJECT = "synthetic-oauth-subject"
@@ -261,6 +262,11 @@ def test_raw_preservation_release_revocation_and_held_download(vault: Path, monk
             vault, path=saved["sidecar_path"], include_raw=True,
         ), vault)
     assert page["content"] == (vault / saved["sidecar_path"]).read_text()
+    released = f"The original is {Path(path).name}."
+    with principal_module.request_scope(recipient):
+        # The release names one original. A line that names another protected one stays hidden whole.
+        for line, shown in ((released, released), (f"{released} See __exomem_raw_v1__other.csv.", egress.UNAVAILABLE_REFERENCE)):
+            assert egress.redact_withheld_references(vault, line, by_view=True) == shown
     assert _download(client, path, _mint_as(vault, other)).status_code == 404
     assert not egress.release_allows_frames(vault, path, principal=recipient)
     assert egress.release_allows_frames(vault, path, principal=local)
@@ -291,6 +297,7 @@ def test_non_private_signer_keeps_legacy_transfer_for_the_owner(vault, monkeypat
         monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY")
     else:
         monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", signing_root)
+    client = _client()  # before the save, whose graph work runs in the background of the process that serves it
     local = principal_module.owner_principal(surface="library")
     with principal_module.request_scope(local):
         saved = commands.op_preserve_evidence(
@@ -303,7 +310,6 @@ def test_non_private_signer_keeps_legacy_transfer_for_the_owner(vault, monkeypat
     assert handoff["preserves_ingress_principal"] is False
     assert "raw_transfer_unavailable_reason" not in handoff
     assert upload_tokens.bound_audience(handoff["token"], SECRET) == "owner"
-    client = _client()
     assert _download(client, RELEASED, handoff["token"]).content == (vault / RELEASED).read_bytes()
     assert _download(client, saved["path"], handoff["token"]).content == b"exact local original\n"
     forged = upload_tokens.mint_principal(SECRET, local)
@@ -881,3 +887,147 @@ def test_a_withheld_undecodable_read_leaves_the_same_receipt_as_a_decodable_one(
 
     assert ("withheld", CF_AUDIENCE) in decodable
     assert undecodable == decodable
+
+
+def _notes(vault: Path, **bodies: str) -> dict[str, str]:
+    """Pages, and files that are not pages, each at a path of its own."""
+    paths = {name: f"Knowledge Base/Notes/Insights/{name.replace('_', '.')}" for name in bodies}
+    for name, body in bodies.items():
+        path = vault / paths[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\ntype: insight\n---\n# Plan\n\n{body}\n" if path.suffix == ".md" else body, encoding="utf-8")
+    _reset_caches()
+    return paths
+
+
+_HOLDS_LINK = "this file holds a link that you cannot open; read the page instead"
+
+
+def test_a_file_that_names_an_unavailable_page_is_refused_for_its_link(vault: Path) -> None:
+    """The bytes would give the name that a read marks. A hidden page and a page that is not there get one answer, which
+    says why. A file that the caller may not have keeps the answer of a missing one."""
+    named, absent = Path(WITHHELD).stem, "page-that-is-not-there"
+    paths = _notes(vault, hidden_md=f"See [[{named}]].", absent_md=f"See [[{absent}]].", seen_md="See [[Knowledge Base/index]].",
+                   hidden_txt=f"See Notes/Patterns/{named}.md", hidden_html=f'<a href="../Patterns/{named}.md">c</a>',
+                   seen_csv="name,amount\npen,3\n")
+    withheld = {name: f"{Path(WITHHELD).parent.as_posix()}/{name}.md" for name in ("linked", "plain")}
+    (vault / withheld["linked"]).write_text(f"See [[{absent}]].", encoding="utf-8")
+    (vault / withheld["plain"]).write_text("Text.", encoding="utf-8")
+    client = _client()
+
+    def answer(path: str) -> tuple[int, str]:
+        served = _download(client, path, _mint_as(vault, _oauth_principal()))
+        return served.status_code, "bytes" if served.status_code == 200 else served.text.replace(path, "<path>")
+
+    assert {answer(path) for path in paths.values()} == {(200, "bytes")}  # Nothing governs the vault yet.
+    _withhold(vault, audience=ALICE)
+    missing = answer("Knowledge Base/Notes/Insights/missing.md")
+    assert missing[0] == 404
+    refused = 403, json.dumps({"code": "LINK_UNAVAILABLE", "reason": _HOLDS_LINK}, separators=(",", ":"))
+    for name, path in paths.items():
+        assert answer(path) == ((200, "bytes") if name.startswith("seen") else refused), name
+    assert {answer(path) for path in withheld.values()} == {missing}
+    owner = _download(client, paths["hidden_md"], SECRET)
+    assert owner.status_code == 200 and named in owner.text
+
+
+@pytest.mark.parametrize(
+    "governed", [False, True], ids=["no-policy", "a-policy-for-another-folder"]
+)
+def test_an_excluded_page_or_original_downloads_like_a_missing_one(
+    vault: Path, governed: bool
+) -> None:
+    """`_access.yaml` counts at each request, also for a token and a link made before it."""
+    client = _client()
+    paths = {
+        "page": _notes(vault, held_md="Text.")["held_md"],
+        "file": _notes(vault, held_csv="pen,3\n")["held_csv"],
+    }
+    reply = client.post(
+        "/upload",
+        files={"file": ("scan.txt", b"Scanned text.", "text/plain")},
+        data={"scope": "Archive", "category": "Records"},
+        headers={"Authorization": f"Bearer {SECRET}"},
+    )
+    assert reply.status_code == 201, reply.text
+    paths["original"] = reply.json()["path"]
+    if governed:
+        _withhold(vault, audience=ALICE)
+    token = _mint_as(vault, _oauth_principal())
+
+    def answers() -> dict[str, tuple[int, str]]:
+        found = {}
+        for name, path in {**paths, "missing": "Knowledge Base/Notes/Insights/missing.md"}.items():
+            served = _download(client, path, token)
+            found[name] = (
+                served.status_code,
+                "bytes" if served.status_code == 200 else served.text.replace(path, "<path>"),
+            )
+        return found
+
+    def linked() -> int:
+        return client.get(url).status_code
+
+    with principal_module.request_scope(_oauth_principal()):
+        url = commands.op_transfer_artifact(
+            vault, operation="download", artifact=paths["original"])["deliveries"]["https"]["url"]
+    open_answers = answers()
+    missing = open_answers.pop("missing")
+    assert missing[0] == 404 and set(open_answers.values()) == {(200, "bytes")} and linked() == 200
+    access_file = vault / "Knowledge Base/_access.yaml"
+    before = access_file.read_bytes() if access_file.exists() else None
+    folders = {str(Path(path).parent.relative_to("Knowledge Base")) for path in paths.values()}
+    access_file.write_text(
+        "excluded:\n" + "".join(f"  - {folder}\n" for folder in sorted(folders)), encoding="utf-8"
+    )
+    assert set(answers().values()) == {missing} and linked() == 404
+    with principal_module.request_scope(_oauth_principal()), pytest.raises(Exception) as refused:  # noqa: PT011, B017
+        commands.op_transfer_artifact(vault, operation="download", artifact=paths["original"])
+    with (
+        principal_module.request_scope(_oauth_principal()),
+        pytest.raises(type(refused.value)) as absent,
+    ):
+        commands.op_transfer_artifact(
+            vault, operation="download", artifact="Knowledge Base/Evidence/Archive/missing.txt"
+        )
+    assert str(refused.value).replace(paths["original"], "<path>") == str(absent.value).replace(
+        "Knowledge Base/Evidence/Archive/missing.txt", "<path>")
+    access_file.unlink() if before is None else access_file.write_bytes(before)
+    assert {
+        name: answer for name, answer in answers().items() if name != "missing"
+    } == open_answers and linked() == 200
+
+
+def test_a_link_to_an_original_is_minted_and_served_by_the_references_of_its_text(vault: Path) -> None:
+    client = _client()
+    target = _notes(vault, target_md="Text.")["target_md"]
+
+    def filed(name: str, text: str) -> str:
+        reply = client.post("/upload", files={"file": (f"{name}.txt", text.encode(), "text/plain")},
+                            data={"scope": "Archive", "category": "Records"}, headers={"Authorization": f"Bearer {SECRET}"})
+        assert reply.status_code == 201, reply.text
+        return reply.json()["path"]
+
+    def mint(path: str) -> str:
+        """The link, or the refusal with the path that was asked taken out."""
+        try:
+            with principal_module.request_scope(_oauth_principal()):
+                return commands.op_transfer_artifact(vault, operation="download", artifact=path)["deliveries"]["https"]["url"]
+        except Exception as error:  # noqa: BLE001 - the refusal is the answer
+            return f"{type(error).__name__}: {error}".replace(path, "<path>")
+
+    hidden, absent, seen = (filed(name, f"The plan is [[{page}]].") for name, page in (
+        ("hidden", WITHHELD.removesuffix(".md")), ("absent", "page-that-is-not-there"), ("seen", target.removesuffix(".md"))))
+    _withhold(vault, audience=ALICE)
+    missing = mint(str(Path(seen).with_name("missing.txt")))
+    assert not missing.startswith("https")
+    assert mint(hidden) == mint(absent) != missing
+    assert mint(hidden).endswith(f"LINK_UNAVAILABLE: {_HOLDS_LINK}")
+    url = mint(seen)
+    assert client.get(url).text == f"The plan is [[{target.removesuffix('.md')}]]."
+
+    # The page that the file names is gone after the mint.
+    (vault / target).unlink()
+    _reset_caches()
+    late = client.get(url)
+    assert (late.status_code, late.json()) == (403, {"code": "LINK_UNAVAILABLE", "reason": _HOLDS_LINK})

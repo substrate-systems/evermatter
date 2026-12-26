@@ -10,7 +10,7 @@ use crate::derive::markdown::{blocks, Kind};
 use crate::derive::text::masked_links;
 use crate::derive::unicode::{is_space, lower, strip};
 use crate::derive::work;
-use crate::protocol::Reason::ArgsUnported;
+use crate::protocol::Reason::{ArgsUnported, PageUnported};
 use crate::save::Refusal;
 
 type Place = Range<usize>;
@@ -228,6 +228,8 @@ pub fn sectioned(
     content: &str,
 ) -> Result<String, Refusal> {
     require(!heading.contains(['\n', '\r']), ArgsUnported)?;
+    // Such a page goes back in any case, and the reader of the headings counts more lines in it than stand below.
+    require(!body.contains('\r'), PageUnported)?;
     let title = headings(heading).into_iter().next().map_or_else(|| strip(heading).to_owned(), |found| found.title);
     let found = headings(body);
     let Some(at) = found.iter().position(|found| key(&found.title) == key(&title)) else {

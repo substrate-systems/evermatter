@@ -14,8 +14,10 @@ tests/test_lazy_imports.py
 tests/test_mcp_schema_fidelity.py
 tests/test_membench_tool_selection_canonical.py
 tests/test_membench_utility_cell_fixture.py
+tests/test_page_deciders.py
 tests/test_preferred_command_names.py
 tests/test_read_engine_literals.py
+tests/test_release_exits.py
 tests/test_remote_owner_invariants.py
 tests/test_repository_docs_reads.py
 tests/test_scaffold_no_leak.py
@@ -24,5 +26,6 @@ tests/test_subprocess_text_encoding.py
 tests/test_timing_assertion_hygiene.py
 tests/test_tool_schema_budget.py
 tests/test_uv_lock_policy.py
+tests/test_vault_store_search_requests.py
 tests/test_vault_store_sidecar_registry.py
 tests/test_vault_store_table_registry.py

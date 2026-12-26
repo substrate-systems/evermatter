@@ -782,6 +782,7 @@ def read_frame_state(
         extraction_parts,
         find_parts,
         kbdir,
+        link_providers,
         media_readings,
         memory_refs,
         note_types,
@@ -877,6 +878,7 @@ def read_frame_state(
                 "note": media_readings.LEFT_OUT,
             },
             "ocr_text": ocr_facts._OCR_TEXT_PREFIX,  # noqa: SLF001
+            "video_hosts": sorted({host for row in link_providers.rows() if row.route == "media-text" for host in row.hosts}),
         },
         "skills": {
             "follow": skill_block.FOLLOW,

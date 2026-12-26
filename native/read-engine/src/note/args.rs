@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::review::Previewed;
-use super::rules::{New, NewType, Projects, Rules};
+use super::rules::{Bound, New, NewType, Partition, Projects, Rules};
 use super::typed::{self, Typed};
 use super::{back, require};
 use crate::derive::inputs::Inputs;
@@ -201,6 +201,8 @@ pub struct NewCall<'a> {
     pub reason: Option<String>,
     /// What the call says in `fields` and `domain`.
     pub typed: Typed,
+    /// What the save binds of the domain by which it files the page.
+    pub bound: Option<Bound<'a>>,
 }
 
 pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<'a>, Refusal> {
@@ -217,7 +219,6 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     require(has_plain_lines(&wire.content), ArgsUnported)?;
     let (projects, warning) = projects(key, made, wire.project, wire.projects)?;
     require(projects.iter().all(|project| new.projects.contains(project)), ArgsUnported)?;
-    let folder = made.folder(&projects).ok_or_else(|| back(VaultLayout))?;
     let tags = clean_tags(wire.tags.unwrap_or_default(), rules)?;
     let (cited, mut sources) = (wire.sources.unwrap_or_default(), Vec::new());
     for source in &cited {
@@ -233,8 +234,30 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     let reason = reason(wire.unlinked_reason)?;
     require(reason.as_ref().is_none_or(|reason| is_plain(reason, rules)), ArgsUnported)?;
     let typed = typed::read(wire.fields, wire.domain, made.typed.as_ref(), |text| is_plain(text, rules))?;
+    let filed = typed.filed.as_ref().map(|(_, value)| value.as_str());
+    let bound = match (&made.domains, made.partition) {
+        (Some(domains), Partition::Domain) => filed.and_then(|key| domains.bound(key)),
+        _ => None,
+    };
+    require(bound.is_some() || made.partition != Partition::Domain, ArgsUnported)?;
+    let folder = made.folder(&projects, filed).ok_or_else(|| back(VaultLayout))?;
     let content = wire.content;
-    Ok(NewCall { key, made, folder, title, content, projects, warning, cited, sources, tags, classes, reason, typed })
+    Ok(NewCall {
+        key,
+        made,
+        folder,
+        title,
+        content,
+        projects,
+        warning,
+        cited,
+        sources,
+        tags,
+        classes,
+        reason,
+        typed,
+        bound,
+    })
 }
 
 /// Whether each line ends as the lines of a page do.
@@ -250,7 +273,7 @@ fn projects(
     many: Option<Vec<String>>,
 ) -> Result<(Vec<String>, Option<String>), Refusal> {
     require(!many.as_ref().is_some_and(Vec::is_empty), ArgsUnported)?;
-    require(one.is_some() || !made.needs_project, ArgsUnported)?;
+    require(one.is_some() || made.partition != Partition::Project, ArgsUnported)?;
     Ok(match (made.projects, one, many) {
         (_, None, None) => (Vec::new(), None),
         (Some(Projects::Single), Some(one), None) => (vec![one], None),
@@ -285,14 +308,15 @@ pub fn reason(written: Option<String>) -> Result<Option<String>, Refusal> {
     Ok(reason)
 }
 
-/// The units that an edit may drop (`retire_units`), and the text that it leaves. `Sides::keeps_names` gives back an
-/// edit that drops a unit which a relation or a stored link names, so Python has no broken link to report, except one
-/// that the new text itself holds (`unit_references.retired_links_report`).
-pub fn retires(units: Option<&[String]>, text: &str) -> Result<(), Refusal> {
-    let Some(units) = units.filter(|units| !units.is_empty()) else { return Ok(()) };
+/// Whether an edit may drop units (`retire_units`). Python then says which links lead nowhere
+/// (`unit_references.retired_links_report`): the ones of the `text` that the edit leaves are looked for here, and the
+/// caller asks `links::may_name_a_unit` for the stored ones.
+pub fn retires(units: Option<&[String]>, text: &str) -> Result<bool, Refusal> {
+    let Some(units) = units.filter(|units| !units.is_empty()) else { return Ok(false) };
     require(units.iter().all(|unit| !unit.is_empty()), ArgsUnported)?;
     let has_part = |link: &str| link.split("]]").next().is_some_and(|target| target.contains('#'));
-    require(!text.split("[[").skip(1).any(has_part), PageUnported)
+    require(!text.split("[[").skip(1).any(has_part), PageUnported)?;
+    Ok(true)
 }
 
 /// Whether Python stores the text as it is: it takes a secret out, reads an origin comment as attribution, and refuses a
@@ -394,9 +418,9 @@ mod tests {
         let units = ["*".to_owned()];
         for text in ["See [[#^one]].", "See [[Tide log#one|it]].", "[[Tide log]] and [[Tide log#^one"] {
             assert!(retires(Some(&units), text).is_err(), "{text}");
-            assert!(retires(None, text).is_ok() && retires(Some(&[]), text).is_ok(), "{text}");
+            assert!(matches!([retires(None, text), retires(Some(&[]), text)], [Ok(false), Ok(false)]), "{text}");
         }
-        assert!(retires(Some(&units), "See [[Tide log]] #harbor").is_ok());
+        assert!(matches!(retires(Some(&units), "See [[Tide log]] #harbor"), Ok(true)));
         assert!(retires(Some(&[String::new()]), "No link").is_err());
     }
 }

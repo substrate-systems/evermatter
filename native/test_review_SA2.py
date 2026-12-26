@@ -390,7 +390,7 @@ def test_a_core_that_answers_half_a_save_makes_no_second_one(monkeypatch, tmp_pa
     settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Willow bank"}}, intents=[{"wrote": []}])
     monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_protocol"))
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token: asked.append(token) or settled)
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
     token = save_protocol.new_token()
     made = save_route._save(SimpleNamespace(), tmp_path, "add_observation", {}, token, key="a key", public_key=None)
@@ -405,7 +405,7 @@ def test_a_core_that_denies_a_save_which_stands_is_not_believed(stored, writer, 
     settled = SimpleNamespace(saved=True, result={"leaf_result": {"title": "Alpha"}}, intents=[{"wrote": [ALPHA]}])
     monkeypatch.setattr(save_route, "_request", lambda *_, **__: (SimpleNamespace(heard=lambda _reason: None), {}, None))
     monkeypatch.setattr(save_route, "_ask", lambda *_: save_protocol.SaveReply(status, "stale_version"))
-    monkeypatch.setattr(save_settle, "settle", lambda _root, token: asked.append(token) or settled)
+    monkeypatch.setattr(save_settle, "settle", lambda _root, token, _made: asked.append(token) or settled)
     monkeypatch.setattr(save_route.save_door, "follow_saved", lambda _root, reply: reply.terminal)
     manager = SimpleNamespace(idempotency=SimpleNamespace(core_refused=lambda _key: None))
 

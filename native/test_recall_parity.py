@@ -18,6 +18,7 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -33,6 +34,7 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
+import test_vector_search_parity  # noqa: E402
 from _public_call import public_call  # noqa: E402
 from test_managed_collections_migration import loopback_coordinator  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
@@ -47,7 +49,7 @@ from test_read_page_parity import (  # noqa: E402
 )
 from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
-from test_working_set_carry import seed_ordinary_notes  # noqa: E402
+from test_working_set_carry import _ORDINARY_NOTES, seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
 
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
@@ -310,6 +312,13 @@ FOLLOWED = frozenset({  # nosemgrep: ep-word-set -- the engine's closed set of r
 })
 
 
+def behind(served: read_engine_client.EngineReply) -> bool:
+    """Whether a pass of the service had yet to follow a save. Python then answers from the map that it held before,
+    which is not always the one that the engine answers from."""
+    return served.reason in FOLLOWED or (
+        served.status == "served" and bool(served.reply.get("generation", {}).get("index_stale")))
+
+
 def indexed(root: Path) -> None:
     """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
@@ -389,20 +398,26 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
+class Unnamed(dict):
+    """A recall over REST that does not name itself as a session fetch. The hook's other mode sends one with the turn."""
+
+
 async def hook_fetch(client, args: dict) -> None:
     """The session fetch of a coding agent's hook, at the service's REST door."""
     transport = httpx.ASGITransport(app=client.transport.server.http_app())
-    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}", hook_cadence_carrier.HEADER: "1"}
+    headers = {"Authorization": f"Bearer {os.environ['EVERMATTER_REST_API_KEY']}"}
+    if not isinstance(args, Unnamed):
+        headers[hook_cadence_carrier.HEADER] = "1"
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver", headers=headers) as door:
         reply = await door.post("/api/recall_context", json=args)
     assert reply.status_code == 200, reply.text
 
 
-def engine_fetch(served: dict, *asked: Any) -> read_engine_client.EngineReply:
+def engine_fetch(served: dict, engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine within the scope that the REST door opened for the hook's fetch that Python ``served``."""
     with (capabilities.active_surface(served["surface"]), request_scope(served["principal"]),
-          hook_cadence_carrier.session_fetch(True)):
-        return engine_recall(*asked)
+          hook_cadence_carrier.session_fetch(not isinstance(args, Unnamed))):
+        return engine_recall(engine_client, root, args)
 
 
 def difference(theirs: dict, ours: dict) -> str:
@@ -413,8 +428,13 @@ def difference(theirs: dict, ours: dict) -> str:
 def at_one_time(theirs: Any, ours: Any) -> Any:
     """The engine's packet with Python's `read_at` where the clock turned between the two answers."""
     if isinstance(theirs, dict) and isinstance(ours, dict):
-        return {name: at_one_time(theirs.get(name), value) if name != "read_at" else later(theirs.get(name), value)
+        same = {name: at_one_time(theirs.get(name), value) if name != "read_at" else later(theirs.get(name), value)
                 for name, value in ours.items()}
+        if same.get("read_at") != ours.get("read_at") and isinstance(same.get("summary"), str):
+            # The summary beside it names the minute of that moment.
+            was, now = (f"read at {block['read_at'][11:16]} UTC" for block in (ours, same))
+            same["summary"] = same["summary"].replace(was, now)
+        return same
     if isinstance(theirs, list) and isinstance(ours, list) and len(theirs) == len(ours):
         return [at_one_time(*pair) for pair in zip(theirs, ours, strict=True)]
     return ours
@@ -461,13 +481,13 @@ def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
 
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
-    files=False,
+    files=False, then=None,
 ) -> list[dict]:
     """The engine's recalls of these turns equal Python's, and it refuses the carried turns, each for the reason given.
 
     A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
-    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. Returns
-    Python's packets.
+    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. ``then``
+    asks both sides more at the end. Returns Python's packets.
     """
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -530,7 +550,7 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if served.reason in FOLLOWED:
+                    if behind(served):
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.
                         await asyncio.sleep(0.5)
@@ -568,6 +588,8 @@ def same_parts(
             expected = expected if isinstance(expected, dict) else dict.fromkeys(expected, "not_ported")
             assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
             assert reached or len(refused) == len(turns), [packet.get("turn_slice") for packet in compared]
+            if then is not None:
+                await then(client, engine_client)
 
     readiness.reset()
     try:
@@ -575,6 +597,10 @@ def same_parts(
             asyncio.run(scenario())
     finally:
         readiness.reset()
+        # What is due can be read again in the background. After the test, that would write into the state of this machine.
+        for thread in threading.enumerate():
+            if thread.name == "exomem-due-state-rebuild":
+                thread.join(60)
     return compared
 
 
@@ -585,6 +611,16 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
 ):
     """The few anchors of this vault do not tell chance, and then neither side reads the turn for them."""
     if meaning:
+        # The encoder knows the number of each ordinary note. Else all of them had one vector, and Python answered each
+        # turn that is near to them.
+        plain = test_vector_search_parity.tokenizer_json
+
+        def numbered():
+            spec = plain()
+            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(_ORDINARY_NOTES)]
+            return spec
+
+        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", numbered)
         install_encoder(tmp_path / "model", monkeypatch)
     if meaning == "ready":
         # Python ranks by the vectors that it has while its pass over the pages is not done, as after each start.
@@ -593,6 +629,27 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
     assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_null_that_python_refuses_is_not_answered_by_the_engine(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a recall whose caller misspelled an argument, or left one empty that may not be, and is not told so."""
+    ask, decided = {"turn": "when does the quillon vantry open"}, {}
+
+    async def nulls(client, engine_client):
+        for name in (*list(inspect.signature(commands.op_activate_context).parameters)[1:], "nope"):
+            episode_nudge.reset_state()
+            oracle = await client.call_tool("recall_context", {**ask, name: None}, raise_on_error=False)
+            ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, {**ask, name: None})
+            told = oracle.structured_content or {}
+            refuses = oracle.is_error or "error" in told.get("result", told)
+            decided[name] = (refuses, ours.status, ours.reason)
+
+    same_parts(vault_root, engine, tmp_path, packets, LOOSE, [ask["turn"]], then=nulls)
+    refused = {name for name, (error, *_) in decided.items() if error}
+    assert "nope" in refused and "session" not in refused, decided
+    assert {name for name, (_, _, reason) in decided.items() if reason == "args_unported"} == refused, decided
+    assert {status for error, status, _ in decided.values() if not error} == {"served"}, decided
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

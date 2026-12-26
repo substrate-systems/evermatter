@@ -91,7 +91,7 @@ _EXPORT_CHECKPOINT_DOMAIN = b"exomem-collection-store-export-checkpoint:v1\0"
 #: never what the comparison looks at.
 _ROUND_TRIP_PROBE_KEY = "00000000-0000-4000-8000-000000000000"
 _MAX_RECEIVED_KEY_CHARS = 256
-_HELD_TYPE = "held-record"
+_HELD_TYPE = record_formats.HELD_TYPE
 _HELD_DIRECTORY = "Held"
 #: Tagged form for the floats strict JSON cannot spell, restored on resume.
 _HELD_FLOAT_TAG = "__float__"
@@ -378,7 +378,7 @@ def append_record(
         if resumed is None:
             item = overrides
         else:
-            item = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), overrides)
+            item = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), overrides)
             _refuse_excluded_authored_names(item)
         body = _resumed_body(resumed, body)
         _validate_body(body)
@@ -1089,6 +1089,8 @@ def _validate_artifact_delivery(
 
     evidence_page = str(delivery["evidence_page"])
     try:
+        if vault.excluded_path(root, evidence_page):
+            raise vault.VaultPathError("NOT_FOUND", vault.missing_path_reason(evidence_page))
         page_path, page_rel = vault.resolve_under_vault(
             root, evidence_page, must_exist=True, must_be_file=True
         )
@@ -1292,6 +1294,22 @@ def bulk_argument_refusals(rows: Sequence[object], source: object) -> list[dict[
         if refusal is not None:
             refusals.append(refusal)
     return refusals
+
+
+def hidden_reference_refused() -> collections.CollectionError:
+    """The refusal of a collection write that puts the marker over a reference the writer cannot open."""
+    from .governance import connector_boundary
+
+    return collections.CollectionError("WRITE_REFUSED", connector_boundary.HIDDEN_REFERENCE_REFUSAL,
+                                       {"remediation": connector_boundary.HIDDEN_REFERENCE_REMEDY})
+
+
+def require_manifest_references_kept(root: Path, stored: str, proposed: str) -> None:
+    """Refuse a manifest text that puts the marker over a reference, as a write of its page is refused."""
+    from .governance import connector_boundary
+
+    if connector_boundary.page_overwrites_hidden_references(root, stored, proposed):
+        raise hidden_reference_refused()
 
 
 def _bulk_error_row(index: int, error: collections.CollectionError, **extra: Any) -> dict[str, Any]:
@@ -2120,7 +2138,7 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
             return deferred
         _validate_append_body(manifest, body)
         resumed = _load_held_candidate(root, stored, held_id)
-        values = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), values)
+        values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
         _refuse_excluded_authored_names(values)
         _validate_append_body(manifest, _resumed_body(resumed, body))
         try:
@@ -2857,7 +2875,8 @@ def _validate_collection_revision_for_profile(
     from .query_engine import sql_views
 
     # The commit's own keep of each SQL view whose statement is withheld from the writer (`_lifecycle_mutation`).
-    manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
+    manifest_text = sql_views.kept_text(root, sql_views.withheld_views(root, None, current), current, manifest_text)
+    require_manifest_references_kept(root, current_text, manifest_text)
     proposed = _validate_revision_manifest(
         root,
         current,
@@ -3175,7 +3194,9 @@ def _lifecycle_mutation(
 
             # A file collection has no store release to read, so only a writer from whom nothing is withheld sees,
             # and changes, a SQL view's statement.
-            manifest_text = sql_views.kept_text(sql_views.withheld_views(root, None, current), current, manifest_text)
+            manifest_text = sql_views.kept_text(
+                root, sql_views.withheld_views(root, None, current), current, manifest_text)
+            require_manifest_references_kept(root, current_text, manifest_text)
             proposed = _validate_revision_manifest(
                 root,
                 current,
@@ -5997,6 +6018,22 @@ def resume_with(action: str, held_id: str, issues: Sequence[Mapping[str, Any]]) 
     return resume
 
 
+def _held_item(
+    root: Path, manifest: collections.CollectionManifest, held: Mapping[str, Any], overrides: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The item of a held add with this caller's overrides.
+
+    Another caller may have held it. Its page takes its file name from the held fields that this
+    caller leaves as they are, so each of those must be one that the caller reads in full.
+    """
+    from .governance import egress
+
+    kept = {name: value for name, value in held.items() if name not in overrides}
+    if collections.names_hidden_text(manifest, kept, egress.title_hider(root)):
+        raise collections.CollectionError(collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+    return _apply_held_overrides(held, overrides)
+
+
 def _apply_held_overrides(
     base: Mapping[str, Any], overrides: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -6239,6 +6276,10 @@ def _expect_hash(expected: str | None, actual: str, kind: str) -> None:
 
 
 def _publication_error(error: Exception) -> collections.CollectionError:
+    from .governance import connector_boundary
+
+    if isinstance(error, connector_boundary.HiddenReferenceRefused):
+        return hidden_reference_refused()
     if isinstance(error, vault.PathGuardError):
         if error.code in {"BATCH_RESIDUE_LIMIT", "BATCH_RESIDUE_UNSAFE"}:
             return collections.CollectionError(

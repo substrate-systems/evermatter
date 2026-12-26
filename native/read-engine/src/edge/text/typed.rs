@@ -26,6 +26,11 @@ pub fn line(name: &str, value: &str, spelling: Spelling) -> Option<String> {
     }
 }
 
+/// Whether a header may hold the text as it stands. One that ends a line would end the field.
+pub fn is_bare(text: &str) -> bool {
+    !text.contains(is_line_end) && scalar(text).as_deref() == Some(text)
+}
+
 /// The lines below the title.
 pub fn top(summary: Option<&str>, topics: Option<&[String]>) -> Option<Vec<String>> {
     let summary = summary.map(|summary| line("summary", summary, Spelling::Yaml));

@@ -532,6 +532,15 @@ CASES: tuple[Case, ...] = (
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"]),
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"], episode=_reply(0, "episode")),
     )),
+    # Python leaves out the name of a client that is no label, and saves the recap as one without a name.
+    Case("save_episode/client_without_a_label", (
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], client="Harbor desk"), _shown(0),
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], episode=_reply(0, "episode")),
+        _episode("Bell frame", "Oiled it again", worked_on=["Hung the bell"], episode=_reply(0, "episode"), client="harbor-desk"),
+        _shown(3),
+        _episode("Bell frame", "Oiled it at last", worked_on=["Rang the bell"], episode=_reply(0, "episode"), client="Harbor-desk"),
+        _shown(5),
+    )),
     Case("save_episode/new_key", (  # Python takes a key that nobody has used for a new episode of that key
         _episode("Bell repair", "Mended a bell", worked_on=["Filed the rim"], episode="ep-00000000000000000000000000000000"),
     )),
@@ -591,8 +600,9 @@ CASES: tuple[Case, ...] = (
     ), python=_PYTHONS),
     Case("save_episode/outside_page", (  # in the nested vault a page outside the knowledge folder has the recap's title
         _episode("Boat shed inventory", "Counted the oars", worked_on=["Set [[Harbor budget]] beside the shed"]),
-        _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
-    ), python=_PYTHONS, python_in=(NESTED,)),
+        _create("Boat shed key", "It hangs by the door.\n\n## Observations\n- [finding] The key turns #harbor"),
+        _observe("Boat shed key", "The oars stand in [[Boat shed inventory]]"), _read("Boat shed key"),
+    )),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),), python=_REFUSED),
     # create_note
     Case("create_note/plain", (
@@ -628,7 +638,10 @@ CASES: tuple[Case, ...] = (
         _create("A page nobody saved", "Only a look.\n\n## Observations\n- [finding] Nothing here", preview=True, expect=READ),
     ), python=_REFUSED),
     Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),), python=_REFUSED),
-    Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
+    Case("create_note/taken_title", (  # a page of its own, because no page may take the name of one that a later case saves to
+        _create("Lantern log", "The first of that name.\n\n## Observations\n- [finding] Once"),
+        _create("Lantern log", "The same name again.\n\n## Observations\n- [finding] Twice"),
+    )),
     # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
     # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
     # of them. A fourth names another such page in a field that states its relation from the other end.
@@ -736,7 +749,7 @@ CASES: tuple[Case, ...] = (
              SAVED),
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": "lamp-hours.txt", "text": "The lamp burned nine hours\n"},
              SAVED),
-    ), python=_PYTHONS),
+    )),
     # The core takes no save on a page that links to something outside its reach, so the cases above that leave such a link
     # in the tide log would take the core out of these. They use pages in which no case above leaves one.
     Case("add_observation/outside_page", (  # in the nested vault the link lands on a page that the store does not hold
@@ -880,6 +893,7 @@ from .cases_append import CASES as _APPENDED  # noqa: E402
 from .cases_append import FIRST as _FIRST_APPENDED  # noqa: E402
 from .cases_binding import CASES as _BINDING  # noqa: E402
 from .cases_changes import CASES as _CHANGES  # noqa: E402
+from .cases_child_tables import CASES as _CHILD_TABLES  # noqa: E402
 from .cases_classify import CASES as _CLASSIFIED  # noqa: E402
 from .cases_classify import LAST as _LAST_CLASSIFIED  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
@@ -889,22 +903,48 @@ from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_lifecycle import CASES as _LIFECYCLE  # noqa: E402
 from .cases_lifecycle import LAST as _LAST_OF_THE_BIN  # noqa: E402
+from .cases_leftovers import CASES as _LEFTOVERS  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_move import CASES as _MOVES  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
+from .cases_own_categories import CASES as _OWN_CATEGORIES  # noqa: E402
+from .cases_own_relations import CASES as _OWN_RELATIONS  # noqa: E402
+from .cases_own_relations import CLASSED as _CLASSED_RELATIONS  # noqa: E402
 from .cases_pack_export import CASES as _PACK_EXPORTS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_schema import CASES as _SCHEMA  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
+from .cases_spellings import CASES as _SPELLINGS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
+from .cases_typed_notes import OF_OWN_TYPES as _OWN_TYPES  # noqa: E402
 
-CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
-         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_MOVES, *_APPENDED, *_SCHEMA,
-         *_BINDING, *_ENTITIES, *_PACK_EXPORTS, *_LIFECYCLE, *_CLASSIFIED, _LAST_CLASSIFIED, _LAST_OF_THE_BIN)
+CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_CHILD_TABLES, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_SPELLINGS, *_LEFTOVERS,
+         *_MOVES, *_APPENDED, *_OWN_CATEGORIES, *_OWN_RELATIONS, *_CLASSED_RELATIONS, *_SCHEMA, *_BINDING, *_ENTITIES,
+         *_PACK_EXPORTS, *_LIFECYCLE, *_CLASSIFIED)
+
+from .cases_sources import CASES as _SOURCES  # noqa: E402 - it takes the forms of a step from here
+
+CASES += _SOURCES
+
+from .cases_evidence import CASES as _EVIDENCE  # noqa: E402 - its cases are made of the names above
+
+CASES += _EVIDENCE
+
+from .cases_source_files import CASES as _SOURCE_FILES  # noqa: E402 - as above
+
+CASES += _SOURCE_FILES
+
+from .cases_evidence_files import CASES as _EVIDENCE_FILES  # noqa: E402 - as above
+
+CASES += _EVIDENCE_FILES
+CASES += _OWN_TYPES
+#: What these leave behind, no later case can begin with.
+CASES += (_LAST_CLASSIFIED, _LAST_OF_THE_BIN)
 BY_ID = {case.id: case for case in CASES}
 #: The cases of `manage_memory_file` by what they do to a page. They are too many for one vault and its time limit, and some
 #: leave the vault in a state that the cases of another part cannot begin with.

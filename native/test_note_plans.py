@@ -11,6 +11,7 @@ cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import functools
 import json
@@ -62,7 +63,7 @@ STEPS[CREATE] = {
     "pattern": {0: None},
     "preview": {0: "args_unported"},  # nothing is saved
     "blank_title": {0: "args_unported"},
-    "taken_title": {0: None},
+    "taken_title": {0: None, 1: None},
 }
 STEPS[EDIT] = {
     "replace_text": {0: None},
@@ -272,6 +273,18 @@ CALLS[ADD] = {
     "many_categories": [
         note("Barnacle pier", "Intro.", UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
         add("Barnacle pier", "One more", category=["finding", "barnacle ten"]),
+    ],
+    # The words of a heading that name a kind and no category file its unit under that kind: in the counts of the answer,
+    # and for a collection that claims pages by their category.
+    "heading_words": [
+        note("Worded pier", "Seen from the pier.", "\n\n## Results\n\nIt stayed lit.\n\n## Todo\n- tags: harbor\n\nTrim it."),
+        add("Worded pier", "The lamp is trimmed"),
+        declared("Quay results", 2, """claims:
+  terms: [sounding]
+  match: {category: [result], tags: [sounding]}
+"""),
+        change_of(note("Sounded pier", "Seen from the pier.", "\n\n## Results\n\nFour fathoms."), tags=["sounding"]),
+        add("Sounded pier", "Five fathoms", "surface"),
     ],
     # A relation within one note both leaves and enters it. The engine leaves the making of one to Python.
     "own_relation": [
@@ -503,6 +516,7 @@ CALLS[CREATE] = {
         # The answer counts the units by their kinds, whatever word of a kind the heading has.
         page("Headed pier", "Intro.", units="\n\n## Decisions\n- category: requirement\n\nKeep the quay lit.\n\n"
              "## Finding\n- category: finding\n\nIt is lit.\n\n## DECISION:\n- category: requirement\n\nKeep it so.\n"),
+        page("Worded pier", "Intro.", units="\n\n## Claims\n\nThe quay is dry.\n\n## Open threads\n\nWho dried it?\n"),
         page("Barnacle pier", units=UNIT + "".join(f"\n- [barnacle {n}] Kind {n}" for n in range(9))),
         page("Fenced pier", "Intro.\n\n```\n[[No such page]]\n# not a head\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |"),
         page("Carriage pier", "Line one\r\nline two", back="args_unported"),
@@ -843,6 +857,20 @@ CALLS[EDIT] = {
         corrected("Turned pier", shown(1, "named_unit_ref_0"), "One bell", kind="observation"),
         corrected("Turned pier", shown(1, "named_unit_ref_2"), "Three bells", kind="no such kind", back="args_unported"),
     ],
+    # A claim with a name is no twin of the claims without one: Python counts those among themselves.
+    "twins": [
+        note("Twinned pier", "Seen from the pier.", "\n\n## Observations\n- [finding] The rope holds ^bell-rope\n- [finding] The rope holds"),
+        ("read_page", {"page": "Twinned pier", "part": "units"}, None),
+        reworded("Twinned pier", "holds ^bell-rope", "frays ^bell-rope"),
+        reworded("Twinned pier", "frays", "chafes"),
+        reworded("Twinned pier", "chafes", "holds"),
+        corrected("Twinned pier", shown(1, "unnamed_id"), "The second rope frays", "name_unresolved"),  # the page moved on
+        ("read_page", {"page": "Twinned pier", "part": "units"}, None),
+        corrected("Twinned pier", shown(6, "unnamed_id"), "The second rope frays"),
+        note("Paired pier", "Seen from the pier.", "\n\n## Observations\n- [finding] The rope holds\n- [finding] The rope holds ^bell-rope"),
+        reworded("Paired pier", "Seen from", "Heard from"),
+        reworded("Paired pier", "holds ^bell-rope", "frays ^bell-rope"),
+    ],
     # A verdict and a day to check a claim by change without its words.
     "assessed": [
         note("Weighed pier", "Seen from the pier.", UNIT + " ^one"),
@@ -1133,6 +1161,14 @@ def semantic(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
     return terminal["leaf_result"]["creation" if tool == CREATE else "semantic"]
 
 
+def without_slot(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
+    """A copy of a stored result of Python's without the place of its advice. The tests share the recording, and they run
+    in any order, so none may change it."""
+    copied = copy.deepcopy(terminal)
+    del semantic(copied, tool)["_advice_slot"]
+    return copied
+
+
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
 def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, tool, case, step):
     """Catches a field of the result that a caller reads and that the engine words otherwise, and advice that Python gave
@@ -1141,8 +1177,7 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     Whether a linked name deserves a page is Python's to ask after the commit, of the names that the page did not link
     before. A name missing there asks the caller again at each edit, and one too many never asks."""
     call = captures(layout, tool)[case, step]
-    theirs, ours = call["terminal"], call["made"]["terminal"]
-    del semantic(theirs, tool)["_advice_slot"]
+    theirs, ours = without_slot(call["terminal"], tool), call["made"]["terminal"]
     assert ours.pop("_worker_advice_unavailable") == "advice_skipped"
     route = semantic(ours, tool).pop("records_routing", None)
     same(theirs, ours)
@@ -1179,8 +1214,7 @@ def test_the_line_of_the_write_log_names_the_sources_in_the_calls_words(captures
 def test_a_route_is_left_out_when_its_rows_moved_before_the_turn(captures, layout, tool, case, step):
     """Catches a route that the answer gives as current although another save changed the rows that it rests on."""
     call = captures(layout, tool)[case, step]
-    theirs, late = call["terminal"], call["made"]["late"]
-    semantic(theirs, tool).pop("_advice_slot", None)
+    theirs, late = without_slot(call["terminal"], tool), call["made"]["late"]
     unverified = late.pop("_worker_advice_unavailable") == "records_routing_unverified"
     same(theirs, late)
     assert unverified or call["route"] is None

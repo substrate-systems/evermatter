@@ -23,7 +23,7 @@ use super::rules::Rules;
 use super::stated::{gained, rows};
 use super::terminal::{object, texts, Note};
 use super::unlinked::is_told;
-use super::{back, clock, logged, require, units, Vault};
+use super::{back, clock, links, logged, require, units, Vault};
 use crate::derive::page::{MEMORY, STORED_MEMORY};
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::text::is_line_end;
@@ -154,7 +154,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // Python keeps no history of an edit that changes nothing but the time, and refuses one that changes nothing.
     let is_new = new.text.body != held.text.body || !names_of(&held.text.fields, &new.text.fields).is_empty();
     require(is_new, ArgsUnported)?;
-    asked(args::retires(wire.retire_units.as_deref(), &new.text.body))?;
+    if asked(args::retires(wire.retire_units.as_deref(), &new.text.body))? {
+        require(!links::may_name_a_unit(store, &inputs.layout, rules, &held.path)?, ArgsUnported)?;
+    }
 
     let (note, units) = (asked(Side::of(&after, rules))?, asked(units(&after))?);
     require(was.id == note.id, ArgsUnported)?;

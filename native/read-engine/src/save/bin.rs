@@ -202,7 +202,7 @@ pub fn classless(tx: &Connection, side: &SideFile) -> Result<(), Refusal> {
     let waits = "SELECT 1 WHERE EXISTS (SELECT 1 FROM sensitivity_owed) OR EXISTS (SELECT 1 FROM store_derivation_queue) \
                  OR EXISTS (SELECT 1 FROM sensitivity_retired WHERE pending = 1) \
                  OR EXISTS (SELECT 1 FROM sensitivity_removals WHERE inputs IS NOT NULL)";
-    let naming = lineage::naming(tx)?.and_then(|naming| serde_json::from_str::<serde_json::Value>(&naming).ok());
+    let naming = serde_json::from_str::<serde_json::Value>(&lineage::naming(tx)?).ok();
     let named = naming.is_some_and(|naming| naming[1] == NAMED);
     let is_stated: bool = tx.query_row(stated, [&side.claims], |row| row.get(0))?;
     if !is_stated || !named || exists(tx, waits, [])? {

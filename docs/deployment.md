@@ -154,6 +154,26 @@ picture takes longer to read in the background, because every listed model reads
 Cloud cells ignore the setting. Pictures read before you set it keep their text
 until you reprocess them.
 
+Reading one picture has a limit: each OCR pass may use half an hour of processor time, and all passes of the
+picture together one hour. When the pass with all listed models reaches it, OCR stops that pass and reads
+the picture with the listed models whose name or letters match its detected script, and with the installed
+vertical models that match beside them. When the list holds only such models, it does not read again. When
+no installed model matches, as for Korean, and for Japanese without the Japanese script model, the first
+listed model reads the picture. The page of a picture that was read this way opens its text with a line that
+says it is incomplete, search results say so in the picture's label, and `extracted_by` ends in
+`+incomplete`. From the third restart that cut its reading, a picture is also read by its detected script,
+and a picture that a restart cut waits behind the others. An incomplete picture gets no second reader: that
+reader's thresholds were set on whole readings. A search never finds a page by the words of the line.
+`evermatter doctor` lists the incomplete texts of a vault in store mode.
+
+To read an incomplete picture again, reprocess it. That one reading takes the full way with four times the limit.
+When that was not enough either, list fewer models, or use a smaller or cut picture. A new reading replaces a
+complete text only with another complete one. A picture that gave no text within its limits is blocked as
+`reading_limit` until you retry it, and that retry has the same larger limit. Each scanned page of a
+document has the limits of a picture: the document says at the start of its text and at the page which pages are
+incomplete, and a document of which no page could be read within the limits is blocked. A shorter list makes
+each picture faster to read.
+
 A personal install that reads every picture with `EVERMATTER_OCR_ALWAYS_LANGS` can add a second
 reader for Japanese and Cyrillic text in photos. Tesseract still reads first. When it kept only a small
 share of a picture's words, RapidOCR reads the picture again. Its text replaces Tesseract's kept text
@@ -201,7 +221,7 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 `EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
 Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
 renders the variable into a Cloud cell, for one cell or as the fleet default.
-HEIC photos are not decoded; see `docs/runbooks/cloud-media.md`.
+HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
 `EVERMATTER_DISABLE_MEDIA_EXTRACTION`; uploads still work, just without server-side
@@ -309,6 +329,74 @@ must match both values. `EVERMATTER_VAULT_PATH` is **required**:
 claude.ai connects over HTTP and passes no environment, so the service resolves the
 vault solely from this line in `.env` at startup.
 
+### Whose `.env` is read
+
+An HTTP server reads the `.env` in the folder it starts in, because you choose that
+folder. A managed worker keeps the vault and state folder of its service manager, and a
+cloud cell reads no `.env`. A command, and a server that an app starts with `--transport stdio`, run in
+whatever folder their caller is in. For them a folder counts only when one of these
+holds:
+
+- the folder is the source checkout that the running package is loaded from;
+- the folder is the working directory that the installed service records: in its
+  systemd user unit on Linux, its launch agent on macOS, or its `AppDirectory`
+  value on Windows. Only the service under the default name counts;
+- the environment sets `EVERMATTER_FOLDER_ENV` to the full path of that folder. A
+  relative path does not count, and neither does a line in any `.env`. Name only a
+  folder of your own: every line of its file then counts.
+
+What each one takes from the `.env` in a folder that counts:
+
+| Process | Takes |
+| --- | --- |
+| Server on stdio | every line |
+| `evermatter doctor` | every line but `FASTMCP_*` |
+| `evermatter auth sessions`, `revoke`, `issue-local` | `EVERMATTER_*` lines (or their older names) |
+| `evermatter setup --remote` | the answers it asks for, as defaults; its final check uses every line but `FASTMCP_*` |
+| `evermatter setup` | `EVERMATTER_BASE_URL`, unless you pass `--mcp-url` or `--stdio` |
+| `evermatter agenda` | nothing, unless `FASTMCP_ENV_FILE` in the environment names that file |
+| the backup and media jobs of a cloud cell | nothing |
+| every other command | its CPU thread and worker limits; its vault and state folder come from the environment, or from `--vault` where the command takes it |
+
+A `FASTMCP_ENV_FILE` line and an `EVERMATTER_FOLDER_ENV` line have no effect in any `.env`.
+The service does follow a `FASTMCP_ENV_FILE` line in its `service.env`. When `service.env` holds
+that line and no `FASTMCP_HOME`, `auth` and `agenda` cannot tell which store the service uses:
+export `FASTMCP_HOME` for them.
+
+A stdio server, `doctor`, `auth` and `setup` also say when they leave a file out: when
+it holds an Evermatter line that they would take, or for a stdio server a `FASTMCP_*` line,
+stderr names it once and says how to ask for it. A command that stops prints only its reason,
+`setup --remote` on stdout. A stdio server writes the same line into its log, and
+`evermatter doctor`, run in that folder, shows it under `env.file`. The other commands
+say nothing.
+
+`evermatter setup --remote` stops with exit code 2 and writes nothing when the folder does
+not count and its `.env` holds a setting of Evermatter, of fastmcp or of a GitHub OAuth App.
+`evermatter doctor --remove-retained-replica` stops with exit code 2 when an unused file names
+another `EVERMATTER_VAULT_PATH`, `EVERMATTER_STATE_ROOT` or `EVERMATTER_HOSTED_STATE_ROOT` than
+the one in use, or when that line needs a `${NAME}` from the environment that is not a home
+folder such as `${HOME}`, unless you pass `--vault`.
+
+If a server that an app starts stops after an update with `EVERMATTER_VAULT_PATH is not
+set`, add that setting to the app's entry for Evermatter. For Claude Code and Codex, this
+command writes such an entry:
+
+```bash
+evermatter setup --vault PATH --stdio --replace-client-registration
+```
+
+A service from `install-service.sh --release` runs in its own folder, not in the checkout
+that holds your `.env`. An `evermatter` that you installed separately, for example for
+`evermatter auth`, reads the checkout's `.env` only when you name the checkout first:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
 ## 5. Sanity-test locally
 
 ```powershell
@@ -327,10 +415,23 @@ uv run python -m evermatter --transport streamable-http --host 127.0.0.1 --port 
 #                                                              → expect JSON metadata
 ```
 
-Once the tunnel is up (step 2) and `.env` is populated (step 4), `evermatter doctor
---profile remote --probe` runs the equivalent checks above — plus the public
-OAuth-discovery and bare well-known endpoints through the live tunnel — in one
-command.
+Once the tunnel is up (step 2) and `.env` is populated (step 4), one command runs the
+equivalent checks above, plus the public OAuth-discovery and bare well-known endpoints
+through the live tunnel. Run it in the folder that holds `.env`. An `evermatter` that you
+installed, for example with `uv tool install`, reads the file only when you name that
+folder first. Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
+```bash
+evermatter doctor --profile remote --probe
+```
 
 ## 6. Install as a service (auto-start on boot)
 
@@ -1830,6 +1931,29 @@ only remove the line, for the reason given for the turn slice. A value other tha
 `on` or `off` logs one warning,
 `invalid EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS; using off`.
 
+### Words inside Records rows
+
+Recall reaches a Records collection by its title, an alias or a link. It can also find
+rows by the words inside them, for the unrestricted owner of a vault whose Records are in
+the collection store. This is off by default. To switch it on, add this line to the
+service environment and restart the service as described for the turn slice:
+
+```bash
+EVERMATTER_RECALL_RECORD_WORDS=on
+```
+
+The service then builds a derived index of those words in its state directory and keeps it
+in step with each write. An entry that words found has `reached_by` set to `words`. Any
+value other than `on` leaves the lookup off. With it off, the service builds no index and
+recall reads none.
+
+The index is the file `.record-words.sqlite` in the vault's state directory. It is derived
+from the stored rows, so you can delete it safely. To do that, set the lookup to `off`,
+restart the service, and delete the file and its `-wal` and `-shm` companions. When
+you switch the lookup on again, the service builds a new index. With the lookup off, an index
+from an earlier period is not read, updated or deleted. It keeps the words that the rows
+held then, also of rows that you changed or retracted since, until you delete it.
+
 ### Optional context-fit interpretation
 
 Interpretation is disabled unless the process environment names an operator-owned
@@ -1930,6 +2054,21 @@ Two consequences follow:
   multilingual fixture this reranking can put a same-language look-alike above
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
+
+## Words on pictures
+
+A hybrid search that is restricted to pictures ranks them mostly by how they look. It can
+also give the lead to a picture whose own text holds every word of the query. This is off
+by default. To switch it on, add this line to the service environment and restart the
+service:
+
+```bash
+EVERMATTER_SEARCH_PICTURE_WORDS=on
+```
+
+Pictures with the words and the other pictures then take turns, and equally similar
+pictures rank by path. Any value other than `on` leaves the order as it is. The setting
+stores nothing, so you can switch it at any restart.
 
 ## GPU notes (CUDA / Blackwell / Apple Silicon MPS)
 
@@ -2091,6 +2230,19 @@ state.
 On an HA pair, set the same line on every replica; otherwise the audience flips
 with the replica that answers.
 
+The `evermatter auth` commands below need the service's settings. If those are in a `.env`,
+run the commands in its folder. An `evermatter` that you installed reads that file only when
+you name the folder first. Every line of the file then counts, so name only a folder of
+your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
+
 | Situation | Action |
 |---|---|
 | A remote token may be stolen | `evermatter auth revoke -- SESSION_ID` for one session (`evermatter auth sessions` lists them, marking the owner-equivalent ones), or `evermatter auth revoke --all`. Put any options before `--`: an opaque session ID can begin with a hyphen. To drop owner power only, without signing anyone out, remove `EVERMATTER_OWNER_OAUTH_SUBJECT` and restart; this works even while an HA coordinator is down. |
@@ -2132,9 +2284,32 @@ evermatter auth issue-local --client home --output ~/.config/evermatter/home.tok
 
 The command needs the same environment as `evermatter auth sessions`
 (`EVERMATTER_JWT_SIGNING_KEY`, `EVERMATTER_GITHUB_USER_ID` and `EVERMATTER_GITHUB_USERNAME`)
-and prints only the session id. Local tokens do not expire. `evermatter auth
-sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
-ends one, and `evermatter auth revoke --all` ends them with every other session.
+and prints only the session id. Every `evermatter auth` command finds the local
+session store through `FASTMCP_HOME` in its environment, else in `service.env`,
+and never through a `.env` in the folder it runs in. From such a `.env`, when it
+[may read it](#whose-env-is-read), it takes only `EVERMATTER_*` settings (or their older names), and it ignores
+`EVERMATTER_SERVICE_ENV` and `EVERMATTER_CLOUD_CELL` there. `issue-local` and `revoke` stop with exit code 2,
+before they write anything, when:
+
+- that `.env` sets a `FASTMCP_HOME` other than the store in force;
+- that `.env` does not count, and it names another shared storage, or its line for
+  either store needs a `${NAME}` from the environment that is not a home folder such as `${HOME}`;
+- `service.env` cannot be read, or sets `FASTMCP_ENV_FILE` without `FASTMCP_HOME`, a `FASTMCP_HOME` that is
+  not a full path, or shared storage, or `EVERMATTER_SERVICE_ENV` names a missing file, and the environment
+  sets neither `FASTMCP_HOME` nor shared storage.
+
+`sessions` prints a warning in these cases and goes on. Every one of the three
+stops when that `.env` picks another shared storage (`EVERMATTER_OAUTH_STORAGE_URL` and its
+namespace) than the environment does, for a signing key or a storage token that only the
+environment sets. Set them all in one place.
+
+Local tokens do not expire. `evermatter auth sessions` lists them with `ingress: local`; `evermatter auth revoke -- SESSION_ID`
+ends one, and exits with code 1 when the store holds no such session.
+`evermatter auth revoke --all` ends them with every other session, and names the
+store it acted on. When that store holds no record of the signing key, no session
+ends and the exit code is 1: check the key, and which store the service uses.
+When that record is damaged, no session ends either, and the message names the
+record to delete.
 A request with a local token acts as the owner and is recorded as
 `principal_kind: owner-local`; access log lines carry `ingress=local` and the
 client label, never the token. Tokens give attribution and revocation, not
@@ -2162,7 +2337,7 @@ security boundary, because any process of your user can read the service
 configuration and run the command directly. To keep an excluded tenant away
 from this owner's memory, use a separate OS user or machine.
 `evermatter auth revoke` does not check who issued a session. `--all` ends every
-session, remote ones included. Nothing enforces who runs it, so a wrapper for
+session of the store it names, remote ones included. Nothing enforces who runs it, so a wrapper for
 agents should never offer `--all`; leave it to the operator.
 
 A client then points at `http://127.0.0.1:8764/mcp` with
@@ -2189,6 +2364,11 @@ A client then points at `http://127.0.0.1:8764/mcp` with
     as the service's user: unless `service.env` names shared session storage,
     another user keeps its own session store, so the service refuses its
     session even when that user can read `service.env`.
+  - The command reads no `.env` in the folder it runs in, unless `FASTMCP_ENV_FILE` in the
+    environment names that file. If the service
+    takes `FASTMCP_HOME` from such a file, export the same value for the command,
+    or give the file's full path in an exported `FASTMCP_ENV_FILE`. A file inside a
+    vault is not read.
   - The signing key can forge any owner session. Use the command's own
     session only for a script that runs as the service's user. Give a script
     under another user, or in a sandbox, a token file instead, never the key.
@@ -2339,6 +2519,8 @@ is refused when the archive is unpacked.
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports
 `SOURCE_OUTCOME_UNKNOWN`. The canonical commit may already exist.
+A session opened with an upload token still answers the receipt from the commit
+that stores the file; only a later repeat reports the unknown outcome.
 Use an authorized reader to inspect custody and use the same command to check
 the session's receipt.
 

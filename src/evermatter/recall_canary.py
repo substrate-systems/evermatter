@@ -802,6 +802,9 @@ def argument_parser(*, add_help: bool = True, exit_on_error: bool = True):
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .fastmcp_env import ignore_working_folder
+
+    ignore_working_folder()
     parser = argument_parser()
     return run_cli(parser.parse_args(argv))
 

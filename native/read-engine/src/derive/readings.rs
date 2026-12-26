@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::media::{extracted_bounds, EXTRACTED};
 use super::value::V;
 use super::{Derived, Refusal};
+use crate::fold::heading_at;
 use crate::sha256::hex_digest;
 
 const OPEN: &str = "## Readings\n\n```json\n";
@@ -94,7 +95,7 @@ struct Unit {
 /// `media_readings.searched_body`, of a body with line feeds only on a page that can hold readings.
 pub fn searched<'a>(text: Cow<'a, str>, fields: &V) -> Derived<Cow<'a, str>> {
     let count = fields.get("reading_units").filter(|count| **count != V::Null);
-    let limit = text.find(EXTRACTED);
+    let limit = heading_at(&text, EXTRACTED);
     let head = &text[..limit.unwrap_or(text.len())];
     let Some(start) = opening(head) else {
         // A block of a page that counts readings, which someone moved behind the text.

@@ -1,5 +1,4 @@
-//! What a save of a new note stores and answers (`note.note`, `semantic_writes`), for the types that ask for no value
-//! of their own.
+//! What a save of a new note stores and answers (`note.note`, `semantic_writes`).
 
 use rusqlite::Connection;
 
@@ -92,6 +91,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         after: &draft.after,
         written: &written,
         sensitivity: &sensitivity,
+        bound: call.bound,
     };
     let basis = draft.basis;
     let answer = saved.terminal(&Route::Known(draft.route.as_ref()))?;
@@ -142,10 +142,15 @@ pub(super) fn activity(
     let mut what = vec![call.key.to_owned()];
     what.extend((!call.projects.is_empty()).then(|| call.projects.join("+")));
     what.extend(call.typed.listed.iter().cloned());
+    what.extend(call.typed.filed.iter().map(|(_, value)| value.clone()));
     what.extend(status.cloned());
     what.push("mobile via evermatter".to_owned());
     let line = format!("- {day} — `{name}` ({}) — \"{title}\"", what.join(", "));
-    let scope = if call.projects.is_empty() { "cross-cutting".to_owned() } else { call.projects.join("+") };
+    let scope = match &call.typed.filed {
+        Some((field, value)) => format!("{field}={value}"),
+        None if call.projects.is_empty() => "cross-cutting".to_owned(),
+        None => call.projects.join("+"),
+    };
     let logged = &call.typed.logged;
     let mut text =
         format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".{logged}", call.key);

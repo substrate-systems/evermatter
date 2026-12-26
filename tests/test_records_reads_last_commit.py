@@ -660,7 +660,7 @@ def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_do
         with request_scope(OWNER):
             # The filter also gives each recall a number of its own.
             shown = egress.postfilter("activate_context", packet, root)["map"]
-            return read_door_recall.withheld(root, answer), shown
+            return read_door_recall.withheld(root, answer, {"turn": "How is work going?"}), shown
 
     worker = decided()
     assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))

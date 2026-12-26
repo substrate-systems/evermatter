@@ -129,6 +129,32 @@ The vault-wide scans that build search, recall and their catalogues SHALL skip e
 - **WHEN** a Cloud import lands tens of thousands of staged notes while the runtime is stopped, and the runtime starts again
 - **THEN** readiness does not wait on indexing the staged notes
 
+### Requirement: Filed text is found by its words while the import still indexes
+
+A plain `search_memory` call SHALL find a text file that Adoption Studio filed by a word in its text within five minutes after the call that filed it, on a served runtime, also while other files of the import still wait for their indexes. Search by meaning MAY follow later.
+
+A search that may miss waiting pages SHALL say so, except to a restricted caller, which gets no such mark (`recall-read-path`).
+
+#### Scenario: A file of a large import is searched while the import still indexes
+
+- **WHEN** a folder of tens of thousands of files is being filed, and five minutes have passed since the call that filed one of its notes
+- **THEN** a search for a word that only that note holds returns the note's Source page
+
+#### Scenario: Meaning search is not complete yet
+
+- **WHEN** a filed note's vectors are not computed yet
+- **THEN** a search for a word in the note still returns its Source page
+
+### Requirement: Requests that read graph edges may find filed text later
+
+The promise of five minutes SHALL NOT cover a request that reads graph edges: a relation or dimension filter, a dimension group, a pack, the context of a question, a topic brief and related pages. While more pages wait than the hydration limit, these MAY leave a filed page out until its own index work is done.
+
+#### Scenario: A filtered search during a large import
+
+- **WHEN** more pages wait than the hydration limit, and a search with a relation filter runs for a word of a filed note
+- **THEN** the search MAY leave the note out, and its reply says that saved pages may be missing
+- **AND** a plain `search_memory` call for the same word returns the note's Source page
+
 ## MODIFIED Requirements
 
 ### Requirement: Deterministic read-only scan and candidate inventory

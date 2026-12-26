@@ -5455,6 +5455,14 @@ def corpus_registry_overrides(
     return registry, language_registry
 
 
+def refuses_build(vault_root: Path) -> bool:
+    """Whether a corpus that is not resident is refused to this thread as warming, and not built on it."""
+    from .collection_store import runtime
+
+    # With the cache off nothing is ever resident and no builder runs, so the build stays with its caller.
+    return runtime.worker_writes_enabled() and corpus_context_cache_enabled() and runtime.on_store_thread(vault_root)
+
+
 def resident_pages(vault_root: Path) -> Mapping[str, SemanticPageState]:
     """The page states that the shared structural corpus holds now, or none: no build and no currency proof.
 
@@ -6091,12 +6099,7 @@ def _build_corpus_context_with_census(
     language = language_registry or semantic_language_registry.core_registry()
     from .collection_store import runtime
 
-    # With the cache off nothing is ever resident and no builder runs, so the build stays here.
-    forbid_store_build = (
-        runtime.worker_writes_enabled()
-        and corpus_context_cache_enabled()
-        and runtime.on_store_thread(root)
-    )
+    forbid_store_build = refuses_build(root)
 
     census: tuple | None = None
     cache_key: tuple[str, str] | None = None

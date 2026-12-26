@@ -285,7 +285,7 @@ impl Sides<'_> {
         let stated = stated(store, (self.after, note), &relating, names, &mut others)?;
         let edges = held.edges.iter().filter(|edge| is_reviewed || edge.source.0 == held.path);
         let relations = Relations::of(edges.chain(gained), stated, note, &mut others)?;
-        let (route, basis) = rules.routing.advice(store, self.after, note, units, rules)?;
+        let (route, basis) = rules.routing.advice(store, self.after, note, units, inputs, rules)?;
 
         let fingerprints = [self.before, self.after].map(|side| review::fingerprint(&note.id, &side.reading.stored));
         let was = Version { path: &held.path, sha256: &held.base.sha256, fingerprint: &fingerprints[0] };
