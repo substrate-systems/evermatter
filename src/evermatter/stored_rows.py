@@ -13,6 +13,7 @@ the candidate has it; `value`). `unproved` says that a save claims more than its
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import sqlite3
@@ -300,8 +301,64 @@ def _apart(python: Any, candidate: Any) -> str:
     return f"python {show(python)} / candidate {show(candidate)} ({len(lines[0])} and {len(lines[1])} lines)"
 
 
+def _opened(value: Any) -> Any:
+    """A value as what a step of it is told by: an object, a number, or a list of lines or items."""
+    if isinstance(value, bytes):
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            return value
+    if isinstance(value, str):
+        try:
+            read = json.loads(value)
+        except ValueError:
+            read = None
+        if not isinstance(read, (dict, list, int)):
+            return value.splitlines(keepends=True)
+        value = read
+    return [json.dumps(item, sort_keys=True) for item in value] if isinstance(value, list) else value
+
+
+def _moved(before: list[str], after: list[str]) -> tuple[list[str], list[str]]:
+    """The items that go and the items that come, each in their order."""
+    gone, come = [], []
+    for operation, start, end, begins, ends in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if operation != "equal":
+            gone += before[start:end]
+            come += after[begins:ends]
+    return gone, come
+
+
+def _still_apart(was: tuple[Any, Any], now: tuple[Any, Any]) -> bool:
+    """Whether a step left Python's value and the candidate's apart by what they were apart before it, and by no more.
+
+    Neither moved, or both moved the same way: a number by the same step, a text by the same lines, an object key by key.
+    Everything else is a difference of this step, which an earlier one in the same value must not hide. A hash of a text
+    that differs is one too, because nobody can tell from two hashes that move whether their texts moved the same way.
+    The spacing and the key order of an object that already differed are not compared.
+    """
+    if now[0] == now[1] or was == now:
+        return True
+    if was[0] == was[1]:
+        return False
+    was_ours, was_theirs, ours, theirs = four = [_opened(value) for value in (*was, *now)]
+    if all(isinstance(value, dict) for value in four):
+        return all(
+            _still_apart((was_ours.get(key, _ABSENT), was_theirs.get(key, _ABSENT)), (ours.get(key, _ABSENT), theirs.get(key, _ABSENT)))
+            for key in {**was_ours, **was_theirs, **ours, **theirs})
+    if all(isinstance(value, (int, float)) for value in four):
+        return ours - was_ours == theirs - was_theirs
+    if all(isinstance(value, list) for value in four):
+        return _moved(was_ours, ours) == _moved(was_theirs, theirs) and _moved(was_ours, was_theirs) == _moved(ours, theirs)
+    return False
+
+
 def row_diffs(python: Twin, candidate: Twin, address: Address, verdict: Verdict, name: str | None = None) -> None:
-    """Add to ``verdict`` how the row at ``address`` differs. ``name`` stands for the table in the class."""
+    """Add to ``verdict`` how the row at ``address`` differs. ``name`` stands for the table in the class.
+
+    A difference that stood before the step and that the step left as it was is counted as carried. A row that only one
+    side has is that only while the row itself stands still.
+    """
     ours, theirs = python.rows.get(address), candidate.rows.get(address)
     if ours == theirs:
         return
@@ -309,7 +366,7 @@ def row_diffs(python: Twin, candidate: Twin, address: Address, verdict: Verdict,
     name = name or address.table
     key = "|".join(map(str, address.key))
     if (ours is None) != (theirs is None):
-        if old_ours != old_theirs and (old_ours is None) == (ours is None) and (old_theirs is None) == (theirs is None):
+        if (old_ours, old_theirs) == (ours, theirs):
             verdict.carried += 1
         elif (entry := normalised(*address, "", candidate.declared)) and not candidate.declared[entry].moves:
             verdict.declared[entry] += 1
@@ -329,7 +386,7 @@ def row_diffs(python: Twin, candidate: Twin, address: Address, verdict: Verdict,
         rule = candidate.declared[entry] if entry else None
         if rule and (not rule.moves or (was_mine != mine) == (was_other != other) or (rule.late and None in (was_mine, was_other))):
             verdict.declared[entry] += 1
-        elif was_mine != was_other and not entry:
+        elif not entry and _still_apart((was_mine, was_other), (mine, other)):
             verdict.carried += 1
         else:
             was = f", before {_apart(was_mine, was_other)}" if entry else ""

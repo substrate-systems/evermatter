@@ -403,6 +403,7 @@ impl Sides<'_> {
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
+            governed: Some(self.note.side.path.clone()),
             intents: {
                 let named = links::named_before(Some(self.before), self.after, rules, names)?;
                 intents(edit.advice, self.note.side, named)

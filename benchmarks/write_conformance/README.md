@@ -126,8 +126,8 @@ are compared as bytes.
 | **twice** | the save stored something more often than Python did |
 | `<table>.<column>:value`, `<table>:missing`, `<table>:extra`, `$...` | any other difference, named by its place |
 
-The bold classes block a switch by name, but every difference does. A value that already differed before the step is
-counted as carried and does not fail the step again.
+The bold classes block a switch by name, but every difference does. A value that already differed before the step, and
+that the step left as it was or moved in both twins the same way, is counted as carried and does not fail the step again.
 
 `doctored.py` holds one core for each kind of loss that this has to catch. A run that lets one pass exits 1.
 

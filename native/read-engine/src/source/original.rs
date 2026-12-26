@@ -257,6 +257,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         records: None,
         derived: Some(Arc::new(inputs)),
         collection_free: true,
+        governed: Some(path),
         // No `advice_skipped`: a source is no write for Python's reminder after a pause, and what the source is near to
         // the door says itself (`save_route._advise_text`).
         intents: vec![J::obj([("logged", logged)])],

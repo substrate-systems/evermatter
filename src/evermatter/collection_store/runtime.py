@@ -4319,11 +4319,13 @@ class StoreServer:
             if owed is None:
                 return
             # The due items first: the look counts its commits as offered, so nothing may fail before they are.
-            paths, rows, points = owed
+            paths, governed, rows, points = owed
             pages = [path for path in paths if vault_ownership.is_markdown(path)]
             try:
-                due_state.refresh_after_writes(self.root, [due_state.PageWrite(path) for path in pages], points=points)
-                semantic_writes.follow_observations(self.root, pages, points=points)
+                # Every page of a commit is refreshed. Python counts, reviews and observes only the one that the save was for.
+                due_state.refresh_after_writes(
+                    self.root, [due_state.PageWrite(path) for path in pages], points=points, governed=governed)
+                semantic_writes.follow_observations(self.root, tuple(dict.fromkeys(governed)), points=points)
                 # Off the S1 arm the step reads the rows here, where no request has bound the store.
                 with nullcontext() if not rows or worker_writes_enabled() else preview_store(self.root, self.runtime):
                     due_state.refresh_after_rows(self.root, rows, points=points)

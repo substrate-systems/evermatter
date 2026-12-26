@@ -366,6 +366,18 @@ def _rebuild_reviews(vault: Path) -> None:
         VocabularyState(vault).rebuild_review_projection()
 
 
+def _list_what_is_due(vault: Path) -> None:
+    """Give a vault that was just built the list of what is due, as maintenance makes it. A copy of a real vault has its own.
+
+    No save adds to a list that is not there, and none is counted there either, so without it the twins would be equal
+    whatever a save gets wrong in it.
+    """
+    from evermatter import due_state
+
+    if due_state.load(vault) is None:
+        due_state.reconcile(vault)
+
+
 def _audited(vault: Path, journals: Path) -> dict[str, Any]:
     """The daily audit's own finding on the saves that the core just made (`save_audit`)."""
     from evermatter import save_audit
@@ -411,6 +423,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
     ) as door:
         print(json.dumps(await door.warm(QUIET_SECONDS)))
         _rebuild_reviews(vault)
+        await asyncio.to_thread(_list_what_is_due, vault)
         places, store = _places(work, vault)
         camera = Camera(places, store)
         left_out: list[str] = []

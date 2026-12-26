@@ -25,6 +25,7 @@ from test_vault_store_served import worker_writes
 from test_vault_store_write_path import served  # noqa: F401
 
 from evermatter import (
+    artifact_role_state,
     capture_sweep,
     due_state,
     due_state_queue,
@@ -111,6 +112,17 @@ def save_row(tx, collection: str, transition: str) -> None:
     tx.executemany("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", [
         (f"{save_settle.RESULT}{transition}", json.dumps(result)),
         (core_witness.MIXED, str(core_witness.counts(tx)[0] + 1))])
+
+
+def save_pages(writer, *pages: str, governed: str | None) -> None:  # noqa: F811
+    """A save of the core inside `another_process`: ``pages`` in one commit, and the result that names the governed one."""
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+        write.PagePut(rel, identified(Path(rel).stem)) for rel in pages)))
+    with writer.handle.transaction() as tx:
+        [[revision]] = tx.execute(REVISION).fetchall()
+        result = {"terminal": {}, "intents": [{"wrote": list(pages), "created": [], "governed": governed}], "revision": revision}
+        tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?)", (
+            f"{save_settle.RESULT}{save_protocol.new_token()}", json.dumps(result)))
 
 
 def answer(root: Path) -> None:
@@ -214,7 +226,7 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
     due_state_queue.start(root)
     try:
         with another_process(monkeypatch, marked=True):
-            write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
+            save_pages(writer, PAGE.format("Tide table"), governed=PAGE.format("Tide table"))
             with writer.handle.transaction() as tx:
                 save_row(tx, *row)
         answer(root)
@@ -227,6 +239,85 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
         assert projection.unstamped == 0
     finally:
         due_state_queue.stop(root)
+
+
+LOG, INDEX = "Knowledge Base/log.md", "Knowledge Base/index.md"
+TIDE, REEF, SOURCE = PAGE.format("Tide table"), PAGE.format("Reef chart"), "Knowledge Base/Sources/Articles/Pilot book.md"
+
+
+@pytest.mark.parametrize(("saves", "counted"), [
+    pytest.param([([TIDE, LOG], TIDE)], [TIDE], id="an observation"),
+    pytest.param([([TIDE, LOG, INDEX], TIDE)], [TIDE], id="a new note"),
+    pytest.param([([TIDE, REEF, SOURCE, LOG], TIDE)], [TIDE], id="a note that supersedes another"),
+    pytest.param([([SOURCE, INDEX, LOG], SOURCE)], [SOURCE], id="a recap or a source"),
+    pytest.param([([SOURCE, INDEX, LOG], None)], [], id="evidence"),
+    pytest.param([([TIDE, LOG], TIDE), ([TIDE, LOG], TIDE)], [TIDE, TIDE], id="one page twice"),
+    pytest.param([([TIDE, LOG], TIDE), ([SOURCE, LOG], None), ([REEF, LOG], REEF)], [TIDE, REEF], id="evidence between notes"),
+])
+def test_a_save_of_the_core_counts_as_one_write_whatever_pages_it_wrote(followed, writer, monkeypatch, saves, counted):  # noqa: F811
+    """Python hands only the page of the save to its due state, which counts it, and refreshes no log or index with it. A
+    follower that counts the pages of the commit makes one save two writes, and the share of saves that had something due
+    is then wrong. The pages beside it still have to be refreshed, because the core's commit is all that names them. They
+    leave the artifact roles alone, as Python's do: a delta of a long log can miss its time limit, and that withdraws the
+    roles of every page."""
+    root, _dropped = followed
+    refreshed, reviewed, observed = [], [], []
+    monkeypatch.setattr(artifact_role_state, "apply_delta", lambda _root, path, _page, *, families: reviewed.append(path))
+    refresh = due_state.refresh_after_writes
+    monkeypatch.setattr(due_state, "refresh_after_writes", lambda _root, writes, **options: (
+        refreshed.extend(write.path for write in writes), refresh(_root, writes, **options)))
+    monkeypatch.setattr(due_state, "refresh_after_rows", lambda _root, _rows, *, points: None)
+    monkeypatch.setattr(
+        due_state, "apply_observation_write_delta", lambda _root, **delta: observed.append(delta["path"]))
+    due_state.reconcile(root)
+    before = due_state.emission_ledger(root)["writes"]
+    due_state_queue.start(root)
+    projection = due_state_queue._held(root)
+
+    def written() -> int:
+        """The writes that are counted once the store thread looked, and the drainer applied what it offered."""
+        answer(root)
+        store_thread_looks(root)
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.done == projection.next_seq, timeout=30)
+        return due_state.emission_ledger(root)["writes"] - before
+
+    try:
+        # The projection has no covered points yet, so the start rebuilds it.
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.publishes and not projection.lost, timeout=60)
+        with another_process(monkeypatch, marked=True):
+            for pages, governed in saves:
+                save_pages(writer, *pages, governed=governed)
+            # A row has a step of its own, and its result writes no page.
+            with writer.handle.transaction() as tx:
+                save_row(tx, "Records/Tides/_collection.md", "0" * 24)
+        assert written() == len(counted)
+        assert set(refreshed) == {rel for pages, _governed in saves for rel in pages}
+        assert sorted(reviewed) == sorted(set(counted))
+        assert observed == [rel for rel in dict.fromkeys(counted) if rel != SOURCE]
+        with another_process(monkeypatch, marked=True):
+            save_pages(writer, REEF, LOG, governed=REEF)
+        assert written() == len(counted) + 1, "the second look counts its own save alone"
+    finally:
+        due_state_queue.stop(root)
+
+
+def test_a_commit_that_nobody_marked_counts_as_no_write_here(followed, writer, monkeypatch):  # noqa: F811
+    """Whoever made it counted it. Its pages are refreshed, because this service knows nothing of them."""
+    root, _dropped = followed
+    due_state.reconcile(root)
+    before = due_state.emission_ledger(root)["writes"]
+    refreshed = []
+    refresh = due_state.refresh_after_writes
+    monkeypatch.setattr(due_state, "refresh_after_writes", lambda _root, writes, **options: (
+        refreshed.extend(write.path for write in writes), refresh(_root, writes, **options)))
+    with another_process(monkeypatch, marked=False):
+        write.commit(writer, put(TIDE, identified("Tide table")))
+    answer(root)
+    store_thread_looks(root)
+    assert refreshed == [TIDE]
+    assert due_state.emission_ledger(root)["writes"] == before
 
 
 def test_a_saved_row_of_the_core_reaches_what_follows_the_collection_store(followed, writer, monkeypatch):  # noqa: F811

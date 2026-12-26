@@ -265,6 +265,7 @@ fn plan(proof: Proof) -> Plan {
         records: None,
         derived: Some(Arc::new(proof.inputs.checked().expect("inputs of this Python"))),
         collection_free: proof.collection_free,
+        governed: None,
         intents: Vec::new(),
         finish: Box::new(move |_| terminal),
     }

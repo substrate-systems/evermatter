@@ -88,7 +88,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
@@ -2582,20 +2582,23 @@ def apply_write_delta(
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None) -> None:
+def refresh_after_writes(
+    vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None, governed: Sequence[str] | None = None
+) -> None:
     """Apply the projection delta of writes that have committed, best effort.
 
     ``points`` is the store's point pair (`due_state_queue.points_at`) at the snapshot that named the
     writes, for a caller that follows another process's commits and so has no writer to read it from.
+    ``governed`` is as in `apply_write_deltas`.
 
     A fault here costs the projection a refresh that the next reconcile performs,
     never the write that already committed.
     """
     writes = list(writes)
-    if not writes:
+    if not writes and not governed:
         return
     try:
-        apply_write_deltas(vault_root, writes, points=points)
+        apply_write_deltas(vault_root, writes, governed=governed, points=points)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
 
@@ -2813,6 +2816,7 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    governed: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2820,6 +2824,11 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    ``governed`` names the page of each governed write, for a caller whose pages are not one
+    write each: a followed commit also names the log that its save wrote. Such a companion page
+    is refreshed, but it is no write, and it leaves the artifact roles alone: each delta there has
+    a time limit, and one that misses it withdraws the roles of every page until a reconcile.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2903,6 +2912,8 @@ def apply_write_deltas(
             if enabled:
                 trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
+                    if governed is not None and rel not in governed:
+                        continue
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
                         if page is not None and trial_basis.selects(
@@ -2947,7 +2958,9 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": _bump_ledger(
+                vault_root, current, writes=len(writes if governed is None else governed)
+            ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to

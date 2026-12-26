@@ -389,22 +389,66 @@ def test_an_entry_that_the_save_writes_twice_is_named() -> None:
     assert "stored 2 times" in found["twice"]
 
 
-def test_a_difference_from_an_earlier_step_is_not_blamed_on_this_one() -> None:
-    # Otherwise one fault fails every later step, and the report names the wrong command.
-    apart = Address(STORE, "store_meta", ("note",))
+NOTE = Address(STORE, "store_meta", ("note",))
+
+
+def _stepped(before: tuple[Any, Any], *steps: tuple[Any, Any]) -> list[tuple[list[str], int]]:
+    """For each step what the comparison says of one value: Python's and the candidate's at first, then after each step."""
+    def rows(value: Any) -> dict[Address, Any]:
+        return {} if value is None else {NOTE: ("note", value)}
+
     python, candidate = (compare.Twin(COLUMNS, {}) for _ in range(2))
-    compare.opened(python, candidate, {**OPENING, apart: ("note", "a")}, {**OPENING, apart: ("note", "b")})
-    told = {"reply": {"path": PAGE}, "error": False, "claims": True}
-    verdict = compare.judge(python, candidate, {**told, "changed": {**SAVE, apart: ("note", "a2")}},
-                            {**told, "changed": {**SAVE, apart: ("note", "b2")}})
-    assert (verdict.diffs, verdict.carried) == ([], 1)
+    compare.opened(python, candidate, *({**OPENING, **rows(value)} for value in before))
+    told, found = {"reply": {}, "error": False, "claims": False}, []
+    for values in steps:
+        verdict = compare.judge(python, candidate, *({**told, "changed": {NOTE: rows(value).get(NOTE)}} for value in values))
+        found.append(([diff.cls for diff in verdict.diffs], verdict.carried))
+    return found
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    (("a", "b"), ("a", "b")),
+    ((5, 6), (6, 7)),
+    (("5", "6"), ("6", "7")),
+    (("- a\n", "- b\n"), ("- a\n- new\n", "- b\n- new\n")),
+    (('{"count": 5, "last": "x"}', '{"count": 6, "last": "x"}'), ('{"count": 6, "last": "y"}', '{"count": 7, "last": "y"}')),
+    ((None, "b"), (None, "b")),
+    (("a", None), ("a", None)),
+])
+def test_a_difference_from_an_earlier_step_is_not_blamed_on_this_one(before: tuple[Any, Any], after: tuple[Any, Any]) -> None:
+    # Otherwise one fault fails every later step, and the report names the wrong command.
+    assert _stepped(before, after) == [([], 1)]
+
+
+@pytest.mark.parametrize(("before", "after", "found"), [
+    (("a", "b"), ("a2", "b2"), "store_meta.value:value"),
+    (("- a\n", "- b\n"), ("- a\n- new\n", "- b\n- new\n- new\n"), "store_meta.value:value"),
+    (("- a\n", "- b\n"), ("- a\n- new\n", "- b\n"), "store_meta.value:value"),
+    (("- a\n- c\n", "- b\n- c\n"), ("- a\n- new\n- c\n", "- b\n- c\n- new\n"), "store_meta.value:value"),
+    (('{"count": 5, "last": "x"}', '{"count": 6, "last": "x"}'), ('{"count": 6, "last": "y"}', '{"count": 7, "last": "z"}'),
+     "store_meta.value:value"),
+    (('{"count": 5}', '{"count": 6}'), ('{"count": 6}', '{"count": 8}'), "store_meta.value:value"),
+    ((None, "b"), (None, "b2"), "store_meta:extra"),
+    (("a", None), ("a2", None), "store_meta:missing"),
+    ((None, "b"), ("a", "b"), "store_meta.value:value"),
+])
+def test_a_second_fault_in_a_value_that_already_differs_is_a_difference(
+    before: tuple[Any, Any], after: tuple[Any, Any], found: str,
+) -> None:
+    # Taken for the first one, it stays unseen until the first is repaired, and the run then calls this save equal.
+    assert _stepped(before, after) == [([found], 0)]
+
+
+def test_a_counter_that_each_save_moves_twice_as_far_is_a_difference_of_each_save() -> None:
+    assert _stepped((5, 5), (6, 7), (7, 9), (8, 10)) == [(["store_meta.value:value"], 0)] * 2 + [([], 1)]
 
 
 def test_a_log_that_already_differed_is_not_lost_again_by_the_next_save() -> None:
     # The text that this save replaces is one that Python never had, so it says nothing about this save.
     after = b"- odd\n- second\n"
     found = _judged({**SAVE, **dict([_page(LOG, after, 2), _audit(LOG, after, 2)])}, before=dict([_page(LOG, b"- odd\n", 1)]))
-    assert found.keys() == {"store_audit.sha256:value"}
+    # Two hashes that both move do not tell whether their texts moved the same way.
+    assert found.keys() == {"store_audit.sha256:value", "store_pages.sha256:value"}
 
 
 # A small store of the product's shape: rows under a surrogate number, a full-text index, and the change journal.

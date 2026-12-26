@@ -25,7 +25,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ..collection_store import connection, core_witness
 from ..vocabulary import registry as vocabulary_registry
@@ -66,6 +66,8 @@ class _Followed:
     #: Paths whose after-reply work the store thread still owes, and whether any foreign commit owes some.
     paths: dict[str, None] = field(default_factory=dict)
     owes: bool = False
+    #: The page of each save of the core that Python's own save hands to the due state, once for each save (`_governed`).
+    governed: list[str] = field(default_factory=list)
     #: Rows of the core whose due-state step is owed: each one's collection and transition.
     rows: list[tuple[str, str]] = field(default_factory=list)
     #: The last records transaction whose row these caches know.
@@ -144,6 +146,7 @@ def notice(vault_root: Path, conn: Connection, revision: int) -> None:
             if foreign:
                 _follow(Path(vault_root), conn, revision, followed, marked=marked)
                 _follow_rows(conn, followed)
+                followed.governed += _governed(conn, seen, now)
             followed.txn = connection.pin_commit(conn)  # this process's own rows owe nothing here
             for made in tuple(followed.own):
                 if made <= now.revision:
@@ -179,12 +182,23 @@ def _accounted(followed: _Followed, now: _Seen) -> bool:
     return counted + sum(made in own for made in range(seen.revision + 1, now.revision + 1)) == moved
 
 
-def look(vault_root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], Points] | None:
-    """On the store thread: follow what the store holds now.
+class Owed(NamedTuple):
+    """What the core's commits leave to the store thread."""
 
-    The paths whose after-reply work the caller hands on next, the rows whose due-state step it does, and the
-    store's point pair at a snapshot whose commits they all come from, or None. A later pair would cover a commit
-    that is still owed. The caller says when it offered their due items (`offered`).
+    #: The paths whose after-reply work the caller hands on next.
+    paths: tuple[str, ...]
+    #: The page that each save counts as, one for each save that has one.
+    governed: tuple[str, ...]
+    #: The rows whose due-state step the caller does.
+    rows: tuple[tuple[str, str], ...]
+    #: The store's point pair at a snapshot whose commits they all come from. A later one would cover a commit still owed.
+    points: Points
+
+
+def look(vault_root: Path) -> Owed | None:
+    """On the store thread: follow what the store holds now, and give what it owes, or None.
+
+    The caller says when it offered the due items (`offered`).
     """
     from .. import due_state_queue, save_door
 
@@ -198,12 +212,12 @@ def look(vault_root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]
     if points is None:
         return None
     with followed.lock:
-        paths, rows = tuple(followed.paths), tuple(followed.rows)
-        followed.paths, followed.rows, followed.owes = {}, [], False
+        owed = Owed(tuple(followed.paths), tuple(followed.governed), tuple(followed.rows), points)
+        followed.paths, followed.governed, followed.rows, followed.owes = {}, [], [], False
         if followed.seen is not None:
             followed.handed = followed.seen.commits
         followed.offering = True
-        return paths, rows, points
+        return owed
 
 
 def offered(vault_root: Path) -> None:
@@ -284,6 +298,37 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
             for intent in json.loads(result[0])["intents"] if result else []:
                 if "row_saved" in intent:
                     followed.rows.append((intent["row_saved"], transition))
+
+
+def _governed(conn: Connection, seen: _Seen, now: _Seen) -> list[str]:
+    """The page that each save of the core after ``seen`` hands to the due state as Python's own save does, if it has one.
+
+    The audit log names every page of a commit, such as its log, and says nothing of saves: two saves of one page look like
+    one there. So the core's results tell. A commit that nobody marked left none, and whoever made it counted it.
+    """
+    from ..save_settle import RESULT
+
+    found: list[str] = []
+    # Every commit of the core that writes a page moves the revision, and leaves one result at the revision that it made.
+    # One that writes none can stand at the revision of another commit, so its result does not end the search.
+    left = now.revisions - seen.revisions if now.file == seen.file else 0
+    if left > 0:
+        # Tokens rise with time, so the new results are among the last.
+        for (kept,) in conn.execute(
+                "SELECT value FROM store_meta WHERE key > ? AND key < ? ORDER BY key DESC", (RESULT, RESULT + "~")):
+            try:
+                result = json.loads(kept)
+                pages = next((intent for intent in result["intents"] if intent.get("wrote")), None)
+                if pages is None or result["revision"] <= seen.revision:
+                    continue
+            except (ValueError, LookupError, TypeError, AttributeError):
+                continue  # a value that the core did not write may not stop every answer
+            if (page := pages.get("governed")) is not None:
+                found.append(page)
+            left -= 1
+            if not left:
+                break
+    return found
 
 
 def _drop(root: Path) -> None:

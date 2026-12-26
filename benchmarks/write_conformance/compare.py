@@ -9,8 +9,9 @@ taken over the reply:
   no audit row says so.
 - `twice`: the step adds a text more often than Python does.
 
-A difference belongs to the step that made it. When the two twins already differed in a value, a later step that
-moves it again is `carried`: counted, never classed, because the first difference has blocked the switch already.
+A difference belongs to the step that made it. When the two twins already differed in a value, a later step that leaves
+it, or that moves it in both twins the same way, is `carried`: counted, never classed, because the first difference has
+blocked the switch already. A later step that moves it apart by more, or by something else, made a difference of its own.
 """
 
 from __future__ import annotations

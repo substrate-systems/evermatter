@@ -87,12 +87,18 @@ class Recorder:
         self.held: dict[str, Any] | None = None
 
     def install(self, vault: Path) -> None:
-        from evermatter import save_state_notes, semantic_writes, write_advice, writer_lease
+        from evermatter import (
+            due_state,
+            save_state_notes,
+            semantic_writes,
+            write_advice,
+            writer_lease,
+        )
         from evermatter.vault_store import write
 
         self.vault = vault
         commit, terminal, merged = write.commit, writer_lease.committed_terminal, write_advice.Run.merged
-        declare = writer_lease.declare_write_advisory
+        declare, count = writer_lease.declare_write_advisory, due_state.apply_write_deltas
 
         def committing(writer: Any, change: Any, **options: Any) -> Any:
             if self.held is not None and change.origin is write.Origin.GOVERNED:
@@ -110,6 +116,12 @@ class Recorder:
             if self.held is not None and inputs is not None:
                 self.held["compared"] = inputs.route
             return declare(inputs)
+
+        def counting(vault: Any, writes: Any, **options: Any) -> Any:
+            writes = list(writes)
+            if self.held is not None:
+                self.held["governed"] += [str(write.path) for write in writes]
+            return count(vault, writes, **options)
 
         def answering(*args: Any, **named: Any) -> Any:
             made = terminal(*args, **named)
@@ -135,6 +147,7 @@ class Recorder:
         write.commit, writer_lease.committed_terminal = committing, answering
         write_advice.Run.merged = advising
         writer_lease.declare_write_advisory = declaring
+        due_state.apply_write_deltas = counting
 
     def begin(self, at: candidate.At, store: Path, tool: str, arguments: Any, *, external: bool) -> None:
         from evermatter import due_state, find, save_state_notes, save_state_rows
@@ -154,7 +167,8 @@ class Recorder:
                 "inputs": save_state_rows.state(self.vault, conn),
                 "note": save_state_notes.state(self.vault, conn),
             }
-        self.held = {"name": name, "at": list(at), "tool": tool, "args": arguments, "external": external, "compared": None}
+        self.held = {"name": name, "at": list(at), "tool": tool, "args": arguments, "external": external, "compared": None,
+                     "governed": []}
         self.held["state"] = state
         self.held["given"] = {"at_ns": time.time_ns(), "day": dt.date.today().isoformat()}
 

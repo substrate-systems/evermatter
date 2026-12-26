@@ -1189,6 +1189,14 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     assert before == [call["named_before"]] or not (before or asked)
 
 
+@pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
+def test_a_save_names_the_page_that_python_hands_to_its_due_state(captures, layout, tool, case, step):
+    """Catches a save that counts as no governed write, or that the due state looks up under another page, such as the one
+    that the new note supersedes."""
+    call = captures(layout, tool)[case, step]
+    assert [call["made"]["governed"]] == call["governed"]
+
+
 #: The advice that Python finds by the vectors of a text, for each kind of save that it compares with the other pages.
 COMPARED = {None: set(), "edit": {"overlap"}, "remember": {"near_duplicate", "overlap"}}
 

@@ -46,7 +46,7 @@ pub fn stored(store: &Connection, page: &PageRef) -> Result<Option<Stored>, Refu
 }
 
 pub fn exists(store: &Connection, sql: &str, values: impl rusqlite::Params) -> Result<bool, Refusal> {
-    Ok(store.prepare(sql)?.exists(values)?)
+    Ok(store.prepare_cached(sql)?.exists(values)?)
 }
 
 /// One page of the save, before and after.
@@ -471,6 +471,7 @@ pub(super) mod tests {
             records: None,
             derived: None,
             collection_free: true,
+            governed: None,
             intents: Vec::new(),
             finish: Box::new(|_| J::Null),
         }

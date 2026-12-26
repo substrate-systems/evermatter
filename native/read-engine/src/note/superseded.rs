@@ -181,6 +181,7 @@ impl Save<'_> {
             records: Some(Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?)))),
             derived: Some(vault.inputs.clone()),
             collection_free: true,
+            governed: Some(draft.side.path.clone()),
             intents,
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { answer }),
         })

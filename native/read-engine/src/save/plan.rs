@@ -130,6 +130,10 @@ pub struct Plan {
     /// Python's own test (`vault_store.write.commit`): the save touches no collection, spreads no class and changes
     /// neither a registry nor the access policy. Python drops its release cache after a save that says false.
     pub collection_free: bool,
+    /// The page that Python hands to the due state after this save, which counts it as one governed write. The other pages
+    /// of the batch, such as its log, are none. None where Python hands on no page: an original that is kept as evidence,
+    /// and a row, which has a step of its own there.
+    pub governed: Option<String>,
     /// Work that the door does with the committed result, such as a vocabulary recovery job before the reply.
     pub intents: Vec<J>,
     /// The committed terminal, as `mutation_terminal.committed_terminal` builds it. It is stored with the save's

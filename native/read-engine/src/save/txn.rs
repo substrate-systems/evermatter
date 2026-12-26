@@ -195,10 +195,15 @@ fn turn(
     let terminal = (plan.finish)(&Committed { revision: turn.revision, records });
     // The door follows a commit by its pages: their heat, the report on their rows, and what a new page is asked once.
     // A file has none of these, and Python's batch leaves it out of all three.
+    // The due state and the observations follow the governed page alone, once for each save.
     let named = |of: fn(&Write) -> bool| {
         J::Arr(plan.writes.iter().filter(|write| of(write)).map(|write| J::str(write.page().as_str())).collect())
     };
-    let pages = J::obj([("wrote", named(|write| !matches!(write, Write::Original { .. }))), ("created", named(|write| matches!(write, Write::Create { .. })))]);
+    let pages = J::obj([
+        ("wrote", named(|write| !matches!(write, Write::Original { .. }))),
+        ("created", named(|write| matches!(write, Write::Create { .. }))),
+        ("governed", plan.governed.take().map_or(J::Null, J::Str)),
+    ]);
     plan.intents.push(pages);
     let kept = J::obj([
         ("terminal", terminal.clone()),
@@ -266,6 +271,7 @@ fn open(store: &StoreRef) -> Result<Connection, Refusal> {
     let connection =
         Connection::open_with_flags(&file, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     connection.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    connection.set_prepared_statement_cache_capacity(derived::STATEMENTS);
     // The pragmas of Python's writer (`connection.open_writer`).
     connection.execute_batch(
         "PRAGMA wal_autocheckpoint = 0; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON; \

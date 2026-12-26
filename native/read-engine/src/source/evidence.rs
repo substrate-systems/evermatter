@@ -210,6 +210,7 @@ impl Vault {
             records: None,
             derived: Some(Arc::new(self.inputs)),
             collection_free: true,
+            governed: None,
             intents: Vec::new(),
             finish: Box::new(move |_| answer),
         }

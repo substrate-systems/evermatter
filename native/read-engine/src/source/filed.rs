@@ -222,6 +222,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         records: None,
         derived: Some(Arc::new(inputs)),
         collection_free: true,
+        governed: Some(page),
         intents: Vec::new(),
         finish: Box::new(move |_| answer),
     })

@@ -47,7 +47,7 @@ pub fn write(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
         ((key, row.cell("reverse") == Some(&Cell::Int(1))), row.text("target").unwrap_or_default())
     });
     self::claims(tx, item, &claims.collect())?;
-    let mut held = tx.prepare("SELECT class FROM sensitivity_support WHERE item_id = ?1 AND basis = 'own'")?;
+    let mut held = tx.prepare_cached("SELECT class FROM sensitivity_support WHERE item_id = ?1 AND basis = 'own'")?;
     let held = held.query_map([item], |row| row.get(0))?.collect::<rusqlite::Result<BTreeSet<String>>>()?;
     let own: BTreeSet<&str> = of("sensitivity_support").filter_map(|row| row.text("class")).collect();
     if !held.iter().map(String::as_str).eq(own.iter().copied()) {
@@ -76,7 +76,7 @@ fn first_classes(tx: &Connection, item: i64, path: &str, own: &BTreeSet<&str>) -
     }
     for class in own {
         let new = "INSERT INTO sensitivity_support(item_id, class, basis) VALUES (?1, ?2, 'own')";
-        tx.prepare(new)?.execute(params![item, class])?;
+        tx.prepare_cached(new)?.execute(params![item, class])?;
     }
     tx.execute("UPDATE sensitivity_items SET generation = generation + 1 WHERE item_id = ?1", [item])?;
     tx.execute("INSERT OR IGNORE INTO scope_set_queue(path) VALUES (?1)", [path])?;
@@ -101,24 +101,24 @@ fn item(tx: &Connection, path: &str) -> Result<i64, Refusal> {
 
 /// `_set_names`. A name that the item had stays its name, so that an old claim still names it.
 fn names(tx: &Connection, item: i64, names: BTreeSet<&str>) -> Result<(), Refusal> {
-    let mut held = tx.prepare("SELECT lookup_key, prior FROM sensitivity_names WHERE item_id = ?1")?;
+    let mut held = tx.prepare_cached("SELECT lookup_key, prior FROM sensitivity_names WHERE item_id = ?1")?;
     let held = held.query_map([item], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let held = held.collect::<rusqlite::Result<BTreeMap<String, bool>>>()?;
     for (key, is_prior) in &held {
         if *is_prior == names.contains(key.as_str()) {
             let set = "UPDATE sensitivity_names SET prior = ?1 WHERE item_id = ?2 AND lookup_key = ?3";
-            tx.prepare(set)?.execute(params![!is_prior, item, key])?;
+            tx.prepare_cached(set)?.execute(params![!is_prior, item, key])?;
         }
     }
     let new: Vec<&str> = names.into_iter().filter(|key| !held.contains_key(*key)).collect();
     for key in &new {
-        tx.prepare("INSERT INTO sensitivity_names(lookup_key, item_id) VALUES (?1, ?2)")?.execute(params![key, item])?;
+        tx.prepare_cached("INSERT INTO sensitivity_names(lookup_key, item_id) VALUES (?1, ?2)")?.execute(params![key, item])?;
     }
     let mut edges = Vec::new();
     for key in &new {
         takes_no_retired_class(tx, item, key, true)?;
         // A claim that another item made before now names this one as well.
-        let mut claims = tx.prepare("SELECT stater, reverse FROM sensitivity_claims WHERE lookup_key = ?1")?;
+        let mut claims = tx.prepare_cached("SELECT stater, reverse FROM sensitivity_claims WHERE lookup_key = ?1")?;
         let mut claims = claims.query([key])?;
         while let Some(claim) = claims.next()? {
             let (stater, is_reverse) = (claim.get(0)?, claim.get(1)?);
@@ -131,7 +131,7 @@ fn names(tx: &Connection, item: i64, names: BTreeSet<&str>) -> Result<(), Refusa
 
 /// `_set_claims`, over each lookup key with the side that claims, and the target as its author wrote it.
 fn claims(tx: &Connection, item: i64, claims: &BTreeMap<(&str, bool), &str>) -> Result<(), Refusal> {
-    let mut held = tx.prepare("SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?1")?;
+    let mut held = tx.prepare_cached("SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?1")?;
     let held = held.query_map([item], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let held = held.collect::<rusqlite::Result<BTreeSet<(String, bool)>>>()?;
     let is_held = |key: &str, is_reverse: bool| held.contains(&(key.to_owned(), is_reverse));
@@ -141,32 +141,28 @@ fn claims(tx: &Connection, item: i64, claims: &BTreeMap<(&str, bool), &str>) -> 
             return Err(Reason::PageUnported.into());
         }
         let gone = "DELETE FROM sensitivity_claims WHERE stater = ?1 AND lookup_key = ?2 AND reverse = ?3";
-        tx.execute(gone, params![item, key, is_reverse])?;
+        tx.prepare_cached(gone)?.execute(params![item, key, is_reverse])?;
         // The citer may have held a class only by this claim, which Python's next pass checks.
         let end = if *is_reverse { "target" } else { "citer" };
         let edges = format!("sensitivity_edges WHERE stater = ?1 AND lookup_key = ?2 AND {end} = ?1");
-        tx.execute(
-            &format!(
-                "INSERT OR IGNORE INTO sensitivity_work(kind, item_id, class) SELECT 'recheck', e.citer, s.class \
-                 FROM (SELECT citer, target FROM {edges}) e JOIN sensitivity_support s ON s.item_id = e.target"
-            ),
-            params![item, key],
-        )?;
-        tx.execute(&format!("DELETE FROM {edges}"), params![item, key])?;
+        let checked = format!(
+            "INSERT OR IGNORE INTO sensitivity_work(kind, item_id, class) SELECT 'recheck', e.citer, s.class \
+             FROM (SELECT citer, target FROM {edges}) e JOIN sensitivity_support s ON s.item_id = e.target"
+        );
+        tx.prepare_cached(&checked)?.execute(params![item, key])?;
+        tx.prepare_cached(&format!("DELETE FROM {edges}"))?.execute(params![item, key])?;
         if !is_reverse {
-            tx.execute(
-                "INSERT OR IGNORE INTO sensitivity_work(kind, item_id, class) \
-                 SELECT DISTINCT 'recheck', ?1, class FROM sensitivity_retired WHERE lookup_key = ?2 AND reverse = 0",
-                params![item, key],
-            )?;
+            let retired = "INSERT OR IGNORE INTO sensitivity_work(kind, item_id, class) \
+                           SELECT DISTINCT 'recheck', ?1, class FROM sensitivity_retired WHERE lookup_key = ?2 AND reverse = 0";
+            tx.prepare_cached(retired)?.execute(params![item, key])?;
         }
     }
     let added = claims.iter().filter(|((key, is_reverse), _)| !is_held(key, *is_reverse));
     let mut edges = Vec::new();
     for ((key, is_reverse), target) in added {
         let new = "INSERT INTO sensitivity_claims(stater, lookup_key, reverse, target) VALUES (?1, ?2, ?3, ?4)";
-        tx.prepare(new)?.execute(params![item, key, is_reverse, target])?;
-        let mut named = tx.prepare("SELECT item_id FROM sensitivity_names WHERE lookup_key = ?1")?;
+        tx.prepare_cached(new)?.execute(params![item, key, is_reverse, target])?;
+        let mut named = tx.prepare_cached("SELECT item_id FROM sensitivity_names WHERE lookup_key = ?1")?;
         for other in named.query_map([key], |row| row.get(0))? {
             let (citer, target) = if *is_reverse { (other?, item) } else { (item, other?) };
             edges.push((citer, target, item, (*key).to_owned()));
@@ -187,8 +183,8 @@ fn cite(tx: &Connection, mut edges: Vec<Edge>) -> Result<(), Refusal> {
     let gains = "SELECT 1 FROM sensitivity_support s WHERE s.item_id = ?1 AND NOT EXISTS \
                  (SELECT 1 FROM sensitivity_support h WHERE h.item_id = ?2 AND h.class = s.class)";
     for (citer, target, stater, key) in &edges {
-        tx.prepare(edge)?.execute(params![citer, target, stater, key])?;
-        if tx.prepare(gains)?.exists([target, citer])? {
+        tx.prepare_cached(edge)?.execute(params![citer, target, stater, key])?;
+        if tx.prepare_cached(gains)?.exists([target, citer])? {
             return Err(Refusal::ClassScope);
         }
     }

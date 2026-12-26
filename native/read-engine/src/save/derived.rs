@@ -31,6 +31,9 @@ pub const DEPENDENTS: usize = 32;
 const READONLY: &str = "readonly";
 /// The full-text tables whose rows take the number of the page's row.
 const PAGE_TEXTS: [&str; 4] = ["fts", "name_mention_fts", "title_fts", "tri"];
+/// How many statements the save's connection keeps ready. The rows take one for each table and form, so a page brings the
+/// same ones as the page before it. rusqlite keeps 16, and a page needs more.
+pub const STATEMENTS: usize = 128;
 /// The key of a full-text row, which its number stands for.
 const TEXT_KEYS: [&str; 3] = ["path", "parent_path", "unit_ref"];
 
@@ -140,7 +143,7 @@ fn settled(tx: &Connection, inputs: &Inputs) -> Result<(), Refusal> {
 
 /// The pages that the commit queued, in the order in which Python derives them.
 fn queued(tx: &Connection, revision: i64) -> Result<Vec<String>, Refusal> {
-    let mut rows = tx.prepare(
+    let mut rows = tx.prepare_cached(
         "SELECT path, relationship_move OR path IN (SELECT path FROM graph_dependency_pass) \
          FROM store_derivation_queue WHERE revision = ?1 ORDER BY rowid",
     )?;
@@ -157,7 +160,7 @@ fn queued(tx: &Connection, revision: i64) -> Result<Vec<String>, Refusal> {
 fn text(tx: &Connection, path: &str) -> Result<Option<(Vec<u8>, i64)>, Refusal> {
     let held = "SELECT body, mtime_ns FROM store_pages WHERE path = ?1";
     let read = |row: &rusqlite::Row| Ok((row.get_ref(0)?.as_bytes()?.to_vec(), row.get(1)?));
-    Ok(tx.prepare(held)?.query_row([path], read).optional()?)
+    Ok(tx.prepare_cached(held)?.query_row([path], read).optional()?)
 }
 
 fn source<'a>(
@@ -168,8 +171,8 @@ fn source<'a>(
 
 /// `lexstore.delete_page_rows`, and the rows of the page in the smaller tables.
 fn remove(tx: &Connection, path: &str) -> Result<(), Refusal> {
-    let run = |sql: &str, value: &dyn ToSql| tx.prepare(sql)?.execute([value]);
-    let id = tx.prepare("SELECT rowid FROM pages WHERE path = ?1")?.query_row([path], |row| row.get(0)).optional()?;
+    let run = |sql: &str, value: &dyn ToSql| tx.prepare_cached(sql)?.execute([value]);
+    let id = tx.prepare_cached("SELECT rowid FROM pages WHERE path = ?1")?.query_row([path], |row| row.get(0)).optional()?;
     if let Some::<i64>(id) = id {
         run("DELETE FROM unit_fts WHERE rowid IN (SELECT rowid FROM semantic_units WHERE parent_path = ?1)", &path)?;
         for table in ["semantic_units", "unit_row_keys", "unit_categories"] {
@@ -228,7 +231,7 @@ fn insert(tx: &Connection, row: &Row, at: Option<i64>) -> Result<i64, Refusal> {
     let (names, values): (Vec<_>, Vec<_>) = cells.unzip();
     let marks = vec!["?"; names.len()].join(", ");
     let sql = format!("INSERT {conflict}INTO {}({}) VALUES ({marks})", row.table, names.join(", "));
-    tx.prepare(&sql)?.execute(params_from_iter(values))?;
+    tx.prepare_cached(&sql)?.execute(params_from_iter(values))?;
     Ok(tx.last_insert_rowid())
 }
 
@@ -246,12 +249,12 @@ fn graph(tx: &Connection, page: &Derivation, catalogue: &Catalogue) -> Result<Ve
         ("graph_unit_links", "source_path"),
         ("graph_unit_categories", "path"),
     ] {
-        tx.prepare(&format!("DELETE FROM {table} WHERE {column} = ?1"))?.execute([path])?;
+        tx.prepare_cached(&format!("DELETE FROM {table} WHERE {column} = ?1"))?.execute([path])?;
     }
     for row in rows.iter().chain(&page.stored_edges(catalogue)?) {
         insert(tx, row, None)?;
     }
-    tx.prepare(
+    tx.prepare_cached(
         "INSERT INTO graph_meta(key, value) VALUES ('generation', '1') \
          ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)",
     )?
@@ -268,7 +271,7 @@ fn review(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
     let links = links.filter(|row| row.text("resolution") == Some("missing"));
     let missing: BTreeSet<&str> = links.filter_map(|row| row.text("raw_target")).collect();
     let read = |sql: &str| -> Result<Vec<Review>, Refusal> {
-        let mut rows = tx.prepare(sql)?;
+        let mut rows = tx.prepare_cached(sql)?;
         let rows = rows.query_map([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     };
@@ -290,12 +293,10 @@ fn review(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
         return Ok(());
     }
     tx.execute("DELETE FROM store_unit_referrer_reviews WHERE source_path = ?1", [path])?;
+    let new = "INSERT INTO store_unit_referrer_reviews(source_path, raw_target, kind, target_path, fragment) \
+               VALUES (?1, ?2, ?3, ?4, ?5)";
     for (raw, kind, target, fragment) in &next {
-        tx.execute(
-            "INSERT INTO store_unit_referrer_reviews(source_path, raw_target, kind, target_path, fragment) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            [path, raw, kind, target, fragment],
-        )?;
+        tx.prepare_cached(new)?.execute([path, raw, kind, target, fragment])?;
     }
     Ok(())
 }
@@ -311,14 +312,14 @@ struct Named {
 impl Named {
     fn of(tx: &Connection, path: &str) -> Result<Named, Refusal> {
         let title = title(tx, path)?;
-        let mut left = tx.prepare("SELECT prior_path FROM prior_paths WHERE path = ?1")?;
+        let mut left = tx.prepare_cached("SELECT prior_path FROM prior_paths WHERE path = ?1")?;
         let left = left.query_map([path], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(Named { is_listed: title.is_some(), title: title_key(&title.unwrap_or_default()), left })
     }
 }
 
 fn title(tx: &Connection, path: &str) -> Result<Option<String>, Refusal> {
-    let mut title = tx.prepare("SELECT COALESCE(title, '') FROM pages WHERE path = ?1 AND in_vault = 1")?;
+    let mut title = tx.prepare_cached("SELECT COALESCE(title, '') FROM pages WHERE path = ?1 AND in_vault = 1")?;
     Ok(title.query_row([path], |row| row.get(0)).optional()?)
 }
 
@@ -366,7 +367,7 @@ fn dependents(tx: &Connection, moves: &[Move], inputs: &Inputs) -> Result<BTreeS
 
 /// Add the stored pages that `sql` gives for `value`, without the ones that the save writes.
 fn sources(tx: &Connection, sql: &str, value: &str, moves: &[Move], found: &mut BTreeSet<String>) -> Result<(), Refusal> {
-    let mut rows = tx.prepare(sql)?;
+    let mut rows = tx.prepare_cached(sql)?;
     let mut rows = rows.query([value])?;
     while let Some(row) = rows.next()? {
         let path: String = row.get(0)?;

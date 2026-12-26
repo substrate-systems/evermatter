@@ -355,6 +355,7 @@ fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, sta
         records: Some(stage),
         derived: None,
         collection_free: false,
+        governed: None,
         intents: is_advised.then(skipped).into_iter().chain([J::obj([("row_saved", J::str(path))])]).collect(),
         finish: Box::new(move |committed| {
             let leaf = &committed.records;

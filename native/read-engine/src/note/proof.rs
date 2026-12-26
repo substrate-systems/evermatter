@@ -151,14 +151,20 @@ fn planned(capture: &Path) -> Result<J, Refusal> {
         other => unreachable!("no plan for {other:?}"),
     };
     let made = decide(&store)?;
-    let (said, intents) = (plan(&made, &store)?, made.intents.clone());
+    let (said, intents, governed) = (plan(&made, &store)?, made.intents.clone(), optional(made.governed.as_ref()));
     let told = answer(made, &store)?;
     // The same save, with a commit to each collection between its decision and its turn.
     let made = decide(&store)?;
     let other = store.transaction()?;
     other.execute("UPDATE collections SET audit_head = 'another', updated_txn = updated_txn + 1", [])?;
     let late = answer(made, &other)?;
-    Ok(J::obj([("plan", said), ("terminal", told), ("late", late), ("intents", J::Arr(intents))]))
+    Ok(J::obj([
+        ("plan", said),
+        ("terminal", told),
+        ("late", late),
+        ("intents", J::Arr(intents)),
+        ("governed", governed),
+    ]))
 }
 
 /// The file of texts with links, and the vault's names and layout.

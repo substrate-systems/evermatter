@@ -210,6 +210,7 @@ def test_a_committed_file_stays_and_is_not_saved_again(service, form):  # noqa: 
         ((kept,),) = running.ask("rows", "SELECT value FROM store_meta WHERE key = ?", f"core.result.{token}")
         (pages,) = json.loads(kept)["intents"]
         assert f"{files.path(name)}.md" in pages["wrote"] and files.path(name) not in pages["wrote"]
+        assert pages["governed"] is None, "Python hands no page of evidence to its due state"
         files.retried(name, token)
 
 

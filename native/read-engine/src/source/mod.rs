@@ -167,6 +167,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         records: None,
         derived: Some(Arc::new(inputs)),
         collection_free: true,
+        governed: Some(path),
         intents: vec![J::obj([("episode_recorded", bound)])],
         finish: Box::new(move |_| answer),
     })

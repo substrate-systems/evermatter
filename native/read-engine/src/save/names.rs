@@ -225,7 +225,7 @@ fn store(tx: &Connection, walk: &Walk) -> Result<(), Refusal> {
     )?;
     let entity = "INSERT OR IGNORE INTO graph_name_mention_pass_entities(path, name_key) VALUES (?1, ?2)";
     for path in &walk.paths {
-        tx.execute(entity, [path, &walk.key])?;
+        tx.prepare_cached(entity)?.execute([path, &walk.key])?;
     }
     Ok(())
 }
@@ -339,7 +339,7 @@ pub fn step(
     for walk in &walks {
         if ended.contains(&walk.key) {
             for table in ["graph_name_mention_pass", "graph_name_mention_pass_entities"] {
-                tx.execute(&format!("DELETE FROM {table} WHERE name_key = ?1"), [&walk.key])?;
+                tx.prepare_cached(&format!("DELETE FROM {table} WHERE name_key = ?1"))?.execute([&walk.key])?;
             }
         } else {
             store(tx, walk)?;
@@ -350,7 +350,7 @@ pub fn step(
 
 /// The next pages whose graph rows hold the walk's name.
 fn recorded(tx: &Connection, walk: &Walk, size: usize) -> Result<Vec<String>, Refusal> {
-    let mut rows = tx.prepare(
+    let mut rows = tx.prepare_cached(
         "SELECT DISTINCT source_path FROM graph_dependencies WHERE lookup_key = ?1 AND source_path > ?2 \
          ORDER BY source_path LIMIT ?3",
     )?;
@@ -364,7 +364,7 @@ fn candidates(tx: &Connection, walk: &Walk, size: usize) -> Result<Vec<(i64, Str
         Some(number) => number.parse().map_err(|_| Reason::StoreError)?,
         None => 0,
     };
-    let mut rows = tx.prepare(
+    let mut rows = tx.prepare_cached(
         "SELECT names.rowid, p.path FROM name_mention_fts AS names CROSS JOIN pages p ON p.rowid = names.rowid \
          WHERE name_mention_fts MATCH ?1 AND names.rowid > ?2 AND p.in_kb = 1 ORDER BY names.rowid LIMIT ?3",
     )?;
@@ -377,7 +377,7 @@ fn named_in(tx: &Connection, path: &str, probe: &Index, inputs: &Inputs) -> Resu
     let held = "SELECT body, mtime_ns FROM store_pages WHERE path = ?1";
     let read = |row: &rusqlite::Row| Ok((row.get_ref(0)?.as_bytes()?.to_vec(), row.get(1)?));
     // Python reads a page that the store does not hold from its file.
-    let page: Option<(Vec<u8>, i64)> = tx.query_row(held, [path], read).optional()?;
+    let page: Option<(Vec<u8>, i64)> = tx.prepare_cached(held)?.query_row([path], read).optional()?;
     let (body, mtime_ns) = page.ok_or(Reason::PageUnported)?;
     let source = Source::read(path, inputs.place(tx, path)?, &body, mtime_ns, inputs)?;
     Ok(keys_in_prose(&Derivation::new(&source, inputs)?, probe).ok_or(Reason::PageUnported)?)
