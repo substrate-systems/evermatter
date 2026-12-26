@@ -415,9 +415,14 @@ def test_a_managed_first_build_names_its_state_and_has_missing_edges_pulled_once
     cc.ensure(vault, freshness_stamp="one")
     working_set_runtime.join_builds(vault)
     assert len(pulls) == asked
+    folds: list[str] = []
+    monkeypatch.setattr(cc, "_fold_all", lambda _root, _stamp, reason: folds.append(reason) or {})
     cc._schedule(vault, "one", "edges_owed")  # what a reader asked for while the pass above was still running
     working_set_runtime.join_builds(vault)
-    assert len(pulls) == asked, "a debt that is paid costs no second fold of the vault"
+    assert folds == [], "a debt that is paid costs no second fold of the vault"
+    cc._schedule(vault, "two", "edges_owed")  # it may have replaced a pass for a vault that moved
+    working_set_runtime.join_builds(vault)
+    assert folds == ["edges_owed"]
 
 
 def test_an_unmanaged_read_right_after_the_build_takes_a_new_project(vault: Path) -> None:
