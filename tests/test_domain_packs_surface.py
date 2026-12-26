@@ -141,6 +141,13 @@ def test_activation_retry_switches_off_a_skill_it_landed_before_a_mapped_collect
     with monkeypatch.context() as interrupted, request_budget.bound_to(240):
         interrupted.setattr(switch, "set_frontmatter_field", interrupt_second)
         stopped = leaf(call(service, action="install", source=source, plan_id=plan_id, resolutions=resolutions))
+        # A store that still publishes the last new collection pauses the install before it reaches the skill switch.
+        # A repeat without resolutions continues from the vault, not from the stored answer.
+        patience = time.monotonic() + 120
+        while stopped.get("paused") and not pack_record.read(service.root, "reading-list").entry.switch_pending:
+            assert time.monotonic() < patience, "The same confirmed call stayed paused."
+            time.sleep(0.25)
+            stopped = leaf(call(service, action="install", source=source, plan_id=plan_id))
 
     if stop == "deadline":
         assert stopped["paused"] and "pack.install" in stopped["outcome"]
