@@ -293,6 +293,20 @@ Hand-set window annotations hold the cells back, because cellctl keeps a cell's 
 The chart's gateway hold budget is 0, which turns the hold off. The mode sets 40 seconds and records it.
 The exit code is 0 only when every proof passed. The mode never gates a node.
 
+## Move existing cells into the vault store (`--store-move`)
+
+Dispatch it with `gh workflow run cloud-rehearsal.yml -f mode=store-move`. It runs after steps 1 to 3 on the P3 storage domain, so each move takes the stopped backup first.
+
+Three cells hold pages on an image whose store capability is withheld. cellctl then does each move from the chart values that an operator edits:
+
+- Cell B is named too early. Its attempt fails, it keeps its files, and an open window starts no second attempt. After the update, `storeMigrationRetryAfter` permits one, and it succeeds.
+- Cell A, the canary, moves inside its own update.
+- Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs, at once and outside its window.
+
+After every step the mode reads each page the cell ever acknowledged, then saves one more. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
+
+The mode does not measure a large vault. `store-mode-measure` does that.
+
 ## Catalogue pre-warm
 
 `--catalogue-prewarm` rehearses `cellctl.cataloguePrewarm` for `warm-cell-catalogue` tasks 3.1 and 3.4. It runs only on demand, as the `catalogue-prewarm` mode of the `Cloud rehearsal` workflow, after steps 1 and 2.

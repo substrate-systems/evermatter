@@ -164,6 +164,11 @@ def _parser() -> argparse.ArgumentParser:
         "the admin token clears the pause; runs after provisioning, in place of the other steps (partial proof; never gates a node)",
     )
     run_parser.add_argument(
+        "--store-move", action="store_true",
+        help="move existing file cells into the vault store through cellctl, take one back and move it again, and read "
+        "every page each time; runs after provisioning, in place of the other steps (partial proof; never gates a node)",
+    )
+    run_parser.add_argument(
         "--catalogue-prewarm", action="store_true",
         help="rehearse the pre-upgrade catalogue build on one cell with one set of scenarios, each ended by a release "
         "that changes the catalogue identity; runs after provisioning (partial proof; never gates a node)",
@@ -226,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
             ("--cloud-import", args.cloud_import), ("--owner-export", args.owner_export),
             ("--operator-restore-abort", args.operator_restore_abort), ("--large-import", args.large_import),
             ("--raw-import", args.raw_import), ("--original-fixity", args.original_fixity),
-            ("--release", args.release), ("--catalogue-prewarm", args.catalogue_prewarm),
+            ("--release", args.release), ("--catalogue-prewarm", args.catalogue_prewarm), ("--store-move", args.store_move),
             ("--local-storage-coexistence", args.local_storage_coexistence), ("--steps", args.steps)) if chosen]
         if others:
             parser.error(f"--home-import runs alone; remove {', '.join(others)}")
@@ -253,15 +258,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.original_fixity_originals * args.original_fixity_mean_kib * 1024 > original_fixity.MAX_SEED_BYTES:
             parser.error(f"--original-fixity seeds at most {original_fixity.MAX_SEED_BYTES // 1024**3} GiB "
                          "(originals times mean size)")
-    if args.command == "run" and (args.release or args.catalogue_prewarm):
+    if args.command == "run" and (args.release or args.catalogue_prewarm or args.store_move):
         # Each of these modes runs alone, without the other or any other mode.
-        mode = "--release" if args.release else "--catalogue-prewarm"
+        mode = "--release" if args.release else "--store-move" if args.store_move else "--catalogue-prewarm"
         others = [flag for flag, chosen in (
             ("--cloud-import", args.cloud_import), ("--owner-export", args.owner_export),
             ("--operator-restore-abort", args.operator_restore_abort), ("--large-import", args.large_import),
             ("--raw-import", args.raw_import), ("--home-import", args.home_import),
             ("--original-fixity", args.original_fixity),
             ("--local-storage-coexistence", args.local_storage_coexistence), ("--steps", args.steps),
+            ("--release", args.release), ("--store-move", args.store_move),
             ("--catalogue-prewarm", args.catalogue_prewarm)) if chosen and flag != mode]
         if others:
             parser.error(f"{mode} runs alone; remove {', '.join(others)}")
@@ -308,6 +314,7 @@ async def _run(args: argparse.Namespace) -> int:
         "home_import_mailbox": args.home_import_mailbox,
         "original_fixity": args.original_fixity,
         "release_rollout": args.release,
+        "store_move": args.store_move,
         "catalogue_prewarm": args.catalogue_prewarm,
     }
     if args.cell_image:
@@ -324,8 +331,8 @@ async def _run(args: argparse.Namespace) -> int:
     if args.large_import or args.raw_import or args.home_import or args.original_fixity or args.catalogue_prewarm:
         # The cell must exist and be paid for; every later step is a P3 lifecycle check this mode does not make.
         only = {1, 2}
-    if args.release:
-        # The canary needs its connector too (step 3); the rollout proofs replace the other lifecycle steps.
+    if args.release or args.store_move:
+        # The canary needs its connector too (step 3); the mode's own proofs replace the other lifecycle steps.
         only = {1, 2, 3}
     if only is not None:
         report.valid = False
@@ -335,6 +342,7 @@ async def _run(args: argparse.Namespace) -> int:
             else "the home-import mode runs steps 1 and 2, then its own scenario" if args.home_import
             else "the original-fixity mode runs steps 1 and 2, then its own scenario" if args.original_fixity
             else "the release mode runs steps 1 to 3, then its own proofs" if args.release
+            else "the store-move mode runs steps 1 to 3, then its own proofs" if args.store_move
             else "the catalogue-prewarm mode runs steps 1 and 2, then its own scenarios" if args.catalogue_prewarm
             else f"only steps {sorted(only)} were selected")
     # The CLI journey needs the disposable CA in the images and versioned object storage.
@@ -366,6 +374,10 @@ async def _run(args: argparse.Namespace) -> int:
             substrate.build_source(source)
         with stage(report, "images"):
             v1, v2, broken = build.build_cell_images(run_id, workdir, prebuilt=args.cell_image)
+            if args.store_move:
+                # The baseline every cell starts on: this build without the store capability. v2 releases it.
+                released, v1 = v1, f"{v1}-store-withheld"
+                build.release_store_cloud(run_id, workdir, released, v1, withhold=True)
             gateway_tag = build.build_gateway_image(run_id, workdir, source, mode=args.gateway_build)
             cellctl_tag = build.build_cellctl_image(run_id, workdir, mode=args.cellctl_build)
             catalogue_tags = (build.build_catalogue_target_images(run_id, workdir, v1, len(catalogue_prewarm.RELEASES))
@@ -475,10 +487,11 @@ async def _run(args: argparse.Namespace) -> int:
                     local_storage_coexistence=args.local_storage_coexistence,
                     local_storage_cell_gib=plan.volume_gib if plan else release_rollout.CELL_GIB if args.release else mailbox_gib,
                     operator_restore_abort=args.operator_restore_abort,
-                    upgrade_idle_minutes=release_rollout.IDLE_MINUTES if args.release else None,
-                    upgrade_force_minutes=release_rollout.FORCE_MINUTES if args.release else None,
+                    upgrade_idle_minutes=release_rollout.IDLE_MINUTES if args.release or args.store_move else None,
+                    upgrade_force_minutes=release_rollout.FORCE_MINUTES if args.release or args.store_move else None,
                     gateway_hold_budget_seconds=release_rollout.HOLD_BUDGET_SECONDS if args.release else None,
                     catalogue_prewarm=prewarm_settings,
+                    store_backup_checks=args.store_move,
                 ),
                 cellctl_secrets=platform.cellctl_secrets(
                     stack, cell_token_key=control.secrets.cell_token_key,
@@ -506,6 +519,7 @@ async def _run(args: argparse.Namespace) -> int:
                       owner_export_image=v1 if args.owner_export else None,
                       relay_throughput=args.relay_throughput,
                       operator_restore_abort=args.operator_restore_abort, large_import=plan, release_rollout=args.release,
+                      store_move=args.store_move,
                       original_fixity=original_fixity.FixityPlan(
                           originals=args.original_fixity_originals, mean_bytes=args.original_fixity_mean_kib * 1024,
                           notes=args.original_fixity_notes) if args.original_fixity else None,
@@ -546,6 +560,8 @@ async def _run(args: argparse.Namespace) -> int:
         elif args.release:
             # Every proof is a step record; --harness-check does not excuse a failed proof.
             code = 0 if report.stages["release_rollout"]["status"] == "passed" else 1
+        elif args.store_move:
+            code = 0 if report.stages["store_move"]["status"] == "passed" else 1
         elif outcome["gates_node"] or args.harness_check:
             code = 0
         else:
