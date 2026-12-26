@@ -415,15 +415,20 @@ def test_a_managed_first_build_names_its_state_and_has_missing_edges_pulled_once
     cc.ensure(vault, freshness_stamp="one")
     working_set_runtime.join_builds(vault)
     assert len(pulls) == asked
+    cc._schedule(vault, "one", "edges_owed")  # what a reader asked for while the pass above was still running
+    working_set_runtime.join_builds(vault)
+    assert len(pulls) == asked, "a debt that is paid costs no second fold of the vault"
 
 
 def test_an_unmanaged_read_right_after_the_build_takes_a_new_project(vault: Path) -> None:
     """A new project moves no page, so a check of the pages' stamp alone hides it from every later read."""
     _seed(vault)
+    _graph(vault)
     _anchors(vault)
     stamp = "one"
     built = cc.ensure(vault, freshness_stamp=stamp)[1]
     assert built is not None and built.freshness_stamp() == stamp
+    assert not built.edges_owed(), "owed edges would bring the next read a fold anyway"
     registry = vault / f"{KB}/_Schema/project-keys.yaml"
     registry.write_text(
         registry.read_text(encoding="utf-8") + "  slate-quay: {folder: Slate Quay, category: product}\n", encoding="utf-8")

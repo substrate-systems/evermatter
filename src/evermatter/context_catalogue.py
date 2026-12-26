@@ -2471,6 +2471,10 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
     replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
+        if reason == "edges_owed":
+            with closing(ContextCatalogue(root)) as catalogue:
+                if not catalogue.edges_owed() and catalogue.freshness_stamp() == freshness_stamp:
+                    return  # asked for while the pass before it ran, which has paid the debt
         if reason is not None:
             _fold_all(root, freshness_stamp, reason)
         else:
