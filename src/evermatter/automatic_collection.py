@@ -153,13 +153,15 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
 def field_count(fields: Mapping[str, collections.FieldSpec], *, imported: frozenset[str] = frozenset()) -> int:
     """Every declared item field that a saved import does not fill (`imported`): each one counts, and so does each
     property of an object field or of an array's items. A top-level field that declares a reference does not count:
-    the bound is on content every later row carries, and a child collection needs its link to the parent besides."""
+    the bound is on content every later row carries, and a child collection needs its link to the parent besides.
+    Neither does the row's own `sensitivity` list, so the bound never costs a row its label."""
 
     def nested(spec: collections.FieldSpec) -> int:
         return field_count(spec.properties) + (nested(spec.items) if spec.items is not None else 0)
 
     return sum(1 + nested(spec) for name, spec in fields.items()
-               if name not in imported and spec.references is None)
+               if name not in imported and spec.references is None
+               and not (name == sensitivity_classes.FIELD and spec.type == "array"))
 
 
 def imported_fields(front: Mapping[str, Any]) -> frozenset[str]:
@@ -198,6 +200,19 @@ def _is_calendar_date(value: str) -> bool:
         return dt.date.fromisoformat(value).isoformat() == value
     except ValueError:
         return False
+
+
+def _label_type(name: str, value: Any) -> dict[str, Any] | None:
+    """The declaration of a row's own `sensitivity` field, or None for any other field or value.
+
+    It is the one list that a row carries by contract, so one row does declare it: a refused label would be left out,
+    and the row would be stored as if nobody had judged it. An empty list declares it too, so a later row can use it.
+    One class written as a string is a list of one, which the row's write then stores (`record_memory._as_row_call`).
+    """
+    named = [value] if isinstance(value, str) else value
+    if name != sensitivity_classes.FIELD or not isinstance(named, list) or not all(isinstance(key, str) for key in named):
+        return None
+    return {"type": "array", "items": {"type": "string"}}
 
 
 def _field_type(value: Any, vault_root: Path | None = None) -> str | dict[str, Any] | None:
@@ -335,16 +350,8 @@ def minimal_manifest(
         )
     fields: dict[str, str | dict[str, Any]] = {}
     for name, value in item.items():
-        field_type = _field_type(value, vault_root)
+        field_type = _label_type(name, value) or _field_type(value, vault_root)
         if field_type is None and name not in natural_key and name not in (references or {}):
-            if name == sensitivity_classes.FIELD:
-                # The one list field a row may carry by contract: one row cannot declare its governed type.
-                raise collections.CollectionError(
-                    "INVALID_ITEM",
-                    f"{name!r} is the governed list of sensitivity classes, which new_collection cannot declare "
-                    "from one row: leave it out of this row, or create the collection with records.create and "
-                    f"declare {name!r} as an array of strings",
-                )
             raise collections.CollectionError(
                 "INVALID_ITEM",
                 f"field {name!r} holds null, a list or an object, which new_collection cannot type from one row: "
@@ -487,7 +494,7 @@ def fields_to_add(
         if name in (references or {}):
             added[name] = {"type": "string", "references": {"collection": references[name]}}
             continue
-        field_type = _field_type(value, vault_root)
+        field_type = _label_type(name, value) or _field_type(value, vault_root)
         if field_type is None:
             _refuse_fields(
                 "field_type", f"field {name!r} holds null, a list or an object, which new_fields cannot type from one row",
@@ -533,7 +540,8 @@ def require_field_bounds(
         )
     imported = imported_fields(vault.parse_frontmatter(manifest_text)[0])
     total = field_count(manifest.schema.fields, imported=imported) + sum(
-        1 for spec in added.values() if not (isinstance(spec, Mapping) and "references" in spec))
+        1 for name, spec in added.items()
+        if not (isinstance(spec, Mapping) and "references" in spec) and name != sensitivity_classes.FIELD)
     if total > MAX_FIELDS and created_automatically(vault_root, manifest.collection_id, store_created=store_created):
         _refuse_fields(
             "fields",

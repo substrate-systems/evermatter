@@ -47,6 +47,7 @@ from . import (
     link_discussion,
     link_providers,
     link_resolver,
+    media_open,
     preserve,
     private_json,
     query_data,
@@ -274,7 +275,7 @@ def _is_transport_stream(path: Path) -> bool:
 
 def _remux_to_mp4(source: Path, target: Path) -> None:
     """Copy every audio and video stream into MP4 without re-encoding."""
-    with av.open(str(source)) as incoming, av.open(str(target), "w", format="mp4") as outgoing:
+    with media_open.open_media(source) as incoming, av.open(str(target), "w", format="mp4") as outgoing:
         mapping = {}
         for stream in incoming.streams:
             if stream.type in ("video", "audio"):

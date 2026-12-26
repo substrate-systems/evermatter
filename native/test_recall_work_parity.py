@@ -165,19 +165,20 @@ LAMP = {
         name="lantern-polish", description="Use to polish a lantern.",
     ),
 }
+SLED_TURN = "The Cargo Sled carries lantern oil to the harbour beacon; what limits its load?"
 LAMP_TURNS = (
     "How do I mix the lantern oil so that the paraffin does not leave soot?",
     "lantern oil mix",
     "Who trims the wick of the lantern, and on which night is the beacon lit?",
     "which procedure trims a wick square",
     "harbour beacon log",
-    "The Cargo Sled carries lantern oil to the harbour beacon; what limits its load?",
+    SLED_TURN,
     "whale oil rule for the lantern",
     "Is there a spare lantern?",
     "lantern shed count of September",
     {"turn": "How do I mix the lantern oil so that the paraffin does not leave soot?", "max_chars": 1500},
     {"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": 800},
-    {"turn": "The Cargo Sled carries lantern oil to the harbour beacon; what limits its load?", "max_chars": 2600},
+    {"turn": SLED_TURN, "max_chars": 2600},
     # The agent's own line of what the turn is about finds pages beside it, and some that both find.
     {"turn": "What should be bought this week?", "conversation": {"focus": "Trimming the wick of a lantern"}},
     {"turn": "harbour beacon log", "conversation": {"focus": "Paraffin soot from cold lantern oil"}},
@@ -266,9 +267,11 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
         monkeypatch.setattr(working_set, "_resident_vector_paths", watched)
         monkeypatch.setattr(working_set, "signature_evidence", banded)
         install_knowing(tmp_path, monkeypatch, pages, turns)
-    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
+    # More copies of one text than the engine can try in every order. They are near to both of these turns.
+    carried = dict.fromkeys((COPY_TURN, SLED_TURN), "vector_lane") if meaning else ()
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=carried, meaning=meaning)
     if meaning:
-        # Pages lead by their vectors, and more copies of one text than the engine could try in every order.
+        # Pages lead by their vectors, the copies too.
         assert {path for paths in near for path in paths} & {*LAMP}, near
         assert max(len({*paths} & {*COPIES}) for paths in near) > 4, near
         # A thing leads by its vector too, and where no thing does, the copies that share the turn's words.
@@ -282,6 +285,39 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {link["tier"] for lead in leads for link in lead.get("links", ())} >= {0, 1, 3}
     assert "budget" in gaps
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
+
+
+#: One paragraph under one title in two pages has one vector. The first page says more, so the words of a turn find the
+#: second one before it, and the nearness of each decides which of the two leads. Each lists a link, with which a page
+#: that the turn slice serves is named again as a lead.
+TWIN = "The brass bucket for the ash stands behind the stove, and is emptied before dawn."
+TWINS = {
+    f"{NOTES}/{path}.md": page("Ash bucket", f"{TWIN}\n\n{more}## Relations\n\n- links_to [[Wick trimming]]\n")
+    for path, more in (("ash-bucket", "Gravel, nails and twine lie in a crate. " * 8 + "\n\n"), ("zinc/ash-bucket", ""))
+}
+TWIN_TURNS = tuple(f"Who emptied the brass bucket for the ash {when}?" for when in (
+    "before dawn", "behind the stove", "on Monday", "after the storm", "at noon", "last winter", "with a shovel",
+    "in the shed", "for the baker", "without gloves", "beside the pump", "during the thaw",
+))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_two_pages_with_one_text_lead_as_the_worker_ranks_them_or_the_turn_goes_back(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """Catches an engine that ranks pages with one vector by their paths. The worker does not give one vector one score in
+    each row, so there the second page can lead, and an agent would read the other one first."""
+    pages, turns, back = LAMP | STORES | TWINS, (*TWIN_TURNS, "lantern oil mix", "harbour beacon log"), []
+
+    def carried(refused):
+        back.extend(refused)
+        return dict.fromkeys(refused.keys() & {*TWIN_TURNS}, "vector_lane")
+
+    install_knowing(tmp_path, monkeypatch, pages, turns)
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=carried, meaning=True)
+    leads = [[lead["title"] for lead in packet["task_context"]["candidates"]] for packet in served[:len(TWIN_TURNS)]]
+    both = sum(titles.count("Ash bucket") == 2 for titles in leads)
+    assert both and back, (both, back, leads[0])
 
 
 #: A lead with five typed relations, all that a lead lists. The first of their lines names one page more, and so does the
@@ -369,8 +405,8 @@ SPOKEN = {
         sources=f'["[[{TALKS}/pilots.wav]]"]',
     ),
 }
-#: An Entity that leads for the turn about the chandler, and lists a recording as its Source. With `COPIES`, as many pages
-#: as may lead are nearer to that turn than the recording is, so the recording comes with the Entity or not at all.
+#: An Entity that leads for the turn about the chandler, and lists a recording as its Source. As many pages as may
+#: lead are nearer to that turn than the recording is, so the recording comes with the Entity or not at all.
 LENSES = f"Knowledge Base/{TALKS}/lenses.wav.md"
 LED = {
     LENSES: talk("lenses.wav", "Asked for oil, the chandler sold a square lens before our winter began."),
@@ -382,7 +418,7 @@ LED = {
     ),
     **{f"{NOTES}/chandler-{thing}.md": page(
         f"Chandler {thing}", f"The chandler was asked for oil, a wick, a square lens and a {thing} before the winter.\n",
-    ) for thing in ("bucket", "funnel", "sieve")},
+    ) for thing in ("bucket", "funnel", "sieve", "ladle", "kettle", "broom", "basket", "jug", "crate", "candle", "rope")},
 }
 
 
@@ -423,7 +459,7 @@ def test_a_recording_comes_with_the_entity_that_leads_as_the_worker_brings_it(
 ):
     """Catches an engine that looks for the recordings of the notes that lead, and not of an Entity: the line is lost, and
     nobody is told. This vault stands alone, because each word of a page changes what the test's encoder finds near."""
-    pages, choose, nearer = LAMP | STORES | COPIES | LED, recall_recording.choose, [0]
+    pages, choose, nearer = LAMP | STORES | LED, recall_recording.choose, [0]
 
     def watched(*args, reading, **kwargs):
         if reading:
@@ -533,6 +569,54 @@ def test_a_lead_is_the_newest_state_or_names_it(
     marks = [[lead.get(name) for name in ("title", "current", "successor_ref", "reason")] for lead in leads]
     assert marked["Tallow rule"] == marked["Whale oil rule"] is not None, marks
     assert {marked[f"{name} rule"] for name in ("Tar", "Peat", "Coal", "Wax")} == {None}
+
+
+#: The names of files that the owner keeps beside the managed folder. Each is the name of a page too, and a recall for
+#: the turn tells something by that name.
+OWN_FILES = {
+    "Quarry gate": "Where is tarred rope laid, in the long shed of the rope walk?",
+    "whale-oil-rule": "tallow rule for the lantern",
+    "willow-basket": "green willow splits",
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("beside", [False, True], ids=["pages", "pages_and_files"])
+def test_a_name_that_a_file_outside_of_the_store_has_is_left_to_python(
+    vault_root, engine, tmp_path, packets, beside,  # noqa: F811
+):
+    """A page is named in the reason of a link, as the successor of a replaced page, and as the note that was made of a
+    recap. When a file of the owner's own has that name too, Python takes the link for ambiguous. An engine that asks the
+    store alone gives another reason, names a successor, and puts the note before its recap."""
+    if beside:
+        for name in OWN_FILES:
+            file = vault_root / f"Workshop/{name}.md"
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(page("A plan of my own", "Of my own.", type="insight"), encoding="utf-8")
+    rule, trial = f"{NOTES}/whale-oil-rule.md", f"{EPISODES}/2026-03-02-willow-trial-ep0123456789ab-20260302t100000000000-01234567.md"
+    pages = LAMP | YARD | {
+        rule: LAMP[rule].replace("[[Lantern oil mix]]", f"[[{NOTES}/lantern-oil-mix]]"),
+        f"{NOTES}/tallow-rule.md": page(
+            "Tallow rule", "Only tallow for the lantern.\n", status="superseded", superseded_by='"[[whale-oil-rule]]"',
+        ),
+        trial: page(
+            "Willow trial", "Green willow splits, green willow splits.\n", type="source", source_type="episode",
+            captured="2026-03-02T10:00:00Z", episode="ep-0123456789ab0123456789ab01234567", client="codex",
+            ingested_into='["[[willow-basket]]"]',
+        ),
+        # Words that many pages hold tell of none of them, so the notes stay in the list of leads.
+        **{f"{NOTES}/{name.lower().replace(' ', '-')}.md": page(
+            name, "Green willow splits when it is bent at once.\n", sources=f'["[[{trial[:-3]}]]"]',
+        ) for name in ("Willow basket", "Willow crate", "Willow fence", "Willow gate", "Willow hurdle")},
+    }
+    turns = tuple(OWN_FILES.values())
+    carried = dict.fromkeys(turns, "page_unported") if beside else ()
+    walk, tallow, willow = same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=carried, files=True)
+    assert bool(places(walk, "after the Quarry gate")) is not beside, walk["task_context"]
+    [replaced] = [lead for lead in tallow["task_context"]["candidates"] if lead.get("title") == "Tallow rule"]
+    assert ("successor_ref" in replaced) is not beside, replaced
+    leads = [lead["title"] for lead in willow["task_context"]["candidates"]]
+    assert (leads.index("Willow basket") < leads.index("Willow trial")) is not beside, (leads, willow.get("turn_slice"))
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

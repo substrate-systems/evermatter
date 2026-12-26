@@ -459,25 +459,6 @@ pub fn exact(conn: &Connection, query: &[f32], mut rows: Vec<Row>, control: &Con
     Ok(scored)
 }
 
-/// The places in `exact`'s rows that hold the same vector as the place before them, as copies of one text do.
-pub fn copies(conn: &Connection, rows: &[Row], control: &Control) -> Result<HashSet<usize>, Reason> {
-    let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-    let mut statement = conn
-        .prepare_cached(
-            "SELECT one.vector = other.vector FROM chunks one, chunks other \
-             WHERE one.file_path = ? AND one.chunk_idx = ? AND other.file_path = ? AND other.chunk_idx = ?",
-        )
-        .map_err(fail)?;
-    let mut found = HashSet::new();
-    for (at, pair) in rows.windows(2).enumerate().filter(|(_, pair)| pair[0].score == pair[1].score) {
-        let places = rusqlite::params![&*pair[0].path, pair[0].chunk, &*pair[1].path, pair[1].chunk];
-        if statement.query_row(places, |row| row.get(0)).map_err(fail)? {
-            found.insert(at + 1);
-        }
-    }
-    Ok(found)
-}
-
 /// The dot product of a stored row and the query, summed at double width; None when their widths differ.
 pub fn product(blob: &[u8], query: &[f32]) -> Option<f32> {
     let (values, rest) = blob.as_chunks::<4>();
@@ -674,24 +655,6 @@ pub(super) mod tests {
             assert_eq!(found(&matrix, &conn, &query, most, "page 4.md"), best(&conn, &query, most, "page 4.md"));
         }
         assert_eq!(load(&conn, matrix.bytes() - 1).err(), Some(Reason::MemoryGrant));
-    }
-
-    /// Two texts can score alike to the last bit. Only the stored bytes say that they are one.
-    #[test]
-    fn only_the_same_stored_vector_is_a_copy() {
-        let conn = sidecar();
-        for (path, chunk) in [("copy.md", 0), ("another copy.md", 4)] {
-            put(&conn, path, chunk, 77);
-        }
-        let row = |path: &str, chunk: i64, score: f32| Row { path: Arc::from(path), chunk, score };
-        let rows = [
-            row("another copy.md", 4, 0.5),
-            row("copy.md", 0, 0.5),
-            row("page 77.md", 77, 0.5),
-            row("page 78.md", 78, 0.5),
-            row("page 78.md", 78, 0.4),
-        ];
-        assert_eq!(copies(&conn, &rows, &control()), Ok(HashSet::from([1, 2])));
     }
 
     /// Rounded scores can put another row of a page first, so to read that one alone would show the wrong text and rank
