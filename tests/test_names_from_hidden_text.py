@@ -49,7 +49,9 @@ from evermatter import (
     access,
     adoption_proposals,
     adoption_run,
+    attention,
     curation,
+    due_state,
     find,
     note,
     note_types,
@@ -608,7 +610,7 @@ TEXT = ("runbook", "restart", "stop order", "order changed")
 
 @pytest.mark.parametrize("held", ["withheld", "absent", "namesake"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
-    root_vault: Path, held: str, monkeypatch: pytest.MonkeyPatch
+    root_vault: Path, hidden_by: str, held: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
     preview repeated that path in the plan's title, and the text that the plan holds of the page. A visible page with
@@ -632,7 +634,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(
         about.setattr(store, "identities", lambda self, run_id: sealed)
         about.setattr(curation, "_validate_entity_candidate_plan", Mock(side_effect=stale))
         with library_scope():
-            assert "Zebra restart lantern" in str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+            owned = str(_curate(root_vault, "preview", run_id=plan["run_id"]))
+        assert ("Zebra restart lantern" in owned) is (hidden_by == "rule")  # A closed folder is closed to the owner too.
         with request_scope(RESTRICTED_WRITER):
             shown = _curate(root_vault, "preview", run_id=plan["run_id"])
 
@@ -772,6 +775,38 @@ def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_
     assert "zebra" not in str(planned)
     sealed = curation.CurationStore(root_vault).load_plan(planned["run_id"])
     assert "zebra" in str(sealed["binding_manifest"])
+
+
+def test_a_stored_plan_names_no_page_of_a_folder_that_closed_after_it_was_sealed(root_vault: Path) -> None:
+    """The owner too: a closed page is absent for everybody, and a plan can wait for months."""
+    with library_scope():
+        shut = _write(root_vault, "Quay runbook", note_type="insight")
+        opened = _write(root_vault, "Harbour budget", note_type="insight")
+        plan = curation.propose(root_vault, {"version": 1, "title": "Rename the quay runbook", "steps": [
+            {"step_id": "shut", "kind": "move", "args": {"old_path": shut, "new_path": "Insights/Quay handbook.md"}},
+            {"step_id": "open", "kind": "move", "args": {"old_path": opened, "new_path": "Insights/Pier budget.md"}}]})
+        whole = curation.preview(root_vault, run_id=plan["run_id"])
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {shut}\n", encoding="utf-8")
+        find.clear_cache()
+        shown = curation.preview(root_vault, run_id=plan["run_id"])
+    assert "uay" in str(whole) and "uay" not in str(shown), shown
+    assert shown["binding_health"] == "stale" and shown["title"] == egress.UNAVAILABLE_REFERENCE
+    assert [step["args"] for step in shown["actions"]] == [egress.UNAVAILABLE_REFERENCE, whole["actions"][1]["args"]]
+
+
+def test_a_review_item_of_a_folder_that_closed_after_the_check_is_gone_for_the_owner(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with library_scope():
+        page = _write(root_vault, "Quay runbook", note_type="insight")
+        asked = []
+        monkeypatch.setattr(due_state, "stored_identity", lambda _root, _ref: ("print", "stale_review", page))
+        monkeypatch.setattr(due_state, "recheck_page", lambda _root, _category, path, **_when: asked.append(path) or [])
+        attention._item_from_projection(root_vault, "ref", None)
+        assert asked == [page]
+        (root_vault / "_access.yaml").write_text(f"excluded:\n  - {page}\n", encoding="utf-8")
+        assert attention._item_from_projection(root_vault, "ref", None) is None
+    assert asked == [page]
 
 
 def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:

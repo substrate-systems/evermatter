@@ -268,7 +268,7 @@ def _plan_page(
     if (reason := access.writable_reason(root, rel)) is not None:
         plan.skip(rel, reason)
         return
-    if not capture_metadata.available(kind, snapshot.path):
+    if not capture_metadata.available(kind, snapshot.path, stored=snapshot.local_path):
         plan.skip(rel, READER_UNAVAILABLE)
         return
     copy: capture_match.Fingerprint | str | None = None

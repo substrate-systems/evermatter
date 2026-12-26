@@ -195,6 +195,7 @@ NOT_ASKED = {
     "inspect_source_url": "it takes a web address, no path",
     "observe_transfer": "it reads the state of an import by its id",
     "served_context": "it repeats a packet that this caller was served",
+    "session_profile": "it takes a repository and a folder of the host; test_every_reading_mode_and_a_closed_folder.py asks it",
 }
 
 

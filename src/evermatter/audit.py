@@ -1517,6 +1517,8 @@ def _check_outside_name_advice(vault_root: Path) -> list[AuditFinding]:
             seen.add(identity)
             if not name_advice.still_needed(vault_root, view, advice):
                 continue
+            if kind == "folder" and not access.is_indexable(vault_root, suggested):
+                continue  # The advice would name a closed folder.
             if kind == "folder":
                 parent = PurePosixPath(path).parent.as_posix()
                 detail = (

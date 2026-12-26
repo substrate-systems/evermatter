@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -28,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import repository_identity
+from . import access, repository_identity
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -39,6 +38,7 @@ from .vault import (
     UnparseableFilenameStyleError,
     batch_atomic_write,
     corrected_title_name,
+    folder_lookalike_key,
     folder_variants,
     kb_root,
     read_bounded_guarded_bytes,
@@ -583,13 +583,20 @@ def project_parent_rel(vault_root: Path) -> str | None:
     return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
-def child_folder_names(directory: Path) -> list[str]:
-    """Names of the folders already on disk directly under `directory`."""
-    try:
-        with os.scandir(directory) as entries:
-            return sorted(entry.name for entry in entries if entry.is_dir())
-    except OSError:
-        return []
+def child_folder_names(vault_root: Path, directory: Path, spellings: Iterable[str]) -> list[str]:
+    """Names of the folders directly under `directory` that look like one of `spellings`; stored folders come from the store.
+
+    A new key takes the spelling of such a folder and says so, so a folder that is hidden from a restricted caller is left out.
+    """
+    from .vault import folders_seen
+    from .vault_store import directory as store_directory
+
+    root = Path(vault_root).resolve()
+    parent = directory.resolve().relative_to(root).as_posix()
+    wanted = {folder_lookalike_key(spelling) for spelling in spellings}
+    return folders_seen(root, parent, [
+        name for name in store_directory.folder_names(root, parent) if folder_lookalike_key(name) in wanted
+    ])
 
 
 def _title_case_slug(key: str, existing: Iterable[str] = ()) -> str:
@@ -749,7 +756,10 @@ def plan_project_keys(
     seen: set[str] = set()
     parent = project_folder_parent(root)
     known_folders = sorted(
-        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(parent)))
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent, [
+            *(_title_case_slug(key) for key in keys if type(key) is str), *(name for name in (folders or {}).values() if isinstance(name, str)),
+            *(item.folder for item in replay_introductions),
+        ])))
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):
@@ -781,6 +791,11 @@ def plan_project_keys(
         )
         variant = reuse_folder_spelling(folder_name, known_folders)
         if variant != folder_name:
+            if parent is not None and access.refuse_if_excluded(root, (parent / variant).relative_to(root).as_posix()):
+                raise ValueError(
+                    f"PATH_VARIANT_EXISTS: project folder {folder_name!r} cannot be used, because `_access.yaml` closes "
+                    "one of that name; choose another name"
+                )
             raise ValueError(
                 f"PATH_VARIANT_EXISTS: project folder {folder_name!r} matches the "
                 f"existing folder {variant!r} apart from case, Unicode form or separators; "

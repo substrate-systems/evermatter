@@ -270,7 +270,8 @@ def test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidd
         answer = _call(vault, who, "read_memory", path=moved, include_history=True)
         told = answer.get("revision_history") or answer["diagnostics"]["revision_history"]
         counts.append(len(told["revisions"]))
-    assert counts == [1, shown]
+    # A rule hides nothing from the owner. A folder that `_access.yaml` closes is absent for everybody.
+    assert counts == [1 if hidden_by == "rule" else shown, shown]
 
 
 def test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links(

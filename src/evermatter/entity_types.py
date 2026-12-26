@@ -576,21 +576,15 @@ def observed_extension_ids(vault_root: Path) -> frozenset[str]:
     from .governance import connector_boundary
 
     connector_boundary.require_global_observation(vault_root)
-    entities = managed_root(Path(vault_root)) / ENTITIES_FOLDER
+    from .vault_store import directory as store_directory
+
+    root = Path(vault_root)
+    entities = (managed_root(root) / ENTITIES_FOLDER).relative_to(root).as_posix()
     registry = load_entity_types(vault_root)
     observed: set[str] = set()
-    if not entities.is_dir():
-        return frozenset()
-    for page in entities.rglob("*.md"):
-        if page.name == "index.md" or any(
-            part.startswith("_") for part in page.relative_to(entities).parts[:-1]
-        ):
-            continue
-        try:
-            frontmatter, _body, _error = vault.parse_frontmatter(
-                page.read_text(encoding="utf-8")
-            )
-        except OSError:
+    for rel, frontmatter in store_directory.page_headers(root, entities, below=True):
+        *folders, name = rel[len(entities) + 1:].split("/")
+        if name == "index.md" or any(part.startswith("_") for part in folders):
             continue
         raw = frontmatter.get("entity_type")
         if isinstance(raw, str) and raw.strip():

@@ -922,14 +922,15 @@ def _item_from_projection(
     caller may not see is not read: the caller's own whole-vault lookup answers,
     as it did before.
     """
-    from . import due_state
+    from . import access, due_state
     from .governance import egress
 
     stored = due_state.stored_identity(vault_root, wanted)
     if stored is None or (expected_fingerprint and stored[0] != expected_fingerprint):
         return None
     fingerprint, category, rel_path = stored
-    visible = egress.visible_page_filter(Path(vault_root))
+    # The entry can be older than the closing of the folder, and a page of a closed folder has no item for anybody.
+    visible = access.outside_excluded(vault_root, egress.visible_page_filter(Path(vault_root)))
     if visible is not None and not visible(rel_path):
         return None
     now = dt.datetime.now(dt.UTC)

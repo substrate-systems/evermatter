@@ -38,14 +38,16 @@ def _entry(path: str, kind: str, suggested: str, *, term: str) -> tuple[str, str
 def folder_advice(vault_root: Path, rel: str, *, replacing: str | None = None) -> tuple[tuple[str, str], ...]:
     """Advice for the folder of ``rel``, using the one folder steering rule as its source."""
     from .. import vault
+    from ..governance.principal import library_scope
 
     parent = PurePosixPath(rel).parent.as_posix()
     if parent == ".":
         return ()
     try:
-        steered = vault.respell_new_path(
-            vault_root, parent, replacing=replacing, leaf_is_folder=True, holds_outside_files=True
-        )
+        with library_scope():  # The advice is stored for the owner, whichever thread imports the file.
+            steered = vault.respell_new_path(
+                vault_root, parent, replacing=replacing, leaf_is_folder=True, holds_outside_files=True
+            )
     except Exception as error:  # noqa: BLE001 - advice never refuses the person's import
         log.debug("folder name advice unavailable for %s (%s)", rel, type(error).__name__)
         return ()

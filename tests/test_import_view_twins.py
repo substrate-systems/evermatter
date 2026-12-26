@@ -11,6 +11,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import uuid
 from pathlib import Path
 
@@ -25,9 +26,21 @@ from test_derived_identifier_egress import KB, _call, _materialize, _reset, _wri
 from test_derived_identifier_egress import granted_writer as granted_writer
 from test_takeout_sidecars import ALBUM, photo, sidecar, stage_takeout
 
-from evermatter import adoption_run, export_expansion, import_stage, lexstore, request_budget
+from evermatter import (
+    adoption_run,
+    export_expansion,
+    import_stage,
+    import_windows,
+    lexstore,
+    request_budget,
+)
 from evermatter.collection_store import preview
-from evermatter.governance.principal import library_scope
+from evermatter.governance import connector_boundary
+from evermatter.governance.principal import (
+    RequestPrincipal,
+    library_scope,
+    request_scope,
+)
 from evermatter.vault_store import mode, projector
 
 pytestmark = pytest.mark.timeout(900)
@@ -330,6 +343,186 @@ def test_a_run_of_a_hidden_folder_reads_as_a_run_that_does_not_exist(tmp_path: P
         assert json.dumps(hidden).replace(run_id, "<run>") == json.dumps(absent).replace(guessed, "<run>"), action
     assert run_id not in json.dumps(_studio(vault, GUEST, "status"))
     assert _studio(vault, OWNER, "status", run_id=run_id)["phase"] == "selecting"
+
+
+@pytest.mark.parametrize("way", ["rule", "excluded"])
+def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: str, tmp_path: Path) -> None:
+    """The record holds each caption, title, hash and size, so a guest who reads it as a data file sees past their view."""
+    vault = _stage(tmp_path, way, "some")
+    run_id = _studio(vault, OWNER, "start", path=STAGE)["run_id"]
+    _studio(vault, OWNER, "select", run_id=run_id, include=[STAGE])
+    _studio(vault, OWNER, "plan", run_id=run_id)
+    records = {f"{KB}/_Adoption/runs/{run_id}/run.json": "inventory", f"{STAGE}/{import_stage.SERIES_FILE}": None,
+               f"{KB}/_Adoption/stage-runs/{IMPORT_ID}.json": None}
+    for path, rows in records.items():
+        assert (vault / path).is_file(), path
+        absent = f"{path[:-5]}-none.json"
+        for command, asked in (
+            ("query_dataset", {"path": path, **({"record_path": rows} if rows else {})}),
+            ("read_memory", {"path": path}),
+            ("transfer_artifact", {"operation": "download", "artifact": path}),
+        ):
+            key = "path" if "path" in asked else "artifact"
+            shown, missing = (json.dumps(_call(vault, GUEST, command, **{**asked, key: name})) for name in (path, absent))
+            assert shown.replace(path, "<record>") == missing.replace(absent, "<record>"), (command, path)
+        folder, _, name = path.rpartition("/")
+        assert name not in json.dumps(_call(vault, GUEST, "browse_memory", path=folder)), path
+    assert run_id not in json.dumps(_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"))
+    rows = _call(vault, OWNER, "query_dataset", path=f"{KB}/_Adoption/runs/{run_id}/run.json", record_path="inventory")
+    assert rows.get("total_rows"), rows
+
+
+@pytest.mark.parametrize("bound", (True, False), ids=("a client with limits", "no client"))
+def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file(
+    bound: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guest = GUEST if bound else READER
+    if not bound:
+        monkeypatch.delenv(connector_boundary.CONFIG_ENV)
+    vault = _stage(tmp_path, "rule", "some")
+    _to_the_end(vault, OWNER)
+    listed = json.dumps(_call(vault, OWNER, "browse_memory", path=f"{KB}/_Adoption"))
+    reports = [f"{KB}/_Adoption/{name}" for name in sorted(set(re.findall(r"[\w-]+-adoption-run-[\w-]+\.md", listed)))]
+    assert reports, listed
+    for report in reports:
+        absent = f"{report[:-3]}-none.md"
+        shown, missing = (json.dumps(_call(vault, guest, "read_memory", path=path)) for path in (report, absent))
+        assert shown.replace(report[:-3], "<report>") == missing.replace(absent[:-3], "<report>")
+        assert "Applied" in json.dumps(_call(vault, OWNER, "read_memory", path=report))
+    judged: list[str] = []
+    levels = adoption_run.egress.path_levels
+
+    def recorded(root: Path, basis: object, paths: object, *rest: object, **options: object) -> dict[str, int]:
+        judged.extend(paths)
+        return levels(root, basis, paths, *rest, **options)
+
+    monkeypatch.setattr(adoption_run.egress, "path_levels", recorded)
+    told = json.dumps([_call(vault, guest, "browse_memory", path=f"{KB}/_Adoption"), _call(vault, guest, "browse_memory", path=KB),
+                       _call(vault, guest, "ask_memory", query="adoption run applied")])
+    assert "-adoption-run-" not in told
+    assert not [path for path in judged if "-adoption-run-" in path]  # its name decides a report, so no view judges it
+
+
+TAGGED = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+READER = RequestPrincipal(audience_id="external", surface="mcp", resolved=True)
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("way", ("tag", "rule", "excluded"))
+def test_a_file_stays_hidden_once_the_owner_has_filed_it(way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tag is in the text of a file, so only the page that it was filed as can say that a file which left the stage is hidden."""
+    def page(title: str, tag: str) -> bytes:
+        return f"---\ntype: note\ntitle: {title}\ntags: [{tag}]\n---\n\n# {title}\n\nWords of {title}.\n".encode()
+
+    monkeypatch.delenv(connector_boundary.CONFIG_ENV)  # with it a caller without a client sees nothing at all
+    told = []
+    for absent in (False, True):
+        ruled = "_Imports/*/box/marmot plan.md,Sources/**/*armot*" if way == "rule" else "Notes/Nowhere/**"
+        vault = _materialize(tmp_path / ("without" if absent else "with") / "vault", {}, "external", ruled)
+        members = {"box/open.md": page("Open", "garden"), "box/other.md": page("Other", "garden")}
+        assert stage_takeout(vault, members if absent else {**members, "box/marmot plan.md": page("Marmot plan", "private")}) == IMPORT_ID
+        for path in (vault / STAGE / "box").iterdir():
+            os.utime(path, (1700000000, 1700000000))
+        governance = vault / KB / "_Governance"
+        if way == "tag":
+            (governance / "scopes" / "tagged.yaml").write_text(
+                f'governance_version: 1\nid: {TAGGED}\nname: Tagged\ntags: ["private"]\n', encoding="utf-8")
+            (governance / "rules" / "tagged.yaml").write_text(
+                f'governance_version: 1\nid: {TAGGED[:-1]}2\nscope_ids: ["{TAGGED}"]\naudience: external\nceiling: 0\n', encoding="utf-8")
+        elif way == "excluded":
+            (vault / KB / "_access.yaml").write_text(f'excluded:\n  - "{STAGE}/box/marmot plan.md"\n', encoding="utf-8")
+        _reset()
+        run_id = _to_the_end(vault, None)[-1]["run_id"]
+        replies = [*_reads(vault, READER, run_id), _studio(vault, READER, "status", run_id=run_id, view="full")]
+        assert "armot" not in json.dumps(replies) and "box/open.md" in json.dumps(replies)
+        told.append(_plain(replies))
+    _same(told)
+
+
+def _two_filed_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    monkeypatch.delenv(connector_boundary.CONFIG_ENV)
+    vault = _materialize(tmp_path / "vault", {}, "external", "Notes/Nowhere/**")
+    members = {f"{folder}/{name}.md": f"# {name}\n\nWords of {name}.\n".encode() for folder, name in
+               (("one", "alder"), ("one", "birch"), ("two", "cedar"), ("two", "douglas"))}
+    assert stage_takeout(vault, members) == IMPORT_ID
+    _reset()
+    runs = []
+    for folder in ("one", "two"):
+        reply = _studio(vault, OWNER, "file", path=f"{STAGE}/{folder}")
+        runs.append(reply["run_id"])
+        while reply.get("continuation"):
+            reply = _studio(vault, OWNER, "file", continuation=reply["continuation"])
+    return vault, runs
+
+
+def test_a_call_of_a_guest_judges_the_filed_pages_of_the_runs_that_it_shows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    judged: list[str] = []
+    admitted = adoption_run.egress.admitted
+
+    def counted(keep: object, paths: object, **options: object) -> frozenset[str]:
+        judged.extend(paths := list(paths))
+        return admitted(keep, paths, **options)
+
+    monkeypatch.setattr(adoption_run.egress, "admitted", counted)
+    status = _studio(vault, READER, "status", path=STAGE)
+    assert len(status["runs"]) == 2 and (status["adopted_files"], status["complete"]) == (None, False)
+    assert not judged
+    _studio(vault, READER, "status", run_id=first, view="full")
+    assert "not counted" not in _studio(vault, OWNER, "file", path=f"{STAGE}/one")["summary"]
+    names = {name for name in ("alder", "birch", "cedar", "douglas") if any(name in path for path in judged)}
+    assert names == {"alder", "birch"} and len(judged) == len(set(judged))
+    for wanted, folder in (("one", "one"), ("two", "two")):
+        judged.clear()
+        reply = _studio(vault, READER, "file", path=f"{STAGE}/{folder}")
+        assert "Earlier pages that other callers filed are not counted" in reply["summary"], reply
+        assert len(judged) == len(set(judged)) <= 2, (wanted, judged)
+
+
+@pytest.mark.parametrize("way", ("rule", "excluded", "none"))
+def test_a_filed_file_whose_page_has_moved_stays_in_the_import_only_while_no_page_can_be_hidden(
+    way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    if way != "rule":
+        shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    (page,) = [path for path in source_pages(vault) if "alder" in path]
+    moved = _call(vault, OWNER, "manage_memory_file", operation="move", old_path=page, new_path=f"{KB}/Sources/Shut/alder.md", reason="Tidied away.")
+    assert "__error__" not in moved, moved
+    if way == "excluded":
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Sources/Shut\n", encoding="utf-8")
+    _reset()
+    told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    assert "birch" in told and ("alder" in told) is (way == "none")
+
+
+def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
+    vault = _materialize(tmp_path / "vault", {}, "external", "_Imports/**")
+    assert stage_takeout(vault, dict(MEMBERS)) == IMPORT_ID
+    _reset()
+    with request_scope(GUEST):
+        assert import_windows.census(vault) == []
+    with library_scope():
+        assert [window.import_id for window in import_windows.census(vault)] == [IMPORT_ID]
+
+
+def test_a_run_reads_as_one_that_does_not_exist_while_the_rules_cannot_be_read(tmp_path: Path) -> None:
+    vault = _stage(tmp_path, "rule", "folder")
+    run_id = _studio(vault, OWNER, "start", path=f"{STAGE}/chat")["run_id"]
+    guessed = f"{run_id[:-1]}{'0' if run_id[-1] != '0' else '1'}"
+    (vault / KB / "_Governance/scopes/broken.yaml").write_text("governance_version: [\n", encoding="utf-8")
+    _reset()
+    with request_scope(GUEST):
+        store = adoption_run.AdoptionRunStore(vault)
+        hidden, absent = (_refusal(vault, store, asked) for asked in (run_id, guessed))
+    assert hidden.replace(run_id, "<run>") == absent.replace(guessed, "<run>") and "RUN_NOT_FOUND" in absent
+
+
+def _refusal(vault: Path, store: adoption_run.AdoptionRunStore, run_id: str) -> str:
+    with pytest.raises(adoption_run.AdoptionRunError) as refused:
+        adoption_run.load_in_view(vault, store, run_id)
+    return str(refused.value)
 
 
 def test_an_owner_of_a_vault_without_rules_reads_with_no_view(tmp_path: Path) -> None:

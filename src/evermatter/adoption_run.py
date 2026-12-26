@@ -65,11 +65,12 @@ from . import (
     request_budget,
     reserved_paths,
     source_taxonomy,
+    state_paths,
 )
 from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
-from .governance import egress, raw_protection
+from .governance import egress, lifecycle, raw_protection
 from .governance.principal import effective_principal
 from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
@@ -693,6 +694,8 @@ class AdoptionRunStore:
         complete = True
         opened = access.indexable_filter(self.vault_root)[1]
         restricted = _restricted_view(self.vault_root) is not None
+        # The count of filed files would judge each page of the import, so a restricted caller gets none while pages can be hidden, as for the runs.
+        counted = not (restricted and _pages_can_be_hidden(self.vault_root))
         scope = _status_path(path) if path else None
         if path and scope is None:
             raise AdoptionRunError("IMPORT_PATH_OUTSIDE_VAULT", "status takes a vault-relative subtree")
@@ -730,7 +733,7 @@ class AdoptionRunStore:
             except (AttributeError, TypeError):
                 # Legacy listings skip malformed rows; scoped counts still inspect their scope.
                 pass
-            if scope is None:
+            if scope is None or not counted:
                 continue
             if source_root is None:
                 complete = False
@@ -758,7 +761,7 @@ class AdoptionRunStore:
         rows.sort(key=lambda r: r.get("created") if isinstance(r.get("created"), str) else "", reverse=True)
         result = {"runs": rows}
         if scope is not None:
-            result.update(adopted_files=len(adopted) if complete else None, complete=complete)
+            result.update(adopted_files=len(adopted) if complete and counted else None, complete=complete and counted)
         return result
 
 
@@ -1451,7 +1454,8 @@ def _one_view(step: Callable[..., dict]) -> Callable[..., dict]:
             return step(*args, **kwargs)
         token = _CALL_VIEW.set({})
         try:
-            return step(*args, **kwargs)
+            with state_paths.resolution_scope():
+                return step(*args, **kwargs)
         finally:
             _CALL_VIEW.reset(token)
 
@@ -1462,7 +1466,8 @@ def _restricted_view(root: Path, source_root: str = "") -> Callable[[str], bool]
     """Whether a path is hidden from a restricted caller, or None for a caller from whom no rule can withhold anything.
 
     What `_access.yaml` excludes is excluded for every caller alike, so an unrestricted caller reads a run as it is.
-    With `source_root` a file below it is also judged where it lies, as the scan of that folder judged it.
+    With `source_root` a file below it is also judged where it lies, as the scan of that folder judged it, and one that
+    has left its stage by the page that it was filed as (`_filed_out_of_sight`).
     """
     if not egress.caller_restricted(root):
         return None
@@ -1480,9 +1485,77 @@ def _restricted_view(root: Path, source_root: str = "") -> Callable[[str], bool]
         def sees(path: str) -> bool:
             return not view(path)
 
-        judged = _judged_where_it_lies(root, root / source_root, sees)
-        shared[root, source_root] = view if judged is sees else functools.cache(lambda path: not judged(path))
+        judged, filed = _judged_where_it_lies(root, root / source_root, sees), _filed_out_of_sight(root, source_root)
+        shared[root, source_root] = functools.cache(lambda path: not judged(path) or filed(path))
     return shared[root, source_root]
+
+
+def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
+    """Whether a file that has left its stage was filed as a page that this restricted caller may not read.
+
+    A rule can hide a file by what is in it, such as a tag. Once the file is filed only its page can still say so. A page
+    that has moved or gone says nothing, so its file counts as hidden while a rule or a closed folder can hide pages. A file that this caller's
+    own scan listed was one that they could see. The pages of one run are judged once, as one set, when a file of it is
+    asked for, so a call pays for the runs that it shows and not for the whole import.
+    """
+    stage_id = _stage_id_of(source_root)
+    if stage_id is None:
+        return lambda _path: False
+    from .vault_store import read as store_read
+
+    viewer, keeps = _viewer(), egress.restricted_release_filter(root)
+    if keeps is None:
+        return lambda _path: False
+    ruled = _pages_can_be_hidden(root)
+    withdrawn = egress.release_basis(root, reads_pages=False).tombstones
+
+    @functools.cache
+    def filed() -> dict[str, tuple[int, str]]:
+        """Each filed file with the number of the run that filed it last, and its page."""
+        return {
+            path: (number, outcome["target_path"])
+            for number, run in enumerate(AdoptionRunStore(root).runs_of_stage(stage_id)) if run.get(_SCANNED_FOR) != viewer
+            for path, outcome in (run.get("outcomes") or {}).items()
+            if isinstance(outcome, dict) and isinstance(outcome.get("target_path"), str)
+        }
+
+    @functools.cache
+    def seen(number: int) -> frozenset[str]:
+        indexable = access.indexable_filter(root)[1]
+        pages = {page for run, page in filed().values() if run == number and (indexable is None or indexable(page))}
+        # Else only a protected name or its withdrawal hides a page, so no other page has to be judged.
+        plain = frozenset() if ruled else frozenset(
+            page for page in pages if not raw_protection.marked(page) and not lifecycle.is_tombstoned_in(withdrawn, page))
+        shown = egress.admitted(keeps, sorted(pages - plain), kept=True)
+        # A vault without rules admits a path that no page has, and the page may have moved into a closed folder.
+        return plain | {page for page in shown if store_read.holds_file(root, page)}
+
+    def out_of_sight(path: str) -> bool:
+        held = filed().get(path)
+        return held is not None and not os.path.lexists(root / path) and held[1] not in seen(held[0])
+
+    return out_of_sight
+
+
+def _pages_can_be_hidden(root: Path) -> bool:
+    """Whether a rule or a folder that `_access.yaml` closes can hide a page; also when the rules or the caller cannot be read."""
+    basis = egress.release_basis(root, reads_pages=False)
+    return basis.withheld or not basis.policy.empty or access.indexable_filter(root)[1] is not None
+
+
+def _viewer() -> str:
+    """The restricted caller whose view a run records: the audience, and the client, because a client can see less than its audience."""
+    who = effective_principal()
+    if who.client_binding is None:
+        return who.audience_id
+    return f"{who.audience_id}#{hashlib.sha256(repr(who.client_binding).encode('utf-8')).hexdigest()[:16]}"
+
+
+def hidden_run(root: Path, run: dict) -> bool:
+    """Whether the run is of a folder that this caller may not see, or that `_access.yaml` closes."""
+    source_root = run.get("source_root") or ""
+    hidden = _restricted_view(root, source_root)
+    return hidden(source_root) if hidden is not None else access.refuse_if_excluded(root, source_root)
 
 
 def _uncaptioned(root: Path, run: dict, hidden: Callable[[str], bool]) -> frozenset[str]:
@@ -1530,7 +1603,7 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         measured = _finish_counts(root, run, residual=residual)
         coverage = {**(run["finish"].get("coverage") or {}), **measured["coverage"]}
         return {**run, "finish": {**run["finish"], **measured, "coverage": coverage}}
-    audience = effective_principal().audience_id
+    audience = _viewer()
     visible = _visible(root, run)
     seen = dict(visible)
     seen.pop(_LEFT_TO_OTHERS, None)
@@ -1540,10 +1613,13 @@ def in_view(root: Path, run: dict, *, residual: bool = True) -> dict:
         seen.update(_recounted_scan(root, seen))
     if visible is not run:
         seen.update(_fingerprints(seen))
-        if run.get("verify"):
-            seen["verify"] = {**run["verify"], **_verified(seen.get("outcomes") or {})}
+    if run.get("verify"):
+        seen["verify"] = {**run["verify"], **_verified(seen.get("outcomes") or {})}
     if run.get("finish") and run.get(_FINISHED_FOR) != audience:
         seen["finish"] = {"at": run["finish"].get("at"), **_finish_counts(root, seen, residual=residual)}
+    elif run.get("finish"):
+        # The report page counts every file, so only the owner may open it (`raw_protection.import_record`).
+        seen["finish"] = {**run["finish"], "manifest_path": None}
     return seen
 
 
@@ -1558,7 +1634,7 @@ def load_in_view(root: Path, store: AdoptionRunStore, run_id: str | None, *, res
 def shown_run(root: Path, store: AdoptionRunStore, run_id: str | None, *, residual: bool = True) -> dict:
     """The run for an answer: a restricted caller's view of it, else the run without what `_access.yaml` closed since."""
     if _restricted_view(root) is None:
-        return store.shown(run_id)
+        return in_view(root, store.shown(run_id), residual=residual)
     return load_in_view(root, store, run_id, residual=residual)
 
 
@@ -1841,10 +1917,10 @@ def _handoff(run: dict) -> dict:
     }
 
 
-def _proposals_summary(root: Path, store: AdoptionRunStore, run_id: str) -> dict:
-    from .adoption_proposals import for_caller
+def _proposals_summary(store: AdoptionRunStore, run_id: str) -> dict:
+    from .adoption_proposals import shown_to_caller
 
-    proposals = for_caller(root, store.load_proposals(run_id).get("proposals") or [])
+    proposals = filter(shown_to_caller(store.vault_root), store.load_proposals(run_id).get("proposals") or [])
     summary = {"proposed": 0, "applied": 0, "invalid": 0, "dismissed": 0}
     for p in proposals:
         status = p.get("status")
@@ -2030,6 +2106,11 @@ def _refuse_pending_renames(root: Path, verb: str, *, run_id: str | None = None,
     """
     holds = rename_journal.pending(root, run_id=run_id, under=under)
     if holds:
+        if egress.caller_restricted(root):
+            # The renamed file can be hidden from this caller, and it has no page yet that could say so.
+            raise AdoptionRunError(
+                "RENAMES_PENDING", f"{verb} is refused: a filing of this import was interrupted. Call apply on the run "
+                "that filed it, or ask the owner of the vault to do so.")
         runs = ", ".join(sorted({hold.run_id for hold in holds}))
         # Only the receipt's manifest lets `apply` settle a renamed file; without it `apply` cannot, and the source stays the only copy.
         settled_by_apply = all(import_stage.read(root, hold.import_id) is not None for hold in holds)
@@ -2180,7 +2261,7 @@ def start(
         except FileExistsError:
             pass
 
-    audience = effective_principal().audience_id if egress.caller_restricted(root) else None
+    audience = _viewer() if egress.caller_restricted(root) else None
     if (
         source_run is not None and "scan_summary" in source_run and "pack_suggestions" in source_run
         and source_run.get(_SCANNED_FOR) == audience  # a summary counts what the caller who scanned could see
@@ -2404,7 +2485,7 @@ def status(root: Path, *, run_id: str | None = None, path: str = "", view: Statu
         run,
         staleness={"stale_paths": stale},
         stale_paths=stale,
-        proposals_summary=_proposals_summary(root, store, run_id),
+        proposals_summary=_proposals_summary(store, run_id),
         handoff=_handoff(run),
         **extra,
     )
@@ -2613,7 +2694,7 @@ def _whole_scan(root: Path, run: dict) -> list[str] | None:
         listed = series.listing(stage.members)
     if listed:
         prefix = f"{IMPORT_STAGE_DIR}/{stage.import_id}"
-        hidden = import_stage.hidden_from_caller(root)
+        hidden = _restricted_view(root, run["source_root"]) or import_stage.hidden_from_caller(root)
         return [
             adoption_plan.collection_path_of(f"{prefix}/{path}", collection_root)
             for path in listed if path != import_stage.SERIES_FILE and (hidden is None or not hidden(f"{prefix}/{path}"))
@@ -3464,19 +3545,21 @@ def _request_frame_vectors(root: Path, artifact_path: str, stats: Counter) -> No
 
 def _settle_kept_pages(
     root: Path, run: dict, pages: list[tuple[dict, str | None]], *, stats: Counter, reads: _CallReads,
+    rewritten: list[str],
 ) -> set[str]:
     """Settle each transcript page of the chunk on the stored Source of its recording, by the one replacement rule.
 
     Every Source of the chunk is stored by now, so a page whose recording this plan stores finds it through that
     recording's outcome (an index that has not seen a Source written a moment ago cannot). `pages` pair each page with
-    the recording it found at apply, when it waited for one. Returns the recordings of this plan whose page settled.
+    the recording it found at apply, when it waited for one. Returns the recordings of this plan whose page settled, and
+    adds each page that it wrote to `rewritten`.
     """
     outcomes, date_iso = run["outcomes"], run["plan"]["date"]
     settled: set[str] = set()
     for page, found in pages:
         record = page["kept"]
         recording = found or ((outcomes.get(record["recording"]) or {}).get("artifact_path") if record["recording"] else None)
-        result = _keep_speech(root, date_iso, record, recording or page.get("artifact_path"), reads=reads)
+        result = _keep_speech(root, date_iso, record, recording or page.get("artifact_path"), reads=reads, rewritten=rewritten)
         outcomes[page["original_path"]] = result
         outcome = (result.get("kept_speech") or {}).get("outcome", kept_speech.FAILED)
         stats["kept_speech_" + outcome] += 1
@@ -3485,7 +3568,9 @@ def _settle_kept_pages(
     return settled
 
 
-def _keep_speech(root: Path, date_iso: str, record: dict, recording: str | None, *, reads: _CallReads) -> dict:
+def _keep_speech(
+    root: Path, date_iso: str, record: dict, recording: str | None, *, reads: _CallReads, rewritten: list[str],
+) -> dict:
     """The outcome of settling one transcript page on the stored Source of its recording (see `kept_speech.settle`)."""
     try:
         kept = kept_speech.load(root, record)
@@ -3510,6 +3595,7 @@ def _keep_speech(root: Path, date_iso: str, record: dict, recording: str | None,
     except kept_speech.Refused as refusal:
         return _failed(refusal.code, refusal.reason)
     reads.warnings.extend(kept.warnings)
+    rewritten.extend(settled.written)
     outcome = _already_applied(settled.source_page, found, record["content_sha256"])
     if settled.outcome != kept_speech.UNCHANGED:
         outcome["status"] = "applied"
@@ -4112,11 +4198,18 @@ def _apply_chunk(
         root, store, run, own_copies, stage=stage, placed=placed, run_date=run_date, ceiling=ceiling, reads=reads,
         page_final=page_final,
     )
+    # The pages that this chunk writes outside `_file_survivors`: first each Source that gained a path.
+    rewritten = [
+        outcomes[planned["original_path"]]["target_path"] for planned in settled
+        if outcomes[planned["original_path"]].get("mapped")
+    ]
     landed_paths = {planned["original_path"] for planned in landed}
     stats["kept_unpaired"] += sum(
         1 for path in as_text if (outcomes.get(path) or {}).get("status") in _APPLIED_STATUSES
     )
-    with_page = _settle_kept_pages(root, run, deferred_kept, stats=stats, reads=reads)  # recordings whose page settled now
+    with_page = _settle_kept_pages(  # recordings whose page settled now
+        root, run, deferred_kept, stats=stats, reads=reads, rewritten=rewritten,
+    )
     with call_spans.span("adoption.settle", {"items": len(settled) + len(landed)}):
         for planned in [*settled, *landed]:
             outcome = outcomes[planned["original_path"]]
@@ -4147,10 +4240,13 @@ def _apply_chunk(
     due_state.refresh_after_writes(root, [due_state.PageWrite(path) for path in copied])
     if reads.notes is None:
         reads.notes = adoption_plan.NoteIndex(root)
-    _create_notes(
+    rewritten += _create_notes(
         root, store, run, chunk, texts,
         label=label, notes=reads.notes, pacer=pacer, stats=stats, written=written,
     )
+    if rewritten:
+        # The row write inside each of these saves gives up at once when the index is busy.
+        lexstore.record_payload_commit(root, rewritten)
     return extractions
 
 
@@ -4270,8 +4366,10 @@ def _create_notes(
     root: Path, store: AdoptionRunStore, run: dict, chunk: list[dict], texts: dict[str, str], *,
     label: str | None, notes: adoption_plan.NoteIndex, pacer: _ApplyPacer,
     stats: Counter, written: list[str],
-) -> None:
+) -> list[str]:
     """Create the draft note of every own-note item in `chunk` whose Source is on disk.
+
+    Returns each note that this call made or found after a try, with its Source, which the note's own save rewrote.
 
     The identity check runs first: an item whose note exists settles as found, and one
     whose note cannot be placed fails. The other items commit in batches through the
@@ -4288,6 +4386,7 @@ def _create_notes(
     least one note, so a budget below one note's cost still moves.
     """
     outcomes = run["outcomes"]
+    rewritten: list[str] = []
     owed = [
         planned for planned in chunk
         if planned["original_path"] in outcomes
@@ -4340,10 +4439,12 @@ def _create_notes(
             run[_NOTE_PRICE] = {"ms": stats["note_ms_max"], "at": dt.datetime.now(dt.UTC).timestamp()}
         for planned, result in zip(batch, results, strict=True):
             if result.reached:
+                outcome = outcomes[planned["original_path"]]
                 _settle_draft_note(
-                    root, planned, result, outcomes[planned["original_path"]],
-                    label=label, notes=notes, stats=stats, written=written,
+                    root, planned, result, outcome, label=label, notes=notes, stats=stats, written=written,
                 )
+                if note_path := outcome["note"].get("target_path"):
+                    rewritten += (outcome["target_path"], note_path)
         if reached < size:
             # The fallback ran out of time: the notes it did not reach stay `source-applied`.
             stats["notes_deferred"] += 1
@@ -4353,6 +4454,7 @@ def _create_notes(
         # crash costs the identity check at most one chunk of notes.
         with call_spans.span("adoption.run_changes"):
             store.save_changes(run)
+    return rewritten
 
 
 def _carried_note_price_ms(run: dict) -> float:
@@ -4660,6 +4762,7 @@ def _legacy_apply_invocation(
 
 @_one_view
 @_within_hold
+@lexstore.shared_row_wait()
 def apply(
     root: Path,
     *,
@@ -5076,6 +5179,8 @@ def _find_paths(root: Path, query: str) -> tuple[list[str] | None, list[str]]:
         hits = find_module.find(
             root, query=query, mode="keyword", limit=5, graph=False,
             degraded_out=degraded,
+            # The check asks only whether a page is found by its words.
+            released_out=set(),
         )
     except find_module.RetrievalIndexWarming as warming:
         # The index that the import just wrote to has not caught up. That is a state to wait out, not a search
@@ -5461,7 +5566,7 @@ def finish(
             "manifest_path": manifest_path,
         }
         if egress.caller_restricted(root):
-            run[_FINISHED_FOR] = effective_principal().audience_id
+            run[_FINISHED_FOR] = _viewer()
         run["phase"] = "done"
         if entry is not None:
             entry["state"], entry["reply"] = "used", {}
@@ -5494,6 +5599,8 @@ def _write_run_manifest(
     verified_total: int,
     today: dt.date,
 ) -> str:
+    from .vault_store import read as store_read
+
     summary = {
         "run_id": run["run_id"],
         "run_ref": run["run_ref"],
@@ -5507,7 +5614,9 @@ def _write_run_manifest(
     writes, rel, _warnings = adopt_module.run_manifest_writes(
         root, run_id=run["run_id"], summary=summary, today=today
     )
-    batch_atomic_write(writes, vault_root=root)
+    # A restricted caller may not read the report, so it does not write one again either.
+    if not (egress.caller_restricted(root) and store_read.holds_file(root, rel)):
+        batch_atomic_write(writes, vault_root=root)
     return rel
 
 
@@ -5905,6 +6014,7 @@ def _expand_exports(root: Path, run: dict, budget: request_budget.RequestBudget)
 
 @_one_view
 @_within_hold
+@lexstore.shared_row_wait()
 def file(
     root: Path,
     *,
@@ -6091,34 +6201,54 @@ def _files(count: int) -> str:
     return f"{count} file" if count == 1 else f"{count} files"
 
 
-def _filing_summary(filing: str, filed: int, skipped: int, failed: int, remaining: int, partial: int = 0) -> str:
+def _filing_summary(
+    filing: str, filed: int, skipped: int, failed: int, remaining: int, partial: int = 0, *, whole: bool = True,
+) -> str:
     """One sentence built from the counts and nothing else: it claims no more than the outcomes record.
 
     It names the skipped duplicates only when there are some, so an import without any reads as before. It names an
-    app export that was read in part, so a `done` import never reads as one with every item filed.
+    app export that was read in part, so a `done` import never reads as one with every item filed. Without `whole`
+    the counts are of the pages that `_counted_runs` names, and the sentence says so.
     """
     duplicates = f"{skipped} duplicate{'' if skipped == 1 else 's'} skipped, " if skipped else ""
     counts = f"{_files(filed)} filed, {duplicates}{failed} failed, {remaining} left"
     if partial:
         counts += f"; {partial} export{' was' if partial == 1 else 's were'} read in part"
+    if not whole:
+        counts += ". Earlier pages that other callers filed are not counted"
     if filing == _DONE:
         return f"Filing is done: {counts}."
     return f"Filing is {filing}: {counts}."
 
 
-def _tallies_in_view(root: Path, source_root: str, tallies: Iterable[_Tally]) -> list[_Tally]:
-    """The tallies of an import's pages, oldest first, without the outcomes that this caller may not see.
+def _counted_runs(root: Path, run: dict) -> Callable[[object, bool], bool]:
+    """Whether a reply on the page `run` counts another page of the import, by who scanned it and whether it is `run` itself.
+
+    To count what another caller filed, a restricted caller's reply would judge each page of the import again at every
+    call. While a rule or a closed folder can hide pages it counts the pages that this caller scanned, which hide nothing from them, and `run`.
+    """
+    if _restricted_view(root) is None or not _pages_can_be_hidden(root):
+        return lambda _scanned_for, _current: True
+    viewer = _viewer()
+    return lambda scanned_for, current: current or scanned_for == viewer
+
+
+def _tallies_in_view(root: Path, run: dict, tallies: Iterable[_Tally]) -> list[_Tally]:
+    """The tallies of the import of the page `run`, oldest first, without the outcomes that this caller may not see.
 
     A page that this caller's own audience scanned holds none, so a long import by one restricted caller judges no
-    path again at every call. A page that holds only such outcomes is left out whole.
+    path again at every call. A page that holds only such outcomes is left out whole, and so is one that the reply does
+    not count (`_counted_runs`).
     """
     ordered = sorted(tallies, key=lambda tally: tally.created)
-    hidden = _restricted_view(root, source_root)
+    hidden = _restricted_view(root, run["source_root"])
     if hidden is None:
         return ordered
-    audience = effective_principal().audience_id
+    audience, counted, current = _viewer(), _counted_runs(root, run), _Tally.of(run)
     seen: list[_Tally] = []
     for tally in ordered:
+        if not counted(tally.scanned_for, tally == current):
+            continue
         if tally.scanned_for != audience and tally.outcomes:
             outcomes = {path: marks for path, marks in tally.outcomes.items() if not hidden(path)}
             if not outcomes:
@@ -6131,9 +6261,9 @@ def _tallies_in_view(root: Path, source_root: str, tallies: Iterable[_Tally]) ->
 def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict | None = None) -> dict:
     """The compact reply of a `file` call: where the import stands, what comes next and what only the person can do.
 
-    `progress` and `summary` count the whole import: every page of every scan of its folder, with each file's
-    newest outcome, so a file that a new scan finds filed already counts once. A `done` reply's `filed` holds the
-    stage's residual and, under `last_finished_page`, what the last `finish` reported about its own page alone.
+    `progress` and `summary` count the whole import, or for a restricted caller the pages that `_counted_runs` names:
+    every page of every scan of its folder, with each file's newest outcome, so a file that a new scan finds filed
+    already counts once. A `done` reply's `filed` holds the stage's residual and, under `last_finished_page`, what the last `finish` reported about its own page alone.
     """
     if stop is not None:
         # A step that raised may have saved the page before it did: only the stored page says where it stands.
@@ -6141,7 +6271,8 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     filing, derived, space = _filing_state(root, store, run)
     if stop is not None:
         filing, derived = _STOPPED, stop
-    scans = _tallies_in_view(root, run["source_root"], store.tallies_at(run["source_root"], current=run))
+    counted = _counted_runs(root, run)
+    scans = _tallies_in_view(root, run, store.tallies_at(run["source_root"], current=run))
     seen = in_view(root, run, residual=False)
     newest = {path: marks for tally in scans for path, marks in tally.outcomes.items()}
     # A skipped duplicate is a file whose newest outcome names the Source that already held its bytes, as
@@ -6162,7 +6293,8 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     position = _page_position(seen)
     if expansion is not None and expansion.sidecars == export_sidecars.WORKING:
         # Inventory already counts these files until selection sets them aside.
-        remaining += sum(_waiting(root, page) for page in (run, *_earlier_pages(store, run)))
+        remaining += sum(_waiting(root, page) for page in (run, *_earlier_pages(store, run))
+                         if counted(page.get(_SCANNED_FOR), page is run))
         # Show movement without publishing the path last examined by the pass.
         position["sidecar_progress"] = hashlib.sha256(expansion.sidecar_cursor.encode("utf-8", errors="surrogatepass")).hexdigest()
     if expansion is not None and expansion.held:
@@ -6181,7 +6313,8 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
             **dict(zip(FILING_COUNTS, (filed, skipped, failed, remaining, pages_done), strict=True)),
             "page": position,
         },
-        "summary": _filing_summary(filing, filed, skipped, failed, remaining, expansion.partial if expansion else 0),
+        "summary": _filing_summary(filing, filed, skipped, failed, remaining, expansion.partial if expansion else 0,
+                                   whole=counted("", False)),
     }
     if derived is not None:
         reply["stop"] = derived
@@ -6202,11 +6335,12 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
         reply["filed"] = done
         from . import table_calls
 
-        # Every file that a run of the import filed, in the order it was filed: each outcome records when.
+        # Every file that a counted run of the import filed, in the order it was filed: each outcome records when.
         hidden = _restricted_view(root, run["source_root"])
         filed_files = sorted(
             (str(outcome.get("at") or ""), Path(path).name, outcome["target_path"], outcome.get("artifact_path"))
             for page in (store.runs_of_stage(stage_id) if stage_id is not None else pages)
+            if counted(page.get(_SCANNED_FOR), page["run_id"] == run["run_id"])
             for path, outcome in (page.get("outcomes") or {}).items()
             if (hidden is None or not hidden(path)) and isinstance(outcome, dict) and outcome.get("status") == "applied" and isinstance(outcome.get("target_path"), str)
         )

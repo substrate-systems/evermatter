@@ -65,7 +65,6 @@ from .. import (
     find_corpus,
     held_fs,
     item_keys,
-    layout,
     media_types,
     memory_refs,
     obsidian_links,
@@ -5764,8 +5763,10 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
+        from ..vault_store import read as store_read
+
         if invalid or any(
-            not any((vault_root / reading).is_file() for reading in readings)
+            not any(store_read.holds_file(vault_root, reading) for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
@@ -7686,22 +7687,26 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     """Map directory-carrying references onto the vault paths they name.
 
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
-    both are tried against the vault as the store holds it — two lookups per
-    reference, versus the whole-vault walk a stem lookup would cost on every
-    page carrying provenance. An unresolvable reference is kept verbatim, so
-    that the caller still decides it: it can name an erased page.
+    both are tried — two lookups per reference, versus the whole-vault walk a
+    stem lookup would cost on every page carrying provenance. The store answers
+    for a page that it holds, whether or not its file is written yet. An unresolvable reference is kept verbatim so
+    `_decide_path` fails it closed rather than silently dropping it from the
+    set of things that must be decided.
     """
     from ..vault_store import read as store_read
 
-    out: set[str] = set()
-    for token in targets:
-        candidate = token if token.lower().endswith(".md") else f"{token}.md"
-        if store_read.holds_file(vault_root, candidate):
-            out.add(candidate)
-            continue
-        prefixed = managed_form(candidate)
-        out.add(prefixed if store_read.holds_file(vault_root, prefixed) else candidate)
-    return out
+    candidates = {token if token.lower().endswith(".md") else f"{token}.md" for token in targets}
+    prefixed = {candidate: managed_form(candidate) for candidate in candidates}
+    stored = store_read.held_lookup(vault_root, (*candidates, *prefixed.values()))
+
+    def exists(rel: str) -> bool:
+        held = stored(rel)
+        return store_read.holds_file(vault_root, rel) if held is None else held
+
+    return {
+        prefixed[candidate] if not exists(candidate) and exists(prefixed[candidate]) else candidate
+        for candidate in candidates
+    }
 
 
 def _strip_page_provenance(
@@ -13140,8 +13145,11 @@ def hidden_parents(vault_root: Path) -> Callable[[str], bool] | None:
     return None if released is None else functools.cache(lambda path: not released(path))
 
 
-def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
-    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
+def release_basis(vault_root: Path, *, purpose: str | None = None, reads_pages: bool = True) -> ReleaseBasis:
+    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it.
+
+    With `reads_pages` as False the bound writer's operation does not count, for a question to the rules about a path.
+    """
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
@@ -13157,7 +13165,7 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
+    withheld = withheld or (reads_pages and not _bound_operation_decides_as(root, compiled, who, declared_purpose))
     return ReleaseBasis(
         filtering, withheld, compiled, who, declared_purpose, bound, tombstones,
         "" if withheld else _grants_hash(compiled),
@@ -13168,19 +13176,25 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
 _NO_FILE_HAS_THIS_NAME = "6f1d0c5e-any-file"
 
 
-def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
-    """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
+def browse_path_concealment(vault_root: Path, *, undecided: bool = False) -> Callable[[str, bool], bool]:
+    """Whether path evidence alone proves a folder or an unaddressable file is withheld.
+
+    `undecided` is the answer where the rules cannot be read, and for a folder whose scopes cannot be read. A listing
+    keeps False, because it judges each file too. A caller that shows something for the folder alone passes True.
+    """
     basis: ReleaseBasis | None = None
 
     def concealed(path: str, directory: bool) -> bool:
         nonlocal basis
         if basis is None:
-            basis = release_basis(vault_root)
-        if layout.at_former_place(path):
+            basis = release_basis(vault_root, reads_pages=False)
+        if raw_protection.owner_only(path):
             return caller_restricted(vault_root, principal=basis.who)
         if _access_withholds(vault_root, path, basis.who):
             return True
-        if basis.withheld or basis.policy.empty:
+        if basis.withheld:
+            return undecided
+        if basis.policy.empty:
             return False
         try:
             if directory:
@@ -13195,7 +13209,7 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
                     vault_root, path, basis.policy, resolve_bytes=False,
                 ).scope_ids
         except membership_module.MembershipUnresolved:
-            return False
+            return undecided and directory
         return not basis.ceiling.admits(scopes) or decide(
             scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
         ).level < RELEASE_FLOOR

@@ -13,8 +13,14 @@ registry: link-providers
 # every subdomain; `mime` matches the response's content type. The service picks a host row first, then a
 # content-type row, then the fallback row. `route` is `page-capture` (raw HTML original, main text supplied),
 # `direct-http` (the file, when its MIME type and its `magic` signatures agree), `feed-list` (an RSS or Atom
-# feed, answered with its episodes and never filed) or `link-only` (the link and the note, nothing fetched). A
-# host row names the route for every response from that host. `max_bytes` caps one transfer. `deployments`
+# feed, answered with its episodes and never filed), `media-text` (a short-lived resolver process reads the one
+# video's details, captions and comments before any page fetch; only the personal column may be "on") or
+# `link-only` (the link and the note, nothing fetched). A host row names the route for every response from that
+# host. A host row may carry `canonical_url` (the item's one address, with `{id}` where its id goes), `id_from`
+# (the places a link form holds the id: a `host`, `path` or `path_prefix` matcher with a `query` parameter name
+# or a path `segment` index to read it from) and `id_shape` (the pattern an id matches); all three together or
+# none. A `media-text` row carries all three and `resolver`, the extractor name that the resolver may run.
+# `max_bytes` caps one transfer, and on a `media-text` row the document the resolver returns. `deployments`
 # gives the row's state in each column the deployment setting selects: `personal` is a personal server,
 # `hosted` a consumer Cloud cell and `business` a business tier. Each state is quoted ("on", "off" or
 # "link-only"), because YAML reads a bare on or off as a boolean. `reason` is the sentence a link-only save
@@ -26,6 +32,9 @@ registry: link-providers
 # this one value, so a reservation means the same on every path. `reservations` closes the answers a column
 # may give; the service and cellctl both read it from here.
 reservations: [record, link-only]
+# `routes` closes the routes a row may name: `link_acquisition` implements each one. The service and cellctl both
+# read the list from here, so a cell's route override is checked against the routes that exist.
+routes: [direct-http, page-capture, feed-list, media-text, link-only]
 columns:
   personal: {reservation: record}
   hosted: {reservation: link-only}
@@ -139,7 +148,7 @@ entries:
     label: Video platform
     description: Hosts whose video pages answer a fetch with a consent wall or a bot check rather than the video. Every deployment keeps only the link.
     attributes:
-      hosts: [youtube.com, youtu.be, instagram.com, facebook.com, fb.watch, x.com, twitter.com, tiktok.com]
+      hosts: [instagram.com, facebook.com, fb.watch, x.com, twitter.com, tiktok.com]
       route: link-only
       max_bytes: 0
       source_kind: video
@@ -155,3 +164,23 @@ entries:
       source_kind: article
       deployments: {personal: link-only, hosted: link-only, business: link-only}
       reason: This site shares copies without the rights holders' permission, so only the link is saved.
+  youtube-text:
+    label: Video platform whose details, captions and comments a personal server reads
+    description: A video page answers a fetch with a consent wall rather than the video, so a personal server reads the video's details, captions and comments with its resolver; every other deployment keeps only the link.
+    attributes:
+      hosts: [youtube.com, youtu.be]
+      route: media-text
+      max_bytes: 26214400
+      source_kind: video
+      deployments: {personal: "on", hosted: link-only, business: link-only}
+      canonical_url: 'https://www.youtube.com/watch?v={id}'
+      id_from:
+        - {path: /watch, query: v}
+        - {host: youtu.be, segment: 0}
+        - {path_prefix: /shorts/, segment: 1}
+        - {path_prefix: /live/, segment: 1}
+        - {path_prefix: /embed/, segment: 1}
+      # The embed player's two fixed words have the length of an id and name no video.
+      id_shape: '^(?!(?:videoseries|live_stream)$)[A-Za-z0-9_-]{11}$'
+      resolver: Youtube
+      reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.

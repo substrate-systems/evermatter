@@ -1536,6 +1536,48 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 - **THEN** the next reply is the one that the vault gives when those pages are deleted
 - **AND** no reply waits for a repair or a background pass to leave them out
 
+#### Scenario: A new path beside a hidden folder
+
+- **WHEN** a restricted caller writes a new page, folder or file at a path that is another spelling of a folder that is hidden from them, or that holds only files that are hidden from them
+- **THEN** the hidden folder does not decide the spelling, and nothing is written into it
+- **AND** no answer gives its name
+
+#### Scenario: The owner writes beside a closed folder
+
+- **WHEN** the unrestricted owner creates or moves a page, folder or file, preserves a file or saves a typed note at a path that is another spelling of a folder that `_access.yaml` excludes
+- **THEN** the write is refused as a write into that folder is, and nothing is saved in an open folder
+- **AND** the refusal does not give the name of the folder
+
+#### Scenario: The status of all imports
+
+- **WHEN** the unrestricted owner reads the status of all imports, and one stage holds a file of a closed folder
+- **THEN** the status still lists that file, because the staged copy can be the only one
+
+#### Scenario: A proposal that was made from a hidden page
+
+- **WHEN** a caller lists, counts, opens, decides or applies an import proposal that names a page that is hidden from them
+- **THEN** the answer is the one for a proposal that was never made
+- **AND** a restricted caller gets a proposal that names no page only when they submitted it, also when somebody else submitted an equal one
+- **AND** a new proposal that names such a page is refused as one that names a page that does not exist, and its reply tells nothing of the text of that page
+
+#### Scenario: A file that left the stage
+
+- **WHEN** a restricted caller reads an import after another caller filed a file whose text hides it from them
+- **THEN** the import reads as if the file had never been staged, because the page that it was filed as is hidden
+- **AND** while a rule or a closed folder can hide pages, a file whose page has moved or gone since is left out for this caller too
+
+#### Scenario: The status of an import with many files
+
+- **WHEN** a restricted caller reads the status of a folder whose files other callers filed, while a rule or a closed folder can hide pages
+- **THEN** the reply lists the runs without a count of filed files, and it judges no page of the import for that
+- **AND** the status of one run judges the pages of that run only
+- **AND** the reply of a filing step counts the runs that this caller scanned and the run that it moves on, says that it counts no other, and is made without judging the pages of another run
+
+#### Scenario: The record that an import keeps
+
+- **WHEN** a caller other than an unrestricted owner reads or lists the run document of an import, the report page of its run, the index of its run or the series file of its stage
+- **THEN** the answer equals the one for a file that does not exist
+
 #### Scenario: A link to a closed page
 
 - **WHEN** an open page links or cites a closed page or another closed file, by path or by name

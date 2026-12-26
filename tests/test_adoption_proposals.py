@@ -825,7 +825,7 @@ def test_the_owners_proposal_on_a_withheld_page_is_not_found_whatever_its_state(
                     ask()
                 answers.append(refused.value.code)
             queue = adoption_proposals.build_queue(vault, run_id=run_id)
-            summary = adoption_run._proposals_summary(vault, store, run_id)
+            summary = adoption_run._proposals_summary(store, run_id)
         (store.run_dir(run_id) / "proposals.json").unlink()
         return answers, {key: queue[key] for key in ("shown", "total", "filtered")}, summary, guessed["status"]
 
