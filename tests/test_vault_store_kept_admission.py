@@ -12,13 +12,14 @@ import multiprocessing
 import os
 import sqlite3
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 
 import pytest
 import test_vault_store_write_cost as write_cost
 from test_collection_store_writer import CID, OTHER
 from test_connector_boundary import PRIVATE, PUBLIC, RESIDUAL, configured_boundary  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_sensitivity_lineage import HEALTH, note, record_file, settle_lineage
 from test_vault_store_admission_batches import apply_case, exception_corpus
 from test_vault_store_migration import DIAGRAM, build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
@@ -26,20 +27,43 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_served import store_thread
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import call_spans, context_refs, move_file, semantic_contract, writer_lease
+from evermatter import (
+    call_spans,
+    context_refs,
+    memory_refs,
+    move_file,
+    relation_registry,
+    semantic_contract,
+    writer_lease,
+)
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import connection, export, preview, replica, runtime, schema
+from evermatter.collection_store import (
+    connection,
+    export,
+    history,
+    preview,
+    replica,
+    runtime,
+    schema,
+)
 from evermatter.collection_store import governance as store_governance
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import egress, lifecycle
+from evermatter.governance import egress, lifecycle, policy
 from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
     request_scope,
 )
-from evermatter.vault_store import importer, projector, rederive, scope_pass, write
+from evermatter.vault_store import (
+    importer,
+    projector,
+    rederive,
+    scope_pass,
+    sensitivity_lineage,
+    write,
+)
 
 OPEN = "Knowledge Base/Notes/Open.md"
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
@@ -411,8 +435,16 @@ def test_a_record_write_to_one_collection_decides_no_view_of_another_again(serve
     assert kept["restricted"] < kept["owner"], "the restricted caller is still withheld views of other collections"
 
 
+def queue_page_pass(store_writer):
+    # An older build derived the pages with a different admission version.
+    with store_writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.ADMISSION_VERSION,))
+
+
 @pytest.mark.timeout(300)
-def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(served, writer, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("tag_rule", [False, True], ids=["no-rules", "tag-rule"])
+def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_again(
+        served, writer, monkeypatch, tag_rule):  # noqa: F811
     """Defect: the store thread's own bookkeeping of the vault store (the importer's sweep record, the projector's
     record of a held edit, a move or a removal, the writer's drop of a binary move's record, the scope pass, the replica publisher's record of a step) wrote the
     writer connection with no accounting.
@@ -427,7 +459,8 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
     """
     grow_rows(writer, 100, 3)
     settle_views(writer)
-    restrict_external(served, "tags: [secret]")
+    if tag_rule:
+        restrict_external(served, "tags: [secret]")
     held, moved = "Knowledge Base/Notes/Held.md", "Knowledge Base/Notes/Moved.md"
     archived = "Knowledge Base/Notes/Archive/Moved.md"
     for path in (held, moved):
@@ -484,6 +517,7 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         "the projector moves a file": move_a_page,
         "the projector removes a file": remove_a_page,
         "the scope pass": scope_pass_to_the_end,
+        "the page pass": lambda: rederive.settle(served, writer, pages=1),
         "the writer moves a binary": move_a_binary,
         "the replica publisher's bookkeeping": record_replica_bookkeeping,
     }
@@ -506,12 +540,16 @@ def test_the_vault_stores_own_bookkeeping_on_the_store_thread_decides_no_view_ag
         "a collection write in a collection-free transaction": write_a_row_in_a_free_transaction,
     }
     for event, action in {**background, **named}.items():
+        if event == "the page pass":
+            queue_page_pass(writer)
         for _ in range(2):
             for who in callers.values():
                 admit(served, who, paths, kept=True)
         cache.last_drop = None
         made.clear()
-        action()
+        result = action()
+        if event == "the page pass":
+            assert result == rederive.ADVANCED
         kept = {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
         decided_again, dropped = list(made), cache.last_drop
         writer.handle.release_cache.clear()
@@ -717,6 +755,291 @@ def beside(root, store_writer):
                 yield reader
         finally:
             reader.execute("ROLLBACK")
+
+
+def page_pass_levels(root, conn, paths, cache=None):
+    levels = {}
+    for who in (owner_principal(surface="mcp"), EXTERNAL):
+        with request_scope(who):
+            operation = store_governance.OperationAuthorization(root, conn, mutation=False, cache=cache)
+            try:
+                levels[who.audience_id] = tuple(operation.projection_decision(path).level for path in paths)
+            finally:
+                operation.close()
+    return levels
+
+
+def _read_pass_in_another_process(root, paths, pipe):
+    with pipe, library_scope(), closing(connection.open_reader(connection.store_path(root))) as conn:
+        cache = store_governance.ReleaseCache(conn)
+        while pipe.recv():
+            conn.execute("BEGIN")
+            try:
+                kept = page_pass_levels(root, conn, paths, cache)
+                fresh = page_pass_levels(root, conn, paths)
+                pipe.send((kept, fresh))
+            finally:
+                conn.execute("ROLLBACK")
+
+
+@pytest.mark.timeout(300)
+def test_kept_and_fresh_views_agree_while_a_page_pass_runs(served, writer, monkeypatch):  # noqa: F811
+    grow_rows(writer, 100, 1)
+    settle_views(writer)
+    restrict_external(served, "tags: [secret]")
+    paths = collection_views(served)
+    queue_page_pass(writer)
+    context = multiprocessing.get_context("spawn")
+    pipe, child_pipe = context.Pipe()
+    child = context.Process(target=_read_pass_in_another_process, args=(served, paths, child_pipe))
+    child.start()
+    child_pipe.close()
+    writer_cache = writer.handle.release_cache
+
+    def check(conn, cache, *, reuses):
+        decided = cache.view_decisions
+        kept = page_pass_levels(served, conn, paths, cache)
+        assert kept == page_pass_levels(served, conn, paths)
+        if reuses:
+            assert cache.view_decisions == decided
+        return kept
+
+    def check_readers(*, reuses):
+        with beside(served, writer) as conn:
+            local = check(conn, preview.bound_writer(served).handle.release_cache, reuses=reuses)
+        pipe.send(True)
+        assert pipe.poll(30), "the reader process did not answer"
+        kept, fresh = pipe.recv()
+        assert kept == fresh == local
+        return local
+
+    def check_writer(*, reuses):
+        with writer.read_snapshot():
+            return check(writer.connection, writer_cache, reuses=reuses)
+
+    derive_pieces = rederive._derive_pieces
+
+    def read_inside_the_batch(*args, **kwargs):
+        result = derive_pieces(*args, **kwargs)
+        assert writer.connection.in_transaction
+        assert check_writer(reuses=False) == check_readers(reuses=True) == before
+        return result
+
+    try:
+        before = check_writer(reuses=False)
+        assert check_readers(reuses=False) == before
+        assert check_writer(reuses=True) == check_readers(reuses=True) == before
+        with monkeypatch.context() as during:
+            during.setattr(rederive, "_derive_pieces", read_inside_the_batch)
+            assert rederive.settle(served, writer, pages=1) == rederive.ADVANCED
+            assert check_writer(reuses=True) == check_readers(reuses=True) == before
+            assert rederive.settle(served, writer, pages=128) == rederive.DONE
+        assert check_writer(reuses=True) == check_readers(reuses=True) == before
+    finally:
+        with suppress(BrokenPipeError):
+            pipe.send(False)
+        pipe.close()
+        child.join(15)
+        if child.is_alive():
+            child.terminate()
+            child.join(5)
+    assert child.exitcode == 0
+
+
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("policy_state", ["class", "blocked", "first-class-rule"])
+def test_a_page_pass_drops_kept_decisions_when_it_can_move_a_class(
+        served, writer, monkeypatch, policy_state):  # noqa: F811
+    source = "Knowledge Base/Sources/Tide Table.md"
+    page_input = sensitivity_lineage._page_input
+
+    def older_page_input(path, body):
+        frontmatter, title = page_input(path, body)
+        if path == source:
+            frontmatter.pop("sensitivity")
+        return frontmatter, title
+
+    # Model an older derivation that missed a label in the stored bytes. The real pass must spread it to the row.
+    with monkeypatch.context() as older:
+        older.setattr(sensitivity_lineage, "_page_input", older_page_input)
+        source_text = note(f"title: Tide Table\ntype: source\nexomem_id: {memory_refs.new_id()}\n{HEALTH}\n")
+        write.commit(writer, put(source, source_text))
+    with request_scope(owner_principal(surface="mcp")):
+        writer.append_record(CID, item={"title": "Tide entry"}, item_key=row_key(100), sources=(source,), why="capture")
+    settle_lineage(served, writer)
+    settle_views(writer)
+    row_id, path = writer.connection.execute(
+        "SELECT row_id, view_path FROM item_rows WHERE item_key = ?", (row_key(100),),
+    ).fetchone()
+
+    def row_classes():
+        return writer.connection.execute(
+            "SELECT s.class FROM sensitivity_support s JOIN sensitivity_items i USING (item_id) WHERE i.key = ?",
+            (sensitivity_lineage.row_key(row_id),),
+        ).fetchall()
+
+    cache = writer.handle.release_cache
+
+    def writer_levels():
+        with writer.read_snapshot():
+            return page_pass_levels(served, writer.connection, (path,), cache)
+
+    def beside_levels(*, fresh=False):
+        with beside(served, writer) as conn:
+            kept = None if fresh else preview.bound_writer(served).handle.release_cache
+            return page_pass_levels(served, conn, (path,), kept)
+
+    queue_page_pass(writer)
+    if policy_state == "first-class-rule":
+        assert not policy.load(served).class_scope_ids
+        derive_pieces = rederive._derive_pieces
+
+        def add_rule_during_batch(*args, **kwargs):
+            result = derive_pieces(*args, **kwargs)
+            restrict_external(served, HEALTH)
+            return result
+
+        with monkeypatch.context() as during:
+            during.setattr(rederive, "_derive_pieces", add_rule_during_batch)
+            assert rederive.settle(served, writer, pages=1) == rederive.ADVANCED
+    elif policy_state == "blocked":
+        assert writer_levels()[EXTERNAL.audience_id][0] >= egress.RELEASE_FLOOR
+        restrict_external(served, HEALTH)
+        scopes = policy.governance_root(served) / "scopes"
+        (scopes / "secret (conflicted copy).yaml").write_bytes((scopes / "secret.yaml").read_bytes())
+    else:
+        restrict_external(served, HEALTH)
+    loaded = policy.load(served)
+    blocked = policy_state == "blocked"
+    assert loaded.blocked == blocked
+    assert bool(loaded.class_scope_ids) != blocked
+    assert row_classes() == []
+
+    before = writer_levels()
+    assert before == beside_levels() == beside_levels(fresh=True)
+    assert (before[EXTERNAL.audience_id][0] >= egress.RELEASE_FLOOR) != blocked
+    decided = cache.view_decisions
+    assert writer_levels() == before and cache.view_decisions == decided
+    cache.last_drop = None
+    assert rederive.settle(served, writer, pages=128) == rederive.DONE
+    assert cache.last_drop and "vault_store.rederive:settle" in cache.last_drop
+
+    assert row_classes() == [("health",)]
+    after = writer_levels()
+    assert after == beside_levels() == beside_levels(fresh=True)
+    assert after[EXTERNAL.audience_id] == (0,)
+
+
+@pytest.mark.timeout(300)
+def test_relation_changes_during_a_page_pass_keep_views_and_a_new_rule_applies_at_once(
+        served, writer, monkeypatch):  # noqa: F811
+    """A saved relation change starts the page pass, and a second one arrives while it runs. The batches after each
+    leave every kept decision served. A rule that withholds a collection between two batches holds for the next read."""
+    grow_rows(writer, 100, 3)
+    restrict_external(served, "tags: [secret]")
+    scope = served / "Knowledge Base/_Governance/scopes/secret.yaml"
+    settle_views(writer)
+    while rederive.settle(served, writer, pages=128) == rederive.ADVANCED:
+        pass
+    paths = collection_views(served)
+    work = {path for path in paths if path.startswith("Knowledge Base/Records/Work/")}
+    callers = {"owner": owner_principal(surface="mcp"), "restricted": EXTERNAL}
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    made = projection_decisions(monkeypatch)
+
+    def admitted():
+        with beside(served, writer):
+            return {name: admit(served, who, paths, kept=True) for name, who in callers.items()}
+
+    def save_relation(*keys):
+        overlay = relation_registry.SPEC.overlay(served).relative_to(served).as_posix()
+        write.commit(writer, put(overlay, (
+            "schema_version: 1\nextensions:\n"
+            + "".join(f"  x.{key}: {{parent: supports, description: Steadies a shelf}}\n" for key in keys)
+        ).encode()))
+        projecting.run_pass()
+
+    def next_batch_decides_nothing_again(before):
+        assert admitted() == before
+        made.clear()
+        assert rederive.settle(served, writer, pages=1) == rederive.ADVANCED
+        assert admitted() == before
+        assert not made, made
+
+    save_relation("steadies")
+    before = admitted()
+    assert before["restricted"] & work, "the restricted caller reads the collection first"
+    next_batch_decides_nothing_again(before)
+    save_relation("steadies", "braces")
+    next_batch_decides_nothing_again(before)
+
+    scope.write_text(scope.read_text().replace("tags: [secret]", 'paths: ["Records/Work/**"]'))
+    withheld = admitted()
+    assert not withheld["restricted"] & work, "the read right after the rule withholds the collection"
+    writer.handle.release_cache.clear()
+    assert admitted() == withheld
+    next_batch_decides_nothing_again(withheld)
+    while (outcome := rederive.settle(served, writer, pages=128)) == rederive.ADVANCED:
+        pass
+    assert outcome == rederive.DONE
+    kept = admitted()
+    writer.handle.release_cache.clear()
+    assert kept == withheld == admitted()
+
+
+@pytest.mark.timeout(300)
+def test_a_class_rule_added_during_a_page_batch_cannot_keep_stale_history(served, writer, monkeypatch):  # noqa: F811
+    binary = "Knowledge Base/Notes/tide-chart.png"
+    source = "Knowledge Base/Sources/Tide Chart.md"
+    key = row_key(100)
+    record_file(served, writer, binary)
+    write.commit(writer, put(source, note(
+        f'title: Tide Chart\ntype: source\nexomem_id: {memory_refs.new_id()}\nsources: ["[[{binary}]]"]\n',
+    )))
+    write.commit(writer, put("Knowledge Base/Notes/Tides.md", note("title: Tides\n", f"![[{binary}]]\n")))
+    owner = owner_principal(surface="mcp")
+    with request_scope(owner):
+        writer.append_record(CID, item={"title": "Harbour entry"}, item_key=row_key(101), why="capture")
+        writer.append_record(CID, item={"title": "Tide entry"}, item_key=key, sources=(source,), why="capture")
+    settle_lineage(served, writer)
+    manifest = writer._projection_manifest(CID)
+    path = history.page_path(manifest, 1)
+    with request_scope(owner), writer._mutation(reconcile=True):
+        writer._pending_basis(path, CID, "history", 0)
+    queue_page_pass(writer)
+
+    def release_history(*, fresh=False):
+        with beside(served, writer) as conn, request_scope(owner):
+            cache = None if fresh else preview.bound_writer(served).handle.release_cache
+            operation = store_governance.OperationAuthorization(served, conn, mutation=False, cache=cache)
+            try:
+                level = operation.projection_decision(path).level
+                return level, operation.cache.view_hits
+            finally:
+                operation.close()
+
+    derive_pieces = rederive._derive_pieces
+
+    def add_rule_and_read_before_commit(*args, **kwargs):
+        result = derive_pieces(*args, **kwargs)
+        assert writer.connection.in_transaction
+        restrict_external(served, HEALTH)
+        with beside(served, writer) as conn:
+            old_history = history.PageContext(conn, served, manifest)
+            count = old_history.window(path).released_count
+        assert count >= 2
+        # Leave one event on the older page so it retires if the cited binary becomes unproven.
+        monkeypatch.setattr(history, "MAIN_ENTRIES", count - 1)
+        assert release_history()[0] >= egress.RELEASE_FLOOR
+        level, hits = release_history()
+        assert level >= egress.RELEASE_FLOOR and hits == 1
+        return result
+
+    monkeypatch.setattr(rederive, "_derive_pieces", add_rule_and_read_before_commit)
+    assert rederive.settle(served, writer, pages=128) == rederive.DONE
+    fresh, _ = release_history(fresh=True)
+    assert fresh == 0, "pending lineage leaves too few events for an older page"
+    assert release_history() == (fresh, 0), "the read must decide from the committed batch"
 
 
 @pytest.mark.timeout(300)
