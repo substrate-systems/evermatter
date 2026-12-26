@@ -12,7 +12,6 @@ import argparse
 import asyncio
 import json
 import os
-import resource
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -213,8 +212,11 @@ async def run(arguments: argparse.Namespace) -> int:
                 result = await _serve_case(door, engine, recorder, vault, store, await _named(door, case))
                 out.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
                 out.flush()
-    # The child's own high-water mark, in MiB (ru_maxrss is KiB on Linux): what a profile costs in memory.
-    peak_mib = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+    from evermatter import runtime_resources
+
+    # The child's own high-water mark, in MiB: what a profile costs in memory. None where the host does not say.
+    peak = runtime_resources.peak_rss_bytes()
+    peak_mib = None if peak is None else round(peak / 1024**2)
     print(json.dumps({"fixture": arguments.fixture, "profile": arguments.profile, "cases": len(cases), "warm": warm,
                       "peak_rss_mib": peak_mib}))
     return 0

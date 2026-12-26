@@ -114,6 +114,8 @@ def backup_configuration(vault, monkeypatch, repository: str) -> None:  # noqa: 
     monkeypatch.setenv("EVERMATTER_VAULT_BACKUP_CONFIG", str(config))
 
 
+@pytest.mark.skipif(not disk_report._REPORTS_ALLOCATION,
+                    reason="Windows reports no allocated blocks; the next test covers the unknown figure")
 def test_backups_are_the_local_repository_that_the_backup_configuration_names(vault, monkeypatch):  # noqa: F811
     """Catches a backups figure guessed from a directory name instead of read from the configured repository."""
     repository = vault.parent / "snapshots"
@@ -130,6 +132,40 @@ def test_backups_are_the_local_repository_that_the_backup_configuration_names(va
 
     assert 20_000 <= figures["categories"]["backups"] < 90_000
     assert figures["backups_unknown_reason"] is None
+
+
+def test_a_system_that_reports_no_allocated_blocks_leaves_state_and_backups_unknown(vault, monkeypatch):  # noqa: F811
+    """Catches a disk report that fails, or counts zero, on a system without `st_blocks` (Windows), so that setup
+    and doctor stop there."""
+    repository = vault.parent / "snapshots"
+    repository.mkdir()
+    (repository / "pack.bin").write_bytes(b"x" * 20_000)
+    backup_configuration(vault, monkeypatch, str(repository))
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_REPORTS_ALLOCATION", False)
+
+    figures = disk_report.report(vault)
+
+    assert figures["categories"]["backups"] is None
+    assert figures["backups_unknown_reason"]
+    assert figures["categories"]["state"] is None
+    assert figures["categories"]["other"] is None
+
+
+def test_without_allocated_blocks_and_with_no_backup_the_rest_of_the_disk_is_unknown(vault, monkeypatch):  # noqa: F811
+    """Catches a report that adds the originals to an unmeasured state on the vault's volume and fails, where no
+    backup is configured to stop the sum earlier."""
+    monkeypatch.delenv("EVERMATTER_VAULT_BACKUP_CONFIG", raising=False)
+    state_paths.vault_state_dir(vault).mkdir(parents=True, exist_ok=True)
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_REPORTS_ALLOCATION", False)
+
+    figures = disk_report.report(vault)
+
+    assert figures["categories"]["state"] is None
+    assert figures["categories"]["other"] is None
 
 
 @pytest.mark.parametrize(("repository", "reason"), [

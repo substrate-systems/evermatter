@@ -257,11 +257,18 @@ def retry_headers(error: OpError) -> dict[str, str]:
     return {}
 
 
-def _allocated(path: Path, deadline: float) -> int:
+#: Whether this system reports the blocks a file takes (POSIX does; Windows has no ``st_blocks``).
+_REPORTS_ALLOCATION = hasattr(os.stat_result, "st_blocks")
+
+
+def _allocated(path: Path, deadline: float) -> int | None:
     """The bytes the volume allocates to the tree under ``path``; a file that vanishes mid-walk counts nothing.
 
+    None where the system reports no allocation (Windows has no ``st_blocks``), so the figure is unknown, not 0.
     Raises `TimeoutError` once ``deadline`` (a monotonic time) has passed, so the walk never outlasts its budget.
     """
+    if not _REPORTS_ALLOCATION:
+        return None
     total = 0
     pending = [path]
     while pending:
@@ -338,7 +345,10 @@ def _backup_bytes(vault: Path) -> _Backups:
             return _Backups(None, False, "the backup repository is remote, so it uses none of this disk")
         if repository.stat().st_dev != vault.stat().st_dev:
             return _Backups(None, False, "the backup repository is on another volume")
-        return _Backups(_allocated(repository, deadline), True)
+        allocated = _allocated(repository, deadline)
+        if allocated is None:
+            return _Backups(None, None, "this system does not report the space that files take on disk")
+        return _Backups(allocated, True)
     except FileNotFoundError:
         return _Backups(None, None, "the backup repository does not exist yet")
     except vault_backup.ConfigError:
@@ -400,7 +410,11 @@ def report(vault: Path) -> dict[str, object]:
     except (media_store.MediaStoreError, OSError, TimeoutError):
         cached = None
     originals = None if recorded is None else recorded["bytes"]
-    if used is None or originals is None or state.on_vault_volume is None or backups.on_vault_volume is None:
+    if (
+        used is None or originals is None or state.on_vault_volume is None or backups.on_vault_volume is None
+        # An on-volume part that could not be measured leaves the rest unknown too.
+        or (state.on_vault_volume and state.state is None) or (backups.on_vault_volume and backups.bytes is None)
+    ):
         other = None
     else:
         counted = originals + (state.state if state.on_vault_volume else 0) + (backups.bytes or 0)

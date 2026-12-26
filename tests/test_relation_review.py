@@ -455,6 +455,38 @@ def test_first_page_bootstrap_persists_null_reason_artifact(tmp_path: Path) -> N
     assert commit.review_state_current
 
 
+@pytest.mark.parametrize(
+    ("review_hash", "reason", "kind"),
+    [
+        ("validated", "First page", "reviewed_none"),
+        (None, "First page", "bootstrap"),
+        ("0" * 64, "First page", "bootstrap"),
+        ("validated", None, "bootstrap"),
+        ("validated", "x" * 5000, "bootstrap"),
+    ],
+)
+def test_first_page_records_a_complete_decision_and_refuses_no_other(
+    tmp_path: Path, review_hash: str | None, reason: str | None, kind: str
+) -> None:
+    draft = {
+        "path": "Knowledge Base/Notes/Insights/first.md", "source": _source(_ID_A),
+        "draft_id": _ID_A, "operation": "create",
+    }
+    validation = relation_review.validate_creation_draft(tmp_path, **draft)
+    commit = relation_review.commit_creation_draft(
+        tmp_path,
+        **draft,
+        relation_disposition="reviewed_none",
+        relation_review_hash=validation.draft_hash if review_hash == "validated" else review_hash,
+        relation_review_reason=reason,
+    )
+
+    payload = json.loads(relation_review.review_artifact_path(tmp_path, _ID_A).read_text("utf-8"))
+    assert (payload["kind"], commit.relation_disposition) == (kind, kind)
+    assert payload["reason"] == (reason if kind == "reviewed_none" else None)
+    assert bool(commit.ignored_review_fields) == (kind == "bootstrap")
+
+
 def test_qualifying_relation_drops_unnecessary_review_fields_and_needs_no_artifact(
     tmp_path: Path,
 ) -> None:

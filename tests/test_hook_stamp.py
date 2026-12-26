@@ -346,6 +346,7 @@ def test_a_check_with_no_time_left_sends_nothing_and_marks_nothing(tmp_path, hea
     assert health.requests == 0
     assert not (profile / ".cache" / "exomem-nudge" / "stale_hooks_check.json").exists()
 
+    assert hook._stale_hooks_line(prompt, time.monotonic() + 8, max_chars=32) == ""
     assert "hooks out of date" in hook._stale_hooks_line(prompt, time.monotonic() + 8)
     assert hook._stale_hooks_line(prompt, time.monotonic() + 8) == ""  # told once
 

@@ -523,7 +523,8 @@ jobs:
     name: Windows held filesystem (native NTFS)
     if: *not-release-pr
     runs-on: windows-latest
-    timeout-minutes: 12
+    # The collection step and the installed journey take up to fourteen of these minutes.
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -584,6 +585,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "failed to verify per-volume 8.3 alias creation"
           }
+      - name: Every test module loads on Windows
+        if: needs.scope.outputs.docs_only != 'true'
+        # A module-level import of a POSIX-only name (fcntl, resource, signal.SIGHUP) stops the
+        # whole cross-platform run at collection, so no Windows test runs at all. Collecting
+        # here names such an import on the pull request that adds it.
+        timeout-minutes: 6
+        env:
+          EVERMATTER_DISABLE_MEDIA_EXTRACTION: "1"
+          EVERMATTER_DISABLE_CLIP: "1"
+          EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_WARMUP: "1"
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: uv run --frozen --python 3.13 python -m pytest --collect-only -qq -p no:cacheprovider tests
       - name: Personal crop links on Windows
         if: needs.scope.outputs.full == 'true' || contains(needs.scope.outputs.changed_tests, 'tests/test_derivative_links.py')
         run: >-
@@ -661,6 +675,12 @@ jobs:
           or test_caller_supplied_completed_text_backfills_missing_provenance_in_place
           or test_bounded_reconcile_skips_converged_prefix_and_advances_later_work"
           --session-timeout=600
+      - name: Installed journey on Windows
+        if: needs.scope.outputs.docs_only != 'true'
+        # A person's first use on Windows: install this tree's wheel into a fresh environment,
+        # set it up, save, find it again, restart, and see an edit made outside the product.
+        timeout-minutes: 8
+        run: uv run --frozen --python 3.13 python scripts/e2e_windows_journey.py --budget-seconds 420
       # The Windows reading of the stat floor that OpenSpec change drop-store-mode-tree-walks gates its listing
       # cache on (task 1.1b). It measures and never gates. The change's second pull request removes both steps.
       - name: Owned-folder walk share and stat floor (measurement)
