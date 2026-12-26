@@ -1398,6 +1398,30 @@ def test_pages_that_an_earlier_release_cut_after_a_rollback_are_renewed_by_the_n
     assert statement_hits(stored) == 2
 
 
+def test_a_drain_can_finish_the_walk_while_another_checks_for_owed_pages(stored, writer, encoder, monkeypatch):
+    commit(writer, HARBOUR)
+    catch_up(stored)
+    restart_process()
+    index = index_of(stored)
+    owed = StoreRecord.owed_paths
+    finished = False
+
+    def finish_walk(record, limit):
+        nonlocal finished
+        paths = owed(record, limit)
+        walk = vectors._walk_due(index)
+        assert walk is not None
+        vectors._advance_walk(walk, None, False)
+        finished = True
+        return paths
+
+    monkeypatch.setattr(StoreRecord, "owed_paths", finish_walk)
+    drained = vectors.drain(stored)
+    assert finished
+    assert not drained.more and not drained.blocked
+    assert not drained.progressed
+
+
 def test_after_the_renewal_neither_an_idle_poll_nor_a_save_reads_the_coverage_records(
     stored, writer, encoder, monkeypatch
 ):

@@ -38,6 +38,7 @@ _COVERAGE = _at("reply", "coverage")
 # A reply is compared under "reply", the recorded write intents under "intents".
 VOLATILE: dict[Path, str] = {
     _at("reply", "served_context_id"): "minted fresh for every recall turn; the recall receipt stores it",
+    _at("reply", "records", "entries", COLLAPSED, "read_at"): "the wall-clock second the collection was read",
     # Served-context rows (recall): one row per served turn, keyed and stamped by the writer.
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "id"): "the served-context id, minted per turn",
     _at("intents", "state:.served-context.sqlite", COLLAPSED, "insert", "timestamp"): "the write's wall-clock stamp",

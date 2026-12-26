@@ -1535,7 +1535,7 @@ def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
 @contextmanager
 def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> Iterator[None]:
     """Bind page and link reads to the store request's already pinned transaction."""
-    from . import derivation
+    from . import derivation, foreign_commits
 
     root = Path(vault_root)
     if not reader.in_transaction or path.resolve() != connection.store_path(root).resolve():
@@ -1543,6 +1543,7 @@ def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> It
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
         raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
+    foreign_commits.notice(root, reader, row[1])
     view = StoreSnapshot(revision=row[1], connection=reader)
     held_back = derivation.holds_back(reader, view.revision)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
@@ -1677,6 +1678,8 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
     Under a mutation guard, ``join_request=False`` reads commits made after request preflight.
     ``holder`` names a reader outside any request (a fixed label) for the WAL bound, as ``request_snapshot`` does.
     """
+    from . import foreign_commits
+
     root = Path(vault_root)
     scope = _REQUEST.get() if join_request else None
     if scope is not None and scope.thread == threading.get_ident() and scope.root == root:
@@ -1702,6 +1705,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
                     "VAULT_STORE_SNAPSHOT_CHANGED",
                     "the worker read a different store revision; retry the request",
                 )
+            foreign_commits.notice(root, reader, row[1])
             view = StoreSnapshot(revision=row[1], connection=reader)
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for

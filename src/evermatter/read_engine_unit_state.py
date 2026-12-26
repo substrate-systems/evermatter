@@ -48,7 +48,7 @@ def state(root: Path) -> dict[str, Any] | None:
         # The engine uses no type. Without them Python cannot look for a unit's stored links and says so, and the engine
         # would not.
         entity_types.load_entity_types(root)
-        statuses = _statuses(root)
+        classes = statuses(root)
     except (RegistryError, OSError, ValueError):
         return None
     headings, scoped = _headings(language)
@@ -72,10 +72,12 @@ def state(root: Path) -> dict[str, Any] | None:
                        if relations.has_label(label, "replaces")],
             "keys": sorted(relations.keys_with("replaces")),
         },
+        "relations": sorted(relations.keys),
         "precisions": {
             key: {"grain": precision.grain, "bound": precision.bound, "applies_to": sorted(precision.applies_to)}
             for key, precision in date_precision.precisions().items()
         },
+        "precision": date_precision.default().key,
         "rows": list(semantic_blocks.GOVERNED_UNIT_METADATA_KEYS),
         "belief_rows": list(semantic_blocks.BELIEF_UNIT_METADATA_KEYS),
         "labels": {
@@ -87,7 +89,7 @@ def state(root: Path) -> dict[str, Any] | None:
         },
         "kinds": {trait: sorted(language.kinds_with(trait)) for trait in sorted(semantic_kinds.KIND_TRAITS)},
         "context": semantic_unit_read.PARENT_CONTEXT_MAX_CHARS,
-        "statuses": statuses,
+        "statuses": classes,
     }
 
 
@@ -113,15 +115,23 @@ def _relation_labels(relations: Any) -> set[str]:
     return {*relations.keys, *relations.aliases, *core, *(f"core.{key}" for key in core)}
 
 
-def _statuses(root: Path) -> dict[str, str] | None:
-    """The lifecycle class of every spelling of a page status, or None while the vault's own have a fault."""
+def statuses(root: Path) -> dict[str, str] | None:
+    """The lifecycle class of every spelling of a page status, or None while the vault's own have a fault or a page
+    selects its own."""
     from . import lifecycle_statuses
-    from .vocabulary import registry
+    from .vocabulary import instances, registry
 
-    snapshot = registry.load(lifecycle_statuses.SPEC, root)
+    try:
+        if instances.configuration(root) is not None:
+            return None
+        snapshot = registry.load(lifecycle_statuses.SPEC, root)
+    except (registry.RegistryError, OSError, ValueError):
+        return None
     if snapshot.findings:
         return None
     basis = lifecycle_statuses.Basis(root)
-    spellings = {spelling for entry in snapshot.entries.values()
+    spellings = {registry.token(spelling): spelling for entry in snapshot.entries.values()
                  for spelling in (entry.key, entry.label, *entry.aliases) if spelling}
-    return {registry.token(spelling): basis.classify(spelling).require() for spelling in sorted(spellings)}
+    classes = {token: basis.classify(spelling).lifecycle_class for token, spelling in sorted(spellings.items())}
+    # One that cannot be told now leaves none told: the engine takes a spelling that is not here for one that no registry has.
+    return None if None in classes.values() else classes

@@ -2,7 +2,7 @@
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
 ``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
-records queries, searches and recalls through the Rust read engine. The ingress offers it a matching request first. The door
+records queries, searches, recalls and lookups through the Rust read engine. The ingress offers it a matching request first. The door
 either serves the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
@@ -27,9 +27,18 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+#: The rare reads: a folder, a dataset, how one page is connected, which Sources hold a web address, what a review or an
+#: audit finds, what an item of a review rests on, a note prepared from its Sources, the files of a folder and the trash, a
+#: vocabulary registry, what a plan of a curation holds, and the map. No public tool is one of them alone, so the public read tool carries them, each as an
+#: operation of its own (``Routes``).
+LOOKUPS = ("browse_memory", "query_dataset", "connect_memory", "inspect_source_url",  # nosemgrep: ep-word-set -- the commands this protocol ports
+           "review_memory", "review_item_context", "compile_source", "manage_memory_file", "schema_memory", "maintain_memory",
+           "viewer_map")
+#: The one of them that says what a folder holds, also of the files beside the store (``read_door_shadow.Held``).
+FOLDER = "browse_memory"
 #: The commands a door can serve, each with its own switch (``switch``).
 COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
+    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest", *LOOKUPS)
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
 #: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
@@ -170,7 +179,10 @@ def silence_ms(command: str | None) -> int:
 
 @dataclass(frozen=True)
 class Routes:
-    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths."""
+    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths.
+
+    A tool that carries the operations of many commands stands there once for each operation, as its name, a space and the
+    operation. An ingress that does not know this form finds no such tool, and the worker answers."""
 
     tools: Mapping[str, str] = field(default_factory=dict)
     paths: Mapping[str, str] = field(default_factory=dict)
@@ -192,7 +204,11 @@ class Routes:
             return None
         params = call.get("params") if isinstance(call, dict) and call.get("method") == "tools/call" else None
         name = params.get("name") if isinstance(params, dict) else None
-        return self.tools.get(name) if isinstance(name, str) else None
+        if not isinstance(name, str):
+            return None
+        given = params.get("arguments")
+        operation = given.get("operation") if isinstance(given, dict) else None
+        return self.tools.get(name) or self.tools.get(f"{name} {operation}")
 
     def as_json(self) -> dict[str, dict[str, str]]:
         return {"tools": dict(self.tools), "paths": dict(self.paths)}
@@ -531,6 +547,13 @@ def enter(dispatch: Callable[..., Any]) -> None:
 
 def in_door() -> bool:
     return _dispatcher is not None
+
+
+def words_reply(command: str) -> bool:
+    """Whether the surface words the reply of this command, by the public names of its calls and its pages. It always
+    does in the worker. The engine words its replies itself, but for a lookup, which it answers as the command's own
+    function does."""
+    return not in_door() or command in LOOKUPS
 
 
 def command_dispatcher() -> Callable[..., Any]:

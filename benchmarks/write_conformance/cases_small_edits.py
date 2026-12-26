@@ -1,0 +1,121 @@
+"""The cases of small edits of a stored note: a relation for a line, a unit removed, a row filled in."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from .cases import (
+    _CHECKLIST,
+    _LONG,
+    _OBSERVATIONS,
+    _ROSTER,
+    _TIDE,
+    _UNICODE,
+    SAVED,
+    Case,
+    Replies,
+    Step,
+    _create,
+    _edit,
+    _line,
+    _read,
+    _reply,
+    _unit,
+)
+
+#: Lines with a name and one without, of which one is not ASCII.
+_LINES = """- [finding] Two planks were rotten #slipway ^planks
+- [finding] Teer schützt das Holz — 港口 #slipway (im Frühjahr) ^tar
+- [decision] Oak goes in before the frost #slipway
+"""
+#: Lines of the same words, of which the first has a name.
+_TWINS = "- [finding] The bell hangs loose #slipway ^belled\n" + "- [finding] The bell hangs loose #slipway\n" * 2
+
+
+def _with_lines(note: str) -> Step:
+    """The cases run in one vault, one after the other, so each one brings the lines that it needs."""
+    return _edit(note, "replace_text", old_text=_OBSERVATIONS, new_text=_OBSERVATIONS + _LINES)
+
+
+def _with_rows(note: str, rows: str) -> Step:
+    return _edit(note, "replace_section", heading="Tasting", new_text=rows, create_missing=True)
+
+
+def _link(note: str, page: str, expect: str = SAVED, *, relation: str = "supports", **more: Any) -> Step:
+    """A line takes no relation, so it becomes a claim of the named kind that has one."""
+    return _edit(note, "link_observation", expect, **{
+        "links": [{"relation": relation, "page": page}], "kind": "hypothesis", "unlinked_reason": None, **more})
+
+
+def _remove(note: str, words: str, expect: str = SAVED, **more: Any) -> Step:
+    return _edit(note, "remove_observation", expect, observation=_saying(words), **more)
+
+
+def _saying(words: str) -> Callable[[Replies], str]:
+    """The reference of the unit with these words, from the units that the step before read."""
+    return lambda replies: next(
+        unit["unit_ref"] for unit in replies[-1]["units"] if words in json.dumps(unit, ensure_ascii=False))
+
+
+def _fill(note: Any, row: str, take: str, expect: str = SAVED, **more: Any) -> Step:
+    return _edit(note, "fill_row", expect, row=row, take=take, **more)
+
+
+def _retire(note: str, line: int, text: str) -> Step:
+    """Another line in the place of one, whose reference the third step of the case read."""
+    return _edit(note, "replace_text", old_text=_LINES.splitlines()[line], new_text=f"- [finding] {text} #slipway",
+                 retire_units=lambda replies: [_unit(line, 2)(replies), "*"])
+
+
+CASES: Sequence[Case] = (
+    Case("edit_note/link_line", (  # twice in a row, and the second line is not ASCII
+        _with_lines(_ROSTER), _link(_ROSTER, _TIDE, unit="planks"),
+        _link(_ROSTER, _LONG, relation="refines", span="schützt das Holz"),
+        _read(_ROSTER), _read(_ROSTER, "units"), _read(_TIDE), _read(_ROSTER, "history"),
+    )),
+    Case("edit_note/remove_line", (  # twice in a row: a line that is not ASCII, and one without a name
+        _with_lines(_CHECKLIST), _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "schützt das Holz"),
+        _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "Oak goes in"), _read(_CHECKLIST), _read(_CHECKLIST, "history"),
+    )),
+    Case("edit_note/remove_twin", (  # the lines of the same words without a name are counted without the one that goes
+        _edit(_CHECKLIST, "replace_text", old_text=_OBSERVATIONS, new_text=_OBSERVATIONS + _TWINS),
+        _read(_CHECKLIST, "units"), _remove(_CHECKLIST, "#belled"), _read(_CHECKLIST, "units"), _read(_CHECKLIST),
+        _read(_CHECKLIST, "history"),
+    )),
+    Case("edit_note/fill_row", (  # twice in a row, on a page that others link to, and one row is not ASCII
+        _with_rows(_TIDE, "- Smoked eel (2019) [take: ]\n- Größe Krabbe — 港口 [take:]\n- Old net [take: worn]"),
+        _fill(_TIDE, "smoked  EEL", "Mild — naïve ½"), _fill(_TIDE, "größe krabbe - 港口", f"As told in [[{_ROSTER}]]"),
+        _fill(_TIDE, "old net", "gone", overwrite=True), _read(_TIDE), _read(_TIDE, "history"), _read(_ROSTER),
+    )),
+    Case("edit_note/lapsed_review", (  # the reason of a note that stood alone does not outlive a link that comes and goes
+        _create("Lone slip", "The planks lie dry.\n\n## Observations\n- [finding] The slip faces north #slipway"),
+        _edit("Lone slip", "replace_text", old_text="lie dry", new_text=f"lie dry, as [[{_TIDE}]] says"),
+        _edit("Lone slip", "replace_text", old_text=f", as [[{_TIDE}]] says", new_text=""),
+        _edit("Lone slip", "replace_text", old_text="lie dry", new_text="lie wet", unlinked_reason=None),
+        _read("Lone slip"), _read("Lone slip", "history"),
+    )),
+    Case("edit_note/meanwhile_line", (
+        _with_lines(_LONG), _link(_LONG, _TIDE, unit="planks", meanwhile=(_line(_LONG),)), _read(_LONG),
+        _read(_LONG, "units"), _remove(_LONG, "schützt das Holz", meanwhile=(_line(_LONG),)), _read(_LONG),
+    )),
+    Case("edit_note/meanwhile_row", (
+        _with_rows(_LONG, "- Long oar [take: ]"), _fill(_LONG, "long oar", "fine", meanwhile=(_line(_LONG),)), _read(_LONG),
+    )),
+    Case("edit_note/retired_lines", (  # Python names the page whose link to a line then leads nowhere
+        _create("Boom slip", "The boom is short.\n\n## Observations\n" + _LINES),
+        _create("Boom yard", "As [[Boom slip#^planks]] says.\n\n## Observations\n- [finding] The yard lies west #slipway"),
+        _read("Boom slip", "units"), _retire("Boom slip", 1, "The tar is gone"), _retire("Boom slip", 0, "The planks are gone"),
+        _read("Boom slip"), _read("Boom slip", "history"), _read("Boom yard"),
+    )),
+    Case("edit_note/small_edits_back", (  # Python words each refusal
+        _with_lines(_UNICODE), _with_rows(_UNICODE, "- Hand pump [take: ]\n- Hand saw [take: ]"), _read(_UNICODE),
+        _fill(_UNICODE, "hand", "fine", "AMBIGUOUS_ROW"), _fill(_UNICODE, "foot pump", "fine", "ROW_NOT_FOUND"),
+        _read(_UNICODE, "units"), _remove(_UNICODE, "Two planks", "STALE_PAGE_REVISION", expected_revision=1),
+        _fill(_UNICODE, "hand pump", "fine"),
+        _fill(_reply(2, "id"), "hand saw", "fine", "STALE_EDIT"),
+        _link(_UNICODE, "No such page", "RELATIONSHIP_END_NOT_FOUND", unit="planks"),
+        _read(_UNICODE),
+    )),
+)

@@ -366,6 +366,33 @@ class _Worker:
             sock.close()
 
 
+def test_review_freshness_names_the_worker_and_changes_when_a_pass_is_held(vault, monkeypatch):
+    from evermatter import review_pass
+
+    monkeypatch.setattr(review_pass, "_HELD", {})
+    monkeypatch.setattr(review_pass, "_revision", 0)
+    door, worker = socket.socketpair()
+    serving = threading.Thread(target=read_door_control._serve, args=(worker, None, lambda: vault), daemon=True)
+    serving.start()
+    with door, door.makefile("rb") as lines:
+        door.settimeout(5)
+        read_door_control._send(door, {"link": "marks", "release": __version__})
+        assert json.loads(lines.readline()) == {"release": __version__}
+
+        def fresh(part):
+            read_door_control._send(door, {"review_pass": part})
+            return json.loads(lines.readline())
+
+        before = fresh(review_pass.AUDIT)
+        assert before == {"worker": read_door_control._worker_id(), "fresh": 0}
+        key = (review_pass._canonical(vault), review_pass.AUDIT)
+        review_pass._hold(key, SimpleNamespace(started=0))
+        assert fresh(review_pass.AUDIT) == {**before, "fresh": None}
+        assert fresh(review_pass.ACTIVATION) == {**before, "fresh": 1}
+        assert fresh("unknown") == {**before, "fresh": None}
+    serving.join(timeout=5)
+
+
 @pytest.mark.parametrize(("renewals", "status"), [((None,), read_door.WORKER_SLOW), ((), 0)], ids=["busy", "gone"])
 def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch, renewals, status) -> None:
     """Catches a status that hides a machine too busy for the door behind the ordinary end of a worker."""

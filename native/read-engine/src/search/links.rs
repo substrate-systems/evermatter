@@ -270,7 +270,7 @@ impl<'a> Links<'a> {
     }
 
     /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).
-    fn retired(&self, key: &str) -> Result<bool, Reason> {
+    pub fn retired(&self, key: &str) -> Result<bool, Reason> {
         let joined = format!("{}{key}", self.reader.state.vault.managed_prefix);
         self.reader
             .conn
@@ -362,7 +362,7 @@ pub fn name_of(path: &str) -> Option<String> {
 
 /// The file at the path `key`, or else each file whose path ends with it (`obsidian_links.IndexResolver.resolve`). None
 /// where this build may fold a name otherwise, and for a file that ends in `.MD`, whose path Python writes in two ways.
-fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
+pub(crate) fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
     let wanted = fold::name_key(key).filter(|wanted| !wanted.ends_with(".md"))?;
     let (mut whole, mut tails) = (Vec::new(), Vec::new());
     // Obsidian lists no file below a folder whose name starts with a dot.
@@ -387,6 +387,14 @@ pub fn link(text: &str) -> Option<(&str, &str, usize)> {
     let after = &inner[end..];
     let alias = if after.starts_with('|') { after.find([']', '\n'])? } else { 0 };
     after[alias..].starts_with("]]").then(|| (&inner[..end], &after[..alias], 2 + end + alias + 2))
+}
+
+/// The path that Python makes again from the name of a linked page (`find._outbound_wikilink_paths`): the name without
+/// its ending, cut at a `#` and stripped, gets an ending only if it has none. So a page `List.md.md` gives `List.md`.
+pub fn rewritten(path: &str) -> String {
+    let name = path.strip_suffix(".md").unwrap_or(path);
+    let name = name.split('#').next().unwrap_or_default().trim_matches(space);
+    if name.ends_with(".md") { name.to_owned() } else { format!("{name}.md") }
 }
 
 /// The page part of a front matter value that names a page, as a link or as the bare name.
@@ -440,6 +448,12 @@ mod tests {
         assert_eq!(named("i\u{307}sk/geb\u{fc}hr"), Some(vec![files[1].as_str()]));
         assert_eq!(named("isk/geb\u{fc}hr"), Some(vec![]));
         assert_eq!(named("\u{13a0}/geb\u{fc}hr"), None);
+    }
+
+    /// Catches a neighbour whose name holds the ending twice, a `#` or a space at its end, shown where Python finds none.
+    #[test]
+    fn a_linked_page_is_looked_for_by_the_name_that_python_writes() {
+        assert_eq!(["B/Oak.md", "B/List.md.md", "B/Tide .md", "B/Oak #2.md"].map(rewritten), ["B/Oak.md", "B/List.md", "B/Tide.md", "B/Oak.md"]);
     }
 
     /// A link grammar that differs from the worker's shows half a stored path, or rewrites plain text.

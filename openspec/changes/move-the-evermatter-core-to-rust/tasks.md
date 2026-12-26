@@ -4,6 +4,8 @@
   - Proof: `tests/test_request_latency_contract.py` passes, and it fails when a command is taken out of both rows.
 - [x] 1.2 Record in `move-store-writer-out-of-process` which decisions D5 replaces.
   - Proof: its proposal names this change and the three decisions.
+- [ ] 1.3 Audit the core's saves once a day, off by default, and report the result in the service's status.
+  - Proof: `tests/test_save_audit.py` passes. `native/test_served_saves.py` audits the saves of the core itself without a difference.
 
 ## 2. Pieces
 
@@ -82,11 +84,11 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: the same two files, and the scoreboard in both layouts.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The door has routes for MCP calls alone, so both stay with Python until then, and the shadow counts them as `surface`. For a recall the engine needs nothing more, because it admits one over REST. The door needs the route, and a judge that reads REST replies: the judge of today reads MCP replies only, so each comparison would end as `unreadable`. For a search the engine has to follow too: it answers one only as the MCP surface does.
 - [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Turn recalls on when the command has the three results.
-- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
+- [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches, recalls and lookups, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
 - [ ] 5.8 After the first release with recalls: have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame. The engine repeats Python's lists there, so a changed list has two places.
 - [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets.
   - Every command: a request over REST (`surface`; 5.5 is for the hook's). A vault that Python reads from its files (`file_mode`), and one with governance state that the engine does not decide on (`governance`). A vault whose reserved paths the worker could not check (`held_fs`), a page with a shape, a field or a type that the engine does not render (`page_unported`), and a name that the engine does not resolve (`name_unresolved`).
-  - Page reads: a vault of the root layout (`vault_layout`). The parts `history` and `brief`, a next page (`more`), two options at once, and every option but `unit_ref`, `frontmatter_only`, `include_raw` and `offset` (`args_unported`). A page that a stored relationship starts from or points at, itself or in one of its units, and a unit that one starts from (`unit_links`), and citations that the engine does not render (`citations`). A page that has an approval (`approval`), and one that another page replaced or whose receipt cannot be checked (`replaced`). Every read that ends in an error, whatever its reason.
+  - Page reads: a vault of the root layout (`vault_layout`). The part `brief`, a next page (`more`), two options at once, and every option but `unit_ref`, `frontmatter_only`, `include_raw` and `offset` (`args_unported`). A unit with links (`unit_links`), and citations that the engine does not render (`citations`). A page that has an approval (`approval`), and one that another page replaced or whose receipt cannot be checked (`replaced`). Every read that ends in an error, whatever its reason.
   - Records queries: every action but `query`, `find_title` and the list of collections, and a `detail` other than `full` (`args_unported`). The list of collections too, until the door can tell that the worker's count of waiting notes missed a save (`full_list`). The engine keeps its answer to that list for then; until then only the tests use it. Storage or a schema that the engine does not read (`collection_shape`), and a row with a link whose text Python derives (`projected_links`).
   - Records queries with child tables: a title lookup (`collection_shape`), a filter or sort on the table field, and a query on child rows or their columns (`args_unported`).
   - Searches: the pack of a `deep` search, which Python makes in the door. `deep` with `graph_enrich` (`graph_enrich_unported`), a question within `projects` (`projects_unported`), and a search that the reranker may order again (`reranker`). `people`, `filters`, a next page (`more`), a `limit` under one, and the options `mode`, `relations`, `categories`, `kinds`, `pending_write_refs` and `result_level` (`args_unported`). A search without words, which lists the newest pages, and a question with characters that Python may read in another way (`args_unported`). A small dataset whose values match (`dataset_values`), and a question that is too long to rank in time (`question_too_long`).
@@ -108,8 +110,29 @@ Each task closes when its piece's own change archives. That change holds the pie
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
 
-## 6. Closure
+## 6. Reads 4, lookups (design D10)
 
-- [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
+- [x] 6.1 Answer a folder, a dataset, the connections of a page and the Sources of a web address in the engine, and refuse what it cannot answer as Python does.
+  - Proof: `native/test_browse_parity.py`, `native/test_dataset_parity.py`, `native/test_connect_parity.py` and `native/test_address_parity.py` compare the replies and the records with Python's.
+- [ ] 6.2 Serve the owner's lookups through the door, and hold every reply of the door to the one rule of a release.
+  - Proof: `tests/test_read_door_lookups.py`, `test_a_page_that_only_decided_a_reply_holds_it_back_once_it_is_withheld` there for each class of page without a record, and `native/test_read_door_lookups.py` in the real service.
+- [ ] 6.3 Compare lookups in shadow, and ask once more after a first difference.
+  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 6.4 Run the shadow on the installed service, and check the time limit as in 4.4. Turn each lookup on when it has the three results.
+- [ ] 6.5 Serve the other reads of this group through the door: links to suggest, a note to prepare, and the tags and the history that `review_memory` tells. The lists for review follow with the engine's own operation for them.
+  - Proof: the files of 6.2 and 6.3, `native/test_review_parity.py` and `native/test_suggest_parity.py`.
+- [ ] 6.6 Serve the rest of the reads of a page's surroundings and of the vault's own lists: the graph and the context of a page, relations to suggest, the files of a folder, the trash, the held files, a vocabulary registry with its history, and the map.
+  - Proof: the files of 6.2 and 6.3, `native/test_graph_context_parity.py`, `native/test_connect_context_parity.py`, `native/test_relation_suggest_parity.py`, `native/test_registry_reads_parity.py`, `native/test_lists_parity.py` and `native/test_map_parity.py`. A map gives a record for each page that it counts, so its `if_on_ms` in shadow decides whether it is turned on.
+
+- [ ] 6.7 Prove ranked review comparisons in shadow with a worker that confirms a fresh pass, with a held pass,
+  and with worker state that changes during the read. Keep these reads with Python outside shadow.
+- [ ] 6.8 Compare review and curation reads before and after a folder closes, for the owner and a limited reader.
+  Compare the two duplicate checks in one call across process hash seeds.
+- [ ] 6.9 Measure Python and the release build on generated vaults of three sizes. Keep the whole-audit refusal
+  until the comparison establishes its latency and memory budget.
+
+## 7. Closure
+
+- [ ] 7.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
-- [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+- [ ] 7.2 Archive this change with `openspec archive`. Run the strict gate before and after.

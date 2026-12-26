@@ -14,6 +14,7 @@ Only the worker writes the vault's state, so the door asks and tells over this s
 - **state.** What a recall reads of the worker's memory, sent before the door needs it (``read_door_state``). Only a door
   that answers recalls opens it. Each lease answer names the number that the door has to hold.
 - **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
+  A review can also ask whether there is no held pass for its kind.
 
 One JSON object per line, but for the entries of a state message. The door names its release first, and the worker
 refuses another release's door.
@@ -29,6 +30,7 @@ import queue
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -48,6 +50,9 @@ REPLY_SECONDS = 5.0
 RENEWAL_SECONDS = 20.0
 #: How long a door that leaves waits for room to say so. One that could not is checked as a killed one.
 GOODBYE_SECONDS = 0.1
+#: A review can still use Python if the worker cannot confirm freshness promptly.
+REVIEW_PASS_SECONDS = 0.05
+_WORKER_ID = uuid.uuid4().hex
 
 
 def _line(message: dict[str, Any]) -> bytes:
@@ -113,7 +118,14 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
                 read_door_state.serve(sock, vault_root())
             elif hello.get("link") == "marks":
                 for line in lines:
-                    _send(sock, {"marks": read_door.marks_of(json.loads(line)["copy"])})
+                    asked = json.loads(line)
+                    if "review_pass" in asked:
+                        from . import review_pass
+
+                        _send(sock, {"worker": _worker_id(),
+                                     "fresh": review_pass.fresh_revision(vault_root(), asked["review_pass"])})
+                    else:
+                        _send(sock, {"marks": read_door.marks_of(asked["copy"])})
             else:
                 for line in lines:
                     _record(vault_root(), json.loads(line))
@@ -177,12 +189,17 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             renewal.end()
             lease = None if granted is None else granted.lease
             _send(sock, {"lease": None if lease is None else [lease.slots, lease.expires, lease.fencing_token],
-                         "state": read_door_state.newest()})
+                         "state": read_door_state.newest(), "worker": _worker_id()})
     finally:
         if held is not None:
             held.end()
         if not left_well:
             _count_half_recorded(vault_root)
+
+
+def _worker_id() -> str:
+    # A fork can inherit the module's value, so include the serving process.
+    return f"{os.getpid()}:{_WORKER_ID}"
 
 
 def _record(root: Path, intent: dict[str, Any]) -> None:
@@ -261,6 +278,7 @@ class Link:
         self._marks_lock = threading.Lock()
         self._queue: queue.Queue[bytes] = queue.Queue(QUEUE)
         self.lease: read_gate.Lease | None = None
+        self._worker: str | None = None
         #: The number of the recall state that the worker named last, and when that is too old (``state``).
         self._state: tuple[int | None, float] = (None, 0.0)
         self.dropped = 0
@@ -272,12 +290,12 @@ class Link:
         number, until = self._state
         return number if time.monotonic() < until else None
 
-    def _connect(self, link: str) -> socket.socket:
+    def _connect(self, link: str, *, seconds: float = REPLY_SECONDS) -> socket.socket:
         """Connect to the worker of this release. Raises ``OSError`` while none listens and ``RuntimeError`` when
         another release's worker does."""
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.settimeout(REPLY_SECONDS)
+            sock.settimeout(seconds)
             sock.connect(os.fspath(self._path))
             _send(sock, {"link": link, "release": __version__})
             # Unbuffered: a buffer would keep what the worker sends right after its answer, as it does on ``state``.
@@ -324,6 +342,7 @@ class Link:
                 if granted is None:
                     raise OSError("the worker closed the lease")
                 self._state = granted["state"], time.monotonic() + RENEW_SECONDS + REPLY_SECONDS
+                self._worker = granted.get("worker")
                 self.lease = None if granted["lease"] is None else read_gate.Lease(*granted["lease"])
                 time.sleep(RENEW_SECONDS)
 
@@ -365,9 +384,39 @@ class Link:
                 return json.loads(line)["marks"]
             except (OSError, ValueError, RuntimeError):
                 # The answer to this question may still come, so the next one is asked over a new connection.
-                self._marks_lines = None
-                self._marks_sock.close()
+                self._close_marks()
                 return None
+
+    def _close_marks(self) -> None:
+        if self._marks_lines is not None:
+            self._marks_lines.close()
+            self._marks_lines = None
+        self._marks_sock.close()
+
+    def fresh_review(self, part: str, seconds: float) -> tuple[str, int] | None:
+        """Ask the worker that granted the lease. A busy link costs one Python read."""
+        worker = self._worker
+        if not worker or seconds <= 0 or not self._marks_lock.acquire(blocking=False):
+            return None
+        try:
+            timeout = min(seconds, REVIEW_PASS_SECONDS)
+            if self._marks_lines is None:
+                self._marks_sock = self._connect("marks", seconds=timeout)
+                self._marks_lines = self._marks_sock.makefile("rb")
+            self._marks_sock.settimeout(timeout)
+            _send(self._marks_sock, {"review_pass": part})
+            answer = json.loads(self._marks_lines.readline())
+            self._marks_sock.settimeout(REPLY_SECONDS)
+            if not isinstance(answer, dict) or answer.get("worker") != worker or self._worker != worker:
+                return None
+            revision = answer.get("fresh")
+            return (worker, revision) if type(revision) is int and revision >= 0 else None
+        except (OSError, ValueError, RuntimeError):
+            # A late reply cannot stand in for the answer to another question.
+            self._close_marks()
+            return None
+        finally:
+            self._marks_lock.release()
 
     def record(self, intents: list[dict[str, Any]]) -> None:
         """Queue what a served request left to record. Never waits: a full queue drops and counts."""

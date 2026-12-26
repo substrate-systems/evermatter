@@ -61,7 +61,7 @@ fn fill(value: &mut J, places: &[(&str, J)]) {
 }
 
 /// Python's `repr`.
-fn spell(value: &J, out: &mut String) -> Result<(), Reason> {
+pub(crate) fn spell(value: &J, out: &mut String) -> Result<(), Reason> {
     match value {
         J::Null => out.push_str("None"),
         J::Bool(true) => out.push_str("True"),

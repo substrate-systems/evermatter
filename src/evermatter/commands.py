@@ -28,7 +28,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from importlib.metadata import PackageNotFoundError
@@ -16132,36 +16132,37 @@ def op_schema_memory(
         _validate_vocabulary_binding(
             vocabulary_ref, vocabulary_fingerprint, supported=operation == "save",
         )
-        return _registry_schema_operation(
-            vault_root,
-            subject=subject,
-            operation=operation,
-            proposal=proposal,
-            expected_hash=expected_hash,
-            why=why,
-            version=version,
-            limit=limit,
-            continuation=continuation,
-            registry_scope=registry_scope,
-            review=review,
-            unexpected={
-                "name": name,
-                "project": project,
-                "page_type": page_type,
-                "save": save or None,
-                "strict": strict or None,
-                "compare_to": compare_to,
-                "include_model_suggestions": include_model_suggestions or None,
-                "context": context,
-                "date_from": date_from,
-                "date_to": date_to,
-                "query": query,
-                "requested_type": requested_type,
-                "vocabulary_ref": vocabulary_ref,
-                "vocabulary_fingerprint": vocabulary_fingerprint,
-                "detail": detail,
-            },
-        )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _registry_schema_operation(
+                vault_root,
+                subject=subject,
+                operation=operation,
+                proposal=proposal,
+                expected_hash=expected_hash,
+                why=why,
+                version=version,
+                limit=limit,
+                continuation=continuation,
+                registry_scope=registry_scope,
+                review=review,
+                unexpected={
+                    "name": name,
+                    "project": project,
+                    "page_type": page_type,
+                    "save": save or None,
+                    "strict": strict or None,
+                    "compare_to": compare_to,
+                    "include_model_suggestions": include_model_suggestions or None,
+                    "context": context,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "query": query,
+                    "requested_type": requested_type,
+                    "vocabulary_ref": vocabulary_ref,
+                    "vocabulary_fingerprint": vocabulary_fingerprint,
+                    "detail": detail,
+                },
+            )
     if detail is not None and not (subject == "relations" and operation == "census"):
         raise ValueError(
             "INVALID_SCHEMA_ARGUMENT: detail is only supported by the relations census"
@@ -16985,6 +16986,29 @@ def _registry_subjects() -> frozenset[str]:
     from .vocabulary import registry_specs
 
     return frozenset(registry_specs())
+
+
+#: The two of them that change a registry.
+_REGISTRY_SAVES = frozenset({"save", "restore"})  # nosemgrep: ep-word-set -- add-vocabulary-registries defines these generic operation tokens.
+
+
+def is_registry_save(operation: object, subject: object) -> bool:
+    """Whether a call of `schema_memory` saves or restores one registry. Its leaf then takes the mutation boundary itself."""
+    if not isinstance(operation, str) or not isinstance(subject, str):
+        return False
+    return operation in _REGISTRY_SAVES and subject in _registry_subjects()
+
+
+def _registry_save_boundary(vault_root: Path, operation: str, subject: str) -> AbstractContextManager[object]:
+    """The mutation boundary around a whole save or restore, from the choice of its instance to its commit, and around
+    nothing for a read. A caller that holds the boundary already keeps it."""
+    if not is_registry_save(operation, subject):
+        return nullcontext()
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    return active_manager().mutation_guard(
+        vault_root, request_id=active_mutation_request_id(), operation="schema_memory",
+    )
 
 
 def _registry_schema_operation(

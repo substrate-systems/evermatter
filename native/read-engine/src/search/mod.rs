@@ -8,18 +8,18 @@
 //! The door computes the frame's `state.search` with the worker's own registries and settings
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
-mod behind;
+pub(crate) mod behind;
 mod dataset;
 mod excerpt;
 mod filters;
 mod frames;
 pub mod graph;
-mod images;
+pub mod images;
 pub mod lexical;
 pub mod links;
 pub mod pages;
 mod parents;
-mod passage;
+pub(crate) mod passage;
 mod pointers;
 pub mod query;
 pub mod rank;
@@ -27,7 +27,7 @@ mod referents;
 pub mod semantic;
 mod stem;
 pub mod ties;
-mod timed;
+pub mod timed;
 pub mod units;
 mod values;
 pub mod words;
@@ -95,7 +95,7 @@ pub struct State {
     policy: rank::Policy,
     pub ranking: rank::Config,
     pub graph: graph::Config,
-    units: units::Vocabulary,
+    pub(crate) units: units::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
     /// The types of a captured Source (`note_types.captured_source`).
@@ -113,7 +113,7 @@ pub struct State {
     embeddings: bool,
     pub vectors: Option<semantic::Vectors>,
     /// The pictures' vectors, when the worker ranks pictures by what they show.
-    images: Option<images::Images>,
+    pub images: Option<images::Images>,
     recordings: semantic::Recordings,
     /// The types of the pages whose transcripts a hit quotes (`note_types.raw`).
     quoted: HashSet<String>,
@@ -128,6 +128,12 @@ pub struct State {
 impl State {
     pub fn units(&self) -> &units::Vocabulary {
         &self.units
+    }
+
+    /// Whether pages of this written type are captured Sources (`note_types.Basis.selects`).
+    pub fn captures(&self, page_type: &str) -> Result<bool, Reason> {
+        let key = fold::casefold(page_type.trim_matches(query::space)).ok_or(Reason::PageUnported)?;
+        Ok(self.captured.contains(&key))
     }
 
     /// The day of the request.
@@ -219,14 +225,16 @@ impl Moves {
 /// A search the engine may serve once its window opens.
 pub struct Admitted {
     read: read::State,
-    search: State,
-    query: Query,
+    pub search: State,
+    pub query: Query,
     /// The person or the thing that the query asks for by a noun.
     cue: Option<referents::Cue>,
     /// The query's vector; none while the encoder loads.
-    vector: Option<Vec<f32>>,
+    pub vector: Option<Vec<f32>>,
     /// The same query among pictures; none until a search met one.
-    pictured: Option<Vec<f32>>,
+    pub pictured: Option<Vec<f32>>,
+    /// Whether the values of small datasets rank beside the pages. `search_memory` adds them, and `find.find` does not.
+    pub values: bool,
 }
 
 /// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
@@ -290,14 +298,23 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     }
     let cue = referents::Cue::of(&query.text, &search.referents).map_err(|_| Reason::ArgsUnported)?;
     // Encoding takes most of a search's time, so it happens before the window opens.
-    let encoded = |settings: Option<&Settings>, lane: Reason| match settings.map(|settings| resident.encoder(settings)) {
+    let vector = encoded(resident, search.vectors.as_ref().map(|vectors| &vectors.encoder), &query, Reason::VectorLane)?;
+    let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
+    let pictured = encoded(resident, pictures.filter(|_| resident.pictured()), &query, Reason::ImageLane)?;
+    Ok(Admitted { read, search, query, cue, vector, pictured, values: true })
+}
+
+/// The query's vector by one encoder; none while that encoder loads. An encoder that fails refuses as its `lane` does.
+fn encoded(
+    resident: &Arc<Resident>,
+    settings: Option<&Settings>,
+    query: &Query,
+    lane: Reason,
+) -> Result<Option<Vec<f32>>, Reason> {
+    match settings.map(|settings| resident.encoder(settings)) {
         None | Some(Err(Reason::Warming)) => Ok(None),
         Some(encoder) => encoder?.query(&query.text).map(Some).map_err(|_| lane),
-    };
-    let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
-    let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
-    let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
-    Ok(Admitted { read, search, query, cue, vector, pictured })
+    }
 }
 
 /// `search_memory`'s arguments (`public_tools.SearchMemory`) that the port applies.
@@ -407,7 +424,76 @@ pub fn serve(
     window: &mut Window,
     resident: &Arc<Resident>,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
+    let Admitted { read: state, search, query, cue, vector, pictured, values } = admitted;
+    let control = window.control();
+    // Python looks for the values of small datasets only when nothing filters the pages.
+    let valued = *values && !query.filters.any();
+    let held = snapshots(request, (state, search), valued, pictured.is_some(), window, resident)?;
+    let revision = held.revision;
+    let window = &*window;
+    let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
+    current(&reader, search)?;
+    let pages = search.pages(&reader);
+    let asked = Asking {
+        query,
+        cue: cue.as_ref(),
+        vector: vector.as_deref(),
+        pictured: pictured.as_deref(),
+        valued,
+        apart: false,
+    };
+    let from = Snapshot { request, search, held: &held, window, resident, reader: &reader, pages: &pages };
+    ranked(
+        &from,
+        &asked,
+        |run, _, selected, ranks| run.render(request, selected, ranks, revision),
+        |one, other| one.reply == other.reply,
+    )
+}
+
+/// What a request holds of the derived files before its ranking starts.
+pub struct Files {
+    pictures: Option<Arc<Pictures>>,
+    /// Whether something that the ranking needs still loads.
+    cold: bool,
+    /// Whether the index of the small datasets' values is open.
+    kept: bool,
+    pub revision: Option<i64>,
+}
+
+/// One snapshot of the store with the files beside it, and who asks.
+pub struct Snapshot<'a> {
+    pub request: &'a Request,
+    pub search: &'a State,
+    pub held: &'a Files,
+    pub window: &'a Window,
+    pub resident: &'a Arc<Resident>,
+    pub reader: &'a Reader<'a>,
+    pub pages: &'a Pages<'a>,
+}
+
+/// What one ranking looks for.
+struct Asking<'a> {
+    query: &'a Query,
+    cue: Option<&'a referents::Cue>,
+    vector: Option<&'a [f32]>,
+    pictured: Option<&'a [f32]>,
+    /// Whether the values of small datasets rank too.
+    valued: bool,
+    /// Whether copies of one text count as pages that can change places, since the answer states their ranks.
+    apart: bool,
+}
+
+/// Opens the files that a ranking reads, the store last. `valued` when the values of small datasets rank too, and
+/// `pictured` unless the query has no vector among the pictures.
+pub fn snapshots(
+    request: &Request,
+    (state, search): (&read::State, &State),
+    valued: bool,
+    pictured: bool,
+    window: &mut Window,
+    resident: &Arc<Resident>,
+) -> Result<Files, Reason> {
     let control = window.control();
     // Whatever is missing loads beside the rest, so that one refusal warms all of it.
     let mut cold = false;
@@ -421,7 +507,7 @@ pub fn serve(
             found => found?,
         },
     };
-    if pictures.is_some() && pictured.is_none() {
+    if pictures.is_some() && !pictured {
         let encoder = search.images.as_ref().and_then(|images| images.encoder.as_ref()).ok_or(Reason::ImageLane)?;
         if let Err(reason) = resident.encoder(encoder) {
             if reason != Reason::Warming {
@@ -439,8 +525,6 @@ pub fn serve(
         window.read(sidecar)?;
     }
     let values = Path::new(&search.values.file);
-    // Python looks for the values of small datasets only when nothing filters the pages.
-    let valued = !query.filters.any();
     let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
@@ -448,14 +532,24 @@ pub fn serve(
         return Err(Reason::DatasetValues);
     }
     read::recall_settled(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     window.read(Path::new(STORE_FILE))?;
-    let window = &*window;
-    let conn = window.opened(Path::new(STORE_FILE))?;
-    let reader = Reader { conn, control: &control, state };
-    current(&reader, search)?;
-    let pages = search.pages(&reader);
-    let eligible = query.filters.pages(&reader, &pages, query.scope())?;
+    Ok(Files { pictures, cold, kept, revision })
+}
+
+/// The ranked hits, as `finish` makes an answer of them. Where the order of some rows is not known, each order must
+/// give the `same` answer.
+fn ranked<T>(
+    from: &Snapshot,
+    asked: &Asking,
+    finish: impl Fn(&Run, &Field, Vec<Selected>, &Ranks) -> Result<T, Reason>,
+    same: impl Fn(&T, &T) -> bool,
+) -> Result<T, Reason> {
+    let Snapshot { request, search, held: files, window, resident, reader, pages } = *from;
+    let Asking { query, cue, vector, pictured, valued, apart } = *asked;
+    let Files { pictures, cold, kept, .. } = files;
+    let (control, state, conn) = (reader.control, reader.state, reader.conn);
+    let eligible = query.filters.pages(reader, pages, query.scope())?;
     let only_visual = query.filters.only(&search.visual_kinds)?;
     let held = |path: &str| -> Result<bool, Reason> {
         Ok(eligible.as_ref().is_none_or(|eligible| eligible.holds(path)) && pages.recalled(path)?)
@@ -463,15 +557,15 @@ pub fn serve(
     // Every lane is read deep enough for all the pages that pass the filters.
     let depth = search.ranking.depth(query.pool).max(eligible.as_ref().map_or(0, Eligible::len));
     let meaning = match &search.vectors {
-        None if cold => return Err(Reason::Warming),
+        None if *cold => return Err(Reason::Warming),
         None => None,
         Some(vectors) => {
             let name = Path::new(&vectors.sidecar.file);
             let sidecar = window.opened(name)?;
             let width = vectors.sidecar.width(sidecar)?;
-            let matrix = resident.pages(sidecar, &request.store, name, width, &control)?;
-            let vector = vector.as_ref().filter(|_| !cold).ok_or(Reason::Warming)?;
-            let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
+            let matrix = resident.pages(sidecar, &request.store, name, width, control)?;
+            let vector = vector.filter(|_| !cold).ok_or(Reason::Warming)?;
+            let withheld = vectors.sidecar.withheld(conn, sidecar, control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
             // Python says that a lane without rows is behind when a page that the search admits waits for its vectors.
@@ -485,13 +579,13 @@ pub fn serve(
             Some((Meaning { sidecar, matrix, query: vector, withheld }, matrix::decisive(near, most)))
         }
     };
-    let index = if kept { Some(window.opened(values)?) } else { None };
+    let index = if *kept { Some(window.opened(Path::new(&search.values.file))?) } else { None };
     let found = if valued {
-        values::search(&reader, index, search, query, &pages)?
+        values::search(reader, index, search, query, pages)?
     } else {
         Vec::new()
     };
-    let clip = match (&pictures, pictured) {
+    let clip = match (pictures, pictured) {
         (Some(pictures), Some(vector)) => images::lane(pictures, vector, &search.ranking, only_visual, depth, |path| {
             // Python looks for the page's file, and drops the picture of a page that has none yet. A search for
             // pictures only does not look.
@@ -503,17 +597,21 @@ pub fn serve(
         })?,
         _ => Lane::default(),
     };
+    let near = |pair: &[String]| clip.best[&pair[0]].1 - clip.best[&pair[1]].1 <= ties::NEAR;
+    if apart && clip.ranking.windows(2).any(near) {
+        return Err(Reason::ImageLane);
+    }
     // The indexes count and rank the replaced Sources, which give their places away here.
     let silence = pages.silence()?;
-    let bm25 = silence.refill(depth, |rows| lexical::bm25(&reader, query, rows, eligible.as_ref()))?;
+    let bm25 = silence.refill(depth, |rows| lexical::bm25(reader, query, rows, eligible.as_ref()))?;
     let keyword = silence
-        .refill(depth * lexical::ROWS_PER_PAGE, |rows| lexical::keyword(&reader, query, rows, eligible.as_ref()))?;
+        .refill(depth * lexical::ROWS_PER_PAGE, |rows| lexical::keyword(reader, query, rows, eligible.as_ref()))?;
     let run = Run {
-        reader: &reader,
+        reader,
         search,
         query,
-        cue: cue.as_ref(),
-        pages: &pages,
+        cue,
+        pages,
         eligible: eligible.as_ref(),
         only_visual,
         depth,
@@ -521,19 +619,19 @@ pub fn serve(
         pictures: pictures.as_deref(),
         found: &found,
     };
-    let answer = |lane: Lane| -> Result<Reply, Reason> {
-        let mut parents = Parents::new(&reader, &pages, &search.parts);
+    let answer = |lane: Lane| -> Result<T, Reason> {
+        let mut parents = Parents::new(reader, pages, &search.parts);
         // Python joins the lanes in this order, and the first page of a Source is the one that its hit names.
         let (lane, clip) = (lane.collapse(&mut parents)?, clip.collapse(&mut parents)?);
         let (bm25, keyword) = (parents.collapse(&bm25)?, parents.collapse(&keyword)?);
         let field = run.field(lane, clip, bm25, keyword, parents.joined)?;
-        let mut served: Option<Reply> = None;
+        let mut served: Option<T> = None;
         for expansion in field.expansions(&search.graph, eligible.as_ref())? {
             let (selected, ranks) = run.select(&field, expansion)?;
             control.stop_reason().map_or(Ok(()), Err)?;
-            let reply = run.render(request, selected, &ranks, revision)?;
+            let reply = finish(&run, &field, selected, &ranks)?;
             // Which order of its seeds Python holds is not known here, so all of them must say the same.
-            if served.as_ref().is_some_and(|first| first.reply != reply.reply) {
+            if served.as_ref().is_some_and(|first| !same(first, &reply)) {
                 return Err(Reason::VectorLane);
             }
             served.get_or_insert(reply);
@@ -543,19 +641,77 @@ pub fn serve(
     let (Some((meaning, (near, most))), Some(vectors)) = (&meaning, &search.vectors) else {
         return answer(Lane::default());
     };
+    if apart {
+        let rows = matrix::exact(meaning.sidecar, meaning.query, near.clone(), control)?;
+        return answer(Lane::new(&rows, |_| false, *most, depth));
+    }
     // A filter that most pages pass leaves more rows to read than any other step of a search, and a hit is seldom far
     // down among them. So the first rows are read alone, and all of them only when the reply depends on the others.
     if eligible.is_some() && near.len().min(*most) > vectors.first_rows {
-        match answer(meaning.lane(near, *most, vectors.first_rows, depth, &control)?) {
+        match answer(meaning.lane(near, *most, vectors.first_rows, depth, control)?) {
             Err(Reason::VectorLane) => {}
             settled => return settled,
         }
     }
-    answer(meaning.lane(near, *most, near.len(), depth, &control)?)
+    answer(meaning.lane(near, *most, near.len(), depth, control)?)
+}
+
+/// One page that a draft can link, as the ranking for the draft's text finds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Neighbour {
+    pub path: String,
+    pub title: String,
+    pub page_type: Option<String>,
+    pub excerpt: String,
+    /// The place in the lane by meaning and in the lane by words, from 1, and how many of the best pages link the page.
+    pub vector: Option<i64>,
+    pub bm25: Option<i64>,
+    pub linked: Option<i64>,
+    pub revision: i64,
+}
+
+/// The hits of `find.find` for a text, in its own order, without what `search_memory` adds to them: no values of
+/// datasets, no rerank and no spare hits. Each states its places in the lanes, so a place that is not known refuses.
+pub fn neighbours(from: &Snapshot, text: &str, limit: i64, vault: bool) -> Result<Vec<Neighbour>, Reason> {
+    let Snapshot { search, held, resident, .. } = *from;
+    let mut query = Query::parse(text, limit, 0)?;
+    query.never_rerank = true;
+    query.vault = vault;
+    let vector = encoded(resident, search.vectors.as_ref().map(|vectors| &vectors.encoder), &query, Reason::VectorLane)?;
+    let pictures = held.pictures.as_ref().and(search.images.as_ref()).and_then(|images| images.encoder.as_ref());
+    let pictured = encoded(resident, pictures, &query, Reason::ImageLane)?;
+    if held.pictures.is_some() && pictured.is_none() {
+        return Err(Reason::Warming);
+    }
+    let (vector, pictured) = (vector.as_deref(), pictured.as_deref());
+    let asked = Asking { query: &query, cue: None, vector, pictured, valued: false, apart: true };
+    let finish = |run: &Run, field: &Field, selected: Vec<Selected>, ranks: &Ranks| {
+        let shown = selected.into_iter().map(|held| {
+            // A comment that says where a text came from is no part of an excerpt.
+            if held.stored.attributed {
+                return Err(Reason::PageUnported);
+            }
+            if !field.lane.settles(&held.path) {
+                return Err(Reason::VectorLane);
+            }
+            Ok(Neighbour {
+                title: held.page.title.clone(),
+                page_type: run.pages.listed_type(&held.path, &held.page)?.map(str::to_owned),
+                excerpt: held.shown.excerpt,
+                vector: ranks.vector.get(&held.path).map(|(place, _)| *place),
+                bm25: ranks.bm25.get(&held.path).copied(),
+                linked: ranks.expansion.in_degree.get(&held.path).copied(),
+                revision: held.stored.revision,
+                path: held.path,
+            })
+        });
+        shown.collect::<Result<Vec<_>, Reason>>()
+    };
+    ranked(from, &asked, finish, |one, other| one == other)
 }
 
 /// The pictures that the worker ranks by what they show, or none when it holds none (`_prepare_clip_query`).
-fn pictures(
+pub fn pictures(
     window: &mut Window,
     request: &Request,
     resident: &Arc<Resident>,
@@ -628,6 +784,12 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
         }
     }
     Ok(())
+}
+
+/// `current`, for a reply that does not look at `Pages::behind`: while the store has such a page, Python answers.
+pub fn whole(reader: &Reader, search: &State) -> Result<(), Reason> {
+    current(reader, search)?;
+    if behind::Behind::read(reader)?.is_empty() { Ok(()) } else { Err(Reason::DerivationBehind) }
 }
 
 fn places(lane: &[String]) -> HashMap<String, i64> {
@@ -1578,7 +1740,7 @@ impl Run<'_> {
 }
 
 /// The page's own id when one valid row holds it and no other page does (`MemoryRefs._store_refs`).
-fn identity(reader: &Reader, path: &str) -> Result<Option<String>, Reason> {
+pub(crate) fn identity(reader: &Reader, path: &str) -> Result<Option<String>, Reason> {
     let (status, id, holders): (String, Option<String>, i64) = reader
         .conn
         .prepare_cached(

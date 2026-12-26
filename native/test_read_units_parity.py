@@ -343,7 +343,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 "The quay closes at six": 2}
             # Python shows the links that the store holds of one unit, also when nobody asks for them.
             linked = {"page": HARBOUR, "options": {"unit_ref": f"{ref}#closes"}}
-            assert (await refused("unit_links", **linked))["stored_relationships"]["total"] == 1
+            assert (await same("a stored link", **linked))["stored_relationships"]["total"] == 1
             unlinked = await same("no stored link", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"})
             execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1 WHERE id = ?", ("edge-3",)))
             retired = await same("a retired link", **linked)

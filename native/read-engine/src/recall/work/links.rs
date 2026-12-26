@@ -523,7 +523,7 @@ fn breaks(c: char) -> bool {
 }
 
 /// The links of a text whose code is blanked: where each starts and ends, and its target.
-fn links(masked: &str) -> impl Iterator<Item = (usize, usize, &str)> {
+pub(crate) fn links(masked: &str) -> impl Iterator<Item = (usize, usize, &str)> {
     let mut at = 0;
     std::iter::from_fn(move || loop {
         let open = at + masked[at..].find("[[")?;
@@ -538,7 +538,7 @@ fn links(masked: &str) -> impl Iterator<Item = (usize, usize, &str)> {
 }
 
 /// `vault._mask_code_spans`: a text with its code blanked, in which every other character keeps its place.
-fn masked(text: &str) -> Cow<'_, str> {
+pub(crate) fn masked(text: &str) -> Cow<'_, str> {
     if !text.contains('`') && !text.contains("~~~") {
         return Cow::Borrowed(text);
     }

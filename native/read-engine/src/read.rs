@@ -15,13 +15,12 @@ use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 
 use crate::citations::{self, Citations};
 use crate::evidence;
@@ -37,31 +36,16 @@ use crate::skill;
 use crate::skill_files::{self, Stored};
 use crate::store::{Control, Window, STORE_FILE};
 use crate::units::{self, Units};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
-/// The shipped note-type pack. The frame names the digest of the pack the worker loaded, so an
-/// engine built from another pack refuses (`registry_skew`) rather than typing a page by a stale role.
-const NOTE_TYPES_PACK: &str =
-    include_str!("../../../src/evermatter/vocabulary/packs/core/note-types.yaml");
-
-/// The note-type roles whose pages a person or an agent writes. A role is a closed attribute value that the
-/// note-type registry schema declares (`note_types.SPEC.attributes`); a page with a role that no list here names, or
-/// with a type that has none, adds reply fields or windows this port does not render.
-const WRITTEN_ROLES: [&str; 2] = ["compiled", "entity"];
-
-/// The roles whose pages keep a recorded text (`note_types.raw`): a read shows it as stored, with its version.
-const RAW_ROLES: [&str; 2] = ["source", "evidence"];
-
-/// The entry keys of a served type: the registry fields that change no read
-/// (`note_types.SPEC.fields`). An entry that sets another (`parent`, `status`, `replaced_by`) refuses.
-const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guidance"];
+pub(crate) mod history;
 
 /// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
-const HEAD_CHARS: usize = 7;
+pub const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 
 /// The file and the type of a collection's manifest (`structured_collections.MANIFEST_FILENAME`).
-const MANIFEST_FILE: &str = "_collection.md";
+pub(crate) const MANIFEST_FILE: &str = "_collection.md";
 const MANIFEST_TYPE: &str = "collection";
 
 const NANOS: i64 = 1_000_000_000;
@@ -72,7 +56,7 @@ const NANOS: i64 = 1_000_000_000;
 pub struct State {
     pub(crate) surface: Surface,
     pub(crate) vault: Vault,
-    store: StoreNames,
+    pub(crate) store: StoreNames,
     pub(crate) names: Names,
     links: shown::Rules,
     skills: skill::Rules,
@@ -81,12 +65,14 @@ pub struct State {
     /// Frontmatter keys that make a read add fields or windows this port does not render.
     refuse_keys: Vec<String>,
     /// Those of them that also change a read of the frontmatter alone.
-    refuse_header_keys: Vec<String>,
+    pub(crate) refuse_header_keys: Vec<String>,
     reserved: Reserved,
-    scan_skip: ScanSkip,
+    pub(crate) scan_skip: ScanSkip,
     /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
     /// read.
     units: Option<units::Vocabulary>,
+    /// What a read of a page's history goes by. Null in the frame of any other read.
+    history: Option<history::Rules>,
 }
 
 /// What a read asks of its page (`public_tools.ReadPage`).
@@ -98,6 +84,8 @@ enum Part {
     Raw,
     /// The frontmatter alone.
     Header,
+    /// The text, and beside it the page's history.
+    History,
     /// The text, and the page's units.
     Units,
     /// The unit at this address alone.
@@ -128,7 +116,7 @@ pub(crate) struct Vault {
     /// The store's file says nothing by existing, because the receipts are in it too.
     policy_empty: bool,
     /// `policy._CONFLICT_MARKERS`, lower-case.
-    conflict_markers: Vec<String>,
+    pub(crate) conflict_markers: Vec<String>,
     access: Access,
     /// The folder of the approval ledgers, which a page read shows and a search does not (`unapproved`).
     approvals: String,
@@ -137,7 +125,7 @@ pub(crate) struct Vault {
     /// ledger reads as unavailable and Python reports an `approval` field the engine does not render.
     pub(crate) held_fs: bool,
     /// `vault.APPEND_ONLY_KB_SUBPATHS`, the folders of captured text.
-    append_only: Vec<String>,
+    pub(crate) append_only: Vec<String>,
     /// `collection_store.ownership.layer_folders()`: vault-relative roots of the collection layers.
     pub(crate) layer_roots: Vec<String>,
 }
@@ -145,7 +133,7 @@ pub(crate) struct Vault {
 /// `access.access_config_path`, the file that gives folders their tiers.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Access {
+pub(crate) struct Access {
     file: String,
     /// `access.policy_file_stamp` when the worker's own load says that the file hides no page: its other tiers bound
     /// writes alone. Null when there is no file, or when it may hide a page; one that is there then refuses.
@@ -154,7 +142,7 @@ struct Access {
 
 impl Access {
     /// The file is still the one that the worker loaded, or still absent.
-    fn inert(&self) -> Result<(), Reason> {
+    pub(crate) fn inert(&self) -> Result<(), Reason> {
         let now = match fs::metadata(&self.file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(_) => return Err(Reason::Governance),
@@ -175,7 +163,7 @@ impl Access {
 pub(crate) struct StoreNames {
     parser_version_key: String,
     parser_version: i64,
-    deferred_index: String,
+    pub(crate) deferred_index: String,
     visibility_generation_key: String,
     /// `session_emission.custody_mark_file`: the file that holds the worker's mark that it saw pending
     /// custody for this vault, so an empty generation-0 snapshot means custody was lost, not that none
@@ -198,9 +186,9 @@ pub(crate) struct Names {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Registry {
-    /// SHA-256 hex of the shipped note-type pack the worker loaded. A type of the vault's own is in no pack, so its
-    /// pages refuse; it changes no shipped type (`note_types.Basis.resolve`).
-    note_types: String,
+    /// The page types that keep a recorded text (`note_types.raw`): the shipped ones, and those of the vault's own
+    /// registry.
+    raw_types: Vec<String>,
 }
 
 /// `reserved_paths`: the exact paths and trees of every internal-state descriptor, lower-case.
@@ -214,9 +202,9 @@ struct Reserved {
 /// `vault.VAULT_SCAN_SKIP_DIRS` and `VAULT_SCAN_SKIP_DIR_PREFIXES`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScanSkip {
-    names: Vec<String>,
-    prefixes: Vec<String>,
+pub(crate) struct ScanSkip {
+    pub(crate) names: Vec<String>,
+    pub(crate) prefixes: Vec<String>,
 }
 
 /// What the caller named, by the first rule of `page_names.resolve_page` that can take it.
@@ -256,6 +244,8 @@ pub(crate) struct Sources {
     pub(crate) protected_prefix: String,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
+    /// `source_coverage.CAPTURE_HEADING`, above the text of a Source that was saved as text.
+    capture: String,
     /// `extraction_parts.WINDOW_CHARS`.
     window: usize,
     /// `find_parts.MAX_PASSAGE_CHARS`: a window that ends at a line break shows at least this much.
@@ -282,9 +272,9 @@ struct Readings {
 
 /// A body that is a part of its page, and the fields that say so.
 #[derive(Debug, PartialEq)]
-struct Cut {
-    body: String,
-    fields: Vec<(String, J)>,
+pub(crate) struct Cut {
+    pub(crate) body: String,
+    pub(crate) fields: Vec<(String, J)>,
 }
 
 /// What ends the text on pages of an older release, by rules that this port leaves to Python.
@@ -293,7 +283,14 @@ const OLD_ENDS: [&str; 2] = ["\n## Artifact\n", "\n## Preserved notes\n"];
 impl Sources {
     /// The part of the page that a read shows, or None for all of it.
     fn cut(&self, page: &Page, raw: bool, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
-        match raw.then(|| self.window_at(&page.body, offset)).transpose()?.flatten() {
+        // Python asks whether the value is empty, and a number or a list there is left to it.
+        let media = match page.frontmatter.get("media_type") {
+            None | Some(Y::Null) => false,
+            Some(Y::Str(media)) => !media.is_empty(),
+            Some(_) if offset.is_some() => return Err(Reason::PageUnported),
+            Some(_) => true,
+        };
+        match raw.then(|| self.window_at(&page.body, media, offset)).transpose()?.flatten() {
             Some(cut) => Ok(Some(cut)),
             // Python answers an offset into a text that it shows whole with an error.
             None if offset.is_some_and(|offset| offset > 0) => Err(Reason::ArgsUnported),
@@ -301,23 +298,8 @@ impl Sources {
         }
     }
 
-    /// `commands._window_extracted_text`: the window at an offset of a text that is longer than one, or its start.
-    fn window_at(&self, body: &str, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
-        // Given an offset, Python cuts a transcript by another rule, however short it is. Each of its lines starts so.
-        let timed = |line: &&str| {
-            let line = line.trim_start_matches(fold::is_space);
-            line.strip_prefix('[').is_some_and(|line| line.starts_with(char::is_numeric))
-        };
-        if offset.is_some() && body.lines().filter(timed).count() > 1 {
-            return Err(Reason::PageUnported);
-        }
-        let Some(heading) = fold::heading_at(body, &self.extracted) else {
-            return Ok(None);
-        };
-        let rest = &body[heading + self.extracted.len()..];
-        if rest.chars().count() <= self.window {
-            return Ok(None);
-        }
+    /// What follows the heading of an extracted text, up to the end of that text (`preserve.extracted_text`).
+    fn extraction<'a>(&self, rest: &'a str) -> Result<&'a str, Reason> {
         let last = |text: &str, mark: &str| text.rfind(&format!("\n{mark}\n"));
         let end = self.ends.iter().filter_map(|mark| last(rest, mark)).max();
         if end.is_none() && OLD_ENDS.iter().any(|mark| rest.contains(mark)) {
@@ -325,10 +307,77 @@ impl Sources {
         }
         let end = end.unwrap_or(rest.len());
         let withheld = last(&rest[..(end + 1).min(rest.len())], &self.withheld);
-        let text = py_strip(&rest[..withheld.unwrap_or(end)]);
-        if text.chars().count() <= self.window {
+        Ok(py_strip(&rest[..withheld.unwrap_or(end)]))
+    }
+
+    /// `source_coverage.fenced_capture`: the text of an imported Source, in the fence that ends its page.
+    fn fenced<'a>(&self, body: &'a str) -> Option<&'a str> {
+        let head = body.strip_suffix('\n')?;
+        let (head, fence) = head.split_at(head.trim_end_matches('`').len());
+        let opening = format!("\n{}\n\n{fence}\n", self.capture);
+        let (_, text) = head.strip_suffix('\n').filter(|_| fence.len() >= 3)?.rsplit_once(&opening)?;
+        // The shortest fence that the text does not hold.
+        (!text.contains(fence) && (fence.len() == 3 || text.contains(&fence[1..]))).then_some(text)
+    }
+
+    /// The text that Python reads as a transcript: two of its lines or more start with their time
+    /// (`transcript_passages.source_text`, `is_transcript`).
+    fn transcript<'a>(&self, body: &'a str, media: bool) -> Result<Option<&'a str>, Reason> {
+        let timed = |text: &str| -> Result<bool, Reason> {
+            let times: Vec<bool> = text.split('\n').map(starts_timed).collect::<Result<_, _>>()?;
+            Ok(times.into_iter().filter(|timed| *timed).count() > 1)
+        };
+        // The first line can lose the spaces before it.
+        if body.lines().filter(|line| line.trim_start_matches(fold::is_space).starts_with('[')).count() < 2 {
             return Ok(None);
         }
+        let text = if let Some((head, rest)) = body.split_once(self.extracted.as_str()) {
+            let line = rest.split('\n').next().unwrap_or_default();
+            if !(head.is_empty() || head.ends_with('\n')) || !line.trim_matches([' ', '\t']).is_empty() {
+                return Ok(None);
+            }
+            let text = self.extraction(rest)?;
+            // Python asks a parser whether this is a heading. After a fence or a tag it may be code or raw HTML.
+            let opens = |line: &str| ["```", "~~~", "<"].iter().any(|mark| line.trim_start().starts_with(mark));
+            if head.lines().any(opens) && timed(text)? {
+                return Err(Reason::PageUnported);
+            }
+            text
+        } else if media || body.contains(&self.withheld) {
+            return Ok(None);
+        } else if let Some(text) = self.fenced(body) {
+            text
+        } else {
+            let heading = format!("{}\n", self.capture);
+            match body.strip_prefix(&heading).or_else(|| body.split_once(&format!("\n{heading}")).map(|(_, text)| text)) {
+                Some(text) => py_strip(text),
+                None => body,
+            }
+        };
+        // Text that the extraction withheld ends the citable text of a page.
+        Ok((!text.contains(&self.withheld) && timed(text)?).then_some(text))
+    }
+
+    /// `commands._window_extracted_text`: the window at an offset of a text that is longer than one, or its start. An
+    /// offset into a transcript gives a window however short the text is.
+    fn window_at(&self, body: &str, media: bool, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
+        let spoken = if offset.is_some() { self.transcript(body, media)? } else { None };
+        let text = if let Some(text) = spoken {
+            text
+        } else {
+            let Some(heading) = fold::heading_at(body, &self.extracted) else {
+                return Ok(None);
+            };
+            let rest = &body[heading + self.extracted.len()..];
+            if rest.chars().count() <= self.window {
+                return Ok(None);
+            }
+            let text = self.extraction(rest)?;
+            if text.chars().count() <= self.window {
+                return Ok(None);
+            }
+            text
+        };
         // A window could end inside an origin comment, which the worker would then not know as one.
         if !shown::origins(body).is_empty() {
             return Err(Reason::PageUnported);
@@ -362,7 +411,7 @@ impl Sources {
     }
 
     /// `commands._without_readings`: the page of a kept file without the block of its readings.
-    fn without_readings(&self, page: &Page) -> Result<Option<Cut>, Reason> {
+    pub(crate) fn without_readings(&self, page: &Page) -> Result<Option<Cut>, Reason> {
         let held = |key: &str| page.frontmatter.get(key).is_some();
         let counted = held("reading_units");
         if !(counted || held("ocr_confidence") || held("media_type")) {
@@ -411,6 +460,26 @@ impl Sources {
         let found = matches!(measured, "0" | "1") && engine.split('+').next() == Some("tesseract");
         found.then(|| ("ocr_text_available".to_owned(), J::Bool(measured == "1")))
     }
+}
+
+/// Whether a line starts with a time between brackets (`semantic_segments.TIMED_LINE_RE`): `[m:ss]` or `[h:mm:ss]`, each
+/// with one digit more or less before the seconds. Python also reads the digits of other scripts, and hours past what a
+/// number holds are none.
+fn starts_timed(line: &str) -> Result<bool, Reason> {
+    let Some((time, _)) = line.strip_prefix('[').and_then(|line| line.split_once(']')) else {
+        return Ok(false);
+    };
+    let parts: Vec<&str> = time.split(':').collect();
+    let (hours, minutes, seconds) = match parts[..] {
+        [minutes, seconds] => ("0", minutes, seconds),
+        [hours, minutes, seconds] => (hours, minutes, seconds),
+        _ => return Ok(false),
+    };
+    let digits = [hours, minutes, seconds].iter().all(|part| !part.is_empty() && part.chars().all(char::is_numeric));
+    if !digits || minutes.chars().count() > 2 || seconds.chars().count() != 2 {
+        return Ok(false);
+    }
+    if time.is_ascii() && hours.len() < 300 { Ok(true) } else { Err(Reason::PageUnported) }
 }
 
 impl State {
@@ -466,14 +535,12 @@ pub(crate) fn admit_owner(request: &Request, doors: &[&str]) -> Result<State, Re
 pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     let state = admit_owner(request, &["mcp"])?;
     let (page, part) = arguments(&request.args)?;
-    if matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none() {
+    if (matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none())
+        || (part == Part::History && state.history.is_none())
+    {
         return Err(Reason::RegistrySkew);
     }
     admit_vault(&state.vault)?;
-    if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {
-        return Err(Reason::RegistrySkew);
-    }
-    pack()?;
     governance_inert(&state.vault)?;
     let name = name_of(&page, &state)?;
     let root = Path::new(&state.vault.root);
@@ -496,10 +563,59 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     Ok(Admitted { state, name, page, part, loose, deadline })
 }
 
-/// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
-/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
-/// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
-/// it showed to whom.
+/// The vault's configuration, for a list of pages that no surface decides: the decisions of `admit` that name no page.
+pub(crate) fn settled(request: &Request) -> Result<State, Reason> {
+    let state = request.state.get("read").cloned().and_then(|value| serde_json::from_value(value).ok());
+    let state: State = state.ok_or(Reason::BadFrame)?;
+    admit_vault(&state.vault)?;
+    governance_inert(&state.vault)?;
+    Ok(state)
+}
+
+/// Who holds an id: how many pages, and the first of them by path as it is stored.
+pub(crate) struct Held {
+    pub holders: usize,
+    pub page: Option<StoredPage>,
+}
+
+pub(crate) struct StoredPage {
+    pub path: String,
+    pub body: Vec<u8>,
+    pub revision: i64,
+}
+
+/// The holders of each id in the window's snapshot (`memory_refs.paths_for_ids_read_only`, then `get_page`). A page that
+/// a read by its path would refuse is refused here too.
+pub(crate) fn held(window: &mut Window, state: &State, ids: &[String]) -> Result<Vec<Held>, Reason> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let control = window.control();
+    custody_known(window, state, &control)?;
+    let reader = Reader { conn: window.read(Path::new(STORE_FILE))?, control: &control, state };
+    reader.parser_current()?;
+    reader.backlog_readable()?;
+    let stored = |path: String| {
+        if !served_path(&path, state) || reader.superseded(&path)? || !reader.stored_frontmatter_lacks(&path, &state.refuse_keys)? {
+            return Err(Reason::PageUnported);
+        }
+        no_symlinks(state, &path)?;
+        let row = "SELECT body, revision FROM store_pages WHERE path = ?";
+        let row = reader.conn.query_row(row, [&path], |row| Ok((row.get(0)?, row.get(1)?)));
+        let (body, revision) = row.map_err(reader.fail(Reason::PageUnported))?;
+        Ok(StoredPage { path, body, revision })
+    };
+    let one = |id: &String| {
+        let (owners, _) = reader.owners(id)?;
+        Ok(Held { holders: owners.len(), page: owners.into_iter().next().map(stored).transpose()? })
+    };
+    ids.iter().map(one).collect()
+}
+
+/// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its history or its units (`part`), for
+/// its frontmatter alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
+/// `part: brief` stays with Python, whole: a brief ranks the topic's pages with an index that the worker holds, signs the
+/// place where the next read goes on, and writes what it showed to whom. So does the history of one unit.
 fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
     let given = |name: &str| args.get(name).filter(|value| !value.is_null());
@@ -525,6 +641,7 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     }
     let part = match (given("part").map(Value::as_str), asked) {
         (None | Some(Some("text")), asked) => asked,
+        (Some(Some("history")), Part::Text(None)) => Part::History,
         (Some(Some("units")), Part::Text(None)) => Part::Units,
         // Python shows the one unit, whatever part the read names beside it.
         (Some(Some("units")), Part::Unit(reference)) => Part::Unit(reference),
@@ -631,23 +748,29 @@ fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')
 }
 
-/// A folder or file stem this port serves: letters, digits and the marks below, starting with an ASCII letter or
-/// digit and not ending with a space (vault.py:740 drops a trailing space, so the name on disk would differ). It has
-/// no dot and no mark that a link or a path reads. Python compares names in their NFKC form (`reserved_paths._fold`),
-/// so a name with another form refuses.
+/// The managed root's own name: a plain name without a dot that starts with an ASCII letter or digit.
 pub(crate) fn plain_segment(segment: &str) -> bool {
-    let letter = |c: char| !c.is_ascii() && c.is_alphanumeric();
-    segment.chars().all(|c| name_char(c) || letter(c) || "'(),;&+\u{2013}\u{2014}".contains(c))
-        && segment.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && !segment.ends_with(' ')
-        && segment.nfkc().eq(segment.chars())
+    plain_name(segment) && !segment.contains('.') && segment.starts_with(|c: char| c.is_ascii_alphanumeric())
 }
 
-/// The stem of a page's file: a plain name, or several with a dot between them, as the page of a file that was kept
-/// (`scan.pdf.md`). No reserved name pattern matches a page with such a name: each one needs a name that starts with a
-/// dot, or that ends otherwise.
-fn plain_stem(stem: &str) -> bool {
-    stem.split('.').all(|part| !part.is_empty() && !part.ends_with(' ')) && plain_segment(&stem.replace('.', "-"))
+/// A folder name or a file stem that this port serves: one that Python reads as it is written. It starts with no dot
+/// and no underscore, as Evermatter's own names do, and no part of it ends with a space or a dot, which Windows drops.
+/// It has no mark that a link, an address or a path reads, and no character without a width. Python compares names in
+/// their NFKC form (`reserved_paths._fold`), so a name with another form refuses.
+fn plain_name(name: &str) -> bool {
+    let shown = |c: char| !c.is_ascii() && !matches!(c.general_category_group(), Group::Other | Group::Separator);
+    name.chars().all(|c| name_char(c) || shown(c) || ".'(),;&+!$=@~{}^".contains(c))
+        && !name.starts_with([' ', '_', '~'])
+        && name.split('.').all(|part| !part.is_empty() && !part.ends_with(' '))
+        && fold::nfkc(name).as_deref() == Some(name)
+}
+
+/// A folder of pages. None of those that hold the parts or the frames of another page is one, nor is an exported store,
+/// the one reserved name that starts with no dot.
+fn plain_folder(name: &str, state: &State) -> bool {
+    let folded = name.to_lowercase();
+    let ends = [".md", &state.sources.parts, &state.sources.frames];
+    plain_name(name) && !folded.contains(".sqlite") && !ends.iter().any(|end| folded.ends_with(end))
 }
 
 /// Python's `str.strip()`: `str.isspace` is Rust's `char::is_whitespace` plus U+001C to U+001F.
@@ -691,7 +814,7 @@ fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
 }
 
 /// `str(uuid.UUID(value))` == value (memory_refs.py:119): lower-case hex in the 8-4-4-4-12 form.
-pub(crate) fn canonical_uuid(value: &str) -> bool {
+pub fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -700,7 +823,7 @@ pub(crate) fn canonical_uuid(value: &str) -> bool {
 }
 
 /// `page_ids.is_page_id`.
-fn is_short_id(value: &str) -> bool {
+pub(crate) fn is_short_id(value: &str) -> bool {
     let base32 = |c: char| c.is_ascii_lowercase() || ('2'..='7').contains(&c);
     value.len() == HEAD_CHARS + 1 + VERSION_CHARS
         && value.char_indices().all(|(at, c)| {
@@ -724,7 +847,7 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// A path this port reads: a Markdown page below the managed root whose every name is plain, which
 /// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
-fn served_path(path: &str, state: &State) -> bool {
+pub(crate) fn served_path(path: &str, state: &State) -> bool {
     !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(false)
 }
 
@@ -735,7 +858,7 @@ fn manifest_path(path: &str, state: &State) -> bool {
 
 /// Whether a path is at or below the root of a collection layer (`structured_collections._portable_path_key`). None where
 /// the supported Pythons do not agree on a name.
-fn layered(path: &str, state: &State) -> Option<bool> {
+pub(crate) fn layered(path: &str, state: &State) -> Option<bool> {
     let path = fold::label_key(path)?;
     for layer in &state.vault.layer_roots {
         let below = path.strip_prefix(fold::label_key(layer)?.as_str());
@@ -747,15 +870,17 @@ fn layered(path: &str, state: &State) -> Option<bool> {
 }
 
 fn plain_path(path: &str, state: &State) -> bool {
-    let Some(below) = path.strip_prefix(&state.vault.managed_prefix) else {
-        return false;
-    };
+    path.strip_prefix(&state.vault.managed_prefix).is_some_and(|below| plain_below(path, below, state))
+}
+
+/// Whether each name of `below`, the end of `path`, is plain, and none is skipped by a scan or kept for Evermatter.
+fn plain_below(path: &str, below: &str, state: &State) -> bool {
     let segments: Vec<&str> = below.split('/').collect();
     let (leaf, folders) = segments.split_last().expect("split yields one item");
     let Some(stem) = leaf.strip_suffix(".md") else {
         return false;
     };
-    if !folders.iter().all(|folder| plain_segment(folder)) || !(plain_stem(stem) || *leaf == MANIFEST_FILE) {
+    if !folders.iter().all(|folder| plain_folder(folder, state)) || !(plain_name(stem) || *leaf == MANIFEST_FILE) {
         return false;
     }
     let skipped = |segment: &&str| {
@@ -783,7 +908,7 @@ fn device_name(name: &str, state: &State) -> bool {
 
 /// Whether Evermatter keeps its own state at `path`, which is `below` the managed root. So does a name that no fold is
 /// known for.
-fn reserved(path: &str, below: &str, state: &State) -> bool {
+pub(crate) fn reserved(path: &str, below: &str, state: &State) -> bool {
     let under = |base: &str, value: &str| {
         value == base || value.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
     };
@@ -796,12 +921,12 @@ fn reserved(path: &str, below: &str, state: &State) -> bool {
 }
 
 /// A file or folder name below a skill's folder that this port serves. Python lists a conflict copy of a page as a file.
-fn plain_file(name: &str, state: &State) -> bool {
-    plain_stem(name.trim_start_matches('_')) && !device_name(name, state) && !name.contains(".sync-conflict-")
+pub(crate) fn plain_file(name: &str, state: &State) -> bool {
+    plain_name(name.trim_start_matches('_')) && !device_name(name, state) && !name.contains(".sync-conflict-")
 }
 
 /// No folder on the way to the page is a symlink (the resolver refuses one as an unsafe path).
-fn no_symlinks(state: &State, path: &str) -> Result<(), Reason> {
+pub(crate) fn no_symlinks(state: &State, path: &str) -> Result<(), Reason> {
     let mut at = PathBuf::from(&state.vault.root);
     for segment in path.split('/') {
         at.push(segment);
@@ -815,45 +940,17 @@ fn no_symlinks(state: &State, path: &str) -> Result<(), Reason> {
     Ok(())
 }
 
-/// The note-type entries of the shipped pack, by key.
-fn pack() -> Result<&'static Y, Reason> {
-    static PACK: OnceLock<Option<Y>> = OnceLock::new();
-    PACK.get_or_init(|| {
-        yaml::parse(NOTE_TYPES_PACK, Mode::Pack)
-            .ok()
-            .and_then(|value| value.get("entries").cloned())
-    })
-    .as_ref()
-    .ok_or(Reason::RegistrySkew)
-}
-
-/// Whether the page is raw, for a page type this port renders: none, or a shipped type with a role that it reads
-/// and an entry that sets nothing that changes a read. The key is compared as written: Python folds case in some
-/// readers and not in others, so any other spelling refuses.
-fn raw_type(frontmatter: &Y) -> Result<bool, Reason> {
-    let key = match frontmatter.get("type") {
-        None | Some(Y::Null) => return Ok(false),
-        Some(Y::Str(key)) => key,
-        Some(_) => return Err(Reason::PageUnported),
-    };
-    let Some(Y::Map(entry)) = pack()?.get(key) else {
-        return Err(Reason::PageUnported);
-    };
-    let inert = entry
-        .iter()
-        .all(|(name, _)| INERT_ENTRY_KEYS.contains(&name.as_str()));
-    match frontmatter_role(entry) {
-        Some(role) if inert && WRITTEN_ROLES.contains(&role) => Ok(false),
-        Some(role) if inert && RAW_ROLES.contains(&role) => Ok(true),
-        _ => Err(Reason::PageUnported),
-    }
-}
-
-fn frontmatter_role(entry: &[(String, Y)]) -> Option<&str> {
-    let attributes = entry.iter().find(|(name, _)| name == "attributes")?;
-    match attributes.1.get("role") {
-        Some(Y::Str(role)) => Some(role),
-        _ => None,
+/// `note_types.Basis.selects(type, note_types.raw)`: whether a read shows the page's text as stored, with its version.
+/// No other type changes a read, so a page with a type that no registry has reads as any other page.
+fn raw_type(frontmatter: &Y, registry: &Registry) -> Result<bool, Reason> {
+    match frontmatter.get("type") {
+        None | Some(Y::Null) => Ok(false),
+        Some(Y::Str(written)) => {
+            let key = fold::casefold(written.trim_matches(fold::is_space)).ok_or(Reason::PageUnported)?;
+            Ok(registry.raw_types.contains(&key))
+        }
+        // Python compares the text that such a value prints as.
+        Some(_) => Err(Reason::PageUnported),
     }
 }
 
@@ -883,22 +980,22 @@ pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Rea
 }
 
 /// One stored page, parsed as `find_corpus.parse_page` parses it.
-struct Page {
+pub(crate) struct Page {
     path: String,
-    sha256: String,
-    mtime: f64,
-    revision: i64,
+    pub(crate) sha256: String,
+    pub(crate) mtime: f64,
+    pub(crate) revision: i64,
     /// Whether the page has a header. One without it reads as an empty mapping.
     headed: bool,
     /// What the file holds before its body.
-    head: String,
-    frontmatter: Y,
-    body: String,
+    pub(crate) head: String,
+    pub(crate) frontmatter: Y,
+    pub(crate) body: String,
 }
 
 /// Characters that Python reads differently from a byte-exact reader: newline translation
 /// (`markdown_lf`), a byte-order mark, line separators that `str.splitlines` breaks on, and controls.
-fn plain_text(text: &str) -> bool {
+pub(crate) fn plain_text(text: &str) -> bool {
     !text.chars().any(|c| {
         matches!(c, '\r' | '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{fffe}' | '\u{ffff}')
             || (c.is_control() && c != '\t' && c != '\n')
@@ -949,7 +1046,7 @@ impl Page {
         let (head, frontmatter, body) = if headed {
             let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
             let head = text.strip_suffix(body).ok_or(Reason::PageUnported)?.to_owned();
-            let read = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
+            let read = yaml::parse_while(header, &|| !control.late())
                 .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
             (head, read, body.to_owned())
         } else {
@@ -1032,7 +1129,7 @@ fn uuid_bytes(id: &str) -> Vec<u8> {
 }
 
 /// `page_ids.id_head` (page_ids.py:46).
-fn id_head(id: Option<&str>, path: &str) -> String {
+pub(crate) fn id_head(id: Option<&str>, path: &str) -> String {
     match id {
         Some(id) => base32(&uuid_bytes(id)[..5], HEAD_CHARS),
         None => base32(&sha256::digest(path.as_bytes())[..5], HEAD_CHARS),
@@ -1050,13 +1147,17 @@ pub(crate) fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> Strin
 
 /// `page_ids.part_id`: the short id of a part, of its lasting identity and its present version.
 pub(crate) fn part_id(identity: &str, version: &str) -> String {
-    let head = base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS);
-    format!("{head}.{}", base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+    format!("{}.{}", part_head(identity), base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+}
+
+/// `page_ids.part_head`: the half of the id that lasts.
+pub(crate) fn part_head(identity: &str) -> String {
+    base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS)
 }
 
 /// The first 8 hex digits an id with this head starts with, and the first string after them
 /// (`page_names._owners_for_head`, page_names.py:297, and `memory_refs.store_owners_by_prefix`).
-fn head_range(head: &str) -> (String, String) {
+pub(crate) fn head_range(head: &str) -> (String, String) {
     let mut value = 0u64;
     for c in format!("{head}a").chars() {
         let digit = match c {
@@ -1158,7 +1259,7 @@ impl Reader<'_> {
     }
 
     /// The stored pages below a folder, by their path relative to it.
-    fn below(&self, folder: &str) -> Result<BTreeMap<String, Stored>, Reason> {
+    pub(crate) fn below(&self, folder: &str) -> Result<BTreeMap<String, Stored>, Reason> {
         let prefix = format!("{folder}/");
         let mut pages = self
             .conn
@@ -1173,7 +1274,7 @@ impl Reader<'_> {
         found
     }
 
-    fn pending(&self, path: &str) -> Result<bool, Reason> {
+    pub(crate) fn pending(&self, path: &str) -> Result<bool, Reason> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM store_derivation_queue WHERE path = ? AND operation = 'derive')",
@@ -1183,7 +1284,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
+    pub(crate) fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
         let row = self
             .conn
             .query_row(
@@ -1247,9 +1348,34 @@ impl Reader<'_> {
         Ok(Some((file.0, file.1, generation)))
     }
 
+    /// The bytes of a page outside the managed root, which the store does not hold. Python's walk of the vault takes the
+    /// file (`vault._vault_walk_name`); one of which this port is not sure of that refuses.
+    pub(crate) fn outside_file(&self, path: &str) -> Result<Vec<u8>, Reason> {
+        let managed = path.to_lowercase().starts_with(&self.state.vault.managed_prefix.to_lowercase());
+        let taken = !managed
+            && !path.ends_with(MANIFEST_FILE)
+            && !path.contains(".sync-conflict-")
+            && plain_below(path, path, self.state)
+            && layered(path, self.state) == Some(false);
+        if !taken {
+            return Err(Reason::PageUnported);
+        }
+        no_symlinks(self.state, path)?;
+        let file = steady_file(Path::new(&self.state.vault.root), path).ok_or(Reason::PageUnported)?;
+        Ok(file.0)
+    }
+
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
-    /// port cannot parse refuses, since Python would count whatever it holds.
+    /// port cannot parse refuses, since Python would count whatever it holds. A page that the reference scan
+    /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
+        // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        let ScanSkip { names, prefixes } = &self.state.scan_skip;
+        let skipped = |part: &str| names.iter().any(|name| name == part) || prefixes.iter().any(|start| part.starts_with(start));
+        let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
+        if !page || path.split('/').any(skipped) {
+            return Ok(None);
+        }
         match self.page(path)? {
             None => Ok(None),
             Some(page) => match identity(&page.frontmatter, &self.state.names.identity_keys)? {
@@ -1262,7 +1388,7 @@ impl Reader<'_> {
     /// The pages that hold `id` (`memory_refs._owners_at`, memory_refs.py:2151): each settled row,
     /// and each waiting page whose bytes hold it, whether it has a stale row or a recorded claim.
     /// It also says whether any row or claim named the id at all.
-    fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
+    pub(crate) fn owners(&self, id: &str) -> Result<(BTreeSet<String>, bool), Reason> {
         let mut rows = self
             .conn
             .prepare(
@@ -1323,7 +1449,7 @@ impl Reader<'_> {
     }
 
     /// Every derived page is in the index of titles.
-    fn titles_whole(&self) -> Result<(), Reason> {
+    pub(crate) fn titles_whole(&self) -> Result<(), Reason> {
         let whole: bool = self
             .conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
@@ -1413,7 +1539,7 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    fn settled_id(&self, path: &str) -> Result<Option<String>, Reason> {
+    pub(crate) fn settled_id(&self, path: &str) -> Result<Option<String>, Reason> {
         self.conn
             .query_row(
                 "SELECT exomem_id FROM identities WHERE path = ? AND status = 'valid'",
@@ -1426,7 +1552,7 @@ impl Reader<'_> {
     }
 
     /// The ids that start with `leading` (`memory_refs.store_owners_by_prefix`, memory_refs.py:2248).
-    fn ids_in(&self, leading: &str, end: &str) -> Result<BTreeSet<String>, Reason> {
+    pub(crate) fn ids_in(&self, leading: &str, end: &str) -> Result<BTreeSet<String>, Reason> {
         let mut statement = self
             .conn
             .prepare(
@@ -1550,7 +1676,7 @@ impl Reader<'_> {
 ///
 /// A write that waits changes no page read. Python takes the id of its page from the bytes that the page holds now
 /// (`memory_refs._settled_projection`), and the reader does the same for each page whose derivation has not run.
-fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
+pub(crate) fn custody_known(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
     let name = Path::new(&state.store.deferred_index);
     let generation = match window.granted(name) {
         false => Some("0".to_owned()),
@@ -1607,7 +1733,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let state = &admitted.state;
     let control = window.control();
     custody_known(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader {
         conn,
@@ -1686,7 +1812,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         state.current(id)?;
     }
     let header_only = admitted.part == Part::Header;
-    if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
+    if manifest && matches!(admitted.part, Part::History | Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
@@ -1710,7 +1836,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let derived = !reader.pending(&page.path)?;
     if derived {
         // A derived page's identity row says what its bytes say (`memory_refs.identity_row`);
-        // a row that disagrees means the two readers would name the page differently.
+        // a row that disagrees is a damaged index. Python then shows the page without its ref, and it stays with Python:
+        // nothing here tells which of the two is wrong.
         let expected = match &held {
             Identity::Missing => ("missing", None),
             Identity::Valid(id) => ("valid", Some(id.as_str())),
@@ -1733,9 +1860,16 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         }
     };
     let skill = skill_of(&page, state)?;
+    let mode = skill.as_ref().map(|_| skill::mode(&state.skills, &page.frontmatter)).transpose()?;
+    // Python leaves the text out of a read of a skill that is off (`skill_block.without_text`).
+    let off = mode == Some(skill::Mode::Disabled);
+    if off && !header_only && (admitted.part != Part::Text(None) || cut.is_some()) {
+        return Err(Reason::PageUnported);
+    }
     if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
-        return header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision);
+        let skill = skill.as_deref().zip(mode);
+        return header(request, &page, skill, reference.as_deref(), ocr, state, revision);
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
@@ -1764,9 +1898,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         _ => None,
     };
     if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
-        let (mut fields, found) = units.one(&reader, asked, &page.frontmatter)?;
+        let (mut fields, found, linked) = units.one(&reader, asked, &page.frontmatter)?;
         fields.extend(evidence_version(&page).filter(|_| raw && found));
-        return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
+        return Ok(served(request, &page, memory_ref, fields, linked, false, revision));
     }
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
@@ -1784,7 +1918,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     // captured with.
     let titled = state.surface.links_by_title && !raw;
     let body = cut.as_ref().map_or(&page.body, |cut| &cut.body);
-    let (shown, listed) = shown_text(&reader, admitted, body, titled, units.as_ref())?;
+    let (shown, listed) = if off {
+        (Shown { body: String::new(), records: Vec::new() }, None)
+    } else {
+        shown_text(&reader, admitted, body, titled, units.as_ref())?
+    };
     // Python scans the whole file as it is stored, before it shows the links by title. The door scans what stands here.
     let stored = if whole && shown.body != page.body { format!("{}{}", page.head, page.body) } else { String::new() };
     control.stop_reason().map_or(Ok(()), Err)?;
@@ -1805,15 +1943,20 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.extend(named);
         // The file with its links shown as in the body, which ends it.
         let content = whole.then(|| ("content".to_owned(), J::Str(format!("{}{}", page.head, shown.body))));
-        fields.extend([
-            ("path".to_owned(), J::str(&page.path)),
-            frontmatter,
-            ("body".to_owned(), J::Str(shown.body)),
-            ("content_hash".to_owned(), J::str(&page.sha256)),
-            mtime,
-        ]);
+        fields.extend([("path".to_owned(), J::str(&page.path)), frontmatter]);
+        fields.extend((!off).then(|| ("body".to_owned(), J::Str(shown.body))));
+        fields.extend([("content_hash".to_owned(), J::str(&page.sha256)), mtime]);
+        let rules = state.history.as_ref().filter(|_| admitted.part == Part::History);
+        if let Some(rules) = rules {
+            fields.push(("history".to_owned(), history::logged(&reader, rules, &page.path)?));
+        }
         fields.extend(content);
-        fields.extend(evidence_version(&page).filter(|_| raw));
+        // Python takes the versions out of the reply for a page without a ref, and then the version of its text too
+        // (`egress.postfilter`).
+        fields.extend(evidence_version(&page).filter(|_| raw && (rules.is_none() || memory_ref.is_some())));
+        if let (Some(rules), Some(memory_ref)) = (rules, &memory_ref) {
+            fields.push(("revision_history".to_owned(), history::kept(&reader, rules, memory_ref)?));
+        }
     }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
@@ -1821,14 +1964,22 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
     }
-    if skill.is_some() {
-        skill::starts_on(&state.skills, &page.frontmatter)?;
-        let skills = linked_skills(&reader, &page, body, &mut records)?;
-        let files = folder_files(&reader, &page, &mut records)?;
-        fields.push(("skill".to_owned(), skill::block(&state.skills, Some((skills, files)))));
+    if let Some(mode) = mode {
+        let mut shown = skill::Shown { skills: Vec::new(), explicit: false, files: Vec::new() };
+        if !off {
+            (shown.skills, shown.explicit) = linked_skills(&reader, &page, body, &mut records)?;
+            shown.files = folder_files(&reader, &page, &mut records)?;
+        }
+        fields.push(("skill".to_owned(), skill::block(&state.skills, mode, Some(shown))));
     }
     fields.extend(ocr);
     let mut reply = served(request, &page, memory_ref, fields, records, false, revision);
+    if admitted.part == Part::History {
+        // Python reads the page once more for its versions, and logs both reads.
+        let mut both = left(&page.path, false, true);
+        both.append(&mut reply.intents);
+        reply.intents = both;
+    }
     reply.records[0].fragment = stored;
     Ok(reply)
 }
@@ -1848,7 +1999,7 @@ pub(crate) fn steady_file(root: &Path, path: &str) -> Option<(Vec<u8>, f64)> {
 
 /// Whether the page is a captured Source, which a manifest never is.
 fn raw_page(page: &Page, state: &State) -> Result<bool, Reason> {
-    Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter)?)
+    Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter, &state.registry)?)
 }
 
 /// The name of the skill that the page is.
@@ -1863,8 +2014,11 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
 }
 
 /// The skills that `body`, what a read shows of a skill, links by their paths, in its order (`skill_block.linked_batch`),
-/// and a record of each. Python asks its resolver for a link by title and for a page that is not there.
-fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
+/// whether one of them is for the person alone to ask for, and a record of each. Python asks its resolver for a link by
+/// title and for a page that is not there.
+fn linked_skills(
+    reader: &Reader, page: &Page, body: &str, records: &mut Vec<Record>,
+) -> Result<(Vec<J>, bool), Reason> {
     let state = reader.state;
     let mut links = shown::targets(body)?;
     links.retain(|link| skill::may_be_linked(link));
@@ -1874,7 +2028,7 @@ fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Rec
         return Err(Reason::PageUnported);
     }
     let mut seen = BTreeSet::from([page.path.clone()]);
-    let mut skills = Vec::new();
+    let (mut skills, mut explicit) = (Vec::new(), false);
     for link in links {
         let path = if link.ends_with(".md") { link.to_owned() } else { format!("{link}.md") };
         if !path.starts_with(&state.vault.managed_prefix) || !served_path(&path, state) {
@@ -1888,7 +2042,11 @@ fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Rec
         let Some(name) = skill_of(&linked, state)? else {
             continue;
         };
-        skill::starts_on(&state.skills, &linked.frontmatter)?;
+        let mode = skill::mode(&state.skills, &linked.frontmatter)?;
+        if mode == skill::Mode::Disabled {
+            continue;
+        }
+        explicit |= mode == skill::Mode::Explicit;
         let reference = match identity(&linked.frontmatter, &state.names.identity_keys)? {
             Identity::Missing => None,
             Identity::Valid(id) => {
@@ -1900,10 +2058,10 @@ fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Rec
             }
         };
         let reference = reference.unwrap_or_else(|| path.clone());
-        skills.push(J::Obj(vec![("name".to_owned(), J::Str(name)), ("ref".to_owned(), J::str(&reference))]));
+        skills.push(skill::linked(&state.skills, mode, name, &reference));
         records.push(Record { unit: reference, path, revision: linked.revision, fragment: String::new(), whole: false });
     }
-    Ok(skills)
+    Ok((skills, explicit))
 }
 
 /// The fields for the files in the folder of a skill, and a record of each, so that the worker decides their release too.
@@ -1984,7 +2142,7 @@ fn shown_text(
 
 /// Whether more than one valid row names `id`: Python then admits owners by release
 /// (`_unique_admitted_owners`, memory_refs.py:2190), which the port does not decide.
-fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
+pub(crate) fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
     reader
         .conn
         .query_row(
@@ -2015,22 +2173,21 @@ fn written_name(
 fn header(
     request: &Request,
     page: &Page,
-    skill: Option<&str>,
+    skill: Option<(&str, skill::Mode)>,
     reference: Option<&str>,
     ocr: Option<(String, J)>,
     state: &State,
     revision: Option<i64>,
 ) -> Result<Reply, Reason> {
     let memory_ref = memory_ref(reference, state);
-    let mut fields = written_name(page, skill, reference, state)?;
+    let mut fields = written_name(page, skill.map(|(name, _)| name), reference, state)?;
     fields.extend([
         ("frontmatter".to_owned(), page.frontmatter.to_json()),
         ("has_frontmatter".to_owned(), J::Bool(page.headed)),
     ]);
     fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
-    if skill.is_some() {
-        skill::starts_on(&state.skills, &page.frontmatter)?;
-        fields.push(("skill".to_owned(), skill::block(&state.skills, None)));
+    if let Some((_, mode)) = skill {
+        fields.push(("skill".to_owned(), skill::block(&state.skills, mode, None)));
     }
     fields.extend(ocr);
     Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
@@ -2069,24 +2226,24 @@ fn served(
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: vec![
-            // `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
-            J::obj([
-                ("kind", J::str("query_log")),
-                ("tool", J::str("get")),
-                ("read_path", J::str(&page.path)),
-                ("frontmatter_only", J::Bool(header_only)),
-                ("include_history", J::Bool(false)),
-            ]),
-            J::obj([
-                ("kind", J::str("heat")),
-                ("paths", J::Arr(vec![J::str(&page.path)])),
-                ("reason", J::str("read")),
-            ]),
-        ],
+        intents: left(&page.path, header_only, false),
         revision,
         timings: Timings::default(),
     }
+}
+
+/// What a read leaves: `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
+fn left(path: &str, header_only: bool, history: bool) -> Vec<J> {
+    vec![
+        J::obj([
+            ("kind", J::str("query_log")),
+            ("tool", J::str("get")),
+            ("read_path", J::str(path)),
+            ("frontmatter_only", J::Bool(header_only)),
+            ("include_history", J::Bool(history)),
+        ]),
+        J::obj([("kind", J::str("heat")), ("paths", J::Arr(vec![J::str(path)])), ("reason", J::str("read"))]),
+    ]
 }
 
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`
@@ -2170,27 +2327,17 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
+    /// Catches an engine that shows a unit's links where Python says that it could not check them.
     #[test]
-    fn a_unit_with_a_stored_link_is_left_to_python() {
+    fn links_need_a_page_that_the_graph_has_as_it_is_now() {
         let conn = Connection::open_in_memory().unwrap();
         let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
         let reader = Reader { conn: &conn, control: &control, state: &state };
-        let source = units::Source { path: "Quay.md", sha256: "now", revision: 1, body: "", parent: String::new() };
-        let look = |name| units::unlinked(&reader, &source, name);
-        assert_eq!(look(None), Err(Reason::UnitLinks), "a store that keeps no links");
-        conn.execute_batch(
-            "CREATE TABLE store_unit_ids(id, parent_path, parent_ref, anchor);\
-             CREATE TABLE store_relationships(id, source_unit_id, retired_revision);\
-             CREATE TABLE graph_nodes(node_key, metadata);\
-             INSERT INTO store_unit_ids VALUES('1', 'Quay.md', NULL, 'linked'), ('2', 'Quay.md', NULL, 'retired');\
-             INSERT INTO store_unit_ids VALUES('3', 'Pier.md', NULL, 'free');\
-             INSERT INTO store_relationships VALUES('a', '1', NULL), ('b', '1', 4), ('c', '2', 4), ('d', '3', NULL);",
-        )
-        .unwrap();
-        assert_eq!(look(Some("retired")), Err(Reason::UnitLinks), "a page that the graph does not have");
-        for (hash, parser, complete, retired) in [
-            ("now", 17, true, Ok(())),
+        let look = || units::graphed(&reader, "Quay.md", "now");
+        conn.execute_batch("CREATE TABLE graph_nodes(node_key, metadata);").unwrap();
+        assert_eq!(look(), Err(Reason::UnitLinks), "a page that the graph does not have");
+        for (hash, parser, complete, found) in [
+            ("now", 17, true, Ok(None)),
             ("before", 17, true, Err(Reason::UnitLinks)),
             ("now", 16, true, Err(Reason::UnitLinks)),
             ("now", 17, false, Err(Reason::UnitLinks)),
@@ -2199,9 +2346,7 @@ mod tests {
                 "parent_source_hash": hash, "parser_version": parser, "structural_complete": complete}});
             conn.execute("DELETE FROM graph_nodes", []).unwrap();
             conn.execute("INSERT INTO graph_nodes VALUES('file:Quay.md', ?)", [row.to_string()]).unwrap();
-            assert_eq!(look(Some("retired")), retired, "{row}");
-            assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
-            assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+            assert_eq!(look(), found, "{row}");
         }
     }
 
@@ -2305,13 +2450,16 @@ mod tests {
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
             "sources": {"corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
-                        "extracted": "## Extracted text", "window": 5, "passage": 3,
+                        "extracted": "## Extracted text", "capture": "## Capture", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
                         "ocr_text": "ocr-v1:", "video_hosts": ["films.example"]},
-            "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
-                       "links": 20, "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
-            "registry": {"note_types": ""},
+            "skills": {"follow": "Follow it.", "linked_explicit": "Or not.", "explicit_only": "Ask.", "switched_off": "Off.",
+                       "mode_change": "Set a key.", "model_key": "model-off", "user_key": "user", "status_key": "status",
+                       "modes": {"default": "default", "explicit": "asked", "agent": "agent", "disabled": "off"},
+                       "statuses": {"active": "live", "laid-up": "retired"}, "links": 20,
+                       "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
+            "registry": {"raw_types": ["source", "evidence", "tide-log"]},
             "refuse_keys": ["media_type"], "refuse_header_keys": [],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
             "scan_skip": {"names": ["_trash"], "prefixes": [".exomem-batch-"]},
@@ -2365,6 +2513,20 @@ mod tests {
             let asked = read(serde_json::json!({"page": "a", "part": "units", "options": options}));
             assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
         }
+        for (options, part) in [
+            (serde_json::json!(null), Ok(Part::History)),
+            (serde_json::json!({"include_raw": false}), Ok(Part::History)),
+            (serde_json::json!({"unit_ref": "u"}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"frontmatter_only": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"include_raw": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"offset": 0}), Err(Reason::ArgsUnported)),
+        ] {
+            let asked = read(serde_json::json!({"page": "a", "part": "history", "options": options}));
+            assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
+        }
+        for part in ["brief", "outline"] {
+            assert_eq!(read(serde_json::json!({"page": "a", "part": part})), Err(Reason::ArgsUnported));
+        }
     }
 
     /// `/proc` is a mount on each Linux system, so this needs no right to make one.
@@ -2416,14 +2578,32 @@ mod tests {
         let kept = "Knowledge Base/Evidence/Harbour/scan.v2.pdf.md";
         assert_eq!(name_of(kept, &state), Ok(Name::Path(kept.into())));
         assert_eq!(name_of("Evidence/Harbour/scan.v2.pdf.md", &state), Ok(Name::Path(kept.into())));
+        // Catches a page left to Python for a first letter or a mark that changes nothing in its path.
+        for path in [
+            "Knowledge Base/Notes/v1.2/a.md", "Knowledge Base/Notes.d/a.md", "Knowledge Base/\u{dc}bersicht/\u{c9}t\u{e9}.md",
+            "Knowledge Base/Notes/(draft) Wait!.md", "Knowledge Base/Notes/50 \u{20ac} = half + ~more~.md",
+            "Knowledge Base/Notes/\u{201c}Low\u{201d} water.md",
+        ] {
+            assert_eq!(name_of(path, &state), Ok(Name::Path(path.into())), "{path}");
+        }
         for refused in [
             "Evidence/Harbour/scan.v2.pdf",
             "Knowledge Base/Notes/v1..2.md",
             "Knowledge Base/Notes/.v1.md",
             "Knowledge Base/Notes/v1..md",
             "Knowledge Base/Notes/v1 .2.md",
-            "Knowledge Base/Notes.d/a.md",
             "Knowledge Base/Notes/con.pdf.md",
+            // Names that Evermatter writes: a page before its save, a protected one, a part, a frame, an exported store.
+            "Knowledge Base/Notes/_draft.md",
+            "Knowledge Base/Notes/~a.md",
+            "Knowledge Base/Sources/scan.sources.parts/a.md",
+            "Knowledge Base/Sources/scan.sources.frames/a.md",
+            "Knowledge Base/collections.sqlite.exported-1/a.md",
+            // A coded character, a folder with a page's ending, and a character without a width.
+            "Knowledge Base/Notes/a%20b.md",
+            "Knowledge Base/Notes/x.md/a.md",
+            "Knowledge Base/Notes/a\u{200b}b.md",
+            "Knowledge Base/Notes/Low\u{2026}.md",
             "Retry policy#Limits",
             "[[Retry policy]]",
             " Knowledge Base/Notes/a.md",
@@ -2500,7 +2680,7 @@ mod tests {
             revision: 1,
             headed: true,
             head: String::new(),
-            frontmatter: yaml::parse(frontmatter, Mode::Frontmatter).unwrap(),
+            frontmatter: yaml::parse(frontmatter).unwrap(),
             body: body.into(),
         }
     }
@@ -2520,19 +2700,17 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_served_by_the_role_of_its_type() {
-        for (served, raw) in [
-            ("a: 1", false), ("type: insight", false), ("type: procedure", false), ("type:", false), ("type: entity", false),
-            ("type: source", true), ("type: evidence", true),
+    fn a_page_keeps_its_recorded_text_by_its_type() {
+        let registry = state().registry;
+        let raw = |header: &str| raw_type(&yaml::parse(header).unwrap(), &registry);
+        for (header, kept) in [
+            ("a: 1", false), ("type:", false), ("type: ''", false), ("type: insight", false), ("type: unknown", false),
+            ("type: source", true), ("type: evidence", true), ("type: ' Source '", true), ("type: Tide-Log", true),
         ] {
-            assert_eq!(raw_type(&yaml::parse(served, Mode::Frontmatter).unwrap()), Ok(raw), "{served}");
+            assert_eq!(raw(header), Ok(kept), "{header}");
         }
-        for refused in ["type: collection", "type: skill", "type: Insight", "type: unknown", "type: 3"] {
-            assert_eq!(
-                raw_type(&yaml::parse(refused, Mode::Frontmatter).unwrap()),
-                Err(Reason::PageUnported),
-                "{refused}"
-            );
+        for header in ["type: 3", "type: [source]", "type: true"] {
+            assert_eq!(raw(header), Err(Reason::PageUnported), "{header}");
         }
     }
 
@@ -2555,10 +2733,10 @@ mod tests {
     fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
         let window = |rest: &str| {
-            sources.window_at(&format!("Note\n\n## Extracted text{rest}"), None).map(|cut| cut.map(|cut| cut.body))
+            sources.window_at(&format!("Note\n\n## Extracted text{rest}"), false, None).map(|cut| cut.map(|cut| cut.body))
         };
-        assert_eq!(sources.window_at("A long text without the heading\n", None), Ok(None));
-        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
+        assert_eq!(sources.window_at("A long text without the heading\n", false, None), Ok(None));
+        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", false, None), Ok(None));
         for (rest, shown) in [
             // Five characters fit, whatever their bytes and what follows the text on the page.
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),
@@ -2573,7 +2751,9 @@ mod tests {
         ] {
             assert_eq!(window(rest), Ok(shown.map(str::to_owned)), "{rest:?}");
         }
-        let at = |body: &str, offset| sources.window_at(body, Some(offset)).map(|cut| cut.map(|cut| (cut.body, cut.fields)));
+        let at = |body: &str, offset| {
+            sources.window_at(body, false, Some(offset)).map(|cut| cut.map(|cut| (cut.body, cut.fields)))
+        };
         let long = "\n## Extracted text\n\nabc\ndefgh";
         for (offset, shown, next) in
             [(0, "abc\n", J::Int(4)), (2, "c\ndef", J::Int(7)), (4, "defgh", J::Null), (8, "h", J::Null)]
@@ -2584,19 +2764,53 @@ mod tests {
         }
         assert_eq!(at(long, 9), Err(Reason::ArgsUnported));
         assert_eq!(at("\n## Extracted text\n\nabc\n", 0), Ok(None));
-        // Two lines with a time make a transcript, which an offset reads by another rule.
-        assert_eq!(at("[0:01] a\n[1] b\n", 0), Err(Reason::PageUnported));
-        assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
         for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
         }
     }
 
     #[test]
+    fn a_transcript_is_the_text_whose_lines_start_with_their_times() {
+        let sources = state().sources;
+        let said = "[0:01] a\n[1:02:03] b";
+        let told = |body: &str| sources.transcript(body, false).map(|text| text.map(str::to_owned));
+        for body in [
+            format!("Note\n\n## Extracted text \n\n{said}\n"),
+            format!("- a\n## Extracted text\n{said}\n<!-- low -->\nwords\n<!-- notes -->\n[0:09] mine\n"),
+            format!("Note\n\n## Capture\n\n {said}\n\n"),
+            format!("## Capture\n{said}\n"),
+            format!("Note\n\n## Capture\n\n```\n{said}\n```\n"),
+        ] {
+            assert_eq!(told(&body), Ok(Some(said.into())), "{body}");
+        }
+        // A page without either heading is a transcript itself, and a text with a longer fence holds a shorter one.
+        assert_eq!(told(&format!("{said}\n")), Ok(Some(format!("{said}\n"))));
+        let fenced = format!("```\n{said}");
+        assert_eq!(told(&format!("\n## Capture\n\n````\n{fenced}\n````\n")), Ok(Some(fenced)));
+        for body in [
+            "[0:01] a\n[1] b\n".to_owned(), "[0:01] a\n[1:2:3:4] b\n [0:02] c\n[0:2] d\n[100:02] e\n".to_owned(),
+            format!("See ## Extracted text\n{said}\n"), format!("## Extracted text of it\n{said}\n"),
+            format!("{said}\n\n## Extracted text\n\nabc\n"), format!("{said}\n<!-- low -->\n"),
+        ] {
+            assert_eq!(told(&body), Ok(None), "{body}");
+        }
+        assert_eq!(sources.transcript(&format!("{said}\n"), true), Ok(None), "the page of a recording has its heading");
+        for body in [
+            format!("```\n## Extracted text\n{said}\n"), format!("<div>\n## Extracted text\n{said}\n"),
+            format!("[\u{661}:02] a\n{said}\n"), format!("## Extracted text\n{said}\n## Artifact\n"),
+        ] {
+            assert_eq!(told(&body), Err(Reason::PageUnported), "{body}");
+        }
+        // A window of it, however short it is, and no error for an offset. Without the heading, only a transcript has one.
+        let cut = sources.window_at("[0:01] a\n[0:02] b\n", false, Some(0)).unwrap().unwrap();
+        assert_eq!(cut.body, "[0:01");
+    }
+
+    #[test]
     fn an_identity_is_read_only_in_its_canonical_spelling() {
         let keys = state().names.identity_keys;
         let id = "181aed12-961a-4507-a291-5121428bc89e";
-        let read = |text: &str| identity(&yaml::parse(text, Mode::Frontmatter).unwrap(), &keys);
+        let read = |text: &str| identity(&yaml::parse(text).unwrap(), &keys);
         assert_eq!(read(&format!("evermatter_id: {id}")), Ok(Identity::Valid(id.into())));
         assert_eq!(read(&format!("exomem_id: {id}\nevermatter_id: {id}")), Ok(Identity::Valid(id.into())));
         assert_eq!(read("exomem_id:\ntitle: T"), Ok(Identity::Missing));

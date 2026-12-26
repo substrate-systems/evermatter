@@ -20,11 +20,11 @@ use crate::store::Control;
 /// rounding of the sums.
 pub const ROUNDING: f32 = 5.0e-4;
 /// How far a stored row's squared length may lie from 1 before the bound above no longer holds.
-const UNIT: f32 = 1.0e-3;
+pub const UNIT: f32 = 1.0e-3;
 /// A commit that changed more pages than this is read by a new load, not by the request that finds it.
 const FOLLOWED: usize = 256;
 /// The scan divides over this many threads at most, so that a search leaves cores to the worker.
-const THREADS: usize = 4;
+pub const THREADS: usize = 4;
 
 /// The state of a sidecar (`sidecar_store.read_meta_token`): every change of its rows moves the generation.
 ///
@@ -74,15 +74,15 @@ impl Token {
 }
 
 /// The rows of one page.
-struct Block {
-    chunks: Box<[i64]>,
-    values: Box<[u16]>,
+pub struct Block {
+    pub chunks: Box<[i64]>,
+    pub values: Box<[u16]>,
 }
 
 pub struct Matrix {
     pub token: Token,
     width: usize,
-    pages: Vec<(Arc<str>, Arc<Block>)>,
+    pub pages: Vec<(Arc<str>, Arc<Block>)>,
     /// The number of rows before each page, and of all rows at the end.
     starts: Vec<usize>,
 }
@@ -490,7 +490,7 @@ pub fn halves() -> bool {
     half::supported()
 }
 
-fn dot(row: &[u16], query: &[f32]) -> f32 {
+pub fn dot(row: &[u16], query: &[f32]) -> f32 {
     half::dot(row, query)
 }
 

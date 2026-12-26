@@ -550,6 +550,13 @@ class Gate:
         the worker lets in first and refuses only in the second read ended in between, so that read says nothing of any
         reply: the first result stands, and it confirms nothing.
 
+        A first difference of a lookup may be the work of a file beside the store, which no moment of the store shows. The
+        second pair decides that one. For a reply that this door has served the difference counts until the second pair
+        explains it, so a pair that never came leaves it counted. What the caller may not see withdraws the command
+        as it does for a page read. Of a dataset both replies name the bytes that they were read from. So replies from
+        other bytes are not compared, however often, and a difference between two from the same bytes needs no store that
+        rests. Nor are two of a folder compared whose files changed between all four (``read_door_shadow.Held``).
+
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
@@ -568,6 +575,8 @@ class Gate:
         body, rest = await read_door_shadow.received(receive, int(length))
         routes = DOOR.routes if sampled else DOOR.shadowed
         command = None if routes is None else routes.command(scope, body)
+        if first is not None and command in read_door.LOOKUPS:
+            attempt.confirms = True
         held = DOOR.held(first) if first is not None else DOOR.held(copy) if sampled else None
         if command is None or DOOR.shadow is None or sampled and first is None and held is None:
             await _reply(send, 503, [read_door.pass_header("door_not_ready", attempt.elapsed_ms())])
@@ -600,8 +609,10 @@ class Gate:
             reads: list[read_door_shadow.Read] = []
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
+            earlier = None if first is None else DOOR.shadow.compared(first)
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp")
+                compared, marks = self._compare(attempt, reply, worker, copy, took, rest=scope["path"] != "/mcp",
+                                                again=first is not None, earlier=earlier)
                 if compared is not None:
                     behind = compared.verdict == read_door_shadow.WORKER_BEHIND
                     uneven, again = compared.notice is not None, first is not None
@@ -623,7 +634,7 @@ class Gate:
             never_let_in = earlier is not None and any(
                 f"$.status.{status}:value" in earlier.classes for status in read_door.NOT_LET_IN)
             ended_since = refused and first is not None and not never_let_in
-            confirmed = first is not None and attempt.served and bool(wrong) and not moved and not ended_since
+            confirmed = first is not None and attempt.served and bool(wrong) and (not moved or compared.read is not None) and not ended_since
             if confirmed:  # before anything that can fail here, but for the first row, which may excuse a refusal
                 DOOR.withdraw(command, wrong)
             if first is not None and not refused:
@@ -646,7 +657,10 @@ class Gate:
                 decision = read_door_shadow.Compared(read_door_shadow.FIRST_REPLY_GONE, earlier.classes)
             elif earlier is not None and compared is not None and not ended_since and (confirmed or not doubted):
                 # A first reply that was wrong stands as it is, unless the second one confirms it.
-                if compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
+                files_moved = read_door_shadow.FILES_MOVED in (earlier.verdict, *earlier.classes)
+                if files_moved and not wrong and compared.verdict in (*read_door_shadow.JUDGED, read_door_shadow.FILES_MOVED):
+                    decision = compared
+                elif compared.verdict in ("differs", read_door_shadow.ONLY_THE_DOOR):
                     # Preserve a first blocking class even when the second reply fails differently.
                     prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)
                     decision = dataclasses.replace(compared, classes=tuple(dict.fromkeys([*prior, *compared.classes])))
@@ -714,9 +728,10 @@ class Gate:
 
     @staticmethod
     def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, took: float, *,
-                 rest: bool = False) -> tuple[Any, Any]:
+                 rest: bool = False, again: bool = False, earlier: Any = None) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
-        was nothing to compare with. And the marks of what both reads leave to record."""
+        was nothing to compare with. And the marks of what both reads leave to record. ``earlier`` is what the first pair
+        counted as, when both read ``again``."""
         from . import reply_judge
         from .read_door_shadow import Answer, Compared, compare, handed_back
 
@@ -748,7 +763,8 @@ class Gate:
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
                            observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
                            recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
-                           lets_go=attempt.lets_go), marks
+                           lets_go=attempt.lets_go, lookup=attempt.command in read_door.LOOKUPS and not again,
+                           served=attempt.sampled, folder=attempt.command == read_door.FOLDER, first=earlier), marks
         except ValueError:
             return Compared("unreadable"), marks
 

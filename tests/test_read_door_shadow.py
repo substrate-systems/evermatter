@@ -452,7 +452,7 @@ def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared
 
 
 STORED = "See [[Knowledge Base/Notes/Retry policy#Limits|the limits]], `[[code]]` and [[Knowledge Base/Notes/Cap]]."
-SHOWN = "See [[Retries#Limits|the limits]], `[[code]]` and [[Cap]]."
+SHOWN = "See [[Retry budget page#Limits|the limits]], `[[code]]` and [[Cap]]."
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
@@ -612,6 +612,8 @@ EXCUSES = {
                             "last_success": "unknown", "last_success_age_seconds": "unknown"}}, [], {}),
     "volatile": ({**REPLY, "disk_warning": "A queued save has waited 40 minutes."},
                  {**REPLY, "disk_warning": "A queued save has waited 41 minutes."}, [], {}),
+    "drawn": ({"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:05+00:00"},
+              {"nodes": [], "ranking_complete": True, "observed_at": "2026-01-02T03:04:09+00:00"}, [], {}),
     "last-place": (scored(0.7123), scored(0.7124), [], {}),
     "notice": ({**REPLY, "save_notice": NAMED}, REPLY, [], {}),
     "notice-without-names": ({**REPLY, "save_notice": NAMED}, {**REPLY, "save_notice": ONE_FAILED}, [], {}),

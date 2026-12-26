@@ -176,6 +176,20 @@ _LOCK = threading.Lock()
 _HELD: dict[tuple, _Pass] = {}
 _LAST: dict[tuple, _Last] = {}
 _WORKERS: dict[str, _Worker] = {}
+_revision = 0
+
+
+def fresh_revision(vault_root: Path, part: str) -> int | None:
+    """Confirm a fresh pass only when there is no held pass for this kind.
+
+    A stale pass can still serve while a refresh runs. Even a failed refresh
+    can leave a pass that another request would use, so give those calls back.
+    """
+    if part not in (AUDIT, ACTIVATION):
+        return None
+    key = (_canonical(vault_root), part)
+    with _LOCK:
+        return None if key in _HELD else _revision
 
 
 def view(
@@ -364,6 +378,7 @@ def _projected(vault_root: Path, findings: list[AuditFinding]) -> frozenset[tupl
 
 
 def _hold(key: tuple, fresh: _Pass) -> None:
+    global _revision
     with _LOCK:
         held = _HELD.get(key)
         if held is not None and held.started > fresh.started:
@@ -372,6 +387,7 @@ def _hold(key: tuple, fresh: _Pass) -> None:
         while len(_HELD) >= _HELD_CAP:
             _HELD.pop(next(iter(_HELD)))
         _HELD[key] = fresh
+        _revision += 1
 
 
 def _view(
@@ -454,6 +470,7 @@ def start(vault_root: Path) -> threading.Thread | None:
 
 def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> None:
     """Stop the refresh worker that runs `worker`, or every one; a pass in flight is abandoned."""
+    global _revision
     with _LOCK:
         stopping = [
             item for item in list(_WORKERS.values()) if worker is None or item.thread is worker
@@ -462,7 +479,8 @@ def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> Non
             canonical = _canonical(item.vault_root)
             _WORKERS.pop(canonical, None)
             for part in (AUDIT, ACTIVATION):
-                _HELD.pop((canonical, part), None)
+                if _HELD.pop((canonical, part), None) is not None:
+                    _revision += 1
             item.stop.set()
             item.wake.set()
             if item.cancel is not None:

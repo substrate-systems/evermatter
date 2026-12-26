@@ -11577,14 +11577,19 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
     return found
 
 
+def _machinery_on_disk(root: Path) -> Mapping[str, list[str]]:
+    """The basename index of the files below the machinery folders, listed again only after `machinery_changed`."""
+    if (on_disk := _MACHINERY_ON_DISK.get(root)) is None:
+        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    return on_disk
+
+
 def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
     """The basename index of every Markdown file below a machinery folder: the kept listing of the disk, and in a
     store-mode vault the stored pages too, read from the store's path index each time because a store commit
     changes them with no writer hook. Obsidian lists a stored page's file as well, so the two lists are joined."""
     root = Path(vault_root)
-    on_disk = _MACHINERY_ON_DISK.get(root)
-    if on_disk is None:
-        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    on_disk = _machinery_on_disk(root)
     stored = _machinery_stored(root)
     if not stored:
         return on_disk

@@ -49,12 +49,24 @@ ENGINE_MS = 250
 SAVES_LOOK_SECONDS = 0.01
 #: How long a receipt may wait for the receipt lock that the worker shares, and prepare its row.
 RECEIPT_SECONDS = 0.1
-#: The engine operation that answers each command, and arguments that name nothing, which ``prime`` asks with.
+#: The engine operation that answers each command, and arguments that name nothing, which ``prime`` asks with. A lookup's
+#: arguments can ask for another one (``read_door_lookups.question``).
 _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set -- the commands this protocol ports
     "read_memory": ("read", {"path": "evermatter://memory/00000000-0000-4000-8000-000000000000"}),
     "record_memory": ("records", {"action": "query", "collection": "evermatter-door-warm-up"}),
     "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
     "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
+    "browse_memory": ("browse", {"path": "evermatter-door-warm-up", "mode": "list"}),
+    "query_dataset": ("dataset", {"path": "evermatter-door-warm-up.csv"}),
+    "connect_memory": ("connect", {"operation": "resolve-entity", "name": "evermatter-door-warm-up"}),
+    "inspect_source_url": ("address", {"url": "https://evermatter.invalid/door-warm-up"}),
+    "review_memory": ("review", {"mode": "evolution", "path": "evermatter-door-warm-up"}),
+    "review_item_context": ("review", {"ref": f"evermatter://review/{'0' * 24}"}),
+    "compile_source": ("suggest", {"sources": ["evermatter-door-warm-up"]}),
+    "manage_memory_file": ("lists", {"operation": "list", "path": "evermatter-door-warm-up"}),
+    "schema_memory": ("registry_reads", {"operation": "history", "subject": "relations"}),
+    "maintain_memory": ("curation", {"mode": "curation", "curation_action": "status", "run_id": "cur-20000101-000000000000"}),
+    "viewer_map": ("map", {"max_nodes": 1}),
 }
 #: A name that no page has. The engine has to list the vault's folders before it can say so.
 _NO_PAGE = {"path": "evermatter-door-warm-up"}
@@ -124,7 +136,7 @@ class Pass(cli_ops.OpError):
         self.reason = reason
 
 
-def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
+def dispatch(command: Any, *injected: Any, **kwargs: Any) -> Any:
     """Serve one command, or raise ``Pass``."""
     from . import call_ledger
     from .governance import principal
@@ -163,9 +175,11 @@ def hand_back(reason: str) -> None:
 
 
 def _asks(command: str) -> ModuleType | None:
-    """The module that says what a search or a recall asks beyond what a page read does."""
-    from . import read_door_recall, read_door_search
+    """The module that says what a search, a recall or a lookup asks beyond what a page read does."""
+    from . import read_door_lookups, read_door_recall, read_door_search
 
+    if command in read_door.LOOKUPS:
+        return read_door_lookups
     return {read_door_search.COMMAND: read_door_search, read_door_recall.COMMAND: read_door_recall}.get(command)
 
 
@@ -186,7 +200,7 @@ def _over_rest() -> bool:
 
 def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, Any]) -> None:
     """Pass everything but a read that the owner asks of a command this door answers, in the way it answers it."""
-    from . import commands
+    from . import commands, read_door_lookups
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -200,8 +214,9 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
     if not raw_protection.is_owner(effective_principal()):
         raise Pass("not_owner")
     attempt.owners = True
-    asks = _asks(command.name)
-    if asks is not None and (known := asks.known_refusal(arguments)):
+    if command.name in read_door.LOOKUPS:
+        read_door_lookups.question(command.name, arguments)
+    elif (asks := _asks(command.name)) is not None and (known := asks.known_refusal(arguments)):
         raise Pass(known)
 
 
@@ -242,15 +257,26 @@ def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
     file as it is stored, which the engine states apart where the reply shows the file's links by title."""
     from .governance import scrubber
 
-    content = answer.reply.get("content")
+    content = None if isinstance(answer.reply, list) else answer.reply.get("content")
     return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
 
 
+def _shows_a_version_to_withhold(root: Path, reply: dict[str, Any]) -> bool:
+    """Whether a read of a page's history shows a kept version that the worker leaves out."""
+    from . import compiled_history
+
+    kept = reply.get("revision_history")
+    return kept is not None and not all(
+        compiled_history.shown_admitted(root, revision, path=reply["path"], parent_ref=kept["parent_ref"])
+        for revision in kept["revisions"])
+
+
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
-           arguments: dict[str, Any]) -> dict[str, Any]:
+           arguments: dict[str, Any]) -> Any:
     from . import (
         call_ledger,
         published_admission,
+        read_door_lookups,
         read_door_recall,
         read_door_search,
         source_corrections,
@@ -266,6 +292,12 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
     asks = _asks(command.name)
+    review_part = read_door_lookups.review_pass_kind(command.name, arguments)
+    review_revision = None
+    if review_part is not None:
+        # A Python read still asks for a future pass and records first showings.
+        if not attempt.shadow or (review_revision := _fresh_review(attempt, review_part)) is None:
+            raise Pass("review_pass")
     held = _Held(
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
         source_corrections.receipts_stamp(root))
@@ -289,6 +321,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
+                            else asks.withheld(root, answer, command.name, arguments) if command.name in read_door.LOOKUPS
                             else asks.withheld(root, answer, arguments))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
                 if withheld or replaced:
@@ -297,6 +330,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
+                if not records and asks is None and _shows_a_version_to_withhold(root, answer.reply):
+                    # The worker leaves that version out.
+                    raise Pass("scrubbed")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
@@ -309,7 +345,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
                 attempt.lets_go = read_door_recall.let_go(answer) if recall else None
-            if not isinstance(result, dict) or "error" in result:
+            # The suggestion of links is the one reply that is a list, and its refusal is none.
+            if not isinstance(result, (dict, list)) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
             if not answer.records and not records and asks is None:
@@ -320,13 +357,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 attempt.kept_back = {
                     read_door.mark({"kind": read_door.WITHHELD, "path": reply["path"]}): "withheld $.content"}
                 raise Pass("scrubbed")
-            if result != reply and (reply.get("truncated") is True
-                                    # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
-                                    or arguments.get("action") == "find_title" or "content" in reply):
+            if result != reply and isinstance(reply, dict) and (
+                    reply.get("truncated") is True
+                    # nosemgrep: ep-lexical-intent -- a closed list of actions of the tool
+                    or arguments.get("action") == "find_title" or "content" in reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
-            result = {**coverage, **result}
+            if coverage:
+                result = {**coverage, **result}
             if _reply_bytes(result) > read_door.REPLY_BYTES:
                 raise Pass("reply_too_large")
             attempt.timings["filter"] = (time.monotonic() - filtering) * 1000
@@ -344,6 +383,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         # The worker writes this read's receipt. Its lock is taken for the time that takes.
                         egress.emit_boundary_receipt(collector, write=attempt.note_receipt)
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
+                            if review_part is not None and _fresh_review(attempt, review_part) != review_revision:
+                                raise Pass("review_pass_moved")
                             _recheck(attempt, held, root)
                     else:
                         egress.emit_boundary_receipt(collector, write=_checked_write(attempt, held, root))
@@ -365,6 +406,13 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     return result
 
 
+def _fresh_review(attempt: read_door.Attempt, part: str) -> tuple[str, int] | None:
+    from .read_door_process import DOOR
+
+    ask = getattr(DOOR.link, "fresh_review", None)
+    return None if ask is None else ask(part, attempt.remaining_ms() / 1000)
+
+
 def _checked_write(attempt: read_door.Attempt, held: _Held, root: Path) -> Callable[..., None]:
     """Write a receipt of the reply once the release check holds under the receipt lock, however long the wait for that
     lock was. A sample's receipt is also noted, for the comparison with the worker's read.
@@ -382,7 +430,7 @@ def _checked_write(attempt: read_door.Attempt, held: _Held, root: Path) -> Calla
     return write
 
 
-def _reply_bytes(result: dict[str, Any]) -> int:
+def _reply_bytes(result: Any) -> int:
     """How long the MCP reply around ``result`` is, but for a notice: it carries the result, and the result's text."""
     text = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
     return len(text.encode()) + len(json.dumps(text, ensure_ascii=False).encode())
@@ -482,7 +530,13 @@ def kept_ms(command: str | None) -> int:
 def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, arguments: dict[str, Any],
          started: float) -> read_engine_client.EngineReply:
     """The engine's answer to one read of the owner's, or ``Pass``."""
-    from . import deferred_index, read_door_recall, read_door_search, read_engine_recall_day
+    from . import (
+        deferred_index,
+        read_door_lookups,
+        read_door_recall,
+        read_door_search,
+        read_engine_recall_day,
+    )
     from .collection_store import connection
     from .governance.principal import effective_principal
 
@@ -497,7 +551,11 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     reserved_ms = release_ms + late_ms
     digests = {"connector_boundary": held.boundary, "governance": held.governance}
     answers = None
-    if command.name != "record_memory":
+    if command.name in read_door.LOOKUPS:
+        operation, args = read_door_lookups.question(command.name, given)
+        looked, more = read_door_lookups.frame_state(operation, args, root)
+        state = {**_read_state(root), **looked}
+    elif command.name != "record_memory":
         if command.name == read_door_search.COMMAND:
             given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
@@ -555,7 +613,7 @@ def _defaults(name: str) -> dict[str, Any]:
 
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
-    from . import capabilities, public_surface, read_engine_unit_state
+    from . import public_surface, read_engine_unit_state
 
     try:
         tool, public = public_surface.public_surface().spell(command.name, given)
@@ -563,10 +621,17 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
         tool, public = None, {}
     if tool != _tool(command.name):
         raise Pass("args_unported")
+    return public, _read_state(
+        root, units=read_engine_unit_state.wanted(public), history=public.get("part") == "history")
+
+
+def _read_state(root: Path, **parts: bool) -> dict[str, Any]:
+    """The frame's ``state.read``, which every read but one of records carries."""
+    from . import capabilities
+
     surface = capabilities.current_active_surface()
-    return public, {"read": read_engine_client.read_frame_state(
-        root, surface_kind="mcp" if surface is None else surface.surface,
-        units=read_engine_unit_state.wanted(public))}
+    return {"read": read_engine_client.read_frame_state(
+        root, surface_kind="mcp" if surface is None else surface.surface, **parts)}
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -670,6 +735,21 @@ def _tool(command: str) -> str:
     from .public_surface import public_surface
 
     return public_surface().spell(command, _OPERATIONS[command][1])[0]
+
+
+def _calls(command: str) -> list[str]:
+    """The public calls that ask for ``command``, as ``read_door.Routes`` names them. The public read tool carries each
+    operation of a lookup, also those that the engine does not answer, so that the shadow counts them. The lists that
+    wait for a review have a public tool of their own."""
+    from .public_surface import DOORS, public_surface
+    from .public_tools import TOOLS
+
+    if command not in read_door.LOOKUPS:
+        return [_tool(command)]
+    reads = DOORS["read"]
+    alone = [tool.name for tool in TOOLS.values() if tool.effect == "read" and command in dict(tool.claims)]
+    return [*alone, *(f"{reads} {operation.name}" for operation in public_surface().doors[reads].values()
+                      if operation.command == command)]
 
 
 def _forget(root: Path) -> None:
@@ -777,7 +857,7 @@ def routes(held_over: Collection[str] = ()) -> read_door.Routes:
     release run in the shadow."""
     commands = [command for command in read_door.commands_in("on") if command not in held_over]
     return read_door.Routes(
-        {_tool(command): command for command in commands if command != read_door.RECALL_REST},
+        {call: command for command in commands if command != read_door.RECALL_REST for call in _calls(command)},
         _recall_paths() if read_door.RECALL_REST in commands else {})
 
 
@@ -791,9 +871,9 @@ def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     names = [*read_door.commands_in("shadow"), *held_over]
     commands = [command for command in names if command != read_door.RECALL_REST]
     paths = {f"/api/{name}": command for command in commands if command != read_door.RECALL
-             for name in (command, _tool(command))}
+             for name in (command, *(() if command in read_door.LOOKUPS else (_tool(command),)))}
     return read_door.Routes(
-        {_tool(command): command for command in commands},
+        {call: command for command in commands for call in _calls(command)},
         paths | (_recall_paths() if read_door.RECALL_REST in names else {}))
 
 

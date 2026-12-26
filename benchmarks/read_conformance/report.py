@@ -7,12 +7,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from .cases import OPS
 from .classify import BLOCKING, GOVERNANCE, TRUTH
 from .score import DIFF, MATCHED, NOT_SERVED, UNCOMPARED, Scored, has_class
 
 SCHEMA = 1
 EXAMPLES_PER_ROW = 3
-OPS = ("read", "records", "recall", "search")
 
 
 def build(scored: list[Scored], source: dict[str, Any]) -> dict[str, Any]:

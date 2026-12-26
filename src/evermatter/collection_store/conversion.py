@@ -22,7 +22,7 @@ import json
 import os
 from pathlib import Path
 
-from .. import held_fs, record_formats, state_paths, vault
+from .. import held_fs, record_formats, save_door, state_paths, vault
 from .. import structured_collections as collections
 from . import summary
 from .connection import CollectionStoreError
@@ -326,10 +326,17 @@ def convert(vault_root, collection, *, why):
 def _convert(root, collection, why, *, check=None):
     """``convert`` on the bound writer. ``check(conn, cid)`` runs inside the conversion transaction
     before it commits, so a refusal there leaves the collection as it was."""
-    from .. import state_migration
-    from .preview import _mutate, bound_writer
+    from .preview import bound_writer
 
-    writer = bound_writer(root)
+    with save_door.window(root):
+        return _cut_over(root, bound_writer(root), collection, why, check)
+
+
+def _cut_over(root, writer, collection, why, check):
+    """``_convert`` with the store closed to a save core, which may know the collection only as files."""
+    from .. import state_migration
+    from .preview import _mutate
+
     writer._facade_profile = None  # A store-level operation answers to no tool profile.
     cid, strategy, view_mode, value = writer.conversion_state(collection)
     receipt = None

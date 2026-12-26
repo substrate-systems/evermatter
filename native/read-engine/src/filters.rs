@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use serde::de::{Deserializer, IntoDeserializer};
 use serde::Deserialize;
 
 use crate::fold;
@@ -17,7 +18,7 @@ type Decided<T> = Result<T, Undecided>;
 
 // The closed operator set that `query_compat.OPS` declares; the name of each is its published spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(remote = "Self", rename_all = "lowercase")]
 pub enum Op {
     Eq,
     Ne,
@@ -32,6 +33,13 @@ pub enum Op {
     Nin,
     Exists,
     Missing,
+}
+
+impl<'de> Deserialize<'de> for Op {
+    /// The name alone. The derived reader, which has this name too, also takes `{"eq": null}` for `eq`.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Op, D::Error> {
+        Op::deserialize(String::deserialize(deserializer)?.into_deserializer())
+    }
 }
 
 /// One predicate with its right side read once, however many rows it meets.
@@ -108,6 +116,10 @@ impl Filter {
     }
 
     fn equals(&self, actual: &J) -> Decided<bool> {
+        // Python reads the row's number before it looks at the filter's, and raises for one past the largest float.
+        if !self.as_string && matches!(actual, J::Big(digits) if digits.parse::<f64>().is_ok_and(f64::is_infinite)) {
+            return Err(Undecided);
+        }
         if let Some(right) = self.number {
             if let Some(left) = number(actual)? {
                 return Ok(left == right);
@@ -240,6 +252,26 @@ mod tests {
             Filter::new("c".into(), Op::Eq, &text("007"), true).unwrap().matches(&text("7")),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn an_operator_is_its_name() {
+        let read = |text: &str| serde_json::from_str::<Op>(text).ok();
+        assert_eq!(read(r#""icontains""#), Some(Op::Icontains));
+        for text in [r#"{"eq": null}"#, r#""Eq""#, r#"["eq"]"#, "null", "0"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_past_the_largest_float_has_no_answer_beside_a_text() {
+        let whole = |zeros: usize| J::Big(format!("1{}", "0".repeat(zeros)));
+        assert_eq!(matches(Op::Eq, J::str("oak"), whole(308)), Ok(false));
+        assert_eq!(matches(Op::Eq, J::str("oak"), whole(309)), Err(Undecided));
+        assert_eq!(matches(Op::Ne, J::Null, whole(309)), Err(Undecided));
+        assert_eq!(matches(Op::Contains, J::str("oak"), whole(309)), Ok(false));
+        let text = Filter::new("c".into(), Op::Eq, &J::str("oak"), true).unwrap();
+        assert_eq!(text.matches(&whole(309)), Ok(false));
     }
 
     #[test]

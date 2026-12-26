@@ -988,7 +988,7 @@ def audit(
             )
             findings.extend(duplicate_findings)
             metadata["duplicates"] = duplicate_report
-            for name in duplicate_categories:
+            for name in sorted(duplicate_categories):
                 metadata.setdefault("coverage", {})[name] = duplicate_coverage
     with stage('collection_view_corrections') as run:
         if run:

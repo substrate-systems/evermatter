@@ -11610,6 +11610,18 @@ def on_resolver_files_changed(
                 _evict_recall_resolver(root)
 
 
+def recall_resolver_stands_at(vault_root: Path) -> tuple[int, int, str] | None:
+    """The store triple that the vault's resident recall resolver holds the names of, or None without one."""
+    from .vault_store.read import STORE_CHECKPOINT
+
+    resolved = Path(vault_root).resolve()
+    # Without the resolver lock, which this thread may hold: the patch checks the checkpoint again under it.
+    for key, checkpoint in list(_RECALL_RESOLVER_CHECKPOINTS.items()):
+        if checkpoint.instance_id == STORE_CHECKPOINT and key.resolve() == resolved:
+            return checkpoint.triple
+    return None
+
+
 def on_store_commit(
     vault_root: Path,
     before: tuple[int, int, str],
@@ -11637,6 +11649,15 @@ def on_store_commit(
         _advance_recall_resolver(root, before, after, list(entries), list(deleted))
     except Exception:  # noqa: BLE001 - the commit has landed; a resolver left behind is rebuilt by its next reader.
         log.debug("recall resolver left behind by a store commit", exc_info=True)
+    advance_corpus(root, before[1], after[1], paths)
+
+
+def advance_corpus(root: Path, before: int, after: int, paths: Iterable[str]) -> None:
+    """Move the resident corpus context over the commits from revision ``before`` to ``after``, which name ``paths``.
+
+    It asks for a build where the context cannot follow. A context that falls more than a page delta behind holds
+    every page save until that build ends, so each commit has to come here, whether a resolver follows it or not.
+    """
     try:
         from . import semantic_contract
         from .collection_store import runtime
@@ -11644,9 +11665,7 @@ def on_store_commit(
         # Its own span: the ledger shows what the corpus half costs a save, apart from the resolver's.
         with call_spans.span("store.cache_advance.corpus"):
             if not runtime.worker_writes_enabled():
-                semantic_contract.advance_corpus_for_store_commit(
-                    root, before[1], after[1], list(paths)
-                )
+                semantic_contract.advance_corpus_for_store_commit(root, before, after, list(paths))
             else:
                 advanced = False
                 try:

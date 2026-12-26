@@ -162,8 +162,12 @@ def file_identity(path: str | os.PathLike[str]) -> str:
     return f"{info.st_dev}:{info.st_ino}"
 
 
-def _send(sock: socket.socket, frame: dict[str, Any]) -> None:
-    body = json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+def _encoded(frame: dict[str, Any]) -> bytes:
+    """Raises ``ValueError`` or ``TypeError`` for a frame that no JSON text holds, such as one with half a character."""
+    return json.dumps(frame, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _send(sock: socket.socket, body: bytes) -> None:
     sock.sendall(_HEADER.pack(len(body)) + body)
 
 
@@ -235,10 +239,14 @@ class _Connection:
         self.release = engine.get("version")
 
     def call(
-        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None,
+        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None, *,
+        body: bytes | None = None,
     ) -> dict[str, Any]:
-        """Send one request and return its reply. ``answer`` answers what the engine asks before that."""
-        said = frame
+        """Send one request and return its reply. ``answer`` answers what the engine asks before that.
+
+        A caller that must know what was sent gives the encoded ``frame`` as ``body``.
+        """
+        said = _encoded(frame) if body is None else body
         while True:
             try:
                 _send(self.sock, said)
@@ -257,8 +265,8 @@ class _Connection:
             except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
                 log.warning("the read engine's question had no answer", exc_info=True)
                 told = None
-            said = {"id": frame["id"], "op": "answer", "answer": told,
-                    "worked_ms": (time.monotonic() - started) * 1000}
+            said = _encoded({"id": frame["id"], "op": "answer", "answer": told,
+                             "worked_ms": (time.monotonic() - started) * 1000})
 
     def close(self) -> None:
         try:
@@ -278,7 +286,7 @@ def _connect(path: Path, deadline: float) -> _Connection:
             raise EngineFailure("engine_unavailable") from error
         hello = {"op": "hello", "id": "hello", "v": PROTOCOL_VERSION}
         try:
-            _send(sock, hello)
+            _send(sock, _encoded(hello))
             answer = _receive(sock, deadline)
         except EngineFailure as failure:
             # A stopped or hung engine still accepts into its backlog; the kernel names the listener.
@@ -380,10 +388,8 @@ class ReadEngineClient:
                 return self._idle.pop()
             if time.monotonic() < self._retry_at:
                 raise EngineFailure("engine_unavailable")
-        connection = _connect(self.socket_path, min(deadline, time.monotonic() + self.connect_timeout))
+        connection = self._reach(min(deadline, time.monotonic() + self.connect_timeout))
         try:
-            if self.release is not None and connection.release != self.release:
-                raise EngineFailure("engine_version")
             if self.grants:
                 with self._grant_lock:
                     self._reconcile(connection, deadline)
@@ -393,6 +399,14 @@ class ReadEngineClient:
         with self._lock:
             self._engine = (connection.pid, connection.started) if connection.pid else None
             self._state = "healthy"
+        return connection
+
+    def _reach(self, deadline: float) -> _Connection:
+        """A new connection, to an engine of the release that this client asks for."""
+        connection = _connect(self.socket_path, deadline)
+        if self.release is not None and connection.release != self.release:
+            connection.close()
+            raise EngineFailure("engine_version")
         return connection
 
     def _checkin(self, connection: _Connection) -> None:
@@ -736,17 +750,31 @@ def _access_frame(root: Path) -> dict[str, Any]:
     return {"file": file, "harmless": list(stamp) if harmless else None}
 
 
+def _history_frame(root: Path) -> dict[str, Any]:
+    """Where a page's log entries and kept versions are, and which of the versions Python shows."""
+    from . import compiled_history, kbdir, record_history
+    from .governance import egress
+
+    return {
+        "log": kbdir.managed_join("log.md"),
+        "kept": compiled_history.history_root(),
+        "page": record_history.PAGE_DEFAULT,
+        "entry_version": compiled_history.ENTRY_VERSION,
+        "fold": compiled_history.FOLD_OPERATION,
+        "names_closed": egress.name_lookup_required(root),
+    }
+
+
 def read_frame_state(
-    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False,
+    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False, history: bool = False,
 ) -> dict[str, Any]:
     """The frame's ``state.read``: the configuration and constants a page read decides by.
 
     Each value comes from the function or constant the worker's own read uses, so the two cannot drift
     apart; ``native/read-engine/src/read.rs`` names what it does with each. ``units`` adds the vocabulary of a
-    read that asks for the units of a page (``read_engine_unit_state.wanted``).
+    read that asks for the units of a page (``read_engine_unit_state.wanted``), and ``history`` what a read of a page's
+    history goes by (`_history_frame`).
     """
-    import hashlib
-    from importlib import resources
 
     from . import (
         capabilities,
@@ -772,6 +800,7 @@ def read_frame_state(
         skill_block,
         skill_files,
         source_corrections,
+        source_coverage,
         vault,
         vault_skills,
     )
@@ -782,7 +811,6 @@ def read_frame_state(
     root = Path(vault_root)
     managed = kbdir.managed_root(root)
     bound = kbdir.bound()
-    pack = resources.files("evermatter").joinpath("vocabulary", "packs", "core", note_types.PACK).read_bytes()
     descriptors = [
         descriptor
         for descriptor in reserved_paths.internal_state_registry()
@@ -839,6 +867,7 @@ def read_frame_state(
             "frames": scene_frames.FRAMES_DIR_SUFFIX,
             "protected_prefix": raw_protection.PREFIX,
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
+            "capture": source_coverage.CAPTURE_HEADING,
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,
             "ends": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
@@ -853,10 +882,20 @@ def read_frame_state(
         },
         "skills": {
             "follow": skill_block.FOLLOW,
-            "mode": vault_skills.MODE_DEFAULT,
+            "linked_explicit": skill_block.LINKED_EXPLICIT_ONLY,
+            "explicit_only": skill_block.EXPLICIT_ONLY,
+            "switched_off": skill_block.SWITCHED_OFF,
             "mode_change": skill_block.MODE_CHANGE,
-            # A key that is there may give the skill another mode, whatever its value.
-            "mode_keys": [vault_skills.DISABLE_MODEL_INVOCATION, vault_skills.USER_INVOCABLE, vault_skills.STATUS],
+            "modes": {
+                "default": vault_skills.MODE_DEFAULT,
+                "explicit": vault_skills.MODE_EXPLICIT_ONLY,
+                "agent": vault_skills.MODE_AGENT_ONLY,
+                "disabled": vault_skills.MODE_DISABLED,
+            },
+            "model_key": vault_skills.DISABLE_MODEL_INVOCATION,
+            "user_key": vault_skills.USER_INVOCABLE,
+            "status_key": vault_skills.STATUS,
+            "statuses": read_engine_unit_state.statuses(root),
             "links": skill_block.MAX_LINKS,
             "files": {
                 "listed": skill_files.BLOCK_FILES,
@@ -866,7 +905,7 @@ def read_frame_state(
             },
         },
         "registry": {
-            "note_types": hashlib.sha256(pack).hexdigest(),
+            "raw_types": list(note_types.Basis(root).keys(note_types.raw)),
         },
         "refuse_keys": list(UNPORTED_FRONTMATTER_KEYS),
         "refuse_header_keys": list(UNPORTED_HEADER_KEYS),
@@ -879,6 +918,7 @@ def read_frame_state(
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
         "units": read_engine_unit_state.state(root) if units else None,
+        "history": _history_frame(root) if history else None,
     }
 
 

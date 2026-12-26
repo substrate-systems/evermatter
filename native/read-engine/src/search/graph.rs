@@ -30,9 +30,9 @@ pub struct Config {
     /// `epistemic_graph.CANDIDATE_STATUS`.
     pub candidate: String,
     /// Each registered relation by its key.
-    relations: HashMap<String, Relation>,
+    pub(crate) relations: HashMap<String, Relation>,
     /// The key that each other spelling stands for.
-    aliases: HashMap<String, String>,
+    pub(crate) aliases: HashMap<String, String>,
     /// The shipped relations, and what a page can write before one's key.
     core: HashSet<String>,
     core_prefix: String,
@@ -70,7 +70,7 @@ impl Config {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Relation {
+pub(crate) struct Relation {
     label: String,
     /// The `plain_link` trait: the edge says that a link exists, not what it means.
     plain: bool,
@@ -110,22 +110,22 @@ pub struct Expansion {
     pub provenance: HashMap<String, Provenance>,
 }
 
-struct Edge {
-    source_path: String,
-    rowid: i64,
-    seed_key: String,
-    other: String,
-    relation: String,
-    status: String,
-    origin: String,
-    history: bool,
+pub(crate) struct Edge {
+    pub(crate) source_path: String,
+    pub(crate) rowid: i64,
+    pub(crate) seed_key: String,
+    pub(crate) other: String,
+    pub(crate) relation: String,
+    pub(crate) status: String,
+    pub(crate) origin: String,
+    pub(crate) history: bool,
     /// What the page wrote, of an edge whose meaning is decided when it is read.
-    written: Option<Written>,
+    pub(crate) written: Option<Written>,
 }
 
-struct Written {
-    raw: String,
-    metadata: String,
+pub(crate) struct Written {
+    pub(crate) raw: String,
+    pub(crate) metadata: String,
 }
 
 /// What `GraphView.edge` reads of such an edge.
@@ -146,7 +146,7 @@ struct Metadata {
 }
 
 /// Python's truth of a stored value.
-fn holds(value: &Value) -> bool {
+pub(crate) fn holds(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
         Value::String(text) => !text.is_empty(),
@@ -156,17 +156,17 @@ fn holds(value: &Value) -> bool {
 }
 
 /// The pages whose units decide what such edges mean.
-struct Proposed<'a> {
-    reader: &'a Reader<'a>,
-    config: &'a Config,
-    units: &'a units::Vocabulary,
-    today: (u32, u32, u32),
-    pages: HashMap<String, Option<units::Page>>,
+pub(crate) struct Proposed<'a> {
+    pub(crate) reader: &'a Reader<'a>,
+    pub(crate) config: &'a Config,
+    pub(crate) units: &'a units::Vocabulary,
+    pub(crate) today: (u32, u32, u32),
+    pub(crate) pages: HashMap<String, Option<units::Page>>,
 }
 
 impl Proposed<'_> {
     /// Whether the worker serves the edge, which then has its meaning (`GraphView.edge`).
-    fn read(&mut self, edge: &mut Edge) -> Result<bool, Reason> {
+    pub(crate) fn read(&mut self, edge: &mut Edge) -> Result<bool, Reason> {
         let Some(Written { raw, metadata }) = edge.written.take() else { return Err(Reason::StoreError) };
         let written: Metadata = serde_json::from_str(&metadata).map_err(|_| Reason::PageUnported)?;
         let mut paths = vec![edge.source_path.clone()];
@@ -215,7 +215,7 @@ impl Proposed<'_> {
 }
 
 /// A reference without its scheme (`context_refs.stored`).
-fn rest(reference: &str) -> &str {
+pub(crate) fn rest(reference: &str) -> &str {
     reference.split_once("://").map_or(reference, |(_, rest)| rest)
 }
 
