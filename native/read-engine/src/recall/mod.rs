@@ -194,6 +194,8 @@ struct Recall<'a> {
     trail: Option<Trail>,
     graph: String,
     meaning: Option<Meaning<'a>>,
+    /// The disk policy has anchor vectors but no resident page scorer.
+    anchor_query: Option<(&'a str, &'a [f32])>,
     resident: &'a Arc<Resident>,
     store: &'a StoreRef,
     control: &'a Control,
@@ -248,6 +250,7 @@ impl Recall<'_> {
             rules: &self.frame.leads,
             claims: &claims,
             meaning: self.meaning.as_ref(),
+            anchor_query: self.anchor_query,
             conversation: &self.frame.conversation,
             trail: self.trail.as_ref(),
             refresh: self.asked.refresh,
@@ -334,10 +337,11 @@ pub struct Admitted {
     frame: Frame,
     asked: Asked,
     parts: Parts,
+    vector: Option<Vec<f32>>,
 }
 
 /// The decisions that read no store. They run before the window opens.
-pub fn admit(request: &Request) -> Result<Admitted, Reason> {
+pub fn admit(request: &Request, client: &Client) -> Result<Admitted, Reason> {
     let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
     // The hook of a coding agent fetches its session's context over REST.
     let (read, search) = search::open(request, &["mcp", "rest"])?;
@@ -350,7 +354,11 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
     let parts = parts::admit(&asked, &frame.parts)?;
-    Ok(Admitted { read, search, frame, asked, parts })
+    let vector = match &search.vectors {
+        Some(vectors) if vectors.block_rows.is_some() && !asked.turn.is_empty() => Some(client.query_vector()?),
+        _ => None,
+    };
+    Ok(Admitted { read, search, frame, asked, parts, vector })
 }
 
 /// Whether the store does not hold one of these collections.
@@ -377,7 +385,7 @@ pub fn serve(
     resident: &Arc<Resident>,
     client: &Client,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, frame, asked, parts } = admitted;
+    let Admitted { read: state, search, frame, asked, parts, vector } = admitted;
     let control = window.control();
     let vectors = search.vectors.as_ref().map(|vectors| (vectors, Path::new(&vectors.sidecar.file)));
     let sidecars = [Path::new(&frame.files.activation), Path::new(&frame.files.catalogue)];
@@ -402,14 +410,24 @@ pub fn serve(
         return Err(Reason::DerivationBehind);
     }
     let mut cold = false;
+    let mut anchor_query = None;
     // Without a turn there is nothing to encode.
     let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {
         None => None,
+        Some((vectors, name)) if vectors.block_rows.is_some() => {
+            let query = vector.as_deref().ok_or(Reason::VectorLane)?;
+            if vectors.sidecar.width(window.opened(name)?)? != query.len() {
+                return Err(Reason::VectorLane);
+            }
+            anchor_query = Some((vectors.sidecar.fingerprint(), query));
+            None
+        }
         Some((vectors, name)) => {
             let sidecar = window.opened(name)?;
             let width = vectors.sidecar.width(sidecar)?;
             // Both load at once, and beside what the parts keep.
-            match (resident.encoder(&vectors.encoder), resident.pages(sidecar, &request.store, name, width, &control)) {
+            let settings = vectors.encoder.as_ref().ok_or(Reason::BadFrame)?;
+            match (resident.encoder(settings), resident.pages(sidecar, &request.store, name, width, &control)) {
                 (Err(reason), _) | (_, Err(reason)) if reason != Reason::Warming => return Err(reason),
                 (Ok(encoder), Ok(matrix)) => {
                     Some(Meaning::new(encoder, matrix, sidecar, &vectors.sidecar, &asked.turn, &frame.leads))
@@ -460,6 +478,7 @@ pub fn serve(
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,
         meaning,
+        anchor_query,
         resident,
         store: &request.store,
         control: &control,

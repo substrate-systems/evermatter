@@ -33,7 +33,9 @@ const PROSE: usize = 40;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vectors {
-    pub encoder: Settings,
+    pub encoder: Option<Settings>,
+    /// A cell receives a query from its worker instead of loading an encoder.
+    pub block_rows: Option<std::num::NonZeroUsize>,
     pub sidecar: Sidecar,
     /// Nothing says yet that the sidecar covers the vault (`recall_migration.coverage_unchecked`).
     pub unchecked: bool,
@@ -73,7 +75,7 @@ impl Recordings {
 /// The vectors that one search ranks pages by, and the words' own.
 pub struct Meaning<'a> {
     pub sidecar: &'a rusqlite::Connection,
-    pub matrix: Arc<Matrix>,
+    pub matrix: Option<Arc<Matrix>>,
     pub query: &'a [f32],
     /// The pages whose rows the store does not vouch for.
     pub withheld: HashSet<String>,
@@ -108,10 +110,12 @@ impl Meaning<'_> {
         shown: &HashSet<&String>,
         mut admitted: impl FnMut(&str) -> Result<bool, Reason>,
     ) -> Result<Vec<Pick>, Reason> {
-        let scores = self.matrix.scores(self.query);
+        // The disk scan has no population for the recording test. Python then uses the unported lane order.
+        let matrix = self.matrix.as_ref().ok_or(Reason::PageUnported)?;
+        let scores = matrix.scores(self.query);
         let mut population = Vec::with_capacity(scores.len());
         let mut listed = HashMap::new();
-        for (path, rows) in self.matrix.spans() {
+        for (path, rows) in matrix.spans() {
             if self.withheld.contains(path) || !admitted(path)? {
                 continue;
             }
@@ -130,7 +134,7 @@ impl Meaning<'_> {
             let (rounding, near) = (f64::from(ROUNDING), f64::from(NEAR));
             let least = level - (slope + 1.0) * (rounding + near);
             let near_rows = held.into_iter().filter(|at| f64::from(scores[*at]) >= least);
-            let rows = near_rows.map(|at| self.matrix.row(at, scores[at])).collect();
+            let rows = near_rows.map(|at| matrix.row(at, scores[at])).collect();
             let rows = matrix::exact(self.sidecar, self.query, rows, reader.control)?;
             let Some(best) = rows.first() else { continue };
             // The scores of the note's rows are exact here, but the level still comes from rounded ones.
