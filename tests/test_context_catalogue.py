@@ -385,8 +385,9 @@ def test_the_reader_after_a_first_build_walks_the_vault_only_for_a_graph_that_wa
     assert next(entry for entry in held.entries() if entry.path == page).description == "Rewritten after the build."
 
 
+@pytest.mark.parametrize("fold", [cc.FOLD_INLINE, cc.FOLD_DEFER])
 def test_a_managed_first_build_names_its_state_and_has_missing_edges_pulled_once(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, monkeypatch: pytest.MonkeyPatch, fold: str
 ) -> None:
     """Catches a build that hides its state for the edges, and one that never asks for them again."""
     _seed(vault)
@@ -406,14 +407,32 @@ def test_a_managed_first_build_names_its_state_and_has_missing_edges_pulled_once
     assert built.edges_owed() and built.graph_state() == cc.EDGES_WARMING
     late = False
 
-    _state, catalogue, stale = cc.ensure(vault, freshness_stamp="one")
-    assert catalogue is not None and not stale, "the page rows are current"
+    _state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp="one", fold=fold)
+    assert catalogue is not None and not unlisted, "the page rows are current"
     working_set_runtime.join_builds(vault)
     assert not catalogue.edges_owed() and catalogue.graph_state() == cc.EDGES_AVAILABLE
     asked = len(pulls)
     cc.ensure(vault, freshness_stamp="one")
     working_set_runtime.join_builds(vault)
     assert len(pulls) == asked
+
+
+def test_an_unmanaged_read_right_after_the_build_takes_a_new_project(vault: Path) -> None:
+    """A new project moves no page, so a check of the pages' stamp alone hides it from every later read."""
+    _seed(vault)
+    _anchors(vault)
+    stamp = "one"
+    built = cc.ensure(vault, freshness_stamp=stamp)[1]
+    assert built is not None and built.freshness_stamp() == stamp
+    registry = vault / f"{KB}/_Schema/project-keys.yaml"
+    registry.write_text(
+        registry.read_text(encoding="utf-8") + "  slate-quay: {folder: Slate Quay, category: product}\n", encoding="utf-8")
+    _anchors(vault)
+
+    _state, catalogue, stale = cc.ensure(vault, freshness_stamp=stamp)
+
+    assert catalogue is not None and not stale
+    assert any("slate" in entry.title.casefold() for entry in catalogue.entries())
 
 
 def test_stopping_the_runtime_abandons_a_running_catalogue_pass(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
