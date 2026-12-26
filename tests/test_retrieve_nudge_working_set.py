@@ -991,7 +991,7 @@ def test_a_raising_transport_requests_native_activation(
     assert checkpoint.MEMORY_CITATION_GUIDANCE in context
 
 
-@pytest.mark.parametrize("mode", ["mcp", "working_set"])
+@pytest.mark.parametrize("mode", ["", "mcp", "working_set", "1"])
 @pytest.mark.parametrize(("level", "prompt", "asked"), [
     ("balanced", "[Image #7]", True),
     ("maximal", "[Image #3] [Image #4] what do you make of these?", True),
@@ -1013,6 +1013,29 @@ def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     context = _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
 
     assert context.count(hook._PICTURE_CAPTURE) == int(asked)
+
+
+def test_a_level_that_is_not_known_still_asks_for_the_picture(monkeypatch, capsys, tmp_path) -> None:
+    """The picture is gone by the time the agent learns that it may save."""
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
+    monkeypatch.setattr(hook, "_account_level", True)
+
+    context = _context(_run(monkeypatch, capsys, _event("[Image #1] look"), tmp_path / "home"))
+
+    assert hook._prominence() is None and context.count(hook._PICTURE_CAPTURE) == 1
+
+
+def test_the_default_mode_asks_for_each_pasted_picture_and_reminds_once(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.delenv("EVERMATTER_RETRIEVE_INJECT", raising=False)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "balanced")
+
+    contexts = [
+        _context(_run(monkeypatch, capsys, _event(prompt), tmp_path / "home"))
+        for prompt in ("[Image #1] what is this?", "[Image #2] and this one?")
+    ]
+
+    assert contexts == [f"{hook.REMINDER}\n{hook._PICTURE_CAPTURE}", hook._PICTURE_CAPTURE]
 
 
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:

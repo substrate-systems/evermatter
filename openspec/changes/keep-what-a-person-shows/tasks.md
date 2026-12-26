@@ -29,6 +29,4 @@
 Not delivered yet:
 
 - Through the connector alone, without hooks, the file is not kept. The next change covers that route.
-- In the prompt hook's default mode, which the plugin in `plugins/claude-code` runs, a pasted picture gets no text. That needs a change of the requirement "Recall Injection Defaults Off".
-- While a Cloud plugin's hook knows no level, a pasted picture gets no text.
 - The answer to a picture that is sent for `upload_files` names no next step.

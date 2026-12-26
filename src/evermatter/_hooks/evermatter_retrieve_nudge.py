@@ -1209,8 +1209,12 @@ _PICTURE_CAPTURE = (
 
 
 def _picture_capture(prompt: str) -> str:
-    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none."""
-    if _prominence() not in ("balanced", "maximal") or not _PASTED_PICTURE.search(_QUOTED_TEXT.sub("", prompt)):
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none.
+
+    A level that is not known gets it too. The line asks only for what capture allows, and an agent that learned
+    afterwards that it may save can no longer get the picture.
+    """
+    if _prominence() in ("off", "light") or not _PASTED_PICTURE.search(_QUOTED_TEXT.sub("", prompt)):
         return ""
     return _PICTURE_CAPTURE
 
@@ -6644,7 +6648,7 @@ def _prompt_context(data: dict) -> str:
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
     # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
-    picture = _picture_capture(prompt) if mode in {_WORKING_SET_MODE, _MCP_MODE} else ""
+    picture = _picture_capture(prompt)
     referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
@@ -6665,21 +6669,22 @@ def _prompt_context(data: dict) -> str:
         # reminder, so a second tab opened inside the window does not repeat what
         # another session was just told; that session stays eligible and is reminded
         # once the window passes.
+        # A pasted picture gets its line each time: it says what to do with this one.
         reminded_ok, reminded = _cooldown_ok(session_id, 10**9)
         global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
         if reminded_ok:
             if not global_ok:
-                return ""
+                return picture
             text = REMINDER
         elif _prominence() == "maximal":
             text = REMINDER_POINTER
         else:
-            return ""
+            return picture
         _touch(reminded)
         if text == REMINDER and global_cooldown > 0:
             _touch(global_stamp)
         _log(prompt, "off", 0)
-        return text
+        return f"{text}\n{picture}" if picture else text
     ok, stamp = _cooldown_ok(session_id, cooldown)
     # Native activation is per turn; reminder cooldowns do not apply. Direct
     # working-set mode also exempts referential turns carrying recent context.
@@ -6694,7 +6699,7 @@ def _prompt_context(data: dict) -> str:
     # turn; legacy reminder/stub modes stay silent here exactly as before.
     global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
     if not global_ok and mode not in {_WORKING_SET_MODE, _MCP_MODE}:
-        return ""
+        return picture
 
     additional_context = REMINDER
     lane, hit_count, session, policy_text = "off", 0, "", ""
