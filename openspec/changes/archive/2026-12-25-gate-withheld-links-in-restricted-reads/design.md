@@ -13,10 +13,9 @@ The reviews of this change found two kinds of fault.
 
 For a restricted caller, an excluded page is a withheld page. The code that decides whether a page is withheld decides this too, so no reader and no door has to remember it.
 
-Two things are not part of this change:
+For the unrestricted owner, a closed folder is absent too, from every reply and from the first request after it is closed (D7).
 
-- **What the unrestricted owner reads.** A call that names an excluded page answers the owner as if the page were absent, which an earlier change did. A list or a map can still name it to the owner.
-- **The owner's writes** in a protected folder.
+The owner's writes in a protected folder are not part of this change.
 
 ## Decisions
 
@@ -94,8 +93,46 @@ An access entry names a place, a folder or one file. Where a test hides pages by
 
 More tests cover what the doubling cannot: a hidden parent in each search mode and filter; the scenes and parts of an excluded parent, which the whole-folder cases hide with it; the exclusion is written after the vault was read, and removed again; each function that decides about one page is asked directly; and each governed view is read for an excluded page.
 
+### D7. The shared reads leave closed folders out, for the owner too
+
+The floors and the governed view decide for a restricted caller. The owner passes neither, and most replies that still named a closed page to the owner came from a walk or a stored row that nobody filtered. Each repair of one reply left the next. So the shared reads give no closed page, and a reader that needs one says so in the call:
+
+| Shared read | What it leaves out | The exception |
+| --- | --- | --- |
+| `find_corpus.corpus_paths` and `corpus_sources`, and `corpus_pages` over them | Closed pages, of the disk and of the store | `with_closed_pages=True` |
+| `source_corrections.silence`, which the readers of stored rows, caches and sidecars ask for replaced Sources | Rows of closed pages | `with_closed_pages=True` |
+| The lookup of a link's name in `vault` | Closed pages, as a target and as a second page of the same name | `visible=vault.every_page` |
+| `trash_metadata.deleted_from`, which the access rules ask about a path in the trash | A copy whose page lay in a folder that is closed now | None |
+| `context_views.CallerView.sees` | Closed pages in the memory map, the profiles, the skills and the catalogue | None |
+
+A reader of its own rows, for which none of these fits, uses `access.open_rows` in its SQL, or `access.without_excluded` on a report that was made before.
+
+These read closed pages on purpose:
+
+- The resolver of link names, the catalogue, the index of the working set and the corpus context of the semantic checks are kept over a change of the access file. Each lookup in them filters.
+- The word index and the graph upkeep compare their rows with the pages that exist. A row of a closed page is not one of a missing page.
+- The producer of governance edges: a rule reaches a page through a link, whoever may read the pages between.
+- The relayout: a closed page moves too, and the links to it follow.
+- The host commands for the migration, the cutover and the export of collections take every collection. The same preview over a tool leaves the closed ones out.
+- `evermatter doctor` counts the whole store of media work, and the ledger of media bindings covers every page.
+
+The conversion of originals to shared storage and the repair of Markdown originals leave a closed file as it is, and do not count it.
+
+One filter over the finished reply was rejected for the owner as it was for a restricted caller (D1): a count and a title no longer show where they came from. Wrapping `egress.restricted_release_filter` was rejected as well. Its result carries the page cut of the store, and a wrapper would lose it, so an owner with a closed folder would pay one decision for each page.
+
+The graph treats a link into a closed folder as a link to no page when it derives its rows. A refused page loses its own rows only. Before, it also took along the edges that other pages wrote toward it, so the order of a rebuild decided what was left.
+
+A vault that closes nothing takes one look at the access rules that the request already holds.
+
+### D8. One test asks every reading mode
+
+`tests/test_every_reading_mode_and_a_closed_folder.py` takes the commands and their modes from the registry. It asks each one in two vaults, of which one holds the closed folder, as the owner and as a restricted caller, on a vault of files and on a vault with a store. It asks before the folder is closed, right after it, and after the indexes were made again. An answer that does not change while the folder is open proves nothing, so such a mode fails the test unless `UNMOVED` gives the reason. A new mode is asked without a line in the test, and it fails when its answer cannot tell the vaults apart.
+
+The author of a new mode adds a question or a reason, and nobody else waits.
+
 ## Risks
 
+- **A closed page that a reader should have seen.** Code that works on every page and forgets the exception leaves the page as it is and does not count it. The tests of the relayout, of the conversion of originals and of the graph ask for a closed page.
 - **The view and the floors disagree.** Both take the exclusion from the same function, and the tests on a vault with a store use both.
 - **New code decides about a page without either place.** The list of deciders fails on a new function that calls the policy's decision, asks for the scopes of a path or reads a released view. It cannot see a statement that reads the stored tables, or the view that the product's own code reads whole. Most such statements select candidates that a later step decides, and one forgot the parent of a candidate. The tests with and without the hidden page are what finds such a statement, so a new search mode or filter belongs in `tests/test_hidden_parents.py`, and a new read in `tests/test_references_by_view.py`.
 - **The last filter of an answer keeps an excluded entry in a vault without rules.** `filter_withheld_entries` and `classify_units` drop nothing there, because they cannot tell an entry about an excluded page from one that only names it (D3). The reader before them must leave the page's own entry out, and the tests ask the readers.

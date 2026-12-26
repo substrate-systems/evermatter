@@ -270,6 +270,7 @@ class StoreVectorDrain:
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._failure: str | None = None
+        self._resting = False
         self._catching_up = False
 
     def start(self) -> StoreVectorDrain:
@@ -301,6 +302,10 @@ class StoreVectorDrain:
             began = time.monotonic()
             progressed, interval = self._turn()
             rest = _overload_rest(time.monotonic() - began) if progressed else 0.0
+            if bool(rest) != self._resting and progressed:  # once for each busy time, not for each turn
+                self._resting = bool(rest)
+                log.info("store-mode vectors %s", "rest between turns: the machine is overloaded" if rest
+                         else "no longer rest between turns")
             if rest:
                 # Not on `_wake`: a commit must not end the rest. It stays set, so the commit is seen right after.
                 self._stop.wait(timeout=rest)

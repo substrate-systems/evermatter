@@ -25,6 +25,7 @@ from . import (
     media_capacity,
     media_store,
     originals,
+    rename_journal,
     vault,
 )
 
@@ -98,13 +99,16 @@ def census(root: Path) -> list[Window]:
     """Every window of the cell in import ID order; raises OSError when the records cannot be listed.
 
     A restricted caller reads only the members that it may see. A discarded member has no file, so nothing says
-    whether it may be seen, and it is left out. `report` therefore never tells such a caller that nothing is left.
+    whether it may be seen, and it is left out. `report` therefore gives such a caller no figure of a discarded window
+    and never tells it that nothing is left.
     """
     from .governance import egress
 
+    restricted = egress.caller_restricted(root)
     runs = adoption_run.AdoptionRunStore(root).runs_by_stage()
     # An unrestricted caller reads of every member, an excluded one too: it can be the only copy.
-    sees = import_stage.caller_view(root) if egress.caller_restricted(root) else None
+    sees = import_stage.caller_view(root) if restricted else None
+    hidden = import_stage.hidden_from_caller(root) if restricted else None
 
     def seen(import_id: str, members: Iterable[dict]) -> tuple[dict, ...]:
         return tuple(member for member in members
@@ -112,10 +116,14 @@ def census(root: Path) -> list[Window]:
 
     windows = []
     for import_id in import_stage.window_ids(root):
+        if hidden is not None and hidden(f"{import_stage.STAGE_DIR}/{import_id}"):
+            continue  # The whole stage is hidden, so this caller hears of no import.
         record = import_stage.window_record(root, import_id)
         if record is None:
             continue  # A window with no stage and no record has nothing left to report.
         common = {"staged": record.staged, "renames_pending": record.renames_pending}
+        if restricted and record.renames_pending:
+            common["renames_pending"] = _renames_in_view(root, record.renames_pending)
         if record.kind == import_stage.WINDOW_LANDED:
             staged = {path for path, _size in import_stage.staged_files(root, import_id)}
             unfiled = adoption_run.unfiled_members(root, import_id, runs.get(import_id, ()))
@@ -128,6 +136,15 @@ def census(root: Path) -> list[Window]:
         else:
             windows.append(Window(import_id, import_stage.WINDOW_UNREADABLE, problem=record.problem, **common))
     return windows
+
+
+def _renames_in_view(root: Path, renames: Iterable[str]) -> tuple[str, ...]:
+    """The renamed paths that this caller may see, each with the staged file that it was renamed from."""
+    hidden = import_stage.hidden_from_caller(root)
+    if hidden is None:
+        return tuple(renames)
+    staged = {hold.path: hold.staged_path for hold in rename_journal.pending(root)}
+    return tuple(path for path in renames if not hidden(path) and not hidden(staged.get(path, path)))
 
 
 def _page(windows: list[Window], after: str | None) -> tuple[dict[str, dict[bool, list[dict]]], str | None]:
@@ -150,7 +167,11 @@ def _page(windows: list[Window], after: str | None) -> tuple[dict[str, dict[bool
     return listed, (page[-1][0] if more else None)
 
 
-def _window_entry(window: Window, listed: dict[bool, list[dict]]) -> dict:
+#: What a restricted caller reads in place of the figures of a discarded window: a figure of 0 would say that nothing is left.
+_DISCARDED_UNKNOWN = {"unknown": "what a discarded window held is listed for the owner alone"}
+
+
+def _window_entry(window: Window, listed: dict[bool, list[dict]], *, partial: bool = False) -> dict:
     total = sum(member["bytes"] for member in window.members)
     entry: dict = {"import_id": window.import_id, "state": window.state}
     if window.problem is not None:
@@ -163,6 +184,8 @@ def _window_entry(window: Window, listed: dict[bool, list[dict]]) -> dict:
         entry["unfiled_staged"] = {"count": len(staged), "bytes": sum(member["bytes"] for member in staged)}
         entry["filing_done"] = window.filing_done
         entry["members"] = [{**member, "state": "unfiled"} for member in listed[False]]
+    elif window.state == import_stage.WINDOW_DISCARDED and partial:
+        entry.update(residual=dict(_DISCARDED_UNKNOWN), members=[], acknowledged=dict(_DISCARDED_UNKNOWN))
     elif window.state == import_stage.WINDOW_DISCARDED:
         entry["residual"] = {"count": len(window.members), "bytes": total}
         entry["members"] = [{**member, "state": DISCARDED_NOT_FILED} for member in listed[False]]
@@ -198,7 +221,7 @@ def _windows_section(windows: list[Window], after: str | None, *, partial: bool 
     return {
         "counts": counts,
         # Every window with a record is listed, a fully filed one too: the sender looks a window's receipt up by its ID.
-        "windows": [_window_entry(window, listed.get(window.import_id, {False: [], True: []})) for window in windows],
+        "windows": [_window_entry(window, listed.get(window.import_id, {False: [], True: []}), partial=partial) for window in windows],
         "keep_source": {"keep": True, "message": _PARTIAL_KEEP} if partial else _keep_source(windows),
         "next_after": next_after,
     }
@@ -534,8 +557,18 @@ def acknowledge(root: Path, import_id: str | None, paths: object, *, at: str | N
     The call refuses without a list of paths, so no call clears a whole record by accident. A path that the
     record does not list changes nothing and is reported. The entries stay in the record with the time (`at`,
     now by default), so the status lists them and a mistaken acknowledgement can be undone by hand.
+
+    A restricted caller is refused, with one answer for every window and path: it cannot read what the record lists,
+    and the reply would confirm a path that it guessed and clear the owner's note of a file that is not filed.
     """
+    from .governance import egress
+
     root = Path(root)
+    if egress.caller_restricted(root):
+        raise adoption_run.AdoptionRunError(
+            "IMPORT_ACKNOWLEDGE_OWNER_ONLY",
+            "only the owner clears the record of a discarded window, because its members are listed for the owner alone; "
+            "ask the owner to acknowledge the paths")
     if not vault.is_import_id(import_id):
         raise adoption_run.AdoptionRunError("IMPORT_REQUEST_INVALID", "acknowledge takes the import ID of a discarded window")
     named = {path for path in paths if isinstance(path, str) and path} if isinstance(paths, list) else set()

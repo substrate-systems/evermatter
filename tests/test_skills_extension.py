@@ -19,6 +19,7 @@ import mcp_types
 import pytest
 import yaml
 from fastmcp import Client, FastMCP
+from fastmcp.exceptions import NotFoundError
 from mcp.shared.exceptions import MCPError
 from pydantic import TypeAdapter
 from test_context_catalogue import _write
@@ -490,6 +491,20 @@ def test_the_owner_is_served_when_a_bound_store_gives_its_view_a_filter(trip_vau
 
     assert filtered
     assert "plan-a-trip" in unbound and bound == unbound
+
+
+def test_a_skill_or_a_file_that_the_access_file_closes_leaves_the_held_offer_at_once(trip_vault):
+    page, script = _entry(trip_vault, "plan-a-trip")["uri"], f"{skills_extension.SCHEME}plan-a-trip/scripts/book.py"
+    assert "book-a-hotel" in _bytes(trip_vault, page).decode() and _bytes(trip_vault, script)
+
+    _write(trip_vault, f"{KB}/_access.yaml", "excluded:\n  - Skills/book-a-hotel\n  - Skills/plan-a-trip/scripts\n")
+
+    names = {entry["frontmatter"]["name"] for entry in _list(trip_vault)["skills"]}
+    assert "plan-a-trip" in names and "book-a-hotel" not in names
+    assert "book-a-hotel` from this server" not in _bytes(trip_vault, page).decode()
+    for gone in (script, f"{skills_extension.SCHEME}book-a-hotel/SKILL.md"):
+        with pytest.raises(NotFoundError):
+            _bytes(trip_vault, gone)
 
 
 def test_the_off_switch_empties_the_list_for_the_owner(trip_vault, monkeypatch):

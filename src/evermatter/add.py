@@ -76,6 +76,7 @@ from .vault import (
     escape_wikilinks_for_log,
     filename_adjusted_warning,
     kb_root,
+    log_failed_write,
     parse_frontmatter,
     plan_log_content,
     read_guarded_text,
@@ -1341,8 +1342,7 @@ def add(
             raise ValueError("SOURCE_CORRECTION_STALE: correction inputs changed before commit; read the current Source and retry") from None
         raise
     except Exception as e:
-        log.exception("partial write during add(); some files may be updated")
-        warnings.append(f"partial write — reconcile on desktop: {e}")
+        log_failed_write(log, "add", e)
         raise
     finally:
         container_stack.close()
@@ -1769,7 +1769,7 @@ def known_kind_counts(
     """
     from .governance import egress
 
-    keep = egress.restricted_release_filter(vault_root)
+    keep = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
 
     def visible(path: str) -> bool:
         return bool(keep(Path(path).relative_to(vault_root).as_posix()))

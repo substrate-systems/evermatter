@@ -11,6 +11,7 @@ from sqlite3 import Connection
 from typing import Any
 
 from . import (
+    access,
     context_refs,
     epistemic_graph,
     memory_refs,
@@ -342,7 +343,7 @@ def require_kept(
     graph = epistemic_graph.EpistemicGraphIndex(root)
     with read.request_snapshot(root):
         current, link = graph.first_unit_referrer(
-            path, keep=egress.restricted_release_filter(root),
+            path, keep=access.outside_excluded(root, egress.restricted_release_filter(root)),
             bindings={key: item.fragments for key, item in by_key.items()},
         )
         if not current:

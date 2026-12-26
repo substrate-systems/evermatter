@@ -50,6 +50,7 @@ from .vault import (
     in_curated_tree,
     kb_root,
     kept_name_refusal,
+    log_failed_write,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -536,8 +537,7 @@ def create_file(
                     ),
                 ) from e
             except Exception as e:
-                log.exception("create_file write failed for %s", rel_path)
-                warnings.append(f"partial write — reconcile on desktop: {e}")
+                log_failed_write(log, "create_file", e)
                 raise
 
     return CreateFileResult(

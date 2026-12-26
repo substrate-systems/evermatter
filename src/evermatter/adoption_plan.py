@@ -19,7 +19,7 @@ import threading
 import time
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1475,6 +1475,37 @@ def resolve_links(
                 ],
                 "unresolved": item["links"]["unresolved"],
             }
+
+
+def without_links_to(item: dict[str, Any], targets: Set[str]) -> dict[str, Any]:
+    """The planned item with each link to one of the pages `targets` unresolved, as `resolve_links` leaves a link that found no page."""
+
+    def unlinked(links: Mapping[str, Any]) -> dict[str, Any]:
+        lost = [link for link in links["resolved"] if link["target_path"] in targets]
+        return {
+            "resolved": [link for link in links["resolved"] if link["target_path"] not in targets],
+            "unresolved": [
+                *links["unresolved"],
+                *({"raw": link["raw"], "embed": link["embed"], "reason": _UNRESOLVED_NOT_FOUND} for link in lost),
+            ],
+        }
+
+    changed = dict(item)
+    if item.get("links"):
+        changed["links"] = unlinked(item["links"])
+    if (item.get("note") or {}).get("links"):
+        changed["note"] = {**item["note"], "links": unlinked(item["note"]["links"])}
+    return changed
+
+
+def note_counts(items: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """How many of the planned items make a draft note, have one already, or follow one that an earlier version made."""
+    items = list(items)
+    return {
+        "to_create": sum(1 for item in items if item.get("note")),
+        "existing": sum(1 for item in items if item.get("existing_note")),
+        "previous": sum(1 for item in items if item.get("previous_note")),
+    }
 
 
 # --------------------------------------------------------------------------- #

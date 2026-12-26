@@ -390,7 +390,7 @@ _RUN = "tested by test_an_import_run_tells_nothing_about_a_closed_folder, becaus
 SKIPPED: dict[tuple[str, str, str], str] = {
     **{("adoption_studio", action, argument): _RUN for action, argument in (
         ("select", "include"), ("select", "exclude"), ("work-item", "sources"), ("apply", "only_paths"))},
-    ("manage_faces", "status", "page"): "tested by test_the_face_status_names_no_picture_of_a_closed_folder, because the faces are seeded",
+    ("manage_faces", "status", "page"): "tested by test_the_face_status_names_and_counts_no_picture_of_a_closed_folder, because the faces are seeded",
     ("adoption_studio", "apply-proposal", "ref"): "a proposal of one import run, by its own id",
     ("adoption_studio", "file", "path"): "a file that the client sends, by its name in the import and not in the vault",
     ("adoption_studio", "acknowledge", "paths"): "a file that the client sent, by its name in the import and not in the vault",
@@ -400,8 +400,8 @@ SKIPPED: dict[tuple[str, str, str], str] = {
        for argument in ("path", "ref")},
     ("preserve_artifacts", "", "files"): "a file that the client sends; test_the_transfer_routes_tell_nothing_about_a_closed_file names the folder",
     ("govern_memory", "propose", "selector_paths"): "a hint that the answer repeats; the documents of the proposal name its pages",
-    ("govern_memory", "grant", "path"): "a raw-protected original with its page; the folder rules do not judge this grant yet",
-    ("connect_memory", "create-entity", "ref"): "the place where the entity came from; the log still names a closed one",
+    ("govern_memory", "grant", "path"): "a raw-protected original with its page; tested by test_a_protected_original_of_a_closed_folder_is_not_released",
+    ("connect_memory", "create-entity", "ref"): "the place where the entity came from; tested by test_a_creation_names_no_closed_origin",
     **{("connect_memory", "inbound-links", argument): (
         "tested by test_the_links_to_a_closed_page_are_those_to_an_absent_one, because a link by the place counts for an absent page too")
        for argument in ("path", "target")},

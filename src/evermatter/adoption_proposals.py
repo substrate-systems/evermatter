@@ -23,15 +23,24 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, guards, knowledge_packs, lifecycle_statuses, note_types
+from . import (
+    access,
+    capabilities,
+    context_refs,
+    guards,
+    knowledge_packs,
+    lifecycle_statuses,
+    note_types,
+)
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
 from . import review_state as review_state_module
 from . import vault as vault_module
-from .adoption_run import AdoptionRunStore
+from .adoption_run import AdoptionRunStore, _viewer, hidden_run
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .source_coverage import CAPTURE_HEADING
@@ -148,8 +157,9 @@ def parse_adoption_review_ref(value: str) -> str:
 # --------------------------------------------------------------------------- #
 # identity + fingerprint (reuse review_state verbatim)
 # --------------------------------------------------------------------------- #
-def _proposal_id(kind: str, payload: dict) -> str:
-    raw = _canonical_json({"kind": kind, "payload": payload})
+def _proposal_id(kind: str, payload: dict, submitted_for: str | None = None) -> str:
+    """The id of a proposal. A restricted caller's proposals have ids of their own, so an equal one of somebody else tells them nothing."""
+    raw = _canonical_json({"kind": kind, "payload": payload} | ({"submitted_for": submitted_for} if submitted_for else {}))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -223,11 +233,49 @@ def _binding_source_paths(kind: str, payload: dict) -> list[str]:
     return []
 
 
+#: The payload fields that name one page each. `sources` names a list of them.
+_PAGE_FIELDS = ("old_path", "subject_path", "duplicate_of", "from", "to")
+#: The restricted caller who submitted the proposal, or None.
+_SUBMITTED_FOR = "submitted_for"
+
+
+def _named_pages(proposal: dict) -> Iterator[str]:
+    """Each page that a proposal is made from or changes."""
+    payload = proposal.get("payload") or {}
+    named = [*(payload.get("sources") or ()), *((proposal.get("bindings") or {}).get("sources") or ())]
+    yield from (_clean(path) for path in (*named, *(payload.get(field) for field in _PAGE_FIELDS)) if path)
+
+
+def shown_to_caller(root: Path) -> Callable[[dict], bool]:
+    """Whether a proposal may be shown to this caller, counted for them or decided by them.
+
+    A proposal holds a draft that was written from its sources, so a restricted caller gets it only while they may read in
+    full every page that it names. One that names no page does not say what it was written from, so it stays with the
+    caller who submitted it. A proposal that names a page of a folder that `_access.yaml` closes is shown to nobody.
+    """
+    from .governance import egress
+
+    if not egress.caller_restricted(root):
+        return lambda proposal: not access.names_excluded(root, proposal)
+    viewer = _viewer()
+
+    def shown(proposal: dict) -> bool:
+        if access.names_excluded(root, proposal):
+            return False
+        pages = set(_named_pages(proposal))
+        if not pages:
+            return proposal.get(_SUBMITTED_FOR) == viewer
+        return all(_page_exists(root, page) for page in pages)
+
+    return shown
+
+
 def _live_bindings(root: Path, run: dict, kind: str, payload: dict) -> dict:
     """Bindings computed from live disk state: run fingerprint + per-source hash."""
     sources: dict[str, str] = {}
     for path in _binding_source_paths(kind, payload):
-        if not path:
+        # The hash of a page that this caller cannot open, also through a link, would confirm the page and its text.
+        if not path or not _page_exists(root, path):
             continue
         digest = _hash_file(root, path)
         if digest is not None:
@@ -277,7 +325,18 @@ def _is_governed_source(path: str) -> bool:
     )
 
 
+def _hidden_page(root: Path, path: str) -> bool:
+    """Whether `_access.yaml` closes the page, or this restricted caller may not read it in full. It then answers as one that is gone."""
+    from . import duplicates
+    from .governance import egress
+
+    clean = _clean(path)
+    return access.refuse_if_excluded(root, clean) or egress.caller_restricted(root) and duplicates.withheld(root, clean)
+
+
 def _page_exists(root: Path, path: str) -> bool:
+    if _hidden_page(Path(root), path):
+        return False
     try:
         get_page_module.get_page(Path(root), path=_clean(path))
     except get_page_module.GetError:
@@ -288,6 +347,8 @@ def _page_exists(root: Path, path: str) -> bool:
 
 
 def _page_frontmatter(root: Path, path: str) -> dict | None:
+    if _hidden_page(Path(root), path):
+        return None
     try:
         return get_page_module.get_page(Path(root), path=_clean(path)).frontmatter or {}
     except Exception:  # noqa: BLE001
@@ -359,7 +420,7 @@ def _validate_supersession_target(root: Path, old_path: Any, findings: list[dict
         )
     frontmatter = _page_frontmatter(root, clean)
     if frontmatter is None:
-        findings.append(_finding("OLD_NOT_FOUND", "old_path", f"{clean} does not exist"))
+        findings.append(_finding("OLD_NOT_FOUND", "old_path", "the page of `old_path` does not exist"))
     elif (
         lifecycle_statuses.Basis(root).classify(
             frontmatter.get("status"), path=clean, frontmatter=frontmatter
@@ -387,13 +448,14 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         sources = [_clean(s) for s in (payload.get("sources") or [])]
         if not sources:
             findings.append(_finding("MISSING_SOURCES", "sources", "at least one source is required"))
-        for src in sources:
+        # The reply leaves out a row that names a closed path, so a finding gives the place and not the path.
+        for number, src in enumerate(sources, start=1):
             if not _is_governed_source(src):
                 findings.append(
-                    _finding("NOT_A_SOURCE", src, f"{src} is not a governed Source")
+                    _finding("NOT_A_SOURCE", f"sources[{number - 1}]", f"source {number} is not a governed Source")
                 )
             elif not _page_exists(root, src):
-                findings.append(_finding("SOURCES_NOT_FOUND", src, f"{src} does not exist"))
+                findings.append(_finding("SOURCES_NOT_FOUND", f"sources[{number - 1}]", f"source {number} does not exist"))
         _validate_content(payload.get("content"), findings)
 
     elif kind == "entity":
@@ -418,7 +480,7 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
             if not value:
                 findings.append(_finding("MISSING_ENDPOINT", endpoint, f"{endpoint} is required"))
             elif not _page_exists(root, value):
-                findings.append(_finding("ENDPOINT_NOT_FOUND", endpoint, f"{value} does not exist"))
+                findings.append(_finding("ENDPOINT_NOT_FOUND", endpoint, f"the page of `{endpoint}` does not exist"))
         _validate_relation_type(root, payload.get("relation_type"), findings)
 
     elif kind == "supersession":
@@ -441,10 +503,10 @@ def _validate(root: Path, kind: str, payload: dict, run: dict) -> list[dict]:
         subject = _clean(payload.get("subject_path"))
         duplicate = _clean(payload.get("duplicate_of"))
         if not subject or not _page_exists(root, subject):
-            findings.append(_finding("SUBJECT_NOT_FOUND", "subject_path", f"{subject} does not exist"))
+            findings.append(_finding("SUBJECT_NOT_FOUND", "subject_path", "the page of `subject_path` does not exist"))
         if not duplicate or not _page_exists(root, duplicate):
             findings.append(
-                _finding("DUPLICATE_NOT_FOUND", "duplicate_of", f"{duplicate} does not exist")
+                _finding("DUPLICATE_NOT_FOUND", "duplicate_of", "the page of `duplicate_of` does not exist")
             )
         if resolution == "relate":
             # Debt (K19): a producer default that writes one core key; a vault cannot remove a core key.
@@ -540,7 +602,7 @@ def work_item(
     max_sources = max(0, min(int(max_sources), 50))
     max_chars_per_source = max(1, min(int(max_chars_per_source), 20_000))
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(root, store, run_id, shown=True)
 
     outcomes = run.get("outcomes") or {}
     plan_items = {it["original_path"]: it for it in (run.get("plan") or {}).get("items") or []}
@@ -621,11 +683,15 @@ def work_item(
 # --------------------------------------------------------------------------- #
 # propose (writes ONLY proposals.json)
 # --------------------------------------------------------------------------- #
-def _load_run(store: AdoptionRunStore, run_id: str | None) -> dict:
-    from .adoption_run import AdoptionRunError
+def _load_run(root: Path, store: AdoptionRunStore, run_id: str | None, *, shown: bool = False) -> dict:
+    """The run as this caller may read it: its fingerprint covers the files that the caller sees.
+
+    With `shown` it is for an answer, which leaves out what `_access.yaml` closed since, for the owner too.
+    """
+    from .adoption_run import AdoptionRunError, load_in_view, shown_run
 
     try:
-        return store.load(run_id)
+        return (shown_run if shown else load_in_view)(root, store, run_id, residual=False)
     except AdoptionRunError as exc:
         raise AdoptionProposalError(exc.code, exc.reason) from exc
 
@@ -724,12 +790,16 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     """Validate and persist structured proposals. Writes only ``proposals.json``."""
     root = Path(root)
     store = AdoptionRunStore(root)
-    run = _load_run(store, run_id)
+    run = _load_run(root, store, run_id)
     run_fp = run.get("inventory_fingerprint", "")
 
     payload = store.load_proposals(run_id)
     existing = payload.get("proposals") or []
     by_id = {p.get("proposal_id"): p for p in existing}
+    shown = shown_to_caller(root)
+    from .governance import egress
+
+    submitted_for = _viewer() if egress.caller_restricted(root) else None
 
     results: list[dict] = []
     for raw in proposals or []:
@@ -740,9 +810,11 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
         why = str(raw.get("why") or "").strip()
         submitted_bindings = raw.get("bindings") or {}
 
-        proposal_id = _proposal_id(kind, prop_payload)
+        proposal_id = _proposal_id(kind, prop_payload, submitted_for)
         # Idempotent dedup: an identical resubmission returns the existing record.
-        if proposal_id in by_id:
+        # One whose page was hidden since is checked as a new one and changes no record.
+        unseen = proposal_id in by_id and not shown(by_id[proposal_id])
+        if proposal_id in by_id and not unseen:
             prior = by_id[proposal_id]
             results.append(
                 {
@@ -823,8 +895,11 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
             "submitted_at": _now_iso(),
             "applied": None,
         }
-        existing.append(record)
-        by_id[proposal_id] = record
+        if submitted_for is not None:
+            record[_SUBMITTED_FOR] = submitted_for
+        if not unseen:
+            existing.append(record)
+            by_id[proposal_id] = record
         results.append(
             {
                 "proposal_id": proposal_id,
@@ -908,15 +983,20 @@ def build_queue(
     total = 0
     cap = max(0, int(limit))
     remaining = cap
+    shows = shown_to_caller(root)
 
     for rid in _run_ids(store, run_id):
         try:
             run = store.load(rid)
         except Exception:  # noqa: BLE001 - a corrupt run is simply skipped
             continue
+        if hidden_run(root, run):
+            continue
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
+            if not shows(proposal):
+                continue
             status = proposal.get("status")
             if status == "invalid":
                 filtered["invalid"] += 1
@@ -975,13 +1055,14 @@ def _resolve(root: Path, ref: str) -> tuple[dict, dict, AdoptionRunStore]:
     root = Path(root)
     wanted = parse_adoption_review_ref(ref)
     store = AdoptionRunStore(root)
+    shows = shown_to_caller(root)
     for rid in _run_ids(store, None):
         try:
             run = store.load(rid)
         except Exception:  # noqa: BLE001
             continue
         for proposal in (store.load_proposals(rid).get("proposals")) or []:
-            if proposal.get("review_id") == wanted:
+            if proposal.get("review_id") == wanted and shows(proposal) and not hidden_run(root, run):
                 return run, proposal, store
     raise AdoptionProposalError(
         "REVIEW_ITEM_NOT_FOUND", f"no adoption proposal for {ref}"

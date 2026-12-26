@@ -43,6 +43,7 @@ from typing import Any
 from urllib.parse import quote, unquote
 
 from . import (
+    access,
     activation_conventions,
     build_record,
     call_spans,
@@ -292,13 +293,16 @@ class CallerView:
     carriers_admitted: bool = False
     #: Whether the caller may read the `homes` overlay. Without it no home files an entry.
     homes_admitted: bool = False
+    #: The paths outside every `excluded` folder, or None when the access file excludes nothing. It is not part of
+    #: `visible`: an excluded page is no page for the owner either, whose view is still an unrestricted one.
+    indexable: Callable[[str], bool] | None = None
 
     @property
     def restricted(self) -> bool:
         return self.visible is not None
 
     def sees(self, path: str) -> bool:
-        return self.visible is None or bool(self.visible(path))
+        return (self.indexable is None or self.indexable(path)) and (self.visible is None or bool(self.visible(path)))
 
     @classmethod
     def current(
@@ -320,7 +324,11 @@ class CallerView:
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
         if visible is not None:
             visible = plan_row_release.PagesWithPlanRows(visible, plan_row_release.PlanRowRelease(root, who))
-        binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
+        excluded_by, indexable = access.indexable_filter(root)
+        # A map is kept, and a token is given, for one access file.
+        binding = _digest(json.dumps([
+            who.audience_id, who.authorization_session_id, declared, None if indexable is None else excluded_by,
+        ]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
         projects_admitted = project_keys.registry_admitted(
             root, unrestricted=visible is None, principal=principal, purpose=declared,
@@ -328,7 +336,7 @@ class CallerView:
         return cls(
             visible, declared, binding, _registry_admitted(root, principal, purpose, source_taxonomy.DOMAIN_SPEC),
             projects_admitted, _registry_admitted(root, principal, purpose, topic_carriers.SPEC),
-            _registry_admitted(root, principal, purpose, homes.SPEC),
+            _registry_admitted(root, principal, purpose, homes.SPEC), indexable,
         )
 
 
@@ -614,7 +622,7 @@ def _world(
         for position, entry in enumerate(among):
             if bounded and position and not position % request_budget.CHECKPOINT_EVERY:
                 working_set.budget_checkpoint("working_set.map_entries")
-            if _admits(entry, sees) and (
+            if (caller.indexable is None or not entry.path or caller.indexable(entry.path)) and _admits(entry, sees) and (
                 # A project anchor is the project registry's entry: its title is the registry's folder.
                 caller.projects_admitted or entry.anchor_kind != working_set_index.PROJECT_ANCHOR_KIND
             ):

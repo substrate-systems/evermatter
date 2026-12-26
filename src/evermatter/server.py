@@ -19,7 +19,7 @@ from contextlib import ExitStack, asynccontextmanager, contextmanager, nullconte
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
-from functools import partial
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any
 
@@ -1769,6 +1769,14 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
             return egress.owner_only_aggregate(vault_root, principal=who)
         return None
 
+    def as_caller(read):
+        """Read the runs as the caller of this request. A run is read as its caller may see it, and no dispatcher binds one here."""
+        @wraps(read)
+        def bound(*args, **kwargs):
+            with principal.request_scope(principal.resolve_mcp_principal()):
+                return read(*args, **kwargs)
+        return bound
+
     @mcp.prompt(
         name="continue_adoption",
         description=(
@@ -1779,6 +1787,7 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
     )
     @ownership.reader(vault_root=vault_root)
     @capabilities.active_surface(surface_descriptor)
+    @as_caller
     def continue_adoption() -> str:
         if unavailable := content_unavailable():
             import json
@@ -1812,6 +1821,7 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
     )
     @ownership.reader(vault_root=vault_root)
     @capabilities.active_surface(surface_descriptor)
+    @as_caller
     def adoption_runs() -> dict:
         from .adoption_run import AdoptionRunStore
 
@@ -1833,6 +1843,7 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
     )
     @ownership.reader(vault_root=vault_root)
     @capabilities.active_surface(surface_descriptor)
+    @as_caller
     def adoption_run_resource(run_id: str) -> dict:
         if unavailable := content_unavailable():
             return unavailable

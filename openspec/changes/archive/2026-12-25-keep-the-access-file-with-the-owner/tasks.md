@@ -8,4 +8,4 @@
 
 ## 2. After the release
 
-- [ ] 2.1 On an installed release, a restricted writer gets the ordinary refusal for the access file, and the owner still changes it
+- [x] 2.1 On an installed release, a restricted writer gets the ordinary refusal for the access file, and the owner still changes it

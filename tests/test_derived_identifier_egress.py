@@ -424,7 +424,7 @@ _DERIVED_SURFACES: dict[str, tuple[str, dict[str, Any]]] = {
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_no_restricted_derived_surface_names_a_colliding_withheld_page(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _stem_beats_title()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, audience)
@@ -435,9 +435,9 @@ def test_no_restricted_derived_surface_names_a_colliding_withheld_page(
         assert "__error__" not in answer, (label, answer)
         assert not _names_withheld(answer), (label, answer)
 
-    # The owner still sees the page the link resolves to.
+    # The owner still sees the page the link resolves to, when a rule withholds it.
     owner = _call(vault, None, "connect_memory", operation="suggest-relations", path=f"{NOTES}/alpha.md")
-    assert f"{WITHHELD_DIR}/gamma.md" in _text(owner)
+    assert (f"{WITHHELD_DIR}/gamma.md" in _text(owner)) == (hidden_by == "rule")
 
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
@@ -1137,10 +1137,11 @@ def test_the_owner_still_judges_a_draft_by_every_page(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
-def test_a_restricted_write_builds_the_owners_corpus(tmp_path: Path, audience: str) -> None:
+def test_a_restricted_write_builds_the_owners_corpus(tmp_path: Path, audience: str, hidden_by: str) -> None:
     """The corpus a write builds also feeds the graph it publishes, so the
     written page's facts resolve over every page whoever writes it; only the
-    judgement of the draft is made over the writer's view."""
+    judgement of the draft is made over the writer's view. A page of a closed
+    folder is a target for nobody."""
     from evermatter import semantic_contract
 
     base, withheld = _writer_fixture()
@@ -1163,7 +1164,8 @@ def test_a_restricted_write_builds_the_owners_corpus(tmp_path: Path, audience: s
         return [fact.as_dict() for fact in after.relation_facts if fact.authored_path == path]
 
     owner = facts(None)
-    assert any(f"{WITHHELD_DIR}/project-zeta-plan" in _text(fact) for fact in owner)
+    assert any(f"{NOTES}/other" in _text(fact) for fact in owner)
+    assert any(f"{WITHHELD_DIR}/project-zeta-plan" in _text(fact) for fact in owner) == (hidden_by == "rule")
     assert facts(_principal(audience)) == owner
 
 
@@ -2037,7 +2039,8 @@ def _withheld_linkers(target: str) -> dict[str, tuple[str, str]]:
 @pytest.mark.parametrize("linker", ["non-compliant", "sources", "compliant"])
 @pytest.mark.parametrize(("audience", "detail"), _DEFAULT_FOR_BOTH)
 def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
-    tmp_path: Path, audience: str, linker: str, guess: str, detail: str | None, mutation_fence_budget
+    tmp_path: Path, audience: str, linker: str, guess: str, detail: str | None, mutation_fence_budget,
+    hidden_by: str,
 ) -> None:
     """Moving a page onto a guessed name and away again reads the same whether
     or not a withheld page links that name. A confined mover cannot write a
@@ -2082,7 +2085,8 @@ def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
                     report = audit_module.audit(
                         vault, categories=["broken_wikilink", "forward_reference"]
                     )
-                assert any(
+                # The audit leaves out what `_access.yaml` excludes.
+                assert (hidden_by == "rule") == any(
                     finding.path == hidden and _GUESSED in finding.detail
                     for finding in report.findings
                 ), [finding.as_dict() for finding in report.findings]
@@ -2096,7 +2100,7 @@ def test_a_restricted_move_skips_a_withheld_linker_it_cannot_rewrite_cleanly(
 # One response detail per test: all four in one test run into CI's per-test time limit.
 @pytest.mark.parametrize(("audience", "detail"), _DEFAULT_FOR_BOTH)
 def test_a_restricted_file_delete_counts_the_links_it_may_see(
-    tmp_path: Path, audience: str, detail: str | None, guess: str
+    tmp_path: Path, audience: str, detail: str | None, guess: str, hidden_by: str
 ) -> None:
     """Deleting a page moved onto a guessed name reads the same whether or not
     a withheld page links that name: the inbound refusal, the forced delete
@@ -2146,7 +2150,8 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
                 report = audit_module.audit(
                     vault, categories=["broken_wikilink", "forward_reference"]
                 )
-            assert any(
+            # The audit leaves out what `_access.yaml` excludes.
+            assert (hidden_by == "rule") == any(
                 finding.path == hidden and _GUESSED in finding.detail
                 for finding in report.findings
             ), [finding.as_dict() for finding in report.findings]
@@ -3906,7 +3911,7 @@ def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answ
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_links(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     """A writer that names the owner's withheld page in its own note's `moved_from`, by a create
     or a frontmatter patch, so the owner's links to that page resolve to the writer's note."""
@@ -3944,13 +3949,15 @@ def test_a_restricted_writer_cannot_forge_a_lineage_that_takes_a_withheld_pages_
     assert "INVALID_SET: cannot set `moved_from:`" in _text(patched), patched
     assert "moved_from" not in page_bytes(vault, own).decode()
     with library_scope():
-        assert normalize_wikilink(withheld[:-3], vault) == (withheld[:-3], None)
+        leads_to, warning = normalize_wikilink(withheld[:-3], vault)
+    assert leads_to == withheld[:-3]
+    assert (warning is None) == (hidden_by == "rule")  # A page of a closed folder is no target.
 
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("relayout", [False, True], ids=["no-relayout", "relayout"])
 def test_a_lineage_key_spelled_with_a_yaml_escape_is_refused_like_the_plain_key(
-    tmp_path: Path, relayout: bool
+    tmp_path: Path, relayout: bool, hidden_by: str
 ) -> None:
     """A writer that spells `moved_from` with a double-quoted escape, which a byte test for the
     key misses but the parse that derives claims reads, so once any relayout row is active the
@@ -3992,7 +3999,9 @@ def test_a_lineage_key_spelled_with_a_yaml_escape_is_refused_like_the_plain_key(
     assert "__error__" not in plain, plain
     assert "x5ffrom" not in page_bytes(vault, own).decode()
     with library_scope():
-        assert normalize_wikilink(withheld[:-3], vault) == (withheld[:-3], None)
+        leads_to, warning = normalize_wikilink(withheld[:-3], vault)
+    assert leads_to == withheld[:-3]
+    assert (warning is None) == (hidden_by == "rule")  # A page of a closed folder is no target.
 
 
 def test_the_owner_audit_names_an_identified_page_at_a_prior_path_on_each_backend(

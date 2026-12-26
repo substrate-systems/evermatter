@@ -33,7 +33,7 @@ import math
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from functools import cache
@@ -486,7 +486,7 @@ def erase(vault_root: Path) -> tuple[Counts | None, list[str]]:
                     connection = sqlite3.connect(path, timeout=face_store.BUSY_TIMEOUT_MS / 1000)
                     held.append(connection)
                     connection.execute("BEGIN IMMEDIATE")
-            found: Counts | None = counts(vault_root)
+            found: Counts | None = counts(vault_root, with_closed_pages=True)  # It tells what the erasure removes.
         except sqlite3.DatabaseError as error:
             if face_store.is_busy(error):
                 raise
@@ -699,12 +699,15 @@ def scanned(vault_root: Path, pages: Sequence[str], *, model_id: str) -> set[str
 
 
 def scanned_count(vault_root: Path, *, model_id: str) -> int:
-    """How many pages the face index records as scanned with this embedder."""
+    """How many pages outside every `excluded` folder the face index records as scanned with this embedder."""
     path = face_store.index_path(vault_root)
     if not path.is_file():
         return 0
     with closing(face_store.connect_read_only(path)) as index:
-        return int(index.execute("SELECT COUNT(*) FROM scanned_pages WHERE model_id = ?", (model_id,)).fetchone()[0])
+        kept = f"AND {opened}" if (opened := access.open_rows(index, vault_root, "page")) else ""
+        return int(index.execute(
+            f"SELECT COUNT(*) FROM scanned_pages WHERE model_id = ? {kept}", (model_id,)  # noqa: S608 - a fixed condition
+        ).fetchone()[0])
 
 
 # --- Reads for search and status ----------------------------------------------------------------------
@@ -779,38 +782,48 @@ class Counts:
     pages: int
 
 
-def counts(vault_root: Path) -> Counts:
+def _open_sizes(index: sqlite3.Connection, opened: str) -> dict[int | None, int]:
+    """How many faces each group holds on the pictures that the condition `opened` keeps; the faces of no group under None."""
+    return dict(index.execute(f"SELECT group_id, COUNT(*) FROM faces WHERE {opened} GROUP BY group_id"))  # noqa: S608
+
+
+def counts(vault_root: Path, *, with_closed_pages: bool = False) -> Counts:
     """How many faces, non-empty groups, people and pictures with faces the stores hold.
 
-    Zero for a store that does not exist. Four statements whatever the store's size.
+    Zero for a store that does not exist. Four statements whatever the store's size. The pictures in an
+    `excluded` folder count only `with_closed_pages`.
     """
     people_file, index_file = face_store.people_path(vault_root), face_store.index_path(vault_root)
     faces = unnamed = named = people_count = pages = 0
+    opened, sizes = "", {}
     if index_file.is_file():
         with closing(face_store.connect_read_only(index_file)) as index:
             faces, pages, unnamed = index.execute(
                 "SELECT (SELECT COUNT(*) FROM faces), (SELECT COUNT(DISTINCT page) FROM faces), "
                 "(SELECT COUNT(*) FROM groups WHERE face_count > 0)"
             ).fetchone()
+            opened = "" if with_closed_pages else access.open_rows(index, vault_root, "page")
+            if opened:
+                sizes = _open_sizes(index, opened)
+                [pages] = index.execute(f"SELECT COUNT(DISTINCT page) FROM faces WHERE {opened}").fetchone()  # noqa: S608
     if people_file.is_file():
         with closing(face_store.connect_read_only(people_file)) as people:
             named, people_count = people.execute(
                 "SELECT (SELECT COUNT(*) FROM groups WHERE face_count > 0), (SELECT COUNT(*) FROM people)"
             ).fetchone()
+    if opened:
+        return Counts(sum(sizes.values()), len(sizes.keys() - {None}), int(people_count), int(pages))
     return Counts(int(faces), int(named) + int(unnamed), int(people_count), int(pages))
 
 
 def _samples(
-    index: sqlite3.Connection, group_ids: Sequence[int], per_group: int, indexable: Callable[[str], bool] | None = None
+    index: sqlite3.Connection, group_ids: Sequence[int], per_group: int, opened: str = ""
 ) -> dict[int, list[Sample]]:
     """Up to `per_group` faces of each group, in page order, in one statement over the group index.
 
-    `indexable` leaves out the pictures in an `excluded` folder."""
+    The condition `opened` leaves out the pictures in an `excluded` folder."""
     found: dict[int, list[Sample]] = {group_id: [] for group_id in group_ids}
-    visible = ""
-    if indexable is not None:
-        index.create_function("exomem_face_page_open", 1, lambda page: int(indexable(page)))
-        visible = "AND exomem_face_page_open(page) "
+    visible = f"AND {opened} " if opened else ""
     rows = index.execute(
         "SELECT g.value, f.id, f.page, f.frame_ts, f.x, f.y, f.width, f.height FROM json_each(?) g "
         "JOIN faces f ON f.id IN (SELECT id FROM faces WHERE group_id = g.value " + visible + "ORDER BY page LIMIT ?) "
@@ -828,11 +841,22 @@ def groups_by_size(
     """One page of non-empty groups, named and unnamed, largest first, each with its person and samples.
 
     `after` is the last listed group's (face_count, group id). Three statements whatever the store's size:
-    one page from each store, merged, and the samples of the groups kept.
+    one page from each store, merged, and the samples of the groups kept. While a folder is `excluded`, a
+    group has the size and the place that it has without the pictures in there.
     """
     people_file, index_file = face_store.people_path(vault_root), face_store.index_path(vault_root)
     if not index_file.is_file():
         return []
+    with closing(face_store.connect_read_only(index_file)) as index:
+        opened = access.open_rows(index, vault_root, "page")
+        if opened:
+            sizes = _open_sizes(index, opened)
+            persons = _persons(people_file, [group_id for group_id in sizes if group_id is not None])
+            rows = sorted((-size, group_id) for group_id, size in sizes.items() if group_id is not None)
+            if after is not None:
+                rows = [row for row in rows if row > (-after[0], after[1])]
+            held = _samples(index, [group_id for _, group_id in rows[:limit]], per_group, opened)
+            return [Group(group_id, -size, persons.get(group_id), tuple(held[group_id])) for size, group_id in rows[:limit]]
     count, last = after if after is not None else (None, None)
     window = "WHERE g.face_count > 0 AND (? IS NULL OR g.face_count < ? OR (g.face_count = ? AND g.id > ?)) "
     bounds = (count, count, count, last)
@@ -853,8 +877,20 @@ def groups_by_size(
         rows = sorted(rows, key=lambda row: (-int(row[1]), int(row[0])))[:limit]
         if not rows:
             return []
-        samples = _samples(index, [int(row[0]) for row in rows], per_group, access.indexable_filter(vault_root)[1])
+        samples = _samples(index, [int(row[0]) for row in rows], per_group)
     return [Group(int(group_id), int(size), person, tuple(samples[int(group_id)])) for group_id, size, person in rows]
+
+
+def _persons(people_file: Path, group_ids: Sequence[int]) -> dict[int, str]:
+    """The person of each named group of `group_ids`."""
+    if not group_ids or not people_file.is_file():
+        return {}
+    with closing(face_store.connect_read_only(people_file)) as people:
+        return dict(people.execute(
+            "SELECT l.group_id, p.display_name FROM group_people l JOIN people p ON p.id = l.person_id "
+            "WHERE l.group_id IN (SELECT value FROM json_each(?))",
+            (json.dumps(list(group_ids)),),
+        ).fetchall())
 
 
 def page_faces(vault_root: Path, page: str) -> list[tuple[Sample, int | None, str | None]]:
@@ -872,15 +908,7 @@ def page_faces(vault_root: Path, page: str) -> list[tuple[Sample, int | None, st
             "ORDER BY frame_ts, y, x, id",
             (page,),
         ).fetchall()
-    persons: dict[int, str] = {}
-    group_ids = sorted({int(row[6]) for row in rows if row[6] is not None})
-    if group_ids and people_file.is_file():
-        with closing(face_store.connect_read_only(people_file)) as people:
-            persons = dict(people.execute(
-                "SELECT l.group_id, p.display_name FROM group_people l JOIN people p ON p.id = l.person_id "
-                "WHERE l.group_id IN (SELECT value FROM json_each(?))",
-                (json.dumps(group_ids),),
-            ).fetchall())
+    persons = _persons(people_file, sorted({int(row[6]) for row in rows if row[6] is not None}))
     return [
         (Sample(int(face_id), page, frame_ts, (x, y, width, height)), group_id, persons.get(group_id))
         for face_id, frame_ts, x, y, width, height, group_id in rows

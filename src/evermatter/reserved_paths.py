@@ -2589,7 +2589,9 @@ def revalidate_held_binary(copied: GenericFileCopy) -> Iterator[GenericFileCopy]
 
 
 def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
-    """Whether a direct attachment link names a retained ordinary file."""
+    """Whether a direct attachment link names a retained ordinary file. A file in an `excluded` folder is none."""
+    from . import access
+
     try:
         rel = candidate.relative_to(vault_root).as_posix()
         # A compatibility fold can introduce a forbidden character. Only a unique physical spelling may open then.
@@ -2598,7 +2600,7 @@ def ordinary_file_exists(vault_root: Path, candidate: Path) -> bool:
             inspect_generic_file(vault_root, rel, physical=True)
         else:
             inspect_generic_file(vault_root, rel)
-        return True
+        return access.is_indexable(vault_root, rel)
     except (OSError, ValueError, ReservedPathLeafError):
         return False
 

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
-from . import find_corpus, freshness, memory_refs, originals, vault
+from . import access, find_corpus, freshness, memory_refs, originals, vault
 
 IN_PLACE: Final = "in-place"
 MOVED: Final = "moved"
@@ -317,9 +317,11 @@ def _pages_citing(
 ) -> dict[str, set[str]]:
     """Each memory identity mapped to the vault-relative pages that cite it, whatever their caller or class."""
     citing: dict[str, set[str]] = {identity: set() for identity in identities}
+    opened = access.indexable_filter(vault_root)[1]
     for location, cited in _citations(vault_root, signatures):
         for identity in cited & citing.keys():
-            if (relative := freshness.registry_rel(vault_root, location)) is not None:
+            relative = freshness.registry_rel(vault_root, location)
+            if relative is not None and (opened is None or opened(relative)):
                 citing[identity].add(relative)
     return citing
 
@@ -332,7 +334,8 @@ def referencing_pages(
     `targets` maps a path to the memory identity of its page, or None. Two evidences, both read over the
     whole vault with no caller filter: a wikilink (which is how a `sources:` citation is written) and a
     memory reference to the target's identity. Any live page counts, whatever its lifecycle class: a
-    superseded or retired page still cites what it cited. A generated listing never cites.
+    superseded or retired page still cites what it cited. A generated listing never cites, and a page in an
+    `excluded` folder pins nothing, as its links stop no deletion.
 
     One stat of every page settles both evidences against the disk, so a page written outside the service
     and not yet reported by the watcher still counts.

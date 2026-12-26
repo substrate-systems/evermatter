@@ -198,7 +198,10 @@ def _read_plan(root: Path, held: dict[str, _Held]) -> _Plan:
         root, join_request=True, name_suffix=_PAGE_SUFFIX,
         changed=lambda rel, kind: plan.skip(rel, FOLDER_MOVED if kind == "directory" else CHANGED_WHILE_READ),
     )
+    indexable = access.indexable_filter(root)[1]
     for read_so_far, (rel, body) in enumerate(foreground_priority.yielding_in_bulk(pages)):
+        if indexable is not None and not indexable(rel):
+            continue
         if read_so_far % _PROGRESS_PAGES == 0:
             maintenance_jobs.checkpoint("reading pages", read_so_far)
         data = bytes(body)

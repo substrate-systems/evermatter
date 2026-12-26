@@ -32,12 +32,14 @@ import json
 import logging
 import os
 import posixpath
+import sqlite3
 import unicodedata
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -432,11 +434,50 @@ def _unread(vault_root: Path, key: str, error: OSError) -> _PolicyState:
 
 
 def unread_rules(vault_root: Path) -> str | None:
-    """What the owner must know while `_access.yaml` does not decide alone, else None."""
+    """What the owner must know while `_access.yaml` does not decide alone or an entry misses its folder, else None."""
     unbounded_policy_state(vault_root)
     key = str(access_config_path(vault_root))
     rules = _CACHE.get(key)
-    return _UNOPENED.get(key) or (None if rules is None else rules.fault)
+    return _UNOPENED.get(key) or (None if rules is None else rules.fault or _other_case(vault_root, rules.tiers))
+
+
+def _other_case(vault_root: Path, tiers: dict[str, list[str]]) -> str | None:
+    """Which entry covers nothing because the vault spells its folder in another letter case, else None.
+
+    The text names the place in the file and not the folder, because every reply to the owner carries it.
+    """
+    from . import layout  # It imports modules that import this one.
+
+    for tier, entries in tiers.items():
+        for number, entry in enumerate(layout.read_selectors(tuple(entries)), start=1):
+            found = [_as_spelled(root, entry) for root in (managed_root(vault_root), vault_root)]
+            if any(found) and entry not in found:
+                return (f"Entry {number} under `{tier}:` in {ACCESS_FILENAME} covers nothing, because the vault spells"
+                        " that name with other capital letters. Write it as the vault does.")
+    return None
+
+
+def _as_spelled(folder: Path, entry: str) -> str | None:
+    """`entry` with the letter case of the names below `folder`, or None when nothing there has its name."""
+    names = []
+    for step in entry.split("/"):
+        try:
+            exact, folded = _names_in(folder, folder.stat().st_mtime_ns)
+        except OSError:
+            return None
+        spelled = step if step in exact else folded.get(step.casefold())
+        if spelled is None:
+            return None
+        names.append(spelled)
+        folder /= exact[spelled]
+    return "/".join(names)
+
+
+@functools.lru_cache(maxsize=64)
+def _names_in(folder: Path, _changed: int) -> tuple[dict[str, str], dict[str, str]]:
+    """The names in `folder` by the spelling that a rule has for them, and those spellings by their lower case."""
+    exact = {_one_spelling(name): name for name in os.listdir(folder)}
+    return exact, {spelled.casefold(): spelled for spelled in exact}
 
 
 def read_config(raw: bytes) -> Reading:
@@ -701,7 +742,7 @@ def access_tier(vault_root: Path, rel_path: str) -> str:
     append-only (Sources/Evidence) → read-write.
     """
     _fingerprint, cfg, fail_closed = _policy_state(vault_root)
-    if fail_closed:
+    if _excluded_under(vault_root, cfg, fail_closed, rel_path):
         return TIER_EXCLUDED
     return tier_in(cfg, rel_path)
 
@@ -718,14 +759,24 @@ def tier_in(cfg: dict[str, list[str]], rel_path: str, *, translated_for: Layout 
     return TIER_READ_WRITE
 
 
-def _excluded_under(cfg: dict[str, list[str]], fail_closed: bool, rel_path: str) -> bool:
-    """Whether one read of the policy puts `rel_path` in the `excluded` tier."""
+def _excluded_under(vault_root: Path, cfg: dict[str, list[str]], fail_closed: bool, rel_path: str) -> bool:
+    """Whether one read of the policy puts `rel_path` in the `excluded` tier.
+
+    A deleted file keeps the tier of the place it was deleted from: a folder that closes later closes its copy too.
+    """
     if fail_closed:
         # The policy file exists but has never been read successfully in this
         # process. Falling back to the built-in defaults here would publish
         # every `excluded` tree, so refuse the whole vault until a read lands.
         return True
-    return _matches(cfg["excluded"], _kb_relative(rel_path))
+    if not cfg["excluded"]:
+        return False
+    if _matches(cfg["excluded"], _kb_relative(rel_path)):
+        return True
+    from . import trash_metadata  # trash_metadata imports modules that import access.
+
+    origin = trash_metadata.deleted_from(vault_root, rel_path)
+    return origin is not None and _matches(cfg["excluded"], _kb_relative(origin))
 
 
 def is_indexable(vault_root: Path, rel_path: str) -> bool:
@@ -743,7 +794,7 @@ def indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | Non
     fingerprint, cfg, fail_closed = _policy_state(vault_root)
     if not fail_closed and not cfg["excluded"]:
         return fingerprint, None
-    return fingerprint, lambda rel_path: not _excluded_under(cfg, fail_closed, rel_path)
+    return fingerprint, lambda rel_path: not _excluded_under(vault_root, cfg, fail_closed, rel_path)
 
 
 def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | None]:
@@ -772,6 +823,60 @@ def outside_excluded(
     if indexable is None or visible is None:
         return indexable or visible
     return lambda path: indexable(path) and visible(path)
+
+
+def without_excluded(vault_root: Path, value: Any) -> Any:
+    """A collected or stored report without each list entry and each member that is, or names, an `excluded` file.
+
+    For upkeep that works on every page and then tells what it did, and for a receipt that is older than the
+    closing of a folder. An entry of a list, or a member, goes when it is such a path or holds one directly. With
+    no folder closed it is `value` itself.
+    """
+    indexable = indexable_filter(vault_root)[1]
+    if indexable is None:
+        return value
+
+    def path(item: Any) -> bool:
+        return isinstance(item, str) and "/" in item and not indexable(item)
+
+    def closed(item: Any) -> bool:
+        return path(item) or (isinstance(item, Mapping) and any(map(path, item.values())))
+
+    def kept(item: Any) -> Any:
+        if isinstance(item, Mapping):
+            return {name: kept(member) for name, member in item.items() if not path(name) and not closed(member)}
+        if isinstance(item, (list, tuple)):
+            return type(item)(kept(entry) for entry in item if not closed(entry))
+        return item
+
+    return kept(value)
+
+
+def names_excluded(vault_root: Path, value: Any) -> bool:
+    """Whether a stored record names an `excluded` file at any depth, for a record that means nothing without it."""
+    indexable = indexable_filter(vault_root)[1]
+
+    def names(item: Any) -> bool:
+        if isinstance(item, Mapping):
+            return any(map(names, item)) or any(map(names, item.values()))
+        if isinstance(item, (list, tuple)):
+            return any(map(names, item))
+        return isinstance(item, str) and "/" in item and not indexable(item)
+
+    return indexable is not None and names(value)
+
+
+def open_rows(conn: sqlite3.Connection, vault_root: Path, *columns: str) -> str:
+    """A SQL condition that keeps a stored row while each file that `columns` name is outside every `excluded` folder.
+
+    A row can be older than the closing of a folder. It is empty while no folder is closed, so such a query stays
+    as it is.
+    """
+    indexable = indexable_filter(vault_root)[1]
+    if indexable is None:
+        return ""
+    conn.create_function("exomem_is_open", len(columns), lambda *paths: all(not path or indexable(path) for path in paths))
+    return f"exomem_is_open({', '.join(columns)})"
 
 
 def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:

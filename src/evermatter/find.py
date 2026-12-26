@@ -1180,7 +1180,8 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
 
         return walk_vault_md(vault_root, **walk)
 
-    return find_corpus.corpus_paths(vault_root, scope, disk)
+    # Closed pages stay: the file registry and the index keys count each page. `recall_policy` keeps them out of recall.
+    return find_corpus.corpus_paths(vault_root, scope, disk, with_closed_pages=True)
 
 
 #: The last recall projection of each vault and scope without its replaced Sources, with what it came from.

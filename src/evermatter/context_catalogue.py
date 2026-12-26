@@ -29,6 +29,7 @@ import logging
 import secrets
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import (
+    access,
     activation,
     build_record,
     call_spans,
@@ -291,6 +293,14 @@ class ContextCatalogue:
             except OSError:
                 log.warning("context catalogue could not be removed: %s", self.path, exc_info=True)
 
+    def _opened(self) -> Callable[[str], bool] | None:
+        """Which pages a read gives; None while the access policy closes no folder.
+
+        The sidecar keeps a page's row until a fold takes it away, so each read leaves out the pages of a closed
+        folder itself. The folds do not ask: they compare every stored row with the vault.
+        """
+        return access.request_indexable_filter(self.vault_root)[1]
+
     def _connect(self, *, named: bool = False) -> sqlite3.Connection | None:
         if disabled():
             return None
@@ -502,12 +512,12 @@ class ContextCatalogue:
             return ()
         if not yielding or conn.in_transaction:
             # No pause inside the caller's transaction: it may hold the write lock, and a pause holds it as long.
-            return _load(conn, kind=kind)
+            return _load(conn, opened=self._opened(), kind=kind)
         # One read snapshot for all five tables: a writer that commits while the read pauses would otherwise
         # pair one entry's row with another moment's declarations. In WAL mode the snapshot blocks no writer.
         conn.execute("BEGIN")
         try:
-            return _load(conn, kind=kind, yielding=True)
+            return _load(conn, opened=self._opened(), kind=kind, yielding=True)
         finally:
             conn.rollback()
 
@@ -516,10 +526,12 @@ class ContextCatalogue:
         conn = self._connect()
         if conn is None:
             return ()
-        return tuple(TaskEntry(*row) for row in conn.execute(
+        opened = self._opened()
+        rows = (TaskEntry(*row) for row in conn.execute(
             "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature"
             " FROM entries ORDER BY entry_id",
         ))
+        return tuple(row for row in rows if opened is None or not row.path or opened(row.path))
 
     def stance_ids(self) -> list[str]:
         """Only entries with the schema boolean mark, without loading declarations."""
@@ -551,6 +563,7 @@ class ContextCatalogue:
         conn = self._connect()
         if conn is None:
             return []
+        opened = self._opened()
         # GLOB is case-sensitive, as the format's file name is; `SKILL_FILE` holds no wildcard character.
         return [
             (str(path), str(skill), None if lifecycle_class is None else str(lifecycle_class))
@@ -558,6 +571,7 @@ class ContextCatalogue:
                 "SELECT path, skill, lifecycle_class FROM entries WHERE path GLOB ? ORDER BY path",
                 (f"*/{vault_skills.SKILL_FILE}",),
             )
+            if opened is None or opened(str(path))
         ]
 
     def skills_named(self, names: Iterable[str], *, limit: int) -> tuple[dict[str, list[str] | None], bool]:
@@ -675,9 +689,10 @@ class ContextCatalogue:
             return None
         declared = (str(row[0]) for row in conn.execute("SELECT DISTINCT raw FROM declared_topics_raw"))
         values = [value for value in declared if accepts(value)]
+        opened = self._opened()
         return {str(row[0]) for row in _selected(
             conn, "SELECT e.path FROM declared_topics_raw t JOIN entries e ON e.entry_id = t.entry_id", "t.raw", values,
-        )}
+        ) if opened is None or opened(str(row[0]))}
 
     def entries_sharing(
         self, accepts: Callable[[str], bool], *, projects: Iterable[str] = (), reached: Iterable[tuple[str, str]] = (),
@@ -709,24 +724,33 @@ class ContextCatalogue:
             request_budget.checkpoint()
             carried.extend(self.reached_ids(kind, match))
         streams.extend(_newest(conn, None, "entry_id", carried))
-        return _loaded_newest_first(conn, heapq.merge(*streams, key=lambda row: row[0], reverse=True))
+        return _loaded_newest_first(conn, self._opened(), heapq.merge(*streams, key=lambda row: row[0], reverse=True))
 
     def reached_ids(self, kind: str, match: str) -> list[str]:
         """The ids of the entries one carrier reaches: a project key, a folder (by `folder_reaches`) or a tag form."""
         conn = self._connect()
         if conn is None:
             return []
-        if kind == topic_carriers.KIND_PROJECT:
-            return [row[0] for row in conn.execute("SELECT entry_id FROM entry_projects WHERE project_key = ?", (match,))]
-        if kind == topic_carriers.KIND_TAG:
-            return [row[0] for row in conn.execute("SELECT entry_id FROM entry_tags WHERE tag = ?", (match,))]
+        opened = self._opened()
+        if kind in (topic_carriers.KIND_PROJECT, topic_carriers.KIND_TAG):
+            table, column = (
+                ("entry_projects", "project_key") if kind == topic_carriers.KIND_PROJECT else ("entry_tags", "tag")
+            )
+            ids = [row[0] for row in conn.execute(f"SELECT entry_id FROM {table} WHERE {column} = ?", (match,))]
+            if opened is None or not ids:
+                return ids
+            held = {row[0]: row[1] for row in _selected(conn, "SELECT entry_id, path FROM entries", "entry_id", ids)}
+            return [entry_id for entry_id in ids if not held.get(entry_id) or opened(held[entry_id])]
         folder = topic_carriers.fold_folder(match)
-        return [entry_id for entry_id, path in conn.execute("SELECT entry_id, path FROM entries") if folder_reaches(folder, path)]
+        return [
+            entry_id for entry_id, path in conn.execute("SELECT entry_id, path FROM entries")
+            if folder_reaches(folder, path) and (opened is None or opened(path))
+        ]
 
     def entries_reached(self, kind: str, match: str) -> tuple[Entry, ...]:
         """The entries one carrier reaches, with their declarations."""
         conn = self._connect()
-        return () if conn is None else _load(conn, ids=self.reached_ids(kind, match))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=self.reached_ids(kind, match))
 
     def membership_edges_of(self, ids: Iterable[str]) -> dict[str, tuple[str, ...]]:
         """`membership_edges` for the named entries only."""
@@ -736,7 +760,7 @@ class ContextCatalogue:
     def entries_by_id(self, ids: Iterable[str]) -> tuple[Entry, ...]:
         """The named entries with their declarations, ordered by id; an unknown id is skipped."""
         conn = self._connect()
-        return () if conn is None else _load(conn, ids=list(ids))
+        return () if conn is None else _load(conn, opened=self._opened(), ids=list(ids))
 
     def membership_edges(self) -> dict[str, tuple[str, ...]]:
         """Entry id -> the page paths its authored membership relations name."""
@@ -879,9 +903,14 @@ class ContextCatalogue:
             return {"available": False, "reason": "catalogue_unavailable"}
         by_kind: dict[str, int] = {}
         descriptions: dict[str, dict[str, int]] = {}
-        for kind, origin, count in conn.execute(
+        opened = self._opened()
+        counted = conn.execute(
             "SELECT kind, description_origin, COUNT(*) FROM entries GROUP BY kind, description_origin"
-        ):
+        ) if opened is None else [(*key, count) for key, count in Counter(
+            (kind, origin) for kind, origin, path in conn.execute("SELECT kind, description_origin, path FROM entries")
+            if not path or opened(path)
+        ).items()]
+        for kind, origin, count in counted:
             by_kind[kind] = by_kind.get(kind, 0) + count
             descriptions.setdefault(kind, {})[origin] = count
         joined = self.memberships()
@@ -1073,9 +1102,10 @@ def _grouped(
 
 
 def _load(
-    conn: sqlite3.Connection, *, kind: str | None = None, ids: list[str] | None = None, yielding: bool = False
+    conn: sqlite3.Connection, *, opened: Callable[[str], bool] | None, kind: str | None = None,
+    ids: list[str] | None = None, yielding: bool = False,
 ) -> tuple[Entry, ...]:
-    """Rows with their declarations: all of them, one kind, or the named ids.
+    """Rows with their declarations: all of them, one kind, or the named ids, each only where `opened` gives its page.
 
     `yielding` pauses a read of whole tables for a request in flight (`_scanned`).
     """
@@ -1097,6 +1127,8 @@ def _load(
     out = []
     for row in rows:
         values = dict(zip(columns, row, strict=True))
+        if opened is not None and values["path"] and not opened(values["path"]):
+            continue
         values["stance"] = bool(values["stance"])
         values["profile"] = bool(values["profile"])
         values["self_mark"] = bool(values["self_mark"])
@@ -1254,6 +1286,7 @@ class _Fold:
                 "kb",
                 lambda **walk: working_set_index._walk_kb(self.root, skip_folders=self.skip_folders, **walk),  # noqa: SLF001 - the one KB walk
                 member=self.in_walk,
+                with_closed_pages=True,  # The catalogue keeps a row of each page. `context_views` leaves them out.
             )
             self.signatures.update(find_corpus.stored_signatures(corpus))
             walked = {self._relative(path): path for path in corpus}
@@ -1918,7 +1951,9 @@ def _newest(conn: sqlite3.Connection, table: str | None, column: str, keys: list
     return cursors
 
 
-def _loaded_newest_first(conn: sqlite3.Connection, rows: Iterable[tuple[str, str]]) -> Iterator[Entry]:
+def _loaded_newest_first(
+    conn: sqlite3.Connection, opened: Callable[[str], bool] | None, rows: Iterable[tuple[str, str]],
+) -> Iterator[Entry]:
     """The entries of `rows`, newest first and each once, loaded `SHARING_CHUNK` at a time."""
     seen: set[str] = set()
     chunk: list[str] = []
@@ -1928,16 +1963,18 @@ def _loaded_newest_first(conn: sqlite3.Connection, rows: Iterable[tuple[str, str
         seen.add(entry_id)
         chunk.append(entry_id)
         if len(chunk) == SHARING_CHUNK:
-            yield from _loaded_chunk(conn, chunk)
+            yield from _loaded_chunk(conn, opened, chunk)
             chunk = []
     if chunk:
-        yield from _loaded_chunk(conn, chunk)
+        yield from _loaded_chunk(conn, opened, chunk)
 
 
-def _loaded_chunk(conn: sqlite3.Connection, ids: list[str]) -> list[Entry]:
+def _loaded_chunk(
+    conn: sqlite3.Connection, opened: Callable[[str], bool] | None, ids: list[str],
+) -> list[Entry]:
     request_budget.checkpoint()
     # `_load` returns its entries by id; the chunk keeps the order of the read that named them.
-    return sorted(_load(conn, ids=ids), key=lambda entry: entry.activity, reverse=True)
+    return sorted(_load(conn, opened=opened, ids=ids), key=lambda entry: entry.activity, reverse=True)
 
 
 def _selected(

@@ -91,6 +91,10 @@ def _read_only_folder(vault, page, original) -> None:
     (vault / "Knowledge Base" / "_access.yaml").write_text("readonly:\n  - Sources\n", encoding="utf-8")
 
 
+def _closed_folder(vault, page, original) -> None:
+    (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - Sources\n", encoding="utf-8")
+
+
 def _declared_and_waiting_with_no_job(vault, page, original) -> None:
     _declare(page, media_type="text", extracted_by="pending")
 
@@ -109,6 +113,7 @@ def _declared_and_waiting_with_a_job(vault, page, original) -> None:
         pytest.param(_another_media_type, {"skipped": 1}, id="a page that declares another media type is left alone"),
         pytest.param(_original_missing, {"skipped": 1}, id="a page whose original is missing is skipped"),
         pytest.param(_read_only_folder, {"skipped": 1}, id="a page in a read-only folder is skipped"),
+        pytest.param(_closed_folder, {}, id="a page in a closed folder is in no count"),
         pytest.param(_declared_and_waiting_with_no_job, {"to_repair": 1}, id="a page that waits with no job is repaired again"),
         pytest.param(_declared_and_waiting_with_a_job, {"in_progress": 1}, id="a page that waits with a live job is left to the worker"),
     ],

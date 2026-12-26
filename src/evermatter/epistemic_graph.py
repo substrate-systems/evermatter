@@ -10159,11 +10159,8 @@ class EpistemicGraphIndex:
                             continue
                         if source is not None and source.witness in (None, _EXCLUDED_SOURCE):
                             assert rel is not None and repaired is not None
-                            if source.witness is None:
-                                self._drop_own_rows(conn, rel)
-                                _bump_generation(conn)
-                            else:
-                                self._delete_path(conn, rel, commit=False)
+                            self._drop_own_rows(conn, rel)
+                            _bump_generation(conn)
                             repaired.add(rel)
                             continue
                         if self._index_path(
@@ -11069,21 +11066,17 @@ class EpistemicGraphIndex:
             return False
         if not _is_graph_page(rel):
             return False
-        if not path.exists():
+        # Admission is deliberately before title/body parsing.  Raw Records
+        # may never become a graph node, edge source, or resolver entry.
+        if not path.exists() or not recall_policy.is_recall_candidate(self.vault_root, path):
             if preserve_on_failure:
                 return False
-            # Own rows only, as a rebuild leaves them: a drain or refresh re-derives
-            # the pages linking here, and removing their edges erased the
-            # unresolved edge an earlier path in the same pass had just written.
+            # Own rows only, as a rebuild without the page leaves them: a drain or
+            # refresh re-derives the pages linking here, and removing their edges
+            # erased the unresolved edge an earlier path in the same pass had just written.
             with conn if commit else nullcontext():
                 self._drop_own_rows(conn, rel)
                 _bump_generation(conn)
-            return False
-        # Admission is deliberately before title/body parsing.  Raw Records
-        # may never become a graph node, edge source, or resolver entry.
-        if not recall_policy.is_recall_candidate(self.vault_root, path):
-            if not preserve_on_failure:
-                self._delete_path(conn, rel, commit=commit)
             return False
         try:
             raw_bytes = vault_module.read_bytes_without_pinning(path)
@@ -12338,12 +12331,14 @@ class EpistemicGraphIndex:
             nodes = trusted_source(conn, "graph_node_rows")
             edges = trusted_source(conn, "graph_edges")
             leads_on = speaking_rows(conn, view.replaced, "e.dst_key")
+            # A page of a closed folder does not make the id of an open page ambiguous.
+            open_ids = f" AND {kept}" if (kept := access.open_rows(conn, self.vault_root, "ids.path")) else ""
             both_lead_on = speaking_rows(conn, view.replaced, "e1.dst_key", "e2.source_path")
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
                 "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = n.exomem_id) END, n.page_type, n.tags_json, n.metadata "
+                f"AND ids.exomem_id = n.exomem_id{open_ids}) END, n.page_type, n.tags_json, n.metadata "
                 f"FROM {nodes} n WHERE n.kind = 'file' ORDER BY n.path"
             ).fetchall()
             # Retain these already-read endpoints for menus; no extra query or page read.
@@ -12430,7 +12425,7 @@ class EpistemicGraphIndex:
             target_identity = (
                 "d.exomem_id, CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END"
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END"
             )
             # Debt (wikilink producer): the authored-match check names the plain link's raw label.
             wiki_and_authored_rows = conn.execute(
@@ -12457,7 +12452,7 @@ class EpistemicGraphIndex:
                 "raw_relation, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, candidate_kind, source_rank, target_path LIMIT ?",
                 (*selected, per_source_cap, branch_cap + 1),
@@ -12485,7 +12480,7 @@ class EpistemicGraphIndex:
 
             def identity(path: str) -> tuple[bool, Any, int]:
                 if path not in identities:
-                    identities[path] = _page_identity(conn, path)
+                    identities[path] = _page_identity(conn, path, open_ids)
                 return identities[path]
 
             unit_candidates = []
@@ -12559,7 +12554,7 @@ class EpistemicGraphIndex:
                 "d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END, "
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END, "
                 "CASE WHEN d.node_key IS NULL THEN 0 ELSE 1 END AS target_exists, "
                 f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
@@ -12583,7 +12578,7 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, target_exists, "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, target_exists, "
                 "authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, source_rank, target_path LIMIT ?",
@@ -12598,7 +12593,7 @@ class EpistemicGraphIndex:
                 "e2.source_path AS target_path, e1.dst_key, d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = d.exomem_id) END, "
+                f"AND ids.exomem_id = d.exomem_id{open_ids}) END, "
                 f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
                 "AND p.src_key = ('file:' || e1.source_path) "
@@ -12622,7 +12617,7 @@ class EpistemicGraphIndex:
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
                 f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-                "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
+                f"AND ids.exomem_id = ranked.exomem_id{open_ids}) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, target_path, dst_key LIMIT ?",
                 (
@@ -14759,7 +14754,7 @@ def suggest_relations(
         candidates.extend(
             _draft_wikilink_candidates(vault_root, draft_body, draft_title=draft_title)
         )
-    candidates = _speaking_candidates(candidates, replaced)
+    candidates = _speaking_candidates(indexable_candidates(vault_root, candidates), replaced)
     if path and candidates:
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
@@ -16168,7 +16163,8 @@ def graph_drift(vault_root: Path) -> list[dict[str, Any]]:
         return drift
     disk_paths: set[str] = set()
     for source in find_corpus.corpus_sources(
-        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk)
+        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
+        with_closed_pages=True,  # Upkeep: a row of a closed page is not one of a missing file. The audit leaves it out.
     ):
         try:
             rel = find_corpus.page_relative_path(source.path, vault_root)
@@ -17151,8 +17147,8 @@ def _page_target(raw_target: str) -> str:
 
 
 def _target_exists_on_disk(vault_root: Path) -> Callable[[str], bool]:
-    """File mode's answer to "does the page at this vault-relative path exist"."""
-    return lambda rel: (Path(vault_root) / rel).exists()
+    """File mode's answer to "does the page at this vault-relative path exist". One that the access file excludes does not."""
+    return lambda rel: (Path(vault_root) / rel).exists() and access.is_indexable(Path(vault_root), rel)
 
 
 def _target_kind(
@@ -19954,11 +19950,13 @@ def _one_resolver(vault_root: Path) -> Callable[[], vault_module.WikilinkResolve
 def _wikilink_candidates(vault_root: Path, body: str, rel_path: str) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     resolver_factory = _one_resolver(vault_root)
+    # A page in an `excluded` folder is no page, so a link to it proposes nothing.
+    indexable = access.outside_excluded(vault_root, None)
     for match in vault_module.find_body_wikilinks(body):
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory
+                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20737,13 +20735,13 @@ def _question_units(
     return found
 
 
-def _page_identity(conn: sqlite3.Connection, path: str) -> tuple[bool, Any, int]:
-    """Whether the page has a file node, and its Evermatter id and id multiplicity."""
+def _page_identity(conn: sqlite3.Connection, path: str, open_ids: str) -> tuple[bool, Any, int]:
+    """Whether the page has a file node, and its Evermatter id and the number of open pages that hold it."""
     nodes = trusted_source(conn, "graph_nodes")
     row = conn.execute(
         "SELECT n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
         f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
-        f"AND ids.exomem_id = n.exomem_id) END FROM {nodes} n "
+        f"AND ids.exomem_id = n.exomem_id{open_ids}) END FROM {nodes} n "
         "WHERE n.node_key = ? AND n.kind = 'file'",
         (_file_key(path),),
     ).fetchone()
@@ -20926,11 +20924,13 @@ def _draft_wikilink_candidates(
     pseudo = f"draft:{draft_title or 'untitled'}"
     candidates: list[dict[str, Any]] = []
     resolver_factory = _one_resolver(vault_root)
+    # A page in an `excluded` folder is no page, so a link to it proposes nothing.
+    indexable = access.outside_excluded(vault_root, None)
     for match in vault_module.find_body_wikilinks(body):
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory
+                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20959,6 +20959,14 @@ def _dedupe_edges(edges: list[GraphEdge]) -> list[GraphEdge]:
         seen.add(edge.edge_key)
         out.append(edge)
     return out
+
+
+def indexable_candidates(vault_root: Path, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The candidates without those that name a page in an `excluded` folder, which the graph can still hold."""
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return candidates
+    return [candidate for candidate in candidates if indexable(str(candidate.get("to") or ""))]
 
 
 def _dedupe_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:

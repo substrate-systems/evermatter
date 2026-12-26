@@ -482,6 +482,8 @@ def _admitted_entry(
         if not isinstance(historical_path, str):
             return None
         vault.resolve_under_vault(root, historical_path)
+        if vault.excluded_path(root, historical_path):
+            return None
         if (
             not isinstance(entry.get("actor"), dict)
             or not isinstance(entry.get("affected_units"), list)
@@ -507,7 +509,9 @@ def _admitted_entry(
         if metadata.payload is not None:
             for binding in metadata.payload["inputs"].values():
                 origin_bindings.resolve_origin_input(root, binding, disclosure=True)
-        shown = json.dumps(entry, ensure_ascii=False)
+        # The entry is this page's own history, so the path that it had then is no name of another page. The snapshot
+        # above was admitted at that path. Read as the page's path of today, it stays whoever holds the old one now.
+        shown = json.dumps({**entry, "path": path}, ensure_ascii=False)
         # A revision names its siblings, which the same fold moved to trash, so the index no longer lists them.
         # Under the head's own admission a sibling that this history keeps counts as resolved.
         if not retained_inputs.exact_text_visible(root, shown, local_page=path) and not (

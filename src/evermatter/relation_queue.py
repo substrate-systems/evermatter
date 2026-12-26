@@ -980,7 +980,9 @@ def _page_candidates(
             _retype_candidates(vault_root, page, snapshot=snapshot), replaced
         ),
     ]
-    return epistemic_graph_module._dedupe_candidates(generated)
+    return epistemic_graph_module._dedupe_candidates(
+        epistemic_graph_module.indexable_candidates(vault_root, generated)
+    )
 
 
 def _retype_candidates(

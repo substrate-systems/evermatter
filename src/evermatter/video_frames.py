@@ -186,6 +186,7 @@ def _get_frames_local(
     """
     _check_arguments(max_frames, start_sec, end_sec, at_sec)
     from . import media_store, originals
+    from .governance import egress
 
     deadline = _deadline()
     try:
@@ -195,7 +196,7 @@ def _get_frames_local(
     # `excluded` paths (_access.yaml) refuse identically to a missing path —
     # checked before any other differentiation (e.g. NOT_A_VIDEO) so the
     # refusal never leaks that the excluded path exists.
-    if access.refuse_if_excluded(vault_root, rel_path):
+    if access.refuse_if_excluded(vault_root, rel_path) or egress.write_target_withheld(vault_root, rel_path):
         raise VideoFramesError("NOT_FOUND", f"path does not exist: {rel_path}")
     try:
         abs_path, rel_path = originals.resolve_original_path(vault_root, rel_path)

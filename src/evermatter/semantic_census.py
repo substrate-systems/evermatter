@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     memory_schema,
     overview,
     relation_registry,
@@ -620,6 +621,16 @@ def scan(
         if source is None:
             enumeration_incomplete = True
             unreadable_directories += 1
+    indexable = access.indexable_filter(root_path)[1]
+    # The start folder as it is spelled, and where it lies when a link leads to it.
+    lies, base = scan_root.resolve(), root_path.resolve()
+    starts = {scan_root.relative_to(root_path)} | ({lies.relative_to(base)} if lies.is_relative_to(base) else set())
+
+    def closed(entry: os.DirEntry[str] | store_directory.Entry) -> bool:
+        """A page or a folder that `_access.yaml` excludes is absent for every caller: no count, no example."""
+        below = Path(entry.path).relative_to(scan_root)
+        return indexable is not None and not all(indexable((start / below).as_posix()) for start in starts)
+
     pending_directories = (
         [(scan_root, initial_ancestors)] if initial_ancestors or source is not None else []
     )
@@ -637,7 +648,7 @@ def scan(
             if source is not None:
                 remaining = effective_directory_entry_budget - directory_entries_admitted
                 found = source.entries(dirpath, remaining + 1)
-                entries = found[:remaining]
+                entries = [entry for entry in found[:remaining] if not closed(entry)]
                 sentinel_observed = len(found) > remaining
                 directory_entries_enumerated += len(entries) + int(sentinel_observed)
                 directory_entries_admitted += len(entries)
@@ -652,6 +663,8 @@ def scan(
                             entry = next(iterator)
                         except StopIteration:
                             break
+                        if closed(entry):
+                            continue
                         directory_entries_enumerated += 1
                         directory_entries_admitted += 1
                         entries.append(entry)

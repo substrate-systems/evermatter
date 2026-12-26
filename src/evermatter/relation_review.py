@@ -2183,9 +2183,7 @@ def _prepared_primary_binding(
 ) -> tuple[LifecyclePrimaryBinding, tuple[str, ...]]:
     owner_paths = tuple(
         path
-        for path in corpus.identity_census.paths_by_identity.get(
-            prepared.page_identity, ()
-        )
+        for path in corpus.identity_owners(prepared.page_identity) or ()
         if not trash_metadata.is_inside_trash(path)
     )
     if len(owner_paths) == 1 and owner_paths[0] in corpus.pages:
@@ -2213,9 +2211,7 @@ def _trash_proof_for_prepared(
 ) -> tuple[LifecycleTrashProof | None, tuple[vault.PathGuard, ...]]:
     live_owner_paths = tuple(
         path
-        for path in corpus.identity_census.paths_by_identity.get(
-            prepared.page_identity, ()
-        )
+        for path in corpus.identity_owners(prepared.page_identity) or ()
         if not trash_metadata.is_inside_trash(path)
     )
     target_guards: list[vault.PathGuard] = []
@@ -3612,7 +3608,7 @@ def load_relation_review(
     try:
         if page_state.identity_kind != "exomem_id":
             return None
-        paths = corpus.identity_census.paths_by_identity.get(page_state.identity)
+        paths = corpus.identity_owners(page_state.identity)
         if paths != (page_state.path,):
             return None
         if page_state.review_fingerprint is not None:
@@ -4010,7 +4006,7 @@ def _attempt(
             language_registry=corpus_language,
             status_basis=status_basis,
         )
-    id_paths = before.identity_census.paths_by_identity.get(identity, ())
+    id_paths = before.identity_owners(identity) or ()
     exact_destination = False
     if destination_exists and id_paths == (destination,):
         state = before.pages.get(destination)

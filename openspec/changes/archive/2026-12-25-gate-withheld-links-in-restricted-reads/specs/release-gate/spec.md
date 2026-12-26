@@ -104,6 +104,12 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **WHEN** a restricted caller reads the history of a page, and a kept revision links a name that a visible page and an excluded page have
 - **THEN** the history is the one of a vault without the excluded page
 
+#### Scenario: The history of a page that moved
+
+- **WHEN** a restricted caller reads the history of a page that had another path when a revision was kept
+- **THEN** the answer holds that revision, whether or not another page has the old path now
+- **AND** it leaves the revision out when a rule or the access file hides the old path from the caller
+
 #### Scenario: An excluded file is downloaded
 
 - **WHEN** a restricted caller asks for a download of an excluded page or an excluded original, also through a link that was made before the exclusion
@@ -143,7 +149,8 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 #### Scenario: The unrestricted owner and an excluded page
 
 - **WHEN** the unrestricted owner reads a page that links an excluded page
-- **THEN** the answer is the one that the owner had before this change
+- **THEN** the page's text and its fields are as the owner wrote them
+- **AND** every other part of the answer is the one of a vault without the excluded page
 
 #### Scenario: A visible file beside a hidden page of its name
 
@@ -168,7 +175,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** a recall packet MAY leave out an item, and a page history MAY leave out its kept revisions, for a link to a page that a rule withholds, as they did before this requirement
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
-- **AND** the preview and the status of a stored plan and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page
+- **AND** the preview of a stored plan that folds duplicates or episodes, or that is about an entity, and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page
 - **AND** a writer that files a page with the id of a withheld page MAY be refused, without a name or a path
 
 #### Scenario: The product's own examples
@@ -191,6 +198,55 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** a restricted reader reads a page that links a visible page, an image it may see, a web address and an anchor of the same page
 - **THEN** each of them stays as written and the answer keeps its raw `content`
+
+### Requirement: A closed folder is absent from every reply
+
+A page or file in a folder that `_access.yaml` excludes SHALL be absent from every reply to every caller, the unrestricted owner included. The reply SHALL equal the one of a vault with the same rules and without what the folder holds: no path, title, text, count, suggestion or other refusal. This SHALL hold from the first request after the closing, in each kind of vault. The shared reads of pages SHALL leave out what is closed, and code that needs it SHALL say so where it reads.
+
+#### Scenario: Every reading mode
+
+- **WHEN** the owner or a restricted caller asks any reading mode of any command, in a vault that holds a closed folder
+- **THEN** the answer equals the one of a vault without the pages, files, collections and pictures of that folder
+- **AND** a reading mode that is added later is asked the same, or it gives its reason why it reads no page
+
+#### Scenario: A folder is closed after its pages were read
+
+- **WHEN** a folder is closed after its pages were indexed, listed, counted or reported
+- **THEN** the next reply is the one that the vault gives when those pages are deleted
+- **AND** no reply waits for a repair or a background pass to leave them out
+
+#### Scenario: A link to a closed page
+
+- **WHEN** an open page links or cites a closed page or another closed file, by path or by name
+- **THEN** each list, graph, count and check treats the link as one that leads to nothing, so an audit reports it like the link to a deleted file
+- **AND** the text of the open page keeps the link for the owner, as its author wrote it
+- **AND** a field that lists the pages it draws on leaves the link out, as it does for a page that is gone
+- **AND** a name that an open page and a closed page share leads to the open page
+
+#### Scenario: A page is deleted and its folder closed later
+
+- **WHEN** a page is deleted, and the folder that it lay in is closed after that
+- **THEN** its copy in the trash is as closed as the page would be, in the list of the trash and in a read of the copy
+- **AND** a restore names no closed page
+
+#### Scenario: Another path to a hidden file
+
+- **WHEN** a caller names a file of a closed folder by a path with a doubled slash, with a step up or through a link, or a restricted caller names so a file that a rule withholds
+- **THEN** the reply equals the one for a path that leads to no file
+
+#### Scenario: Work on all that the vault holds
+
+- **WHEN** an index is kept up to date, or the owner moves, backs up or exports the whole vault
+- **THEN** the work takes the closed pages along, and it leaves no closed page behind or broken
+- **AND** the reply that an assistant gets about that work names and lists no closed page
+
+#### Scenario: What an earlier state can still change
+
+- **WHEN** a folder was just closed
+- **THEN** the raw score of a full-text search MAY change until the word index has followed, and the graph of a vault of files MAY answer that it is being refreshed, while an audit of its rows still takes the link of an open page to a closed one as resolved
+- **AND** in a vault with a store, a link by a name that a closed page shared MAY be missing until the store has read the access file
+- **AND** a count of what was shown or decided before MAY stay, as after the deletion of a page
+- **AND** the state and the plan of an export or a cutover of all collections MAY follow from a closed collection, without its name
 
 ### Requirement: A restricted writer cannot write the marker over a reference
 
@@ -445,6 +501,7 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 
 - **WHEN** a restricted caller applies or resumes a stored plan with a step on a page that is withheld from it, and the call is refused
 - **THEN** the refusal reads `[unavailable]` in place of the page's whole path
+- **AND** the preview, and the refusal to approve the plan, are those of a plan on a page that is gone, and the plan stays open for its owner
 - **AND** the preview of that plan shows only the id and the kind of that step, also when a visible page has the same name in another folder
 
 #### Scenario: A stored step that keeps older text
@@ -453,6 +510,7 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 - **THEN** the preview shows only the id and the kind of that step, also when the caller may read the page as it is now
 - **AND** the preview shows `[unavailable]` as the title of the plan, only the codes of its blockers, and no entity that the plan is about
 - **AND** a proposed undo shows only the id and the kind of each of its steps
+- **AND** an undo that needs a page hidden from that caller is refused as when the page is gone
 
 #### Scenario: A run that the owner began
 
@@ -483,16 +541,31 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 
 - **WHEN** a restricted caller imports a folder that holds a file that a rule or the access file hides from them, or names such a file for an import
 - **THEN** no scan, plan or copy of the files in that folder holds that file, and no count of them, also when the file is hidden after the plan was made
-- **AND** a recording brings no hidden transcript for that caller
-- **AND** a run that another caller began MAY show the counts that it was scanned with
-- **AND** this scenario does not decide what an import derives from a file
+- **AND** the import derives nothing from that file for that caller: a hidden chat export makes no transcripts, a hidden photo sidecar gives no caption, and a recording brings no hidden transcript
+- **AND** an import that this caller began ends as the import of a folder without that file does, after as many calls and with the same counts
 - **AND** the import of the other files goes on, except that a run whose planned file is no longer there asks for a new scan
+- **AND** a file that is absent, and not hidden, is reported to this caller as to every other caller
+- **AND** a link in the folder that leads to a hidden place reads as a link that leads nowhere
+
+#### Scenario: An import that several callers move on
+
+- **WHEN** an owner and a restricted caller each run steps of the import of one folder
+- **THEN** the restricted caller reads each run, its counts and its finish as if the hidden files had never been in the folder, and a run of a hidden folder as a run that does not exist
+- **AND** a scan summary that was made for another caller is left out of what the restricted caller reads
+- **AND** a hidden file that a page has not filed yet leaves the page when the restricted caller moves it on, with no failure recorded, and the next call of a caller who sees the file scans it again and files it
+- **AND** the owner gets each transcript and caption that an import by the owner alone gives, except the caption of a photo that the restricted caller filed first
+- **AND** the sidecar of such a photo is reported as not applied and counts as unfiled, because it can hold the only copy of the caption
+- **AND** no chat export and no sidecar that is hidden from one caller stops or ends the reading of it for another caller
 
 #### Scenario: What an import leaves behind
 
 - **WHEN** a restricted caller asks which files of an import are still unfiled
 - **THEN** the answer always says to keep the source folder until the owner's status says that nothing is left, whether a hidden file is there or not
-- **AND** an import that a restricted caller finished never offers to discard its folder, also to an owner who reads that import later
+- **AND** the answer of a step of the import offers no discard, and says that only the owner's own `file` call on the folder says what is left
+- **AND** the figures of a discarded window, and the counts of the background filing of an import, read as unknown for that caller
+- **AND** a restricted caller cannot acknowledge a member of a discarded window: the refusal is the same for every window and path, and changes nothing
+- **AND** a pending rename shows only when the caller may see both the renamed file and the staged file that it came from
+- **AND** an owner who reads an import that a restricted caller finished reads the files that are left when the owner reads it, with the discard that they allow
 - **AND** the owner's answer lists and counts each file that is left, also one that the access file excludes, because it can be the only copy
 
 #### Scenario: A guess sent beside the page that holds it
@@ -505,6 +578,12 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 
 - **WHEN** a restricted caller sends a path to a command that looks no page up for it
 - **THEN** the answer is the same whether a withheld file has the path or none does
+
+#### Scenario: A named original or import file that is hidden
+
+- **WHEN** a restricted caller asks for the status or the processing of an original, for the context of its page, or for the import of a chosen file, and the file is hidden from it
+- **THEN** the answer is the one for a file that is gone
+- **AND** a skipped import file that is hidden or gone shows its place in the caller's own list, and not its path
 
 ## MODIFIED Requirements
 

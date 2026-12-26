@@ -5890,7 +5890,7 @@ def _creation_origin(vault_root: Path, ref: str | None) -> dict[str, str | None]
         resolved = _resolve_memory_identifier(vault_root, ref)
         if (Path(vault_root) / resolved).is_file() and promotions_module.page_visible(
             vault_root, resolved
-        ):
+        ) and not excluded_path(vault_root, resolved):
             path = resolved
     except Exception:  # noqa: BLE001 - what cannot be read is an unknown origin, whatever the cause
         path = None
@@ -7811,7 +7811,8 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
     """
     from . import served_context
 
-    return served_context.read(vault_root, served_context_id=served_context_id)
+    # A retained row can be older than the closing of the folder that its reference is in.
+    return access_module.without_excluded(vault_root, served_context.read(vault_root, served_context_id=served_context_id))
 
 
 #: A search reply says one sentence when part of the index was not ready. The tokens are the
@@ -12455,6 +12456,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
     The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
     before that. An original can be gone from its path while its companion page still stands for it.
     """
+    from . import originals
+
     if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
         return None
     root = Path(vault_root).resolve()
@@ -12464,6 +12467,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
         [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
         if not _sees_file(root, relative) and (
             egress_module.write_target_withheld(root, relative) or not _sees_media_page(root, relative)
+            # A page whose original is gone gets the answer of one whose original the caller may not see.
+            or not originals.available(root, relative)
         ):
             return value
     return None
@@ -12715,6 +12720,9 @@ def _process_media(
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
+        # The whole status counts the work on every original, and the machine is the owner's.
+        if (refusal := egress_module.owner_only_aggregate(vault_root)) is not None:
+            return {"operation": operation, **refusal}
         result = {
             "operation": operation,
             **media_jobs.tool_status(vault_root),
@@ -15861,8 +15869,10 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-store-export previews without arguments; "
                 "apply needs true, plan_id and why, and runs only offline"
             )
-        # The service answering this refuses an apply; the offline CLI applies it.
-        return store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        # The service answering this refuses an apply; the offline CLI applies it. The plan takes every collection
+        # out of the store, and the reply tells of those in open folders.
+        found = store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        return access_module.without_excluded(vault_root, found)
     if mode == "collections-cutover":
         from .collection_store import cutover as store_cutover
 
@@ -15871,7 +15881,7 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-cutover previews without arguments; the owner applies its "
                 "plan_id on the host with `evermatter collections cutover --plan-id`, the service stopped"
             )
-        return store_cutover.preview(vault_root)
+        return store_cutover.preview(vault_root, opened=access_module.indexable_filter(vault_root)[1])
     if mode == "audit":
         return op_audit(
             vault_root,
@@ -15882,14 +15892,11 @@ def op_maintain_memory(
     from . import due_state as due_state_module
 
     if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
-        from .vault_store.mode import store_mode_for_reads
-
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        if store_mode_for_reads(vault_root):
-            # These plans count or hash every page, including pages that the caller may not see.
-            refusal = egress_module.owner_only_aggregate(vault_root)
-            if refusal is not None:
-                return refusal
+        # These plans count or hash every page, including pages that the caller may not see.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 

@@ -224,7 +224,10 @@ def _read_plan(root: Path, archive_folder: Path | None, recovering: bool) -> _Pl
     # The canonical pages, which a store-mode vault keeps in its store and may not have projected to disk.
     # A page saved while the census reads it is read again; only one that keeps changing is skipped.
     pages = media_bindings._pages(root, join_request=True, changed=lambda rel, kind: plan.skip(rel, FOLDER_MOVED if kind == "directory" else CHANGED_WHILE_READ))  # noqa: SLF001 - the census's page source
+    indexable = access.indexable_filter(root)[1]
     for read_so_far, (rel, body) in enumerate(foreground_priority.yielding_in_bulk(pages)):
+        if indexable is not None and not indexable(rel):
+            continue
         if read_so_far % _PROGRESS_PAGES == 0:
             maintenance_jobs.checkpoint("reading pages", read_so_far)
         data = bytes(body)

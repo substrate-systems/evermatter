@@ -62,10 +62,22 @@
       Verify: `test_a_kept_revision_shows_beside_an_excluded_page_of_the_name_it_links` passes.
 - [x] 1.31 Give an import only the files that its caller may see, when it scans, plans and copies.
       Verify: `test_an_import_copies_no_file_that_its_caller_may_not_see`, `test_a_scan_of_a_folder_counts_and_quotes_no_hidden_page` and `tests/test_import_by_view.py` pass.
-- [x] 1.32 Never tell a caller whose view can leave files out that the source of an import is no longer needed.
+- [x] 1.32 Record what an import derives from every file, and give each caller the part that they may see.
+      Verify: `tests/test_import_view_twins.py` passes: an import with hidden files against the same import without them, by a rule and by the access file, with the number of calls, and an owner and a restricted caller in turns.
+- [x] 1.33 Never tell a caller whose view can leave files out that the source of an import is no longer needed.
       Verify: `test_nobody_is_told_to_let_go_of_a_source_that_can_be_the_only_copy` and `test_the_owner_reads_of_an_excluded_file_that_a_finished_run_leaves` and `test_an_import_by_a_restricted_caller_offers_no_discard` pass.
+- [x] 1.34 Leave the pages of a closed folder out of the shared page reads, the stored rows and the lookup of link names, for the owner too and from the first request after the closing, and name each reader that needs them.
+      Verify: `tests/test_every_reading_mode_and_a_closed_folder.py` and `tests/test_closed_folders_in_replies.py` pass on a vault of files and on a vault with a store; `test_a_report_loses_each_entry_that_names_a_closed_file_and_nothing_else` and `test_a_stored_row_that_names_a_closed_file_is_left_out` pass.
+- [x] 1.35 Take closed pages along in the relayout, and leave a closed original as it is in the conversions.
+      Verify: `test_a_link_to_a_page_in_a_closed_folder_follows_the_page`, `test_a_conversion_leaves_and_counts_no_original_of_a_closed_folder` and `test_the_repair_selects_only_a_page_that_a_markdown_original_left_unextracted` pass.
+- [x] 1.36 Judge a file by the place that its path leads to, and a stored plan's step on a hidden page as one on a page that is gone.
+      Verify: `test_a_hidden_file_answers_as_none_under_each_path_that_leads_to_it` and `test_a_proposed_plan_reads_a_hidden_page_as_one_that_is_gone` pass.
+- [x] 1.37 Tell the owner that an entry of the access file misses its folder by its capital letters.
+      Verify: `test_an_entry_in_another_letter_case_is_reported` passes.
+- [x] 1.38 Show the earlier versions of a page that moved, unless the place that it came from is hidden from the caller.
+      Verify: `test_a_page_that_moved_shows_its_earlier_versions_unless_it_came_from_a_hidden_folder` passes.
 
 ## 2. Verify the released package
 
-- [ ] 2.1 With the released wheel and a disposable vault that withholds one page from a scoped audience, read and search a page that links it as that audience. Check that both answers carry `[unavailable]`, that a link to an absent page reads the same, that writing the read back is refused, and that the owner's read carries the link.
-- [ ] 2.2 On the same vault, time a restricted `read_memory`, `find`, SQL query, record filter, download of a text file and window of a long source before and after the upgrade, and keep the numbers as private evidence.
+- [x] 2.1 With the released wheel and a disposable vault that withholds one page from a scoped audience, read and search a page that links it as that audience. Check that both answers carry `[unavailable]`, that a link to an absent page reads the same, that writing the read back is refused, and that the owner's read carries the link.
+- [x] 2.2 On the same vault, time a restricted `read_memory`, `find`, SQL query, record filter, download of a text file and window of a long source before and after the upgrade, and keep the numbers as private evidence.

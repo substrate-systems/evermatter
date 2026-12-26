@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import source_corrections, vault
+from . import access, source_corrections, vault
 from .cli_ops import OpError
 from .vault import find_body_wikilinks
 
@@ -29,17 +29,19 @@ def link_summary(vault_root: Path, rel_path: str, body: str) -> dict:
     Inbound links resolve over the reader's view: for a reader other than the
     owner a bare link counts as inbound when this page's basename is unique
     among the pages it may see. A Source that a correction replaced is no inbound link; an
-    outbound link to one stays, because it is this page's own text.
+    outbound link to one stays, because it is this page's own text. A page in an `excluded` folder
+    is no inbound link for any reader.
     """
     from .governance import egress
     from .vault_store import read as store_read
 
-    view = egress.reader_view(vault_root)
+    reader = egress.reader_view(vault_root)
+    view = access.outside_excluded(vault_root, reader)
     with egress.proven_withheld_scope(reuse=True):
         try:
             matches = (
                 vault.cached_inbound_wikilinks(
-                    vault_root, rel_path, visible=view, governed=view is not None
+                    vault_root, rel_path, visible=view, governed=reader is not None
                 )
                 if rel_path else None
             )

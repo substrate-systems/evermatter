@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 from . import (
+    access,
     duplicates,
     evidence_reuse,
     evidence_title,
@@ -1495,8 +1496,11 @@ def _find_adoption_receipt(
 ) -> AdoptionReceiptSnapshot | None:
     """Locate portable receipt truth from canonical vault-owned pages."""
     matches: list[AdoptionReceiptSnapshot] = []
+    opened = access.indexable_filter(vault_root)[1]
     for page in walk_vault_md(vault_root):
         if _canonical_page_lane(vault_root, page) is None:
+            continue
+        if opened is not None and not opened(page.relative_to(vault_root).as_posix()):
             continue
         try:
             source, page_guard = read_guarded_text(vault_root, page)

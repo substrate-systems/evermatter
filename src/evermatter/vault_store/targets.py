@@ -184,14 +184,17 @@ def visible_links(
     no policy, and the store's filter withholds it from every reader, so to a restricted caller it
     is absent: no count, no path. Only the owner counts it.
     A check read with ``governed`` already holds its released links, so this decides none of them.
+    A page in an ``excluded`` folder is absent for every caller, the owner too: no count, no path.
     """
+    from .. import access
     from ..governance import egress
 
     owner = caller_is_owner(vault_root)
     visible = None
     if any(check.released is None for check in checks.values()):
         visible = egress.restricted_release_filter(vault_root)
-    return {
+    indexable = access.indexable_filter(vault_root)[1]
+    counted = {
         rel: (
             check.released
             if check.released is not None
@@ -200,6 +203,9 @@ def visible_links(
         + (check.unimported if owner else [])
         for rel, check in checks.items()
     }
+    if indexable is None:
+        return counted
+    return {rel: [link for link in links if indexable(link.path)] for rel, links in counted.items()}
 
 
 def caller_is_owner(vault_root: Path) -> bool:
@@ -398,9 +404,10 @@ def _unsettled(vault_root: Path, view: read.StoreSnapshot, operation: str, rels:
 
 def _first_visible(vault_root: Path, rels: Iterable[str]) -> str | None:
     """The first of ``rels`` that the caller may see, or None: a refusal names only that one."""
+    from .. import access
     from ..governance import egress
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     return next((rel for rel in rels if visible is None or visible(rel)), None)
 
 

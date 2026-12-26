@@ -18,6 +18,11 @@ An export file stays out of filing while it is `working`, because filing consume
 A stage with no recognised export has no record. The export is untrusted content: its text is written as data and
 no step follows, runs or interprets it.
 
+The record belongs to the stage and not to a caller: it is built from every staged file, and no caller changes what it
+says of a file that is hidden from them. The caller's view applies where something reaches the caller (`read`), and to the
+work that a call does: an export that is hidden from the caller is not read for them and stays `working`, until a call by
+someone who sees it goes on.
+
 A Google Photos Takeout derives no files, so it is not an export in this sense. Its sidecars are read by one pass
 (`export_sidecars`) that `expand` runs first, in the same record and under the same budget: its rows and its one state
 entry sit beside the exports' and no export reads them.
@@ -52,6 +57,8 @@ CODE_ITEM_UNREADABLE = export_transcripts.UNREADABLE_ITEM
 CODE_NAME_TAKEN = export_transcripts.NAME_TAKEN_ITEM
 #: The stop of an expansion whose volume is full; apply's stop on free space has the same code, and one remedy.
 CODE_SPACE = "INSUFFICIENT_SPACE"
+#: What a stop names when it is no export's: the whole record, or the sidecar pass.
+_THE_STAGE, _THE_SIDECARS = "the staged import", "the photo sidecars"
 RECORD_VERSION = 2
 #: Derived bytes may pass the export's own bytes by this much: a transcript's headings and a note's references are not in the export's text.
 _SLACK_BYTES = 64 * 1024 * 1024
@@ -187,7 +194,7 @@ def _load_for_write(root: Path, import_id: str) -> _Record | None:
         except OSError as error:
             if error.errno not in _FULL_DISK:
                 raise
-            _halt(root, record, "the staged import", CODE_SPACE, journal_space=True)
+            _halt(root, record, _THE_STAGE, CODE_SPACE, journal_space=True)
             return None
     return _replay(root, record)
 
@@ -212,23 +219,49 @@ def _partial_sidecars(entry: dict | None) -> dict | None:
     return entry if entry is not None and entry["state"] == export_sidecars.PARTIAL and entry.get("code") else None
 
 
-def read(root: Path, import_id: str) -> Reading:
-    """The stage's expansion as filing reads it; a stage with no record has expanded nothing."""
+def read(root: Path, import_id: str, *, whole: bool = False) -> Reading:
+    """The stage's expansion as filing reads it for this caller; a stage with no record has expanded nothing.
+
+    An export that is hidden from the caller, and a sidecar pass over files that all are, read as if they were not in the
+    stage. `whole` gives every caller's reading, for the counts that a record of the stage stores.
+    """
     record = _load(root, import_id)
-    exports = record.exports
-    partial_sidecars = _partial_sidecars(record.sidecars)
-    cursor = (record.sidecars or {}).get("cursor")
+    exports, sidecars, stop = record.exports, record.sidecars, record.stop
+    if not whole and (hidden := import_stage.hidden_members(root, import_id)) is not None:
+        exports = {path: state for path, state in exports.items() if not hidden(path)}
+        if sidecars is not None:
+            sidecars = _entry_of(export_sidecars.read(root, import_id))
+        if _stops_others(stop, hidden, in_pass=sidecars is not None):
+            stop = None
+    partial_sidecars = _partial_sidecars(sidecars)
+    cursor = (sidecars or {}).get("cursor")
     return Reading(
         exports=tuple(exports),
         held=tuple(path for path, state in exports.items() if state.get("state") == WORKING),
         kinds={_folder_of(path): state["kind"] for path, state in exports.items() if isinstance(state.get("kind"), str)},
-        files=record.files(), failed=sum(state["failed"] for state in exports.values()),
+        files=sum(state["files"] for state in exports.values()), failed=sum(state["failed"] for state in exports.values()),
         skipped=sum(state["skipped"] for state in exports.values()),
         partial=sum(1 for state in exports.values() if state.get("state") == PARTIAL and state.get("code"))
         + int(partial_sidecars is not None),
-        stop=record.stop, sidecars=None if record.sidecars is None else record.sidecars["state"],
+        stop=stop, sidecars=None if sidecars is None else sidecars["state"],
         sidecar_fault_has_member=bool(partial_sidecars and partial_sidecars.get("fault")),
         sidecar_cursor=cursor if isinstance(cursor, str) else "")
+
+
+def _stops_others(stop: dict | None, hidden: Callable[[str], bool], *, in_pass: bool) -> bool:
+    """Whether the record's stop holds an export that is hidden from this caller, or a sidecar pass that has no file for them."""
+    if stop is None:
+        return False
+    export = stop.get("export")
+    return not in_pass if export == _THE_SIDECARS else export != _THE_STAGE and hidden(str(export))
+
+
+def _entry_of(reading: export_sidecars.Reading) -> dict | None:
+    """The state entry that a reading of the sidecar pass stands for; None when it has no pass."""
+    if reading.state is None:
+        return None
+    code = export_sidecars.CODE_PARTIAL if reading.state == export_sidecars.PARTIAL else None
+    return {"state": reading.state, "code": code, "cursor": reading.cursor, "fault": reading.fault}
 
 
 def unfiled(root: Path, import_id: str) -> list[dict]:
@@ -290,19 +323,26 @@ def expand(root: Path, import_id: str, *, keep_going: Callable[[], bool], rewalk
     cannot be read to its end is `partial`, and the transcripts read before the fault stay. A full volume stops the
     call with the record's `stop`, and the next call tries again from the same item. It returns whether the call did
     work: it found an export or read from one. A call that returns False changed nothing.
+
+    A caller's call works on what the caller may see: an export that is hidden from them stays `working`, with its stop,
+    and is no work of this call. The sidecar pass starts only for a caller who sees a file of it, and then reads every file.
     """
     record = _load_for_write(root, import_id)
     if record is None:
         return True
-    record.stop = None
-    worked = _register(root, record, rewalk)
-    if record.sidecars is None or record.sidecars["state"] == export_sidecars.WORKING:
-        reading = _read_sidecars(root, record, keep_going)
+    hidden = import_stage.hidden_members(root, import_id)
+    in_pass = _sees_the_pass(root, record, hidden)
+    if hidden is None or not _stops_others(record.stop, hidden, in_pass=in_pass):
+        record.stop = None
+    known = set(record.exports)
+    worked = _register(root, record, rewalk) and (hidden is None or any(not hidden(export) for export in record.exports.keys() - known))
+    if in_pass and (record.sidecars is None or record.sidecars["state"] == export_sidecars.WORKING):
+        reading = _read_sidecars(root, record, keep_going, hidden)
         worked = worked or record.sidecars is not None  # a stage with no JSON file keeps no pass, and the call changed nothing
         if not reading:
             return worked
     for export, state in record.exports.items():
-        if state.get("state") != WORKING:
+        if state.get("state") != WORKING or (hidden is not None and hidden(export)):
             continue
         worked = True
         if not _slice(root, record, export, state, keep_going):
@@ -310,7 +350,15 @@ def expand(root: Path, import_id: str, *, keep_going: Callable[[], bool], rewalk
     return worked
 
 
-def _read_sidecars(root: Path, record: _Record, keep_going: Callable[[], bool]) -> bool:
+def _sees_the_pass(root: Path, record: _Record, hidden: Callable[[str], bool] | None) -> bool:
+    """Whether the sidecar pass has a file for this caller; a pass over files that all are hidden waits for someone who sees one."""
+    if hidden is None:
+        return True
+    listing = [(path, size) for path, size in import_stage.staged_files(root, record.import_id) if not hidden(path)]
+    return bool(export_sidecars.candidates(listing, "", _derived_by(root, record), export_sidecars.photo_formats(root)))
+
+
+def _read_sidecars(root: Path, record: _Record, keep_going: Callable[[], bool], hidden: Callable[[str], bool] | None) -> bool:
     """Run the sidecar pass for this call; False when it is out of budget or waits for room, so the call ends here.
 
     The pass is read first: the photos of a Takeout wait for it, and a stage that holds both a Takeout and an
@@ -318,11 +366,12 @@ def _read_sidecars(root: Path, record: _Record, keep_going: Callable[[], bool]) 
     """
     listing = sorted(import_stage.staged_files(root, record.import_id))
     try:
-        return export_sidecars.advance(root, record, listing=listing, skip=_derived_by(root, record), keep_going=keep_going)
+        return export_sidecars.advance(
+            root, record, listing=listing, skip=_derived_by(root, record), keep_going=keep_going, hidden=hidden)
     except OSError as error:
         if error.errno not in _FULL_DISK:
             raise
-        return _halt(root, record, "the photo sidecars", CODE_SPACE, journal_space=True)
+        return _halt(root, record, _THE_SIDECARS, CODE_SPACE, journal_space=True)
 
 
 def _derived_by(root: Path, record: _Record) -> Callable[[str], bool]:

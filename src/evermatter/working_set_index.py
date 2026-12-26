@@ -1616,7 +1616,8 @@ def _kb_corpus(
     # Read before the listing: a commit in between is named again by the next patch, which reads
     # its pages a second time and leaves them as they are.
     point = _store_point(vault_root)
-    corpus = find_corpus.corpus_paths(vault_root, "kb", disk, member=member)
+    # Closed pages stay: the index keeps a row of each page and marks it, and its readers leave such a page out.
+    corpus = find_corpus.corpus_paths(vault_root, "kb", disk, member=member, with_closed_pages=True)
     if isinstance(corpus, find_corpus.StoreCorpus):
         listed.update(prefix + meta.path.replace("/", os.sep) for meta in corpus.pages)
     if point is None or not isinstance(corpus, find_corpus.StoreCorpus):
@@ -4567,7 +4568,8 @@ class WorkingSetIndex:
         }
         # Only the pages that an index names: to look for the others would read every page of the vault,
         # and a reply drops those by itself (`Silence.covers`).
-        replaced = replace(source_corrections.silence(self.vault_root), unplaced=frozenset())
+        # The index keeps each closed page, so that a folder opens again without a build; readers leave them out.
+        replaced = replace(source_corrections.silence(self.vault_root, with_closed_pages=True), unplaced=frozenset())
         edges = _resolve_links(outbound, names, anchor_paths, replaced)
         # A project anchor's member links, merged the same way a page's own
         # wikilink edges are: only for an anchor that survived the cap (the

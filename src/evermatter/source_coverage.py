@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
+    access,
     lifecycle_statuses,
     memory_refs,
     note_types,
@@ -297,7 +298,7 @@ def released_source_paths(root: Path, paths: Sequence[str]) -> list[str]:
     """The Source page paths in `paths` that this caller may read, each once, as `.md` paths."""
     from .governance import egress
 
-    keep = egress.restricted_release_filter(root)
+    keep = access.outside_excluded(root, egress.restricted_release_filter(root))
     # Citation closure owns parent-reference syntax; preparation reads the whole source.
     source_paths = (
         source_closure._target(path).removesuffix(".md") + ".md" for path in paths
