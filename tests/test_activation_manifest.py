@@ -13,6 +13,7 @@ from evermatter import (
     activation_manifest,
     adopt,
     audit,
+    episode_capture,
     memory_refs,
     relation_registry,
     semantic_contract,
@@ -694,3 +695,22 @@ def test_supplied_census_invalidates_duplicate_stable_identity(tmp_path: Path) -
         manifest=manifest,
         census=census,
     )
+
+
+STAMP = "0d5c2c1e-7a55-4b7c-9d0e-3c1f0a2b4c5d"
+
+
+@pytest.mark.parametrize("before", ["", "type: note\n", "\n", "text: |\n  one\n\n", "tags:\n  - a\n", "long: a\n  b\n", "'x': [1,\n2]\n"])
+@pytest.mark.parametrize("after", ["", "\ntype: note", "\n", "\n# remark", "\n  more", "\ntext: |\n  two\n"])
+@pytest.mark.parametrize("line", [
+    "{key}: {id}", "{key}: '{id}'", "{key}: {id} # remark", "{key}:  {id}", "text: |\n  a\n{key}: {id}", "{key}: {id}\nsaid: {key}",
+])
+def test_the_line_of_a_stamp_is_dropped_as_a_parse_drops_it(before: str, after: str, line: str) -> None:
+    """The quick way must give the bytes that the baseline of an earlier release recorded, or step aside."""
+    for key in memory_refs.IDENTITY_KEYS:
+        block = before + line.format(key=key, id=STAMP) + after
+        quick = activation_manifest._without_stamped_line(block, STAMP)
+        parsed = episode_capture.rewrite_fields(block, dict.fromkeys(memory_refs.IDENTITY_KEYS))
+        assert quick is None or quick == parsed
+    if not before and line == "{key}: {id}" and after == "\ntype: note":
+        assert quick == "type: note"

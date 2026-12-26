@@ -12,6 +12,7 @@ import json
 import sqlite3
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import asdict, fields
 from pathlib import Path
 
@@ -150,19 +151,23 @@ def _subject(raw: str, path: str, classes: tuple[str, ...] | None = None) -> mem
     value = json.loads(raw)
     if not isinstance(value, dict) or value.keys() != _SUBJECT_FIELDS:
         raise ValueError("incomplete selector facts")
-    subject = membership.MarkdownSubject(**{
-        key: tuple(item) if isinstance(item, list) else item for key, item in value.items()
-    }, sensitivity=classes)
-    if subject.path != path or not isinstance(subject.path, str):
+    named = value["path"]
+    if named != path or not isinstance(named, str):
         raise ValueError("selector facts name another page")
-    for name in _SUBJECT_FIELDS - {"path"}:
-        item = getattr(subject, name)
+    for name, item in value.items():
+        if name == "path":
+            continue
         if name in _SUBJECT_FLAGS:
             if type(item) is not bool:
                 raise ValueError("invalid selector fact flag")
-        elif not isinstance(item, tuple) or not all(isinstance(part, str) for part in item):
+            continue
+        if type(item) is not list:
             raise ValueError("invalid selector fact values")
-    return subject
+        for part in item:
+            if type(part) is not str:
+                raise ValueError("invalid selector fact values")
+        value[name] = tuple(item)
+    return membership.MarkdownSubject(**value, sensitivity=classes)
 
 
 def decode_subject(text: str, path: str, classes: tuple[str, ...] | None = None) -> membership.MarkdownSubject:
@@ -268,9 +273,9 @@ def _resolve(
     # No lock for the reads: one lookup is atomic, and a map under another header is never read.
     known = held.entries if held is not None and held.header == header else {}
     touched, fresh = [], {}
-    membership.prefetch_classes(root, pending, policy)
+    proven = membership.effective_classes_many(root, {path: fact[0] for path, fact in pending.items()}, policy)
     for path, (sha256, text, _size) in pending.items():
-        classes = membership.effective_classes(root, path, policy, sha256)
+        classes = proven[path]
         if classes is None:
             scopes[(path, sha256)] = None  # Classes the store cannot prove withhold the page; nothing is kept.
             continue
@@ -319,12 +324,14 @@ def kept_scopes(
 
 def subject_scopes(
     root: Path, policy: Policy, header: tuple, path: str, text: str, *, classes: tuple[str, ...] | None,
+    assigner: Callable[[str], frozenset[str] | None] | None = None,
 ) -> frozenset[str] | None:
     """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
 
     It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
     None when the subject text is malformed or its membership is unresolved: the caller treats the page as
-    one that no scope set describes. `classes` are the page's proven effective classes.
+    one that no scope set describes. `classes` are the page's proven effective classes. `assigner` is the
+    request's `membership.registry_assigner`, for a caller that asks for many pages.
     """
     kept = kept_scopes(root, header, path, text, classes=classes)
     if kept is not UNKNOWN:
@@ -334,7 +341,10 @@ def subject_scopes(
     except (TypeError, ValueError):
         return None
     try:
-        found = membership.evaluate_subject(root, subject, policy)
+        found = (
+            membership.evaluate_subject(root, subject, policy) if assigner is None
+            else membership.evaluate_subject(root, subject, policy, assigner(path))
+        )
     except membership.MembershipUnresolved:
         found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
     _remember(root, header, [], {_memo_text(text, classes): (path, found)})

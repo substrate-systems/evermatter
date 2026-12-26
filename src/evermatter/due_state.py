@@ -1548,7 +1548,8 @@ def _apply_manifest_row(vault_root: Path, path: str, row: dict[str, Any], *, ret
 
 @canonical_read
 def _recompute_claims(
-    vault_root: Path, *, authorize_path: Any = None
+    vault_root: Path, *, authorize_path: Any = None,
+    candidate: Callable[[CollectionManifest], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
@@ -1562,6 +1563,7 @@ def _recompute_claims(
     for manifest in discovered:
         if (
             manifest.semantic_profile != "records"
+            or (candidate is not None and not candidate(manifest))
             or (authorize_path is not None and not authorize_path(manifest.path))
             # A collection in the store has no source file to release, bound or not.
             or (selected_writer(vault_root, manifest) is None and authorize_path is not None
@@ -1729,10 +1731,19 @@ def routing_targets(
     from .collection_store import ownership
 
     root = Path(vault_root)
+    observed = collection_claims.normalize_match(page_facets) if page_facets is not None else None
+
+    def candidate(manifest: CollectionManifest) -> bool:
+        return observed is None or bool(collection_claims.held_predicates(
+            collection_claims.normalize_match(manifest.claim_match), observed
+        ))
+
     bound = bound_writer(root) is not None
     state = None if bound and not projected else payload or _load_shared(root)
     if bound and not isinstance((state or {}).get("claims"), Mapping):
-        state = {"claims": _recompute_claims(root)}
+        # Test each current declaration before loading its rows. Even a collection absent
+        # from the projection can compete with the winner of a previous comparison.
+        state = {"claims": _recompute_claims(root, candidate=candidate)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
@@ -1758,12 +1769,8 @@ def routing_targets(
             if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
-    if page_facets is not None:
-        observed = collection_claims.normalize_match(page_facets)
-        manifests = {
-            path: manifest for path, manifest in manifests.items()
-            if collection_claims.held_predicates(collection_claims.normalize_match(manifest.claim_match), observed)
-        }
+    if observed is not None:
+        manifests = {path: manifest for path, manifest in manifests.items() if candidate(manifest)}
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
     named: list[str] = []
@@ -1898,9 +1905,32 @@ def _store_claim_items(root: Path, writer: Any, manifest_path: str) -> list[dict
     return _claim_projection_row(manifest, snapshot)["items"]
 
 
+def _observation_facets(entries: Mapping[str, list[dict[str, Any]]]) -> dict[str, set[str]] | None:
+    """Keep every target that could hold even one predicate of any page in this comparison.
+
+    Each page still ranks those targets on its own facets. A legacy or malformed shape
+    that cannot be combined leaves the full set of targets in play.
+    """
+    combined: dict[str, set[str]] = {}
+    for group in entries.values():
+        for entry in group:
+            component = entry["component"]
+            if component.get("kind") == BACKFILL_KIND:
+                continue
+            facets = component.get("facets") or {}
+            if not isinstance(facets, Mapping):
+                return None
+            for key, values in facets.items():
+                if not isinstance(values, list) or not all(isinstance(value, str) for value in values):
+                    return None
+                combined.setdefault(key, set()).update(values)
+    return combined
+
+
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
     manifests: Mapping[str, Any] | None = None,
+    observations: Mapping[str, list[dict[str, Any]]] | None = None,
 ) -> Callable[[], Any]:
     """Reuse routing only within one projection read and its audience.
 
@@ -1918,7 +1948,10 @@ def _routing_snapshot(
             # Reloading the whole projection for every finding multiplies
             # carrier latency by the number of collection candidates.
             corpus = collection_claims.RoutingCorpus.of(
-                routing_targets(vault_root, payload=payload, authorize_path=keep, manifests=manifests)
+                routing_targets(
+                    vault_root, payload=payload, authorize_path=keep, manifests=manifests,
+                    page_facets=_observation_facets(observations) if observations is not None else None,
+                )
             )
         return corpus
 
@@ -1972,8 +2005,8 @@ def _collection_observation_coverages(
     keep = _decided_once(authorize_path)
     # Routing stays canonical, not projected: an inspection must not count an observation as unreflected after
     # an update removed its support and before the projection catches up. It reuses the caller's manifests.
-    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
+    routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests, observations=entries)
     page_exists = _page_exists_memo(Path(vault_root))
     coverages: dict[str, dict[str, Any]] = {}
     for path in paths:

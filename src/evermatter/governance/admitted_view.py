@@ -35,17 +35,19 @@ import hashlib
 import json
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
-from . import egress, lifecycle, page_admission, scope_sets, trusted_views
+from . import egress, lifecycle, membership, page_admission, scope_sets, trusted_views
 from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
     import sqlite3
+
+    from .policy import Policy
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,9 +119,14 @@ class AdmittedView:
         self._fill: int | None = None
         self._sets = "{}"
         self._over = "{}"
+        #: The paths that `_over` names.
+        self._overridden: Collection[str] = frozenset()
         self._basis: egress.ReleaseBasis | None = None
         self._header: tuple | None = None
+        self._assigner = None
         self._stale_levels: dict[frozenset[str], int] = {}
+        #: The level of each stale page that a statement asked for, by the three inputs it depends on (`stale_level`).
+        self._judged: dict[tuple[str, str, str | None], int] = {}
         self._indexable = None
         #: The fingerprint of the access file when it excludes something from this caller, or None.
         self._access: str | None = None
@@ -208,6 +215,7 @@ class AdmittedView:
             # Sorted, so one content gives one text, and a kept cut's key (`cut`) matches it.
             self._sets = json.dumps(levels, sort_keys=True)
             self._over = json.dumps(over, sort_keys=True)
+            self._overridden = over.keys()
             # The access file read once for the request; a fail-closed file excludes every path (`access`).
             fingerprint, self._indexable = access.request_indexable_filter(self._root)
             withholds = (self._indexable is not None and basis.filtering
@@ -234,10 +242,12 @@ class AdmittedView:
         with self._lock:
             self._built = False
             self._basis = None
-            self._header = None
+            self._header = self._assigner = None
             self._fill = None
             self._sets = self._over = "{}"
+            self._overridden = frozenset()
             self._stale_levels = {}
+            self._judged = {}
             self._classes_decide = True
             self._excluded = {}
             self._lookups = {}
@@ -278,6 +288,21 @@ class AdmittedView:
         self.require_built()
         return self._access is not None
 
+    def row_basis(self, compiled: Policy) -> tuple[str, Collection[str]] | None:
+        """The epoch whose stored rows place a page under `compiled` for this request, and the pages that they do not.
+
+        None when no row may place a page: the view is not built, or was built for another caller or another policy, or
+        it gives every page one level. The named pages are the view's overrides, whose level does not come from a row.
+        """
+        with self._lock:
+            basis = self._basis
+            if (
+                not self._built or basis is None or self._fill is not None or not self._epoch
+                or effective_principal() != self._who or basis.policy.fingerprint != compiled.fingerprint
+            ):
+                return None
+            return self._epoch, self._overridden
+
     def include_sensitivity(self) -> bool:
         """Whether the bound request's compiled policy uses effective sensitivity."""
         self.require_built()
@@ -293,6 +318,15 @@ class AdmittedView:
         membership is unresolved, gives level 0: the page stays absent until the pass reaches it.
         """
         self.require_built()
+        # A request's statements call this again for the same page, and the level depends on these three alone while
+        # the view stands: its policy, header and caller are fixed.
+        judged, page = self._judged, (path, subject, classes)  # held here: `close` gives a rebuilt view a map of its own
+        level = judged.get(page)
+        if level is None:
+            level = judged[page] = self._judge_stale(path, subject, classes)
+        return level
+
+    def _judge_stale(self, path: str, subject: str, classes: str | None) -> int:
         basis = self._basis
         if basis is None:
             raise AdmittedViewUnbuilt("the admitted view is not built for this request")
@@ -303,7 +337,11 @@ class AdmittedView:
         header = self._header
         if header is None:
             with state_paths.pinned_lookups(self._lookups):
-                header = self._header = page_admission.scope_header(self._root, basis.policy)
+                # The header is read first, so no membership from older storage areas is kept under a newer header.
+                # It is set last, which tells another thread of the request that both are there.
+                header = page_admission.scope_header(self._root, basis.policy)
+                self._assigner = membership.registry_assigner(self._root, basis.policy)
+                self._header = header
         # Only a class policy reads the classes, so any other policy keys every page as unclassified. A caller from
         # whom nothing is withheld reads a page whose classes are unproven as unclassified (`_classes_decide`).
         if not basis.policy.class_scope_ids or (classes is None and not self._classes_decide):
@@ -313,7 +351,9 @@ class AdmittedView:
         scopes = page_admission.kept_scopes(self._root, header, path, subject, classes=held)
         if scopes is page_admission.UNKNOWN:
             with state_paths.pinned_lookups(self._lookups):
-                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject, classes=held)
+                scopes = page_admission.subject_scopes(
+                    self._root, basis.policy, header, path, subject, classes=held, assigner=self._assigner,
+                )
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)

@@ -2599,10 +2599,10 @@ def prove_owed_rows(tx: sqlite3.Connection, root: Path, collection_id: str, limi
     if not rows:
         return
     with _owner_lineage_inputs(root):
-        rules = claim_rules(root)
+        rules = _owner_rules(root)
         if unsettled(tx, rules.digest()) is not None:
             return
-        held = frozenset(sensitivity_classes.held_keys(root))
+        held = _owner_held(root)
     derive_rows(tx, root, rows, rules=rules, held=held)
 
 
@@ -2708,10 +2708,11 @@ def _recheck_one(batch: _Batch, item: int, cls: str) -> None:
     tx = batch.tx
     tx.execute("CREATE TEMP TABLE IF NOT EXISTS sensitivity_cone(id INTEGER PRIMARY KEY, kept INTEGER NOT NULL)")
     tx.execute("DELETE FROM temp.sensitivity_cone")
+    # CROSS JOIN reads the citers of each item of the cone. A plain join reads every holder of the class for each one.
     tx.execute(
         "INSERT INTO temp.sensitivity_cone(id, kept) "
-        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM sensitivity_edges e JOIN cone "
-        "ON e.target = cone.id JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
+        "WITH RECURSIVE cone(id) AS (SELECT ?1 UNION SELECT e.citer FROM cone CROSS JOIN sensitivity_edges e "
+        "ON e.target = cone.id CROSS JOIN sensitivity_support s ON s.item_id = e.citer AND s.class = ?2) "
         "SELECT id, 0 FROM cone",
         (item, cls),
     )
@@ -3256,13 +3257,14 @@ def settle(
     if state != rederive.READY:
         return rederive.WAITING if state == rederive.WAITING else rederive.IDLE
     # Without a class scope no release decision reads lineage, so the batch keeps every kept decision; with one,
-    # classes may spread to rows of any collection, and the batch drops them all.
+    # classes may spread to rows of any collection. Only the history windows check the new stamps themselves.
     current = policy.load(root)
 
     def over() -> bool:
         return (deadline is not None and time.monotonic() >= deadline) or (stop is not None and stop())
 
-    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked,
+                                   lineage_only=True) as tx:
         if _name_rule_due(tx):
             _name_again(tx, over)
             return rederive.ADVANCED
@@ -3379,6 +3381,18 @@ def classes_sql(path: str, sha256: str) -> str:
     )
 
 
+def settled_sql(path: str, sha256: str, generation: str) -> str:
+    """A condition of a statement: the page's classes are proven, and are the ones that it had at `generation`.
+
+    The proof is `classes_sql`'s. Each change of an item's classes raises its generation (`_finish`), so what was
+    derived from the classes at `generation` still holds.
+    """
+    return (
+        f"(EXISTS(SELECT 1 FROM sensitivity_items i WHERE i.key = {path} AND i.content = {sha256} "
+        f"AND i.generation = {generation}) AND NOT EXISTS(SELECT 1 FROM {OWED} o WHERE o.key = {path}))"
+    )
+
+
 def row_classes_sql(row_id: str, version: str, *, history: bool = False) -> str:
     """A scalar expression of a statement: the JSON array of a Records row's proven classes, or NULL when unproven.
 
@@ -3447,10 +3461,26 @@ def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str
             except Exception:  # noqa: BLE001 - a store that cannot be read proves nothing, so the page is withheld
                 log.debug("the lineage of %s could not be read", path, exc_info=True)
                 return None
+    return _proven(held, content)
+
+
+def _proven(held: _Held, content: str | None) -> tuple[str, ...] | None:
     proof = content if content is not None else held.page_sha256
     if held.classes is None or held.content is None or held.content != proof:
         return None
     return held.classes
+
+
+def classes_of_pages(root: Path, contents: Mapping[str, str]) -> dict[str, tuple[str, ...] | None]:
+    """`page_classes` of many pages, each with the hash of the bytes that the caller decides."""
+    from . import read
+
+    memo = read.request_memo(root)
+    if memo is None or _CONN.get() is not None:
+        return {path: page_classes(root, path, content) for path, content in contents.items()}
+    prefetch(root, contents)
+    held, serves = memo[_MEMO_KEY], request_gate(root).serves
+    return {path: _proven(held[path], content) if serves(path) else None for path, content in contents.items()}
 
 
 def pages_stamp(root: Path) -> str | None:
@@ -4384,6 +4414,61 @@ def _owner_lineage_inputs(root: Path):
         yield
 
 
+_RECORD_REGISTRIES = ContextVar("lineage_record_registries", default=None)
+
+
+@contextmanager
+def record_registries(root: Path) -> Iterator[Callable[[], bool]]:
+    """Share only the owner's registry inputs across the row proofs of one record mutation.
+
+    The caller checks the binding document separately. Re-reading each used registry here repeats
+    selection and admission under the same owner, including the canonical overlay in a served vault.
+    """
+    from ..vocabulary import registry
+    from . import read
+
+    used = {}
+
+    def select(spec):
+        if spec.name not in used:
+            # Only registry admission reads this page snapshot. A row proof reads the writer's
+            # transaction, including links just changed by this mutation.
+            with read.request_snapshot(root):
+                used[spec.name] = spec, registry.load(spec, root)
+        return used[spec.name][1]
+
+    def current():
+        if not used:
+            return True
+        with _owner_lineage_inputs(root), read.request_snapshot(root):
+            for spec, before in used.values():
+                after = registry.load(spec, root)
+                if (before.instance_id != after.instance_id or before.content_hash != after.content_hash
+                        or before.effective_digest != after.effective_digest):
+                    return False
+        return True
+
+    token = _RECORD_REGISTRIES.set((root, select))
+    try:
+        yield current
+    finally:
+        _RECORD_REGISTRIES.reset(token)
+
+
+def _owner_rules(root: Path) -> ClaimRules:
+    pinned = _RECORD_REGISTRIES.get()
+    if pinned is None or pinned[0] != root:
+        return claim_rules(root)
+    return ClaimRules(pinned[1](relation_registry.SPEC).typed)
+
+
+def _owner_held(root: Path) -> frozenset[str]:
+    pinned = _RECORD_REGISTRIES.get()
+    if pinned is None or pinned[0] != root:
+        return frozenset(sensitivity_classes.held_keys(root))
+    return frozenset(pinned[1](sensitivity_classes.SPEC).entries)
+
+
 def _overlay_seeds(
     conn: sqlite3.Connection, root: Path, *, removals: bool,
 ) -> str | tuple[set[int], set[str], dict[str, _Pending], dict[str, _Stated], ClaimRules]:
@@ -4399,13 +4484,13 @@ def _overlay_seeds(
         # Before the registry: under a class policy, a store without lineage tables cannot admit it.
         return _NO_TABLES
     with _owner_lineage_inputs(root):
-        rules = claim_rules(root)
+        rules = _owner_rules(root)
         reason = unsettled(conn, rules.digest())
         if reason is not None:
             return reason
         if derivation.over_cap(conn, include_failed=True):
             return "more saved pages wait for indexing than one read can check"
-        held = frozenset(sensitivity_classes.held_keys(root))
+        held = _owner_held(root)
     owed_rows = row_debt(conn, OVERLAY_ITEMS + 1)
     if len(owed_rows) > OVERLAY_ITEMS:
         return "more saved rows wait for lineage than one read can check"
