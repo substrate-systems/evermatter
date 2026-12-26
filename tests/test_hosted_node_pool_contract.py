@@ -1591,6 +1591,8 @@ def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_o
         (".", False),
         ("..", False),
         ("a" * 16, False),
+        ("eth0", False),
+        ("eth1", True),
     ],
 )
 def test_netbird_api_rule_requires_a_literal_interface(
@@ -1607,7 +1609,12 @@ def test_netbird_api_rule_requires_a_literal_interface(
     playbook = [{
         "hosts": "localhost",
         "gather_facts": False,
-        "vars": {"k3s_api_netbird_interface": interface},
+        # The facts a gathered host carries: eth0 carries its default IPv4 route.
+        "vars": {
+            "k3s_api_netbird_interface": interface,
+            "ansible_default_ipv4": {"interface": "eth0"},
+            "ansible_default_ipv6": {},
+        },
         "tasks": [{"ansible.builtin.assert": check}],
     }]
     play.write_text(yaml.safe_dump(playbook), encoding="utf-8")
