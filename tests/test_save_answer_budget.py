@@ -25,7 +25,7 @@ from test_collection_store_service import (
     titles,
 )
 from test_write_intake import _command, _Hold, _pages_titled, _remember_kwargs, _send
-from test_write_no_loss import _kept_rows, _refused_note
+from test_write_no_loss import _kept_rows, _mcp, _mcp_call, _refused_note, _store_held_for
 
 from evermatter import (
     agent_refusal,
@@ -35,6 +35,7 @@ from evermatter import (
     serving_vault,
     vocabulary_gate,
     write_intake,
+    write_intake_guard,
     writer_lease,
 )
 from evermatter import write_intake_kept as kept
@@ -227,6 +228,66 @@ def test_a_busy_answer_at_a_kept_cap_says_the_input_was_not_kept_and_still_asks_
     )
     assert reply["diagnostics"]["not_kept"] == "scope_rows" and "kept" not in reply
     assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Field notes"]
+
+
+def test_a_save_refused_at_once_during_warm_up_keeps_its_input_for_the_rest_of_the_budget(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, _intake_bounds_off_the_runner_clock
+) -> None:
+    """Defect (26 Dec 2026): a store-routed save is refused at once while the service warms up. Its kept write got only
+    its own short bound although the whole budget was left, so on a busy machine the input was not kept."""
+    budget = 5.0
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", str(int(budget * 1000)))
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", str(int(budget * 1000)))
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", _intake_bounds_off_the_runner_clock["kept_write"])
+    monkeypatch.setattr(writer_lease, "_wait_out_write_warmup", lambda **_: ("semantic_corpus", "store_thread", 0.0))
+    with write_intake._write(vault, create=True):  # noqa: SLF001 - give the peer below an existing store to lock
+        pass
+    kwargs = _remember_kwargs(vault, 59)
+    started = time.monotonic()
+    with _store_held_for(vault, 1.0), pytest.raises(OpError) as busy:
+        _send(_command("remember"), vault, kwargs)
+    elapsed = time.monotonic() - started
+
+    reply = _reply(busy.value, kwargs)
+    assert reply["code"] == "COLLECTION_STORE_BUSY"
+    assert "Your input is kept." in reply["message"], reply
+    assert [row["arguments"]["title"] for row in _kept_rows(vault)] == ["Queued save 59"]
+    assert elapsed < budget, elapsed
+
+
+def test_a_page_edit_refused_at_once_during_warm_up_can_be_redeemed(vault: Path, monkeypatch) -> None:
+    """Defect (26 Dec 2026): the read of the edited page's version got only half of the kept write's short bound. On a
+    busy machine it was cut, so the edit was kept with no version, and its redeem was refused as unverified."""
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_BUDGET_MS", "5000")
+    monkeypatch.setenv("EVERMATTER_SAVE_ANSWER_CEILING_MS", "5000")
+    mcp = _mcp(monkeypatch)
+    created = _mcp_call(mcp, "create_note", {
+        "title": "Ladder", "content": "# Ladder\n\n## Observations\n\n- [finding] It leans on the shed. #shed\n",
+        "unlinked_reason": "a page of its own"})
+    assert "error" not in created, created
+    record = write_intake_guard.bound_recorded
+
+    def slow_record(*args, **kwargs):
+        time.sleep(0.4)
+        request_budget.checkpoint()
+        return record(*args, **kwargs)
+
+    with monkeypatch.context() as warming:
+        warming.setattr(kept, "WRITE_BOUND_SECONDS", 0.2)
+        warming.setattr(write_intake_guard, "bound_recorded", slow_record)
+        warming.setattr(writer_lease, "_wait_out_write_warmup", lambda **_: ("semantic_corpus", "store_thread", 0.0))
+        busy = _mcp_call(mcp, "edit_note", {
+            "note": "Ladder", "action": "replace_text", "old_text": "It leans on the shed.",
+            "new_text": "Tamlin borrowed it.", "why": "it was lent", "unlinked_reason": "a page of its own"})["error"]
+    assert busy["code"] == "COLLECTION_STORE_BUSY"
+    assert "Your input is kept." in busy["message"], busy
+
+    saved = _mcp_call(mcp, "manage_memory", {
+        "operation": "review.redeem_save", "arguments": {"ref": busy["kept"]["ref"]}})
+
+    assert "error" not in saved, saved["error"]
+    assert saved["redeemed"]["state"] == "applied"
+    assert "Tamlin borrowed it." in _mcp_call(mcp, "read_page", {"page": "Ladder"})["body"]
 
 
 def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(

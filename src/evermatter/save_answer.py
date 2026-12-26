@@ -267,7 +267,8 @@ def busy_answer(error: BaseException) -> OpError | None:
     states its wait as `retry_after_ms`, from the hold's age where `error` carries one, bounded to what a resend can
     use. `agent_refusal.reply` turns it into the agent's retry.
     """
-    if _BUDGET.get() is None or not isinstance(error, OpError):
+    budget = _BUDGET.get()
+    if budget is None or not isinstance(error, OpError):
         return None
     if error.code not in _BUSY_SOURCES or error.details.get("committed") is not False:
         return None
@@ -283,4 +284,6 @@ def busy_answer(error: BaseException) -> OpError | None:
     answer.busy_answer = True  # type: ignore[attr-defined]
     # The intake reads it from the answer it keeps for (`write_intake_kept._keep_exit`).
     answer.nothing_to_keep = getattr(error, "nothing_to_keep", False)  # type: ignore[attr-defined]
+    # A refusal that waited for nothing, such as one during warm-up, leaves the rest of W to the kept write.
+    answer.answer_by = budget.wait_deadline  # type: ignore[attr-defined]
     return answer
