@@ -1915,6 +1915,7 @@ def _observation_facets(entries: Mapping[str, list[dict[str, Any]]]) -> dict[str
     for group in entries.values():
         for entry in group:
             component = entry["component"]
+            # A backfill names its collection directly, so it never needs a page route.
             if component.get("kind") == BACKFILL_KIND:
                 continue
             facets = component.get("facets") or {}

@@ -6,6 +6,7 @@ OpenSpec join-page-visibility-in-the-store, D9 and task 2.5. The registered read
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 
@@ -115,6 +116,25 @@ def test_budgeted_proofs_reuse_only_idle_readers_and_see_new_commits(tmp_path, l
                 assert governed_views.bound(last) is None
     with pytest.raises(sqlite3.ProgrammingError):
         last.execute("SELECT 1")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace an open store file")
+@pytest.mark.parametrize("lend", [connection.head_reader, connection.ownership_reader, connection.store_reader])
+def test_a_budgeted_reader_follows_a_replaced_store_file(tmp_path, lend):
+    path = tmp_path / "collections.sqlite"
+    donor = tmp_path / "replacement.sqlite"
+    connection.open_writer(path, lease_check=lambda: True).close()
+    with connection.open_writer(donor, lease_check=lambda: True) as replacement:
+        replacement.connection.execute("INSERT INTO store_meta(key, value) VALUES ('replacement', 'yes')")
+    with closing(connection.ReaderPool(path)) as pool, request_budget.checking(_Checkpoint()):
+        with connection.read_readers(pool), lend(path) as first:
+            pass
+        with connection.read_readers(pool), lend(path) as warm:
+            assert warm is first
+        donor.replace(path)
+        with connection.read_readers(pool), lend(path) as fresh:
+            assert fresh is not warm
+            assert fresh.execute("SELECT value FROM store_meta WHERE key='replacement'").fetchone()[0] == "yes"
 
 
 def test_a_reader_left_with_a_governed_view_bound_is_not_lent_again(empty_store):

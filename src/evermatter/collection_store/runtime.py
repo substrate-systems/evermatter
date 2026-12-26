@@ -573,7 +573,7 @@ def borrowed_writer(root, handle, manager):
     from ..writer_lease import _ACTIVE_LEASE_MANAGER
     from .writer import CollectionWriter
 
-    # A snapshot on a reader of its own does not borrow the write handle, whatever it reads.
+    # A detached snapshot needs no writer checkout, even when the writer owns the pool.
     detached = isinstance(handle, connection.SnapshotHandle) and handle.own_reader
     checkout = nullcontext() if detached else manager._collection_store_checkout()
     with checkout:
@@ -3042,9 +3042,10 @@ class StoreServer:
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
         reads on the detached Records snapshot under its release proof (a Records query is both). ``borrow`` False is the
-        snapshot route of every store read (design D2): the read takes no checkout and no reader of the writer
-        handle, so only a move of the lease holds it, and it reads on a reader of its own. Such a
-        read that may queue first waits, to its acceptance deadline, for the saves of its connection
+        snapshot route of every store read (design D2). It takes no writer checkout. Inside the reader gate,
+        the writer's pool can lend an idle reader to successive requests for their checks and ordinary read
+        bodies. The query engine uses a private connection for its temporary tables.
+        A read that may queue first waits, to its acceptance deadline, for the saves of its connection
         on this store (``_await_own_writes``), so its snapshot holds them.
 
         ``records_exit`` is the reason routing found that this Records query's body would leave the detached snapshot
@@ -3083,7 +3084,6 @@ class StoreServer:
                     # A snapshot cannot hold a save of this caller that the store thread runs or
                     # has queued. A read inside a store request or another read is that save's own.
                     self._await_own_writes(acceptance, collection)
-                # Each try of a read that borrows the checkout borrows it; others use their own.
                 borrowed = borrow and not records_query
                 if queue and borrowed:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
@@ -3457,7 +3457,7 @@ class StoreServer:
                 unit_ran=unit_ran)
 
         holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
-        # The snapshot route takes no checkout and no reader of the writer handle (design D2).
+        # The snapshot route can borrow a pooled reader without a writer checkout (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
         restricted = False
@@ -3556,8 +3556,7 @@ class StoreServer:
                     return None  # the store thread's checkout reacquires, as it does for any read
                 return handle
 
-            # The snapshot route holds no checkout: it opens a reader of its own, and nothing that retires or
-            # flushes the writer waits for it. Its release checks the lease token and the move of the lease.
+            # Retirement closes idle readers and lets each active lend finish without waiting for it.
             if not opening:
                 if borrow:
                     capability.require_not_disabled(self.root)
@@ -3677,8 +3676,7 @@ class StoreServer:
 
             def current_query_writer():
                 with lock_waits.holding(manager._lock):
-                    # The read's reader is not the writer's, so a writer retired and reopened under this token, a
-                    # publication step and an export flush leave it valid. Only a move of the lease ends it.
+                    # The lend survives retirement and reopening of the writer under the same lease.
                     return (manager._fencing_token == token and not manager._stop.is_set()
                             and not manager._store_closed and not manager._store_lease_moving)
 

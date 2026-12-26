@@ -932,8 +932,8 @@ class SnapshotHandle:
         self.path = path
         self.connection = conn
         self.query_snapshot = query_snapshot
-        # Whether ``conn`` is a reader of its own, not one of the writer handle's pool: binding it then takes no
-        # checkout, so no handoff refuses it and no lease move or sourced append waits for it (design D2, D12, D15).
+        # A snapshot with its own lend binds without a writer checkout (design D2).
+        # The writer's pool can lend the same reader to another request once this lend ends.
         self.own_reader = own_reader
         # The commit this reader's transaction reads, when the read opens other readers beside it
         # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
@@ -1321,13 +1321,14 @@ def _open_read_only(
 
 @contextmanager
 def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
-    """An exclusive lend for a busy proof. A locked reader leaves the save to replay.
+    """An exclusive lend for a check or for the body of a store read.
 
-    A gated read can reuse an idle reader from this writer tenure for the same
-    store. A nonwaiting check keeps its original scope. Neither reuses a snapshot.
+    A gated read can reuse an idle reader from the writer's pool for the same store.
+    Each lend starts without a snapshot or a caller's view bound to the reader.
     """
     checkpoint()
     kept = _READ_READERS.get()
+    # Keep a check that fails at the first lock from discarding a reader shared across requests.
     if (kept is not None and kept.pool is not None and checkpoint.waits_for_store_locks
             and str(path) == str(kept.pool.path)):
         kept = kept.pool._budgeted
