@@ -218,6 +218,13 @@ def wake_binding_follow(vault_root: Path) -> float | None:
     return min(intervals) if intervals else None
 
 
+def reconciling(vault_root: Path) -> bool:
+    """Whether a file watcher's periodic pass, which pays queued index work, runs in this process."""
+    with _WATCHERS_LOCK:
+        workers = [watcher._reconcile_thread for watcher in _WATCHERS.get(_canon_root(vault_root), ())]
+    return any(worker is not None and worker.is_alive() for worker in workers)
+
+
 def observing_inbound_recovery_stop(vault_root: Path) -> threading.Event | None:
     """The stop signal for a seeded file watcher with live event delivery."""
     from .vault_store.mode import store_mode_for_reads

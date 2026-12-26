@@ -362,9 +362,9 @@ def _availability_pending(vault_root: Path) -> bool:
     "graph settled" three times in five seconds while every read answered
     `graph sidecar unavailable` -- for the remaining 120s, until the run failed.
 
-    Two states are deliberately not debt, because no amount of draining changes
-    them: a vault with no sidecar has nothing to repair yet, and a disabled
-    graph is an operator's decision. Both would otherwise poll forever.
+    Two states are not this debt: a vault with no sidecar has nothing to repair
+    here (`_sidecar_missing_debt` decides whether one is owed), and a disabled
+    graph is an operator's decision, which no amount of draining changes.
     """
     from . import epistemic_graph
 
@@ -380,18 +380,26 @@ def _availability_pending(vault_root: Path) -> bool:
 
 
 def _sidecar_missing_debt(vault_root: Path) -> bool:
-    """True when graph state stands, no sidecar exists and nobody is building one.
+    """True when no sidecar exists, one is owed and nobody is building it.
 
-    `_barrier_pending` and `_availability_pending` stay False without a sidecar,
-    because a fresh vault has nothing to repair yet. A first build that stopped
-    at shutdown, or a sidecar lost since, leaves the same files, and per-path
-    repair reads a missing sidecar as "not ready yet", so no receipt can repair
-    it, and the vault would stay at `recovery_required` until an unrelated write.
+    `_barrier_pending` and `_availability_pending` stay False without a sidecar.
+    A first build that stopped at shutdown, or a sidecar lost since, leaves no
+    other signal, and per-path repair reads a missing sidecar as "not ready
+    yet", so no receipt can repair it, and the vault would stay at
+    `recovery_required` until an unrelated write.
 
     Three epochs count: a coherent one, a pre-floor one and a recoverable one.
     The marker's convergence recovers the checkpoint of the last two before it
-    builds. A vault with no graph state at all is fresh and is not debt. The
-    kill switches are the ones that stop new graph work, a flight already
+    builds. For them a first build that no save has confirmed is a missing one
+    too (`graph_sync.first_build_unconfirmed`). No graph state at all, as in a
+    new install on existing notes or a moved vault, is owed its first graph only
+    where a drain runs: nothing else would build it before a save, and without
+    a drain the dreamer must not wait on it (`debt_pending`). A vault that
+    serves read-only is owed it too, because no save there could ever build it.
+    The build creates the sidecar, also for a vault without pages, so this debt
+    is paid once and does not poll.
+
+    The kill switches are the ones that stop new graph work, a flight already
     running is the rebuild this would ask for, and a store has no sidecar to
     miss (the dreamer reads this through `debt_pending`).
     """
@@ -403,18 +411,37 @@ def _sidecar_missing_debt(vault_root: Path) -> bool:
             return False
         if store_mode.store_mode_for_reads(vault_root):
             return False
-        if epistemic_graph.sidecar_path(vault_root).exists():
+        built = epistemic_graph.sidecar_path(vault_root).exists()
+        if built and not graph_sync.first_build_unconfirmed(vault_root):
             return False
         if graph_sync.rebuild_in_flight(vault_root):
             return False
-        return graph_sync.classify_epoch(vault_root).kind in {
-            "coherent",
-            "pre_floor",
-            "recoverable",
-        }
+        kind = graph_sync.classify_epoch(vault_root).kind
+        if kind == "legacy":
+            return not built and running()
+        return kind in {"coherent", "pre_floor", "recoverable"}
     except Exception:  # noqa: BLE001 - an unreadable epoch must not kill the worker
         log.debug("graph drain: sidecar debt unreadable", exc_info=True)
         return False
+
+
+def running() -> bool:
+    """Whether this process's drain runs."""
+    thread = _thread
+    return thread is not None and thread.is_alive()
+
+
+def _first_build_unpaid(vault_root: Path) -> bool:
+    """Whether the only debt is the marker of a first build that stopped, and no drain runs here to pay it."""
+    from . import deferred_index, epistemic_graph, graph_sync
+
+    return (
+        not running()
+        and _marker_pending(vault_root)
+        and not epistemic_graph.sidecar_path(vault_root).exists()
+        and graph_sync.classify_epoch(vault_root).kind == "legacy"
+        and not deferred_index.list_graph_paths(vault_root, limit=1)
+    )
 
 
 #: Why the drain queued whole-vault debt, as its log line says it. Two branches
@@ -426,7 +453,7 @@ _FULL_REBUILD_CAUSES = {
     "barrier_external_epoch": "barrier holds an unpublished external epoch",
     "queue_stalled": "graph unreadable and its repair queue made no progress",
     "external_change_stalled": "graph unreadable behind an external change nobody repaired",
-    "sidecar_missing": "graph state stands and the graph sidecar does not exist",
+    "sidecar_missing": "the graph sidecar does not exist or was built before any save",
 }
 
 
@@ -451,7 +478,9 @@ def _request_full_rebuild(
         if deferred_index.graph_full_rebuild_pending(vault_root) is not None:
             return False
         generation = int(graph_sync.status(vault_root).get("generation") or 0)
-        deferred_index.mark_graph_full_rebuild(vault_root, generation=generation)
+        deferred_index.mark_graph_full_rebuild(
+            vault_root, generation=generation, first_build=cause == "sidecar_missing" and generation == 0
+        )
     except Exception:  # noqa: BLE001 - the graph stays unavailable, so the signal stays
         log.warning("graph drain: could not queue a rebuild for an unreadable graph")
         return False
@@ -543,10 +572,13 @@ def debt_pending(vault_root: Path) -> bool:
     dreamer's tick gate). Queued receipts, a standing whole-vault marker, a
     stopped rebuild's barrier and an unreadable graph all count. It reads the
     same predicates the drain schedules on and repairs nothing: no marker is
-    raised and no recovery is attempted. An unreadable probe answers True, the
-    direction that keeps optional work out of the way.
+    raised and no recovery is attempted. A stopped first build that no drain here
+    will finish does not count, or the work would yield for good. An unreadable
+    probe answers True, the direction that keeps optional work out of the way.
     """
     try:
+        if _first_build_unpaid(vault_root):
+            return False
         return bool(_pending(vault_root) or _whole_vault_pending(vault_root))
     except Exception:  # noqa: BLE001 - an unreadable probe must hold background work
         log.debug("graph drain: debt probe unreadable", exc_info=True)
@@ -1065,7 +1097,8 @@ def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> Non
             return
         _stop.set()
         _DEBT.set()
-    if thread is not None and thread is not threading.current_thread():
+    # A thread that could not start is kept, and joining it would raise.
+    if thread is not None and thread.is_alive() and thread is not threading.current_thread():
         thread.join(timeout=timeout)
     with _LOCK:
         if _thread is thread and (thread is None or not thread.is_alive()):

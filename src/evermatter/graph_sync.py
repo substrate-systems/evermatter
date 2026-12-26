@@ -1265,6 +1265,24 @@ def acknowledged_checkpoint(vault_root: Path) -> GraphBuildOutcome | None:
     return acknowledgement_state(vault_root)[1]
 
 
+def first_build_unconfirmed(vault_root: Path) -> bool:
+    """Whether the graph is still one that a drain built before any save asked for it.
+
+    A page that arrived since then without a file event is in no receipt, and the graph reads as available. So a
+    save, and the repair of its pages, takes such a graph for none: the save asks for a whole build, as it does
+    where no graph exists. Both facts are durable: the full-rebuild marker was raised, and the graph acknowledges
+    no save. The whole build that ends this may run in any process. A server that drains and follows file events
+    knows each page that arrives, so there the graph counts at once.
+    """
+    from . import deferred_index, find_corpus, graph_drain
+
+    return (
+        acknowledgement_state(vault_root)[0] == "absent"
+        and deferred_index.graph_full_rebuild_ever_raised(vault_root)
+        and not (graph_drain.running() and find_corpus.file_events_serve(vault_root, "kb"))
+    )
+
+
 def _is_sqlite_contention(error: BaseException) -> bool:
     """Is this SQLite refusing *now*, rather than reporting a broken database?
 
@@ -2995,7 +3013,8 @@ class GraphRebuildCoordinator:
         With a sidecar, the drain finds a stopped rebuild through its barrier or its
         availability check. Without one, it defers incremental repair, so nothing
         would build the graph until an unrelated write. The marker states the debt
-        and the drain's full convergence owns the retry.
+        and the drain's full convergence owns the retry. A first build that no save
+        has confirmed counts as no sidecar here too (`first_build_unconfirmed`).
 
         The drain raises the same marker for the same debt (`graph_drain._sidecar_missing_debt`).
         Both stay: this one raises it at once, and the drain covers a first build that was
@@ -3013,7 +3032,7 @@ class GraphRebuildCoordinator:
             assert self._required is not None
             generation = int(self._required.generation)
         try:
-            if sidecar_path(self.vault_root).exists():
+            if sidecar_path(self.vault_root).exists() and not first_build_unconfirmed(self.vault_root):
                 return
             deferred_index.mark_graph_full_rebuild(self.vault_root, generation=generation)
         except Exception:  # noqa: BLE001 - the stop must still reach waiters; a later write or reconcile recovers

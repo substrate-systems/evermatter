@@ -1301,6 +1301,11 @@ _PUBLICATION_MEMO_LOCK = threading.Lock()
 _PUBLICATION_REFUSALS: dict[str, tuple[str, float]] = {}
 PUBLICATION_RETRY_BACKOFF_SECONDS = 60.0
 
+#: The failure that the last full-marker convergence of each vault ended with, until any route publishes its
+#: graph. The drain retries for as long as the marker stands: each attempt logs its error, and only a new
+#: failure logs a traceback.
+_CONVERGENCE_FAILURES: dict[str, str] = {}
+
 
 def _publication_memo_key(vault_root: Path) -> str:
     return os.path.normcase(str(Path(vault_root).resolve(strict=False)))
@@ -1404,6 +1409,14 @@ def _retire_covered_full_marker(vault_root: Path, observed: tuple[int, int] | No
         graph_drain.note_graph_progress(vault_root)
     except Exception:  # noqa: BLE001 - a missed wake costs one poll, never the repair
         pass
+    try:
+        from . import context_catalogue, context_views
+
+        if context_catalogue._managed():  # noqa: SLF001 - the runtime's own test
+            # A catalogue folded before this graph existed holds no membership edges, and no page change will bring them.
+            context_views.follow_index_build(vault_root)
+    except Exception:  # noqa: BLE001 - the catalogue is derived; the publication stands
+        log.warning("context catalogue could not follow the graph publication", exc_info=True)
 
 
 #: Every reason `recover_suspended_graph` can decline, as a stable token.
@@ -6556,6 +6569,7 @@ class EpistemicGraphIndex:
                             note_publication_refusal(self.vault_root)
                             raise
                         clear_publication_refusal(self.vault_root)
+                        _CONVERGENCE_FAILURES.pop(_publication_memo_key(self.vault_root), None)
                         if ticket is not None and ticket.read_publication is not None:
                             graph_read_publication.install_prepared(ticket.read_publication)
                         if behind_ticket is not None:
@@ -8507,8 +8521,9 @@ class EpistemicGraphIndex:
           because paying a whole-vault rebuild for it is what made every write
           after a worker replacement cost one.
         * `graph_sync_snapshot_unusable` -- there is no sidecar, or it is not
-          this build's, or its stored checkpoint is corrupt. The scope is
-          unknown and a rebuild is the repair.
+          this build's, or its stored checkpoint is corrupt, or it is a first
+          build that no save has confirmed (`graph_sync.first_build_unconfirmed`).
+          The scope is unknown and a rebuild is the repair.
         * `graph_sync_predecessor_mismatch` / `..._absent` -- the sidecar was
           read and its acknowledgement genuinely is not this checkpoint's
           predecessor. That is a real lineage gap and a rebuild is the repair.
@@ -8525,6 +8540,8 @@ class EpistemicGraphIndex:
           that may stop at queued takes the incremental path; a standalone
           caller still rebuilds, because it has to see a converged graph.
         """
+        if graph_sync.first_build_unconfirmed(self.vault_root):
+            return ADOPTION_DECLINE_SNAPSHOT_UNUSABLE
         snapshot = self._open_read_snapshot(require_current_projection=False)
         if snapshot is None:
             return self._declined_snapshot_state()
@@ -10342,6 +10359,8 @@ class EpistemicGraphIndex:
         }
         floor = graph_sync.floor_state(self.vault_root)
         committed = graph_sync.read_checkpoint(self.vault_root)
+        if committed is not None and graph_sync.first_build_unconfirmed(self.vault_root):
+            return {**report, "requires_rebuild": 1}
         required = (
             {rel for rel, _ in committed.paths}
             if committed is not None and committed.scope == "paths" else set()
@@ -15110,6 +15129,7 @@ def converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
 
 def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
     root = Path(vault_root)
+    memo_key = _publication_memo_key(root)
     checkpoint: graph_sync.GraphSyncCheckpoint | None = None
     try:
         from .writer_lease import active_manager
@@ -15204,8 +15224,10 @@ def _converge_full_graph_marker(vault_root: Path) -> GraphDispatchResult:
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_rebuild_in_progress")
         return GraphDispatchResult("deferred", "graph_rebuild_in_progress", checkpoint)
-    except Exception:  # noqa: BLE001 - never retire the exact durable marker on failure
-        log.warning("full graph convergence failed; marker remains", exc_info=True)
+    except Exception as error:  # noqa: BLE001 - never retire the exact durable marker on failure
+        repeated = _CONVERGENCE_FAILURES.get(memo_key) == repr(error)
+        _CONVERGENCE_FAILURES[memo_key] = repr(error)
+        log.warning("full graph convergence failed; marker remains: %r", error, exc_info=not repeated)
         if checkpoint is None:
             return GraphDispatchResult("failed", "graph_convergence_failed")
         return GraphDispatchResult("deferred", "graph_convergence_deferred", checkpoint)
@@ -15306,6 +15328,35 @@ def _standing_marker_owns_the_pass(
     return deferred_index.graph_full_rebuild_pending(
         vault_root
     ) is not None and _caller_can_carry_pending(vault_root, mutation_coordinator)
+
+
+def _first_build_is_owed_here(
+    vault_root: Path,
+    mutation_coordinator: mutation_lock.VaultMutationCoordinator,
+) -> bool:
+    """Whether this request itself must pay the marker of a first build that a stopped server left.
+
+    Only a drain raises that marker, so without one the request would have built the graph. A command, and a
+    server with neither a drain nor a watcher's periodic pass, has nobody else who pays it. The request pays it
+    as one without graph input pays any marker (`index_sync.upsert_after_write`), before its own dispatch, so
+    no second pass is registered behind a standing marker. Custody and a background caller leave it, as there.
+    """
+    from . import file_watcher, graph_drain
+    from .writer_lease import active_derived_batch_custody
+
+    try:
+        details = deferred_index.graph_full_rebuild_details(vault_root)
+    except deferred_index.GraphFullRebuildStateUnavailable:
+        return False
+    return (
+        details is not None
+        and details.first_build
+        and _caller_has_pending_boundary(vault_root, mutation_coordinator)
+        and not graph_sync.standalone_join_is_waived()
+        and not active_derived_batch_custody(vault_root)
+        and not graph_drain.running()
+        and not file_watcher.reconciling(vault_root)
+    )
 
 
 def _failure_left_to_the_queue(
@@ -15707,6 +15758,14 @@ def upsert_after_write(
             if startup_pending:
                 return GraphDispatchResult("failed", "graph_startup_source_unproved", required)
         if required is not None and not index.available():
+            if _first_build_is_owed_here(vault_root, mutation_coordinator):
+                paid = converge_full_graph_marker(vault_root)
+                if paid.outcome != "completed" and paid.whole_vault_attempted:
+                    # As after a failed build that a save registered: the debt stays, as an ordinary marker.
+                    deferred_index.mark_graph_full_rebuild(vault_root, generation=required.generation)
+                acknowledged = graph_sync.acknowledged_checkpoint(vault_root)
+                if acknowledged and acknowledged.covers(required):
+                    return GraphDispatchResult("completed", "graph_rebuild_completed", required)
             predecessor_state = index._graph_sync_predecessor_state(required)
             unreadable = predecessor_state == "graph_sync_predecessor_unreadable"
             covered_gap = predecessor_state == "graph_sync_gap_covered_by_receipts"
