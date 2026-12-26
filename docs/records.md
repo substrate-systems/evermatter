@@ -218,7 +218,13 @@ importing it from a source, brings back the same row as its next version, with
 the same item key and the same item id. A retracted row and an absent row refuse
 alike, so a refusal never confirms that the row once existed. A collection that
 renders one view file per row, and a collection that keeps file authority,
-refuse with `RETRACT_UNAVAILABLE`, because the file would remain.
+refuse with `RETRACT_UNAVAILABLE`, because the file would remain. A
+file-canonical collection refuses before it judges any other argument, and the
+refusal says what removes a row there: delete the row's page when the collection
+keeps one page per row, or cut the row's entry out of its log. No call removes
+one row from a data file, so the refusal says to write the file again without it
+or to change it at its source. After a removal by hand, run `rebaseline` before
+the next write if `inspect` reports a gap.
 
 A collection in the store also keeps when each value took effect, apart from
 when it was written. `describe` returns the whole `timeline` contract with a

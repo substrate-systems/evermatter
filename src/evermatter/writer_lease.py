@@ -10134,7 +10134,7 @@ class LeaseManager:
         def advance_corpus() -> bool:
             """Derive a change too wide for the store thread here, within this write's wait. The corpus lock
             lets one waiting write derive it for all."""
-            from . import find, semantic_contract
+            from . import semantic_contract
 
             # The derivation can take seconds, and the writes in line do not need it.
             wait.release_turn()
@@ -10147,10 +10147,7 @@ class LeaseManager:
             )
             try:
                 with request_budget.checking(checkpoint):
-                    return (
-                        semantic_contract.advance_corpus_to_audit_point(routed.root, for_reader=True)
-                        and find.await_writer_enrichment(routed.root, wait.deadline)
-                    )
+                    return semantic_contract.advance_corpus_to_audit_point(routed.root, for_reader=True)
             except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the refusal stands.
                 logger.info("corpus advance for a waiting write ended early", exc_info=True)
                 return False

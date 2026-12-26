@@ -44,7 +44,6 @@ from .vault import (
     VaultPathError,
     _format_yaml_line,
     canonical_outcome,
-    content_hash,
     document_newline,
     excluded_frontmatter_reason,
     governed_frontmatter_reason,
@@ -181,10 +180,6 @@ def set_frontmatter_field(
         raise SetFrontmatterError(
             code="UNREADABLE", reason=f"could not safely read {rel_path}"
         ) from error
-    if not validate_only:
-        from .write_intake_bound_target import remember_hash
-
-        remember_hash(vault_root, rel_path, content_hash(text))
     # Match the public read/edit contract: parse and render logical Markdown
     # with LF newlines while semantic_writes retains the raw-byte PathGuard for
     # the commit. Windows-authored CRLF must not make valid frontmatter unreadable.
