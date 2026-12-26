@@ -214,16 +214,19 @@ cellctl:
   # upgrade starts meanwhile. The database row's custody_observation.store_move says listed, moving, moved, failed
   # or unclear. With upgrade windows off, a cell moves only when an image update restarts it. E.g. ["<cell id>"]:
   storeMigrationCellIds: []
-  # Check the store in each backup and restore on images that support the check.
+  # Check the store in each backup and restore on images that support the check. The chart refuses a listed
+  # migration cell or creation image without it.
   storeBackupChecks: false
-  # A nonempty list enables store creation for new cells. Include only qualified, digest-pinned images.
-  # A paused rollout needs a qualified last-good image or the new cell waits.
+  # A nonempty list lets the first start of a new cell create a store. Include only qualified, digest-pinned images.
+  # A paused rollout needs a qualified last-good image or the new cell waits. A new cell that came up on files is not
+  # ready and reports STORE_CREATION_WRONG_MODE. An empty list accepts it on files.
   storeCreationImages: []
   # Map each admitted cell ID to {pages: <count>, millisecondsPerPage: <budget>}.
   # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
   storeMigrationEstimates: {}
-  # After repair, map a listed cell ID to its current vault_store.retry_after from readiness.
-  # Remove the entry after the attempt. It cannot grant another retry.
+  # After repair, map a listed cell ID to the retry reference of its last attempt. cellctl logs the reference
+  # when it holds the cell back. Remove the entry after the attempt. It grants no other retry, and after a success
+  # cellctl ignores it.
   storeMigrationRetryAfter: {}
   # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false

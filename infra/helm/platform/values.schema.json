@@ -151,6 +151,13 @@
     "cellctl": {
       "type": "object",
       "additionalProperties": false,
+      "allOf": [{
+        "if": {"anyOf": [
+          {"required": ["storeMigrationCellIds"], "properties": {"storeMigrationCellIds": {"minItems": 1}}},
+          {"required": ["storeCreationImages"], "properties": {"storeCreationImages": {"minItems": 1}}}
+        ]},
+        "then": {"required": ["storeBackupChecks"], "properties": {"storeBackupChecks": {"const": true}}}
+      }],
       "required": ["enabled", "image", "keyRetentionMaxAge", "cellImageRepositories", "namespace", "replicas", "b2BucketName", "b2BucketId", "b2Endpoint", "initDeadlineMinutes", "upgradeReadyDeadlineMinutes", "upgradeRebuildDeadlineMinutes", "upgradeConcurrencyPerNode", "upgradePrepareEnabled", "upgradeWindow", "exportDeadlineMinutes", "exportPauseCopyFloorMiB", "exportConcurrencyPerNode", "exportTtlHours", "databaseDsnSecretName", "databaseDsnSecretKey", "cellTokenKeySecretName", "backupMasterKeySecretName", "cellDataStagingSecretName", "cellDataBackupListSecretName", "hetznerReadTokenSecretName", "databaseEgressCidrs", "cellResources", "resources", "seccompProfile"],
       "properties": {
         "accessRecord": {

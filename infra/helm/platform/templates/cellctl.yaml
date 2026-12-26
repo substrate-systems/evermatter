@@ -2132,7 +2132,8 @@ spec:
         variables.target.metadata.name != 'cell-credentials' ||
         [variables.target.?data.orValue({}), variables.target.?stringData.orValue({})].all(fields, fields.all(key,
           key in ['cell-token', 'cell-token-previous', 'encryption-passphrase', 'backup-password',
-                  'b2-key-id', 'b2-key-secret', 'backed-up', 'media-store.json'] + variables.mediaKeys))
+                  'b2-key-id', 'b2-key-secret', 'backed-up', 'media-store.json',
+                  'store-create', 'store-migration'] + variables.mediaKeys))
       message: cellctl may write only the declared fields of the cell credentials Secret.
     {{- end }}
     # 8. The PVC is the cell's one volume, provisioned fresh on a configured

@@ -2,23 +2,13 @@
 
 ### Requirement: A store-mode cell coordinates its writers on its own volume
 
-Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration, an import's claim release and a file-mode cell whose store still holds collections. A cell without a store SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
+Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. A file-mode cell's serving process SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
 
 #### Scenario: A second writer on the same volume is refused
 
 - **WHEN** a process on a store-mode cell's volume holds the writer lease and a second process on that volume asks for it
 - **THEN** the second process is refused with `WRITER_LEASE_REQUIRED`
 - **AND** the holder keeps its lease and its writes
-
-#### Scenario: A move stops between the collections and the pages
-
-- **WHEN** a move put the cell's collections in the store and then refused or was killed before the pages moved
-- **THEN** the cell serves its pages from files and answers and saves Records and Planning rows from the store
-
-#### Scenario: A rolled back cell keeps its records
-
-- **WHEN** a cell with Records collections moved and an operator's rollback returned its pages to files
-- **THEN** the cell answers every Records row, those saved in store mode included
 
 #### Scenario: A restarted process waits out its predecessor
 
@@ -50,6 +40,12 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 
 - **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
 - **THEN** the cell waits without starting that image
+
+#### Scenario: A new cell comes up on files despite its grant
+
+- **WHEN** a new cell completes its first initialization with a creation grant and its readiness reports file mode, or no mode
+- **THEN** cellctl does not call the cell ready, and the row reports `STORE_CREATION_WRONG_MODE`, or `STORE_CREATION_UNCONFIRMED` until a mode is read
+- **AND** the cell becomes ready when it reports a store, or when the operator names no creation image any more
 
 ### Requirement: cell-init changes an existing vault's store mode only on a key rendered inside an admitted upgrade hold
 
@@ -84,6 +80,13 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **AND** after repair the operator may map the listed cell to the failure's readiness reference `vault_store.retry_after` in `storeMigrationRetryAfter`
 - **AND** only a matching reference admits a retry and cell-init checks it again before consuming the new restore point
 - **AND** an unreadable record permits no retry and a later failure needs its own reference
+
+#### Scenario: A cell moves to a new volume after a failed attempt
+
+- **WHEN** a store attempt starts, no later read confirms the mode it asked for, and the cell's own record is lost or never held it
+- **THEN** cellctl SHALL keep the attempt's reference in the cell's custody observation, written before the pod starts, and SHALL pin no store action until the operator names that reference
+- **AND** cellctl logs the reference that it waits for
+- **AND** the record goes when the serving cell reports the mode that the attempt asked for
 
 #### Scenario: A restore returns a successfully migrated cell to files
 
@@ -134,6 +137,16 @@ The upgrade hold of a store move SHALL carry its own mark that it changes no ima
 - **WHEN** a cell named for rollback serves the store after an attempt that a restore put back
 - **THEN** its record says `failed` with the action `rollback`
 
+#### Scenario: A used retry entry stays in the values
+
+- **WHEN** a listed cell's last outcome succeeded, no attempt is open and a retry reference is still configured for it
+- **THEN** cellctl ignores the reference, and the next listed migration or rollback starts without it
+
+#### Scenario: A list without backup checks is refused
+
+- **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
+- **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
+
 ### Requirement: cell-init acts at most once on each key on one volume
 
 cell-init SHALL record each key's restore-point id before it acts, in a record on the cell's volume outside the backup roots, and SHALL never act twice on one id recorded there. A restore of the vault and host roots SHALL leave the record in place, so an old key that a refused Secret update kept acts on nothing. A relocation onto a new volume SHALL start a new record. A start with no key SHALL keep the last outcome. An unreadable record SHALL read as unknown and SHALL act on no key.
@@ -148,14 +161,11 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **WHEN** cell-init is killed during a migration and the cell starts again
 - **THEN** the cell serves in one mode, readiness reports `CELL_STORE_INTERRUPTED`, and nothing migrates a second time under that id
 
-### Requirement: An import does not take a store-mode cell back to files
+#### Scenario: A killed conversion leaves a cell that still backs up
 
-An import that replaces a cell's whole vault SHALL refuse with `IMPORT_REPLACES_STORE_VAULT` while the vault is in store mode, before it moves anything. An import into a folder of the vault SHALL keep working.
-
-#### Scenario: An owner restores an archive over a moved cell
-
-- **WHEN** an import of kind `restore` runs on a cell whose vault is in store mode
-- **THEN** it refuses, names the folder import as the way, and leaves the vault and its state as they were
+- **WHEN** a migration, or the clean-up that follows it, is killed before the store commit and the cell starts again
+- **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
+- **AND** a retry that the operator names can record its restore point and migrate
 
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
@@ -205,10 +215,25 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 - **WHEN** the operator enables store backup checks and a store-mode cell finishes a backup
 - **THEN** the Job checks the exact snapshot for the state manifest, store, coordinator, any captured derived database and their non-empty write-ahead logs
 - **AND** if the listing fails or omits a required file, the Job reports failure before pruning or reporting a restore point
-- **AND** file-mode backups need no store listing
+- **AND** the Job forgets that refused snapshot, and no other
+- **AND** a file-mode cell that keeps its collections in the store passes the same check
+- **AND** a cell with neither pages nor collections in a store needs no store listing
+
+#### Scenario: A broken page stops the prune
+
+- **WHEN** store backup checks are enabled, a backup that prunes has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator
+- **THEN** the Job reports `BACKUP_STORE_DAMAGED`, prunes nothing and keeps the new snapshot
+- **AND** a backup that prunes nothing skips this check
+
+#### Scenario: A volume without a store-mode row lost its store or its log
+
+- **WHEN** the state manifest names a store that is missing or unreadable, or the vault's replica holds a store claim that the store neither holds nor has since left
+- **THEN** the backup and the restore SHALL refuse the volume and never read it as file mode
+- **AND** a conversion killed before its commit, with its store and claim present, passes as file mode
 
 #### Scenario: A restore cannot establish the recorded store
 
 - **WHEN** store backup checks are enabled and the incoming state manifest or mode row indicates a store
-- **THEN** the restore requires both records to agree and the store and coordinator to exist
+- **THEN** the restore requires the store and coordinator to exist and refuses a store-mode row that the manifest does not name
 - **AND** a failure reports `RESTORE_STORE_INCOMPLETE` and leaves the cell stopped
+- **AND** cellctl restores that copy no second time, and starts the cell once the operator repaired the volume and marked the hold's restore point as restored
