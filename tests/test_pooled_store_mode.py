@@ -137,13 +137,17 @@ def test_a_trashed_pooled_filing_in_store_mode_lists_as_one_original_and_recover
         by_original = commands.op_list_inbound_links(vault, target=rel)
         by_page = commands.op_list_inbound_links(vault, target=page)
     assert by_original["stored_links"] == by_page["stored_links"]
+
     def trash():
         with library_scope():
             return commands.op_delete(vault, path=page if named == "page" else rel, confirm=True)
 
     trashed = on_store_thread(thread, trash)
+    assert next(iter(trashed)) == "stored_links"
     [stored_link] = trashed["stored_links"]["incoming"]["items"]
-    assert (stored_link["source_path"], stored_link["target_path"]) == (origin, page)
+    assert (stored_link["source_path"], stored_link["source_anchor"], stored_link["target_path"]) == (
+        origin, "mark", page,
+    )
     trash_path = trashed["trash_path"]
 
     assert not store_targets.holds(vault, page) and not (vault / trash_path).exists()
