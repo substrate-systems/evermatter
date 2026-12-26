@@ -32,7 +32,7 @@ def _pdf_poster(source: BinaryIO, inline_bytes: int) -> bytes | PdfFailure:
     except (ImportError, OSError):
         return PdfFailure.NO_RENDERER
 
-    from .image_view import _TooLarge, _jpeg, fit_jpeg
+    from .image_view import _jpeg, _TooLarge, fit_jpeg
 
     try:
         with pdfium.PdfDocument(source) as document:

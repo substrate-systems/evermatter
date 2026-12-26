@@ -349,7 +349,12 @@ def test_a_raw_preview_denial_keeps_the_original_evicted(
     from test_media_store import _offload
 
     from evermatter import commands, media_store, originals, preserve
-    from evermatter.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
+    from evermatter.governance.principal import (
+        RequestPrincipal,
+        library_scope,
+        owner_principal,
+        request_scope,
+    )
 
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "previews")
     original = _photo(900, 600)
@@ -704,7 +709,13 @@ def test_eviction_preserves_the_preview_for_a_proved_read(vault, served, selecte
 def test_an_empty_policy_keeps_an_unavailable_connector_from_hydrating(
     vault, served, selected_store, tmp_path, monkeypatch,
 ):
-    from test_governance_egress import SCOPE_ID, _external, _gov_dir, _reset_governance_caches, write_scope
+    from test_governance_egress import (
+        SCOPE_ID,
+        _external,
+        _gov_dir,
+        _reset_governance_caches,
+        write_scope,
+    )
     from test_media_store import _offload
 
     from evermatter import commands, media_store, originals
