@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -388,12 +389,13 @@ def test_each_name_of_a_page_leads_back_to_its_markdown_file(name, protected):
 
 @pytest.mark.parametrize("name", ["trip plan.md", "trip\u00a0plan.md", "cafe\u0301.md"])
 def test_a_captured_file_follows_its_page_under_each_name(vault, guest, name):
-    """The name can be one that the disk holds in another form than the one that a door opens."""
+    """The disk can hold a name in another form than the one that a door opens. A client's ceiling refuses such a page."""
+    readable = guest.client_binding is None or unicodedata.is_normalized("NFKC", name)
     folder = "Knowledge Base/Sources/Other"
     (vault / folder).mkdir(parents=True, exist_ok=True)
     (vault / folder / name).write_text("---\ntype: source\n---\nThe trial.\n", encoding="utf-8")
     for tag, released in (("garden", True), ("kiln", False)):
         (vault / folder / f"{name[:-3]}-notes.md").write_text(
             f"---\ntype: source\ntags: [{tag}]\n---\nAbout the file.\n", encoding="utf-8")
-        assert _page(vault, f"{folder}/{name}", guest) is released
+        assert _page(vault, f"{folder}/{name}", guest) is (released and readable)
         assert _page(vault, f"{folder}/{name}", principal.owner_principal())

@@ -892,7 +892,7 @@ def _path_only_outcome(
     return described(classified(matched), None)
 
 
-def read_spelled(root: Path, path: str) -> reserved_paths.GenericFileSnapshot:
+def _read_spelled(root: Path, path: str) -> reserved_paths.GenericFileSnapshot:
     """The bytes at `path`. A name that the disk holds in another Unicode form than the one doors open is read as written."""
     try:
         return reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
@@ -907,7 +907,7 @@ def _read_parent_path(root: Path, path: str) -> ParsedPage:
     if staged is not None:
         return staged
     try:
-        snapshot = read_spelled(root, path)
+        snapshot = _read_spelled(root, path)
         page = find_corpus.parse_page(root / path, snapshot.mtime, root, content=snapshot.data)
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("container parent page is unavailable") from error
@@ -1060,7 +1060,7 @@ def _is_ordinary_note(root: Path, page: ParsedPage, *, any_type: bool) -> bool:
 def _page_bytes(root: Path, page: ParsedPage) -> bytes:
     """The exact bytes that `page` was parsed from."""
     try:
-        data = read_spelled(root, page.rel_path).data
+        data = _read_spelled(root, page.rel_path).data
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("the page of the original is unavailable") from error
     if hashlib.sha256(data).hexdigest() != page.snapshot_hash:
