@@ -19,9 +19,8 @@ The Cloud image ships the CLIP image tower and its multilingual query tower as p
 
 HEIC images use the maintained Pillow decoder shared by OCR and personal image embeddings.
 The Cloud image gate includes a real HEIC sample with known text and runs without networking.
+It runs twice, the second time as a Cloud cell, where the HEIC sample must be read; see [HEIC photos](#heic-photos).
 The decoder stays inside the existing media worker and its resource limits.
-A Cloud cell opens HEIC only with libheif 1.23.7 or later (`image_codecs.withheld_decoder`). With an older one it keeps the photo and answers that it does not open HEIC.
-The image gate runs outside Cloud mode, so its HEIC sample passes with either version.
 The measurements below predate HEIC support; they do not qualify an owner-sized HEIC backlog.
 
 ## On-demand video frames
@@ -388,13 +387,33 @@ A PyAV release that needs a newer FFmpeg major version moves both pins in one ch
 
 ## HEIC photos
 
-The `media-cpu` and `embeddings` extras share the pinned `pi-heif` decoder through `image-codecs`.
-Its wheels bundle only the LGPL libheif and libde265 libraries and carry no encoder.
+Every install reads HEIC photos with the `pillow-heif` package, which the `media-cpu` and `embeddings` extras share through `image-codecs`.
+A pip installation gets its PyPI wheel, which bundles libheif, libde265 and the x265 encoder (GPL). Evermatter only decodes HEIC and never calls the encoder.
+The `cloud`, `ml` and `cuda` images carry no such wheel. They hold the build of the `heif-lgpl` stage of the `Dockerfile`: libheif 1.23.7 and libde265 1.1.3 from their release sources, and the `pillow-heif` 1.9.0 binding from its source distribution.
+That build decodes HEVC only. It has no encoder, no uncompressed codec and no plug-in loading.
+The libraries are separate files in `/opt/heif-lgpl/lib`. Their licences, source addresses, checksums and build options are in `/usr/share/doc/heif-lgpl/`.
+Each of the three image builds runs `scripts/check-heif-codec.py`, which decodes a sample, prints the loaded versions and refuses a libheif below 1.23.7, a libde265 below 1.1.3, an encoder, or any library of the PyPI wheel.
 The decoder registers only when a HEIC image opens, with one decoding thread.
+Decoding needs libheif 1.23.7 or newer, on every install; `image_codecs` compares the version of the loaded library.
+With an older one, a HEIC picture waits, whatever its file name. The original stays stored and downloadable.
+A decoder that is installed but does not load counts as an older one. A personal install without the package still answers with the missing extra.
+Its text job waits with the reason `decoder_withheld`, which Runtime status counts in `media.decoder_waiting_count`.
+Each start compares the version once for all waiting jobs. The first start with a newer library returns them, and queues the image vectors, faces and previews that are missing.
 OCR still requires the selected OCR engine; image embeddings keep their existing switch.
-Distributed packages retain upstream notices and corresponding-source links under `evermatter/_licenses/pi-heif-1.4.0/`.
+Distributed packages retain upstream notices and corresponding-source links under `evermatter/_licenses/pillow-heif-1.9.0/`.
 Those software licence terms do not establish patent clearance.
 
+The workflow `source-build-releases.yml` compares libheif and libde265 with their makers' newest releases once a day, and FFmpeg with the newest release of its major version, because PyAV is built for one. It keeps one issue open for each library that can move. It does not report the end of a major version of FFmpeg.
+
+To move to a new libheif or libde265 release:
+
+1. Download the `.tar.gz` from the maker's GitHub release page. The release has no signature file, so compare its SHA-256 with a second source, such as the conda-forge recipe of that library.
+2. Set the version and the SHA-256 together in the `heif-lgpl` stage.
+3. Read the new release's `CMakeLists.txt` for a codec that is on by default, and turn it off in `LIBHEIF_OPTIONS`.
+4. To refuse the older library from then on, raise its entry in `MINIMUM` in `scripts/check-heif-codec.py`. For libheif, raise `_MIN_LIBHEIF` in `image_codecs` too if an installation must not use the older one either.
+5. Build `--target cloud` and `--target ml`.
+
+A new `pillow-heif` release moves in one change: `uv.lock`, and its version and source checksum in the `heif-lgpl` stage. A test compares them.
 
 ## Camera raw photos
 

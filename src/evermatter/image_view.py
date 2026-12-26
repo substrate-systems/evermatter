@@ -794,9 +794,9 @@ def _decoder(opened) -> str:
 
         return f"rawpy {rawpy.__version__} (LibRaw {'.'.join(str(part) for part in rawpy.libraw_version)})"
     if opened.format == "HEIF":
-        import pi_heif
+        import pillow_heif
 
-        return f"pi-heif {pi_heif.__version__} (libheif {pi_heif.libheif_version()})"
+        return f"pillow-heif {pillow_heif.__version__} (libheif {pillow_heif.libheif_version()})"
     named = f"Pillow {PIL.__version__} {opened.format}"
     if opened.format in ("JPEG", "MPO"):
         # IDCT output differs between JPEG library builds; the lossless formats decode the same everywhere.
@@ -1312,6 +1312,8 @@ def render_failure(error: Exception) -> dict | None:
     The in-process read and the decode child both map through this one function; `_refusal` turns its
     frame, or the child's, into the text the caller sees.
     """
+    if isinstance(error, image_codecs.DecoderWithheld):
+        return {"error": "IMAGE_TYPE_NOT_SHOWN_YET", "reason": str(error)}
     if isinstance(error, ImportError):
         return {"error": "IMAGE_DEPS_MISSING", "reason": str(error)}
     if isinstance(error, _NeedsTiles):
@@ -1360,6 +1362,13 @@ def _refusal(path: str, frame: dict, request: ViewRequest, vault_root: Path | No
     code = frame.get("error")
     if code == "IMAGE_TOO_LARGE":
         return ImageViewError("IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(frame.get("smaller_helps"))))
+    if code == "IMAGE_TYPE_NOT_SHOWN_YET":
+        return ImageViewError(
+            "IMAGE_TYPE_NOT_SHOWN_YET",
+            "the photo is saved, but this version of Evermatter cannot show photos of this type yet. "
+            f"An update will show it; until then, download the original with {_download_call(path)}. "
+            f"Diagnostics: {path}: {frame.get('reason')}",
+        )
     if code == "IMAGE_DEPS_MISSING":
         # The codec names what is missing; the tool that downloads the original is this surface's to spell.
         missing = str(frame.get("reason") or "the image codec is not installed")
@@ -1560,9 +1569,9 @@ def _decode_in_child(
     """
     from . import artifact_recovery, media_brakes, media_engines
 
-    # Asked here: the child's environment does not say that it serves a Cloud cell.
-    if (withheld := image_codecs.withheld_decoder(suffix)) is not None:
-        raise _refusal(path, {"error": "IMAGE_DEPS_MISSING", "reason": withheld}, request, vault_root)
+    # The child would answer the same; asked here, it is not started for that.
+    if image_codecs.withheld_decoder(spool, suffix):
+        raise _refusal(path, render_failure(image_codecs.DecoderWithheld()), request, vault_root)
     clock = time.monotonic if clock is None else clock
     start_process = subprocess.Popen if start_process is None else start_process
     config = media_brakes.settings()

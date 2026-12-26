@@ -49,9 +49,22 @@ The cut goes with the rename because the repository identity changes then anyway
 - **Tests.** Several test files skip themselves when PyMuPDF is missing, and one fixture builder uses it. They move to the new libraries, so the suite does not turn green by skipping. A rise in skipped tests counts as a failure.
 - **Proof.** Run the existing PDF tests with no new skips. Also compare extraction, old against new, on public PDFs: a text layer, a scanned page, a mixed document, a user password, an owner-only password, a damaged file and an XMP packet. Record characters, page markers, OCR page count, the refusal reason and the time per file, because pypdf adds a second parse inside a child with a deadline.
 
-### D4. HEIF: pi-heif
+### D4. HEIF: the pillow-heif wheel for pip, our own build of it in the images
 
-pi-heif is the decode-only variant of pillow-heif, from the same maintainer. Its source is BSD-3-Clause, and its wheels bundle LGPL libheif and libde265 without x265. `register_heif_opener` keeps its name, so `image_codecs.py` changes only its import.
+Evermatter needs libheif 1.23.7 or newer, and only decodes HEIF. The `image-codecs` extra installs the pillow-heif wheel from PyPI, which holds that library. The wheel also bundles the x265 encoder (GPL), which Evermatter never calls.
+
+The images and a pip installation therefore differ. A person who installs with pip makes their own combination, and we do not convey it: that is the Non-goal "Changing what pip users get from PyPI dependency wheels", and PyAV's wheel in `frame-codecs` is treated the same way. What we publish must meet the constraint, so the images that read HEIC (`ml`, `cuda` and `cloud`) build pillow-heif from source against a decode-only libheif and libde265, in the pattern of D5. Product code is the same in both.
+
+| Option for the images | Cost | Verdict |
+|---|---|---|
+| Build libde265 and libheif decode-only, and pillow-heif against them | We move both libraries to new releases ourselves | **Chosen**: it decodes HEVC and nothing else |
+| Build only pillow-heif, against Debian's `libheif1` and `libde265-0` without their recommended plug-ins | Debian moves both libraries. Its build loads plug-ins and brings an AV1 decoder, so it accepts more formats than a photo needs, and our check of the image would need other rules | Not now: not built or tried yet |
+| Install the pillow-heif wheel | It bundles x265 (GPL) | Rejected |
+| Keep pi-heif, the decode-only variant from the same maintainer | 1.4.0 is its last release, and its libheif is older than 1.23.7 | Rejected |
+
+libheif and libde265 stay separate shared objects in `/opt/heif-lgpl/lib`, with their licences, source addresses, checksums and build options in the image. `scripts/check-heif-codec.py` runs in each of the three image builds. It decodes a sample, prints the loaded versions, and fails on a libheif below 1.23.7, on a libde265 below 1.1.3, on an encoder, on a library loaded from anywhere else, or when a library of the PyPI wheel is installed. That wheel's metadata names only its BSD licence, so the check in D7 would not see it. The Cloud image's sample check also runs in cell mode, where the HEIC sample must be read.
+
+No dependency alert reads a version in the Dockerfile. So `source-build-releases.yml` compares libheif and libde265 with their makers' newest releases once a day, and FFmpeg with the newest release of its major version, because PyAV is built for one. It keeps one issue open for each library that can move, and fails no build and no release. It does not report the end of a major version of FFmpeg. The build stage goes away when an official wheel without GPL encoders appears, or when a build against Debian's packages passes this check, with its rule for decoders widened for them.
 
 ### D5. Audio and video: PyAV built against a decode-only LGPL FFmpeg in the image build
 
@@ -63,7 +76,7 @@ pi-heif is the decode-only variant of pillow-heif, from the same maintainer. Its
 
 The PyPI wheel also bundles dav1d (AV1), libvpx, libopus and opencore-amr. FFmpeg has no software AV1 decoder of its own, so the build links dav1d (BSD-2-Clause). FFmpeg's native decoders cover VP8, VP9, Opus and AMR. Parity is proved by comparing the decoders PyAV reports in the old wheel and in the new build. The build enables assembly, so decode speed does not drop. The image notices record the FFmpeg source tarball, its checksum and the configure flags, which is the LGPL source obligation.
 
-The build is pinned in the Dockerfile and checked by the scan in D7. If PyAV later offers an official wheel without GPL encoders, the build stage goes away.
+The build is pinned in the Dockerfile and checked by the scan in D7. The daily comparison of D4 covers FFmpeg too. If PyAV later offers an official wheel without GPL encoders, the build stage goes away.
 
 ### D6. The AGPL-only contribution: a two-lane rewrite
 
@@ -80,7 +93,7 @@ The check is `scripts/check-image-licences.sh`, which runs trivy over the pinned
 
 **Unclassified licences.** A distribution whose licence trivy cannot classify, such as free text or a licence no configured category lists, does not fail the check; each one is printed as a CI warning in the same scan. Free text cannot be classified reliably, so the release reader sees it instead of the release being gated on it. LGPL is not unclassified: `trivy.yaml` lists the LGPL identifiers as the `restricted` category, which trivy rates HIGH and the check does not report, so a separate LGPL library passes without a warning.
 
-**Bundled libraries.** No off-the-shelf tool sees libraries bundled inside wheels. So the shared libraries inside each published image are listed with their licences at the cut, and again whenever a wheel that bundles native libraries changes or the base image changes. The images are lean, ml, cuda, cloud and cellctl, plus the custodian once task 4.1 creates it. The two known bundling risks are gone by construction: the codec layer is built from source in the Dockerfile, and pi-heif has no encoder.
+**Bundled libraries.** No off-the-shelf tool sees libraries bundled inside wheels. So the shared libraries inside each published image are listed with their licences at the cut, and again whenever a wheel that bundles native libraries changes or the base image changes. The images are lean, ml, cuda, cloud, cellctl, key-custodian, protected-executor and release-verifier. The two known bundling risks are gone by construction: the audio, video and HEIC codec layers are built from source in the Dockerfile, without encoders.
 
 **Operating-system layer.** The base image's programs (shell, core utilities, package manager) are separate programs, aggregated in the image rather than combined with the product. The GCC runtime libraries carry a linking exception. Both are recorded in the scan record, as the requirement says.
 
@@ -96,7 +109,8 @@ The check is `scripts/check-image-licences.sh`, which runs trivy over the pinned
 ## Risks / Trade-offs
 
 - **The PDF swap could change extraction output** on unusual files. The comparison in D3 runs before merge, and the old PyMuPDF path is not kept as a fallback, because a fallback would keep the AGPL dependency.
-- **The custom FFmpeg build becomes our security surface.** It is pinned and rebuilt on each FFmpeg security release, and the same Dockerfile owns it.
+- **The custom FFmpeg, libheif and libde265 builds become our security surface.** They are pinned in one Dockerfile. The daily comparison of D4 reports a newer release, and a person or an agent then moves the version.
+- **A pip installation can hold a GPL encoder.** The extras `image-codecs`, `frame-codecs` and `link` select PyPI wheels that bundle one, and they load into the same process. We read this as a combination that the person makes for their own use, and we do not publish it. That is our reading, not legal advice. Someone who passes such an installation on, for example as an image of their own, has to meet both licences, which may not be possible.
 - **The platform release key can sign any controller image.** D8 keeps it in a hardware-backed or cloud key store and lets it sign only in the private release workflow; trust-set images keep public attestations.
 - **Published code stays AGPL forever.** Anyone can fork the last AGPL release and the 2026-11 platform snapshot. The change limits only future work. That is the accepted trade.
 - **Losing the "open source" label** excludes OSI-only programmes and some contributors. The maintainer accepted this cost.

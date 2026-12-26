@@ -1853,7 +1853,7 @@ def _ocr_png(source: Path, *, combined: bool = True, **options: ReadingStart) ->
 def _ocr_image(path: Path, *, scene_frame: bool = False, start: ReadingStart | None = None) -> ExtractResult:
     from . import image_codecs, ocr_models, ocr_second_reader
 
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as tmp:
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         try:
             image = image_codecs.open_image(path)
@@ -2404,11 +2404,11 @@ def _ocr_pdf_page(page, start: ReadingStart | None = None) -> tuple[str, bool]:
     stop or a failure and never as a stored extraction that lacks the page. `_extract_pdf` alone
     skips a page that Tesseract refuses as damaged or that no pass could read within its limit (`OcrFailed`).
     """
-    from . import media_engines
+    from . import media_engines, ocr_models
 
     if not media_engines.stage_enabled("image"):
         return "", False
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-", ignore_cleanup_errors=True) as tmp:
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         with _render_pdf_page(page) as image:
             _save_png_for_ocr(image, source, dpi=_PDF_OCR_DPI)

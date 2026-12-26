@@ -3696,7 +3696,8 @@ def op_find(
         and dimension_check["checked"] >= retrieval_limit
         else None
     )
-    # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
+    # An exact dimension scan stopped at its designed bound, or statements had no vector yet: no lane failed,
+    # and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
     if (
         timings_dict is None
@@ -7832,6 +7833,9 @@ _SEARCH_NOTICE_BUDGET = (
 _SEARCH_NOTICE_DIMENSION = (
     "The dimension filter ran on the best matches only, so more matches in it may exist."
 )
+_SEARCH_NOTICE_WORDS_ONLY = (
+    "Some statements could only be matched by their words, so a match with other wording may be missing."
+)
 #: Hit fields that label how the index stores a hit or repeat its unit's parent. A hit keeps `ref`
 #: and `unit_ref`: `record_episode` takes only refs in `about`. The MCP door names the page by `id`
 #: and `title`, and keeps `path` only for `detail="full"`.
@@ -7862,8 +7866,11 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
-    if envelope.get("dimension_check") or envelope.get("partial_coverage"):
+    partial = envelope.get("partial_coverage") or ()
+    if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
+        return _SEARCH_NOTICE_WORDS_ONLY
     return None
 
 
@@ -10025,6 +10032,7 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        result = _with_video_parts(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(
             vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
@@ -10145,6 +10153,34 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.
 _CITED_BY_LIMIT = 10
+
+
+def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
+    """`result` with `parts` when it is the Source of a saved video, read in full.
+
+    A later chat finds this page by search and has no link to save again. The page's `discussion` names a data file that
+    is too long to open, so the read itself gives the call that reads the comments. It stands before the long body.
+    """
+    from . import acquisition_policy, link_comments
+
+    frontmatter = result.get("frontmatter") or {}
+    url = frontmatter.get("url")
+    if (
+        frontmatter_only
+        or "body" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+        or frontmatter.get("type") != "source"
+        or not isinstance(url, str)
+        or (item := acquisition_policy.item_of(url)) is None
+    ):
+        return result
+    # This Source was already authorised and can still carry the original share link.
+    return link_comments.with_parts(
+        {}, item.address, lambda: link_comments.parts_for(
+            # A windowed read is a read of extracted text: its body is the text alone, without the heading.
+            vault_root, item.address, [(frontmatter, "window" in result or link_comments.has_text(result["body"]))]
+        )
+    ) | result
 
 
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:

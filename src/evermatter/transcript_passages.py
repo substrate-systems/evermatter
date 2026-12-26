@@ -36,14 +36,12 @@ def source_text(body: str, *, multipart: bool = False, media_sidecar: bool = Fal
 
     body = markdown_lf(body)
     marker = preserve._EXTRACTED_HEADING
-    start = body.find(marker)
+    start = preserve.extracted_heading_at(body)
     if start >= 0:
         # The citation must use the same extent as the existing extraction reader.
         # Check its first literal marker against Markdown before trusting that extent.
         from .markdown_relations import iter_headings
 
-        if start and body[start - 1] != "\n":
-            return ""
         end = body.find("\n", start)
         if end < 0:
             end = len(body)
