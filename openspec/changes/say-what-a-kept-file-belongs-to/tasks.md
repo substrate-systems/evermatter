@@ -1,0 +1,56 @@
+# Tasks
+
+Requirement and scenario titles stand in quotation marks. Every test uses invented pages and files, such as a page about a person and a page about a harbour survey. A test in group 1 must fail before group 2 starts, for the reason that its scenario names. The table "Coverage" in `design.md` says which task holds which scenario.
+
+## 1. Failing tests
+
+- [ ] 1.1 In `tests/test_pointer_write.py`, assert the whole pointer set of "The shipped pointer set", and keep the test of a field outside the registry. In `tests/test_page_field_provenance.py`, assert that `belongs_to` is a list of page links without a writer of its own.
+- [ ] 1.2 Add `tests/test_belongs_to.py`. For each tool, save a picture, a PDF, a recording, a Markdown file and text. Assert the field on each file's page and the file's page in the inbound links of every named page. Assert the bytes of each named page before and after. Test two people and one job in one save, two files in one call, and two names of one page.
+- [ ] 1.3 In the same file, test an adopted file in each tool and `archive="members"`. Test an omitted field, an empty list, nine values and a value that is not text. For the omitted field and the empty list, compare the whole reply and page with a stored sample from before the change.
+- [ ] 1.4 Test "A linked file shows from both pages" in store mode and in file mode. Read the inbound links and the page with `links`. Read once before the file's page is derived. For the Markdown file, assert the name of the file's page.
+- [ ] 1.5 Test "A name links only the page that it names exactly". Use a part of a title, a similar name, and a nickname that the vault holds as an alias. Add a Source and an Evidence page with the title of a person's page, then remove the person's page. Give one title in link brackets.
+- [ ] 1.6 Test "A name that links nothing never stops a save". Compare the bytes of whole replies for a missing page and a withheld page, by title, path and ref. Test a page in each append-only tree, a path with a link delimiter, two visible pages with one title, and one visible beside one hidden. Raise `PageTitlesWarming`, `PageLookupDeadline` and an unexpected error in the lookup.
+- [ ] 1.7 In `tests/test_save_answer_budget.py`, test the default reply of each tool for files and for text. Use eight names, one of them longer than the cut. Test a call with a new file and a repeated one, and a reply that is built again after a lost answer.
+- [ ] 1.8 In `tests/test_write_intake.py`, test "A save that waits resolves its names when it is written". Assert that the acceptance names no page as linked. Hide a page between the acceptance and the write. Send enough files for the shortened outcome.
+- [ ] 1.9 In `tests/test_one_step_upload.py`, test "An upload checks its names twice" for each tool, through the public save tools. Between issue and arrival, move, rename, delete and hide the named page, and give its title to a new page. Compare the answers for the deleted and the hidden page. Give the hidden page a new title first, and assert that no answer holds that title.
+- [ ] 1.10 In `tests/test_add.py` and `tests/test_client_artifacts.py`, test "A file that is stored already gains no link" for Sources and for Evidence. Compare the bytes of the stored page. Compare the whole reply of a restricted caller with that of a second vault without the hidden link. Send one repeat through an upload.
+- [ ] 1.11 Test "The links of a kept file last". Draw a page again in `tests/test_media_processing.py`. Move a named page, with and without a stored id, in `tests/test_pointer_write.py`. Give a Source another kind in `tests/test_reclassify_source.py`. Clear the field with a curation `edit` step and undo it in `tests/test_curation_execution.py`, and compare every other byte.
+- [ ] 1.12 Add `belongs_to` to the references of `PROPERTIES` in `tests/test_no_answer_confirms_a_guess.py`. Then test "A hidden page at either end of a link tells nothing" in `tests/test_belongs_to.py`. Compare whole replies with those of a second vault without the hidden page, and with those of one without the hidden file.
+- [ ] 1.13 In `tests/test_link_acquisition.py`, test "A link fetch says that it links no page". Assert that no lookup of a page runs, and that a known and an unknown name give equal replies.
+- [ ] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
+- [ ] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file and one with new text. Compare the restricted caller's reply with that of a second vault without the hidden link.
+- [ ] 1.16 In `tests/test_read_page_cited_by.py`, test "An empty citation list on a page read says what it counted". Assert that a continuation and a search hit keep their keys.
+- [ ] 1.17 In `native/test_cited_by_parity.py`, compare a page without citations in both engines, with and without a linked file. In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`.
+
+## 2. Code
+
+- [ ] 2.1 Add the entry to the core `page-fields` pack, and the function that turns values into links (design D1, D2).
+- [ ] 2.2 Add the field to both save tools and carry it to every page writer: text, files, adoption and corrections. Refuse it with archive members (design D6).
+- [ ] 2.3 Write the field in the page of a Source and of an Evidence file. Keep it when a page is drawn again (design D7).
+- [ ] 2.4 Add `linked_to` and `not_linked` to the replies and to the shortened outcome (design D3, D4).
+- [ ] 2.5 Resolve the names of an upload before its ticket is issued, for each tool. Carry the refs and the words of the call to the arriving save, and its answer back to the sender (design D5).
+- [ ] 2.6 Compare the pages of a repeat, and bound what `kept` names (design D6).
+- [ ] 2.7 Add the fixed sentence to the reply of a link fetch (design D10).
+- [ ] 2.8 Add the sentence beside an empty `cited_by` to the Python read and to the read engine, in one pull request (design D8).
+
+## 3. Tool texts and contracts
+
+- [ ] 3.1 Write the two texts of design D11. Measure both tools. Raise the shared limit and the two tool limits in `tests/test_tool_schema_budget.py` once, to the measured size.
+- [ ] 3.2 Generate the contract files again with their own scripts: `src/evermatter/tool_surface_contract.json`, `tests/fixtures/mcp_tool_schemas.json`, `deploy/chatgpt/personal-plugin-contract.json`, `docs/capabilities.md` and the Claude server bundle. Assert that each holds the new field.
+
+## 4. The deciding run
+
+No prompt asks the assistant to save or to link. Every mark is read from the vault, never from the text of a chat. Each chat starts with an empty history and an invented vault.
+
+- [ ] 4.1 Make the chat rig pass a real file handle to the save tools. Show it with one call that stores a file.
+- [ ] 4.2 Step 1, new version, connector alone, three chats per case: a picture of a known person, a PDF for a known job, and a Markdown file about two people and a job. Go on when at least seven of nine kept files are linked to every expected page. Otherwise change the tool texts and run step 1 again.
+- [ ] 4.3 Step 2, new version, three chats per case and mode, 21 in all. Run the three cases of step 1 with the plugin. Run the two controls with the plugin and with the connector alone. The first control is a file that fits nothing known. The second is a file about a stranger who shares a first name with a known person, beside two pages with one title.
+- [ ] 4.4 Run the PDF case and the Markdown case on the old version, in both modes, three chats each, 12 in all.
+- [ ] 4.5 Judge the run. In each case of step 1, over both modes, at least five of six kept files show in the inbound links of every expected page. No chat of any case or control holds a wrong link. Report the share of files that were kept on its own.
+
+## 5. Review and delivery
+
+- [ ] 5.1 Get a blind review with a privacy lens. The reply to an unknown name and the new pointer decide what a caller may learn. The reviewer compares every row of the table in design D9 with a test.
+- [ ] 5.2 Check that the pull request holds the user note of this change (`user-notes/saved-files-know-what-they-belong-to.md`).
+- [ ] 5.3 After the release, list the tools on each connected client, and assert `belongs_to` on both save tools. On the released version with an invented vault, save one file with one name and read the inbound links of the named page.
+- [ ] 5.4 Bring the deltas into the canonical specs and archive the change.
