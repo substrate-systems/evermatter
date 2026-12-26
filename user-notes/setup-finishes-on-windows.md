@@ -1,4 +1,4 @@
 ---
-title: Setup finishes on Windows
+title: Setup and saving work on Windows
 ---
-Setting up Evermatter on a Windows computer now finishes, instead of stopping while it checks how much disk space your notes use.
+On a Windows computer, setting up Evermatter now finishes, and saving a note no longer waits until you ask for something else.

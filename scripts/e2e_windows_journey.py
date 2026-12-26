@@ -27,11 +27,8 @@ ORIGINAL_WORD = "quillfeather"
 EDITED_WORD = "brindlequartz"
 STOP_SECONDS = 10
 CALL_SECONDS = 120
-DUMP_SECONDS = 45
-PY_SPY = "py-spy@0.4.4"
 OUTPUT_TAIL = 1500
 LOG_TAIL = 4000
-STACKS_LIMIT = 30_000
 ROLLBACK_ERROR = "BATCH_ROLLBACK_INCOMPLETE"
 MODEL_FLAGS = {
     "EVERMATTER_DISABLE_EMBEDDINGS": "1",
@@ -84,7 +81,7 @@ class Journey:
         return seconds
 
     def call_limit(self) -> float:
-        """One call's time, so that a call that hangs leaves time to show where the server waits."""
+        """One call's time, so that a call that hangs leaves time to show the logs."""
         return min(CALL_SECONDS, self.remaining())
 
 
@@ -126,22 +123,8 @@ def _tail(text: str, limit: int = OUTPUT_TAIL) -> str:
     return text if len(text) <= limit or ROLLBACK_ERROR in text else "..." + text[-limit:]
 
 
-def _print_server_state(pid: int, root: Path) -> None:
-    """Show where a server that stopped answering waits: its thread stacks and the end of each product log."""
-    try:
-        dump = subprocess.run(
-            ["uv", "tool", "run", PY_SPY, "dump", "--subprocesses", "--pid", str(pid)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            encoding="utf-8",
-            errors="replace",
-            timeout=DUMP_SECONDS,
-            check=False,
-        ).stdout
-    except (OSError, subprocess.SubprocessError) as error:
-        dump = f"no stacks: {error}"
-    print(f"server stacks:\n{dump[:STACKS_LIMIT]}", file=sys.stderr, flush=True)
+def _print_product_logs(root: Path) -> None:
+    """Show what the server last did: the end of each product log."""
     for log in sorted(path for path in (root / "logs").rglob("*") if path.is_file()):
         text = log.read_text(encoding="utf-8", errors="replace")
         print(f"{log.name} tail:\n{_tail(text, LOG_TAIL)}", file=sys.stderr, flush=True)
@@ -271,7 +254,7 @@ async def _server(executable: Path, root: Path, env: dict[str, str], journey: Jo
             finally:
                 first_error = sys.exception()
                 if first_error is not None:
-                    _print_server_state(process.pid, root)
+                    _print_product_logs(root)
                 read_stream.close()
                 write_stream.close()
                 try:
