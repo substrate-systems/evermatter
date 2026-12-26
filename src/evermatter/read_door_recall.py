@@ -12,7 +12,9 @@ are the worker's alone: the engine refuses a recall that may carry one. The voca
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -26,16 +28,19 @@ _WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-wo
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
-    from . import read_door_state, read_engine_settings
+    from . import hook_cadence_carrier, read_door_state, read_engine_settings
     from .read_door_process import DOOR
 
+    turn = str(arguments.get("turn") or "").strip()
+    # The arguments do not show it: a header of the request says it, over REST alone.
+    if not turn and hook_cadence_carrier._CADENCE_ONLY.get():  # noqa: SLF001 - what `recovery_packet` asks
+        return read_door.LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
     # An empty anchor is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
         return "args_unported"
-    if not str(arguments.get("turn") or "").strip() and (
-            arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
+    if not turn and (arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
         return "args_unported"
     return None if read_door_state.current(DOOR.link) else "recall_state_behind"
 
@@ -49,18 +54,37 @@ def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[
     return recall, [*recall["files"].values()]
 
 
-def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
+def rows(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """The index and the catalogue as files: the name, the time and the size of each, and of its log while that holds a
+    write. A build brings them up after a save, and no commit comes then. A reader leaves an empty log at most."""
+    from . import context_catalogue, working_set_index
+
+    found = []
+    for path in (working_set_index.sidecar_path(root), context_catalogue.sidecar_path(root)):
+        for file in (path, path.with_name(f"{path.name}-wal")):
+            with contextlib.suppress(OSError):
+                if (seen := os.stat(file)).st_size:
+                    found.append((file.name, seen.st_mtime_ns, seen.st_size))
+    return tuple(found)
+
+
+def withheld(root: Path, answer: read_engine_client.EngineReply, arguments: dict[str, Any]) -> list[str]:
     """The pages that the reply names and that may not leave now, each at its own level as in a search.
 
     A receipt lists a collection of the store where it is first decided. The worker decides its catalogue in the order
     of the paths before it ranks anything, so the collections of this reply are recorded in that order here. The filter
-    that runs behind this step would list them in the order of the reply."""
+    that runs behind this step would list them in the order of the reply. Without a turn the worker ranks nothing, and
+    decides only the pages that its map names, in the same order. Whatever else the reply names is left to that filter,
+    in both processes."""
     from .collection_store import ownership
     from .governance import egress
 
-    kept_back = read_door_search.withheld(root, answer)
+    kept_back = read_door_search.withheld(root, answer, arguments)
     if not kept_back:
-        for path in sorted({record["path"] for record in answer.records}):
+        named = {record["path"] for record in answer.records}
+        if not str(arguments.get("turn") or "").strip():
+            named = egress._working_set_paths({"map": (answer.reply or {}).get("map")})[0]  # noqa: SLF001 - as the worker
+        for path in sorted(named):
             if ownership.owned(root, path) is not None:
                 egress.release_level_for(root, path)
     return kept_back
@@ -176,6 +200,10 @@ def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], pac
             root, packet=packet, client=client, session=session, duration_ms=took,
             conversation=working_set_conversation.bound(arguments.get("conversation")).counts,
             trigger=arguments.get("trigger") or "user_turn", task_context_guard=_guard(packet)))
+    built_from = packet.get("generation") or {}
+    if built_from.get("index_stale"):
+        # The worker's own recall would ask for the builds that it finds missing. The door has none to ask for.
+        attempt.leave("lagging", state=built_from["freshness_key"])
 
 
 def _guard(packet: dict[str, Any]) -> dict[str, Any] | None:

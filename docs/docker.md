@@ -62,8 +62,7 @@ docker run --gpus all -i --rm \
 
 Use `ml` for reproducible hybrid search without NVIDIA runtime. Use native install
 instead ([../QUICKSTART.md](../QUICKSTART.md), [deployment.md](deployment.md)'s
-CUDA/GPU notes) when you need Windows live-vault watcher reliability or macOS
-Apple Silicon MPS/MLX.
+CUDA/GPU notes) when you need Windows live-vault watcher reliability.
 
 ## Volume contract
 
@@ -190,7 +189,7 @@ Docker Desktop bind-mounts a `<drive>:\` path through WSL2, and that path does
 **not** propagate `inotify` events — Evermatter's live file-watcher (which
 re-embeds out-of-band `.md` edits) will silently miss changes made outside the
 container. NTFS-backed WSL2 mounts are also noticeably slower than a native
-filesystem for the same reason. Docker remains a good choice for a Linux/macOS
+filesystem for the same reason. Docker remains a good choice for a Linux
 host, or for the remote-compose walkthrough above running on a remote Linux
 box.
 
@@ -200,5 +199,6 @@ applies. For a live Obsidian vault on the Windows filesystem, native NSSM remain
 the recommended default; use Docker CUDA when you accept the watcher tradeoff or
 run against a Linux-native vault path.
 
-On macOS Apple Silicon, Docker Linux containers do not expose Metal/MPS/MLX to
-Evermatter. Use the native install for GPU-backed bge/CLIP or MLX Whisper.
+Evermatter in Docker Desktop on a Mac is not tested, and there is no native install
+for a Mac to fall back to. The container would run on the processor alone, because Docker
+shows a Linux container no Metal GPU.

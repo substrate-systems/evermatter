@@ -1108,10 +1108,10 @@ jobs:
               native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
               native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
               native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
-              native/test_review_L1.py native/test_recheck_L1.py
+              native/test_review_L1.py native/test_recheck_L1.py native/test_recall_behind.py native/test_review_B1.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
-              native/test_read_door_recall.py native/test_read_engine_store_swap.py
+              native/test_read_door_recall.py native/test_review_H1.py native/test_recheck_H1.py native/test_read_engine_store_swap.py
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
       - name: Compare the read engine's replies with Python's
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'

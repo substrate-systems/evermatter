@@ -794,6 +794,37 @@ def test_every_name_that_a_publication_makes_is_in_the_change_log_before_the_fil
     assert [name for name, was_logged in made if not was_logged] == []
 
 
+@pytest.mark.parametrize("made", [True, False], ids=["fails after its effect", "is refused"])
+@pytest.mark.parametrize("foreign", [True, False], ids=["a file set aside", "the replica"])
+def test_a_name_that_a_publication_does_not_record_ends_the_list_of_private_files(store, monkeypatch, foreign, made):
+    """Catches a list that counts as proved and lacks a private file, because the publication failed between the new
+    name and its record. Also catches a walk of the vault for each refused try."""
+    root, writer = store
+    target = replica.replica_path(root)
+    if foreign:
+        assert _publish(root, writer).status == "published"
+        _commit(writer)
+        target.write_bytes(b"foreign replica")
+    filesystem_type = _filesystem_type(root)
+    rename, drop = filesystem_type.rename, reserved_paths.invalidate_identity_catalogue
+    failed, ended = [], []
+
+    def failing(filesystem, source, into, leaf, **how):
+        if not (leaf.startswith(".foreign-") if foreign else leaf == target.name):
+            return rename(filesystem, source, into, leaf, **how)
+        if made:
+            rename(filesystem, source, into, leaf, **how).require()
+        failed.append(leaf)
+        return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk went away"))
+
+    monkeypatch.setattr(filesystem_type, "rename", failing)
+    monkeypatch.setattr(reserved_paths, "invalidate_identity_catalogue", lambda vault: (ended.append(vault), drop(vault)))
+    assert _publish(root, writer).status != "published"
+    assert len(failed) == 1
+    assert (target.parent / failed[0]).exists() == made
+    assert bool(ended) == made
+
+
 def _clock(injection):
     """Move the monotonic clock forward; the snapshot and the publisher both read it."""
     monotonic, offset = time.monotonic, [0.0]

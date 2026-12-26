@@ -121,7 +121,7 @@ pub enum Reason {
     DueStateBehind,
     /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
-    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    /// Python shows stored links for this page or unit, or reports that it could not check the unit.
     UnitLinks,
 }
 

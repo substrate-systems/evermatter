@@ -75,7 +75,11 @@ that writes to material the caller may not see do not change the response. To ke
 per-request cost bounded, a flag SHALL report the lag without deciding each path when more changed
 paths than a fixed bound separate the published generation from the current state, or when the
 change history between them cannot be bridged; a burst of writes to withheld material can then
-change a restricted caller's response until the structure is published. Explicit offline
+change a restricted caller's response until the structure is published. Where one keyed read of a
+store decides a set of pages, the bound SHALL be the number of changes that the read engine
+follows, which is larger than the bound for paths that are decided one by one. A path whose release
+cannot be decided yet, because its file is not written, SHALL be decided from the state that the
+store will write, and SHALL count as visible when that is impossible. Explicit offline
 callers and deployments with event-maintained indexes disabled MAY keep their synchronous paths.
 
 #### Scenario: A caller's own write is visible on its next read
@@ -121,6 +125,19 @@ callers and deployments with event-maintained indexes disabled MAY keep their sy
 - **AND** a lag that includes a path the caller may see is reported as incomplete or stale
 - **AND** a lag longer than the decision bound, or one whose change history cannot be bridged,
   is reported as incomplete or stale without a decision per path
+
+#### Scenario: A burst of withheld writes in a store
+
+- **WHEN** more withheld pages of a store change than are decided one by one, and no more than the
+  store's own bound
+- **THEN** a restricted caller's response is the same as it would be with no such change
+- **AND** it reports the lag when one of the changed pages is one that the caller may see
+
+#### Scenario: A collection changes and its file is not written yet
+
+- **WHEN** the manifest of a collection changes in the store, and its file still waits
+- **THEN** the response of a caller who may not see the collection is the same as before the change
+- **AND** a caller who may see it is told of the lag
 
 #### Scenario: Withheld publication between activation selections
 

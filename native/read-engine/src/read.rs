@@ -267,6 +267,8 @@ pub(crate) struct Sources {
     readings: Readings,
     /// `ocr_facts._OCR_TEXT_PREFIX`: what follows it says whether a picture has text.
     ocr_text: String,
+    /// The hosts of the links whose captions and comments a save reads (`link_providers`, the route `media-text`).
+    video_hosts: Vec<String>,
 }
 
 /// The block of a kept picture's readings, and what a read says when it leaves the block out (`media_readings`).
@@ -309,9 +311,10 @@ impl Sources {
         if offset.is_some() && body.lines().filter(timed).count() > 1 {
             return Err(Reason::PageUnported);
         }
-        let Some((_, rest)) = body.split_once(self.extracted.as_str()) else {
+        let Some(heading) = fold::heading_at(body, &self.extracted) else {
             return Ok(None);
         };
+        let rest = &body[heading + self.extracted.len()..];
         if rest.chars().count() <= self.window {
             return Ok(None);
         }
@@ -365,7 +368,7 @@ impl Sources {
         if !(counted || held("ocr_confidence") || held("media_type")) {
             return Ok(None);
         }
-        let head = page.body.split_once(self.extracted.as_str()).map_or(page.body.as_str(), |(head, _)| head);
+        let head = &page.body[..fold::heading_at(&page.body, &self.extracted).unwrap_or(page.body.len())];
         let Readings { open, close, note } = &self.readings;
         let start = if head.starts_with(open) { Some(0) } else { head.find(&format!("\n{open}")).map(|at| at + 1) };
         let Some(start) = start else {
@@ -381,6 +384,16 @@ impl Sources {
         let rest = &page.body[from + at + close.len()..];
         let body = format!("{}{}", &page.body[..start], rest.strip_prefix('\n').unwrap_or(rest));
         Ok(Some(Cut { body, fields: vec![("readings_note".to_owned(), J::str(note))] }))
+    }
+
+    /// Whether a read may say what is saved of a video beside its Source (`commands._with_video_parts`). The host
+    /// anywhere in the address is enough: Python then decides whether the link names a video.
+    fn may_be_video(&self, frontmatter: &Y) -> bool {
+        let (Some(Y::Str(kind)), Some(Y::Str(url))) = (frontmatter.get("type"), frontmatter.get("url")) else {
+            return false;
+        };
+        let url: String = url.chars().filter(|c| !c.is_control()).flat_map(char::to_lowercase).collect();
+        kind == "source" && self.video_hosts.iter().any(|host| url.contains(host.as_str()))
     }
 
     /// `ocr_text_available`, which Python adds for a picture whose text was read when the reader says if it found any.
@@ -411,7 +424,7 @@ impl State {
         self.store.parser_version
     }
 
-    fn loose_rule(&self) -> loose::Rule<'_> {
+    pub(crate) fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
             managed: self.vault.managed_prefix.trim_end_matches('/'),
@@ -1439,6 +1452,29 @@ impl Reader<'_> {
         Ok(found)
     }
 
+    // Visit only this page's unit ids. A link to the page itself needs no unit on it.
+    const PAGE_LINKS: &str =
+        "SELECT EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_page \
+             WHERE target_page_path = ?1 AND retired_revision IS NULL) \
+         OR EXISTS(SELECT 1 FROM store_unit_ids AS unit INDEXED BY store_unit_ids_by_locator \
+             WHERE unit.parent_path = ?1 AND ( \
+                 EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_source \
+                     WHERE source_unit_id = unit.id AND retired_revision IS NULL) \
+                 OR EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_unit \
+                     WHERE target_unit_id = unit.id AND retired_revision IS NULL)))";
+
+    fn unlinked_page(&self, path: &str) -> Result<(), Reason> {
+        if !self.has_table("store_relationships")? {
+            return Ok(());
+        }
+        let linked: bool = self
+            .conn
+            .prepare_cached(Self::PAGE_LINKS)
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+            .map_err(self.fail(Reason::StoreError))?;
+        if linked { Err(Reason::UnitLinks) } else { Ok(()) }
+    }
+
     /// A row of the page's own canonicity that names a superseded revision: Python then serves the
     /// true original's facts (`canonicity.true_original`, vault_store/canonicity.py:325).
     pub(crate) fn superseded(&self, path: &str) -> Result<bool, Reason> {
@@ -1654,6 +1690,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
+    if !header_only && state.sources.may_be_video(&page.frontmatter) {
+        return Err(Reason::PageUnported);
+    }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
@@ -1700,6 +1739,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
+    }
+    // Only an unrestricted owner reaches this snapshot. Python shows the stored links of a page and of its units in a page
+    // reply from the release after this one, and the engine has no such field yet. Until it does, those pages are Python's.
+    if !matches!(admitted.part, Part::Unit(_)) {
+        reader.unlinked_page(&page.path)?;
     }
     let memory_ref = memory_ref(reference.as_deref(), state);
     let units = match &state.units {
@@ -2161,6 +2205,81 @@ mod tests {
         }
     }
 
+    fn link_store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id TEXT PRIMARY KEY, parent_path TEXT, parent_ref TEXT, anchor TEXT);
+             CREATE UNIQUE INDEX store_unit_ids_by_locator ON store_unit_ids(parent_path, anchor, COALESCE(parent_ref, ''));
+             CREATE TABLE store_relationships(id TEXT PRIMARY KEY, source_unit_id TEXT, relation_type TEXT,
+                 target_unit_id TEXT, target_page_path TEXT, retired_revision INTEGER);
+             CREATE INDEX store_relationships_by_source ON store_relationships(source_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_unit ON store_relationships(target_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_page ON store_relationships(target_page_path, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             INSERT INTO store_unit_ids VALUES ('a', 'Quay.md', NULL, 'one'), ('b', 'Pier.md', NULL, 'two');
+             INSERT INTO store_relationships VALUES ('1', 'a', 'r', 'b', NULL, NULL), ('2', 'a', 'r', NULL, 'Bay.md', NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn check_page(conn: &Connection, path: &str) -> Result<(), Reason> {
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        Reader { conn, control: &control, state: &state }.unlinked_page(path)
+    }
+
+    #[test]
+    fn page_links_from_a_unit() {
+        assert_eq!(check_page(&link_store(), "Quay.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_to_a_unit() {
+        assert_eq!(check_page(&link_store(), "Pier.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_to_the_page_without_units() {
+        assert_eq!(check_page(&link_store(), "Bay.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_retired_on_either_end_do_not_prevent_a_read() {
+        let conn = link_store();
+        conn.execute("UPDATE store_relationships SET retired_revision = 2", []).unwrap();
+        for path in ["Quay.md", "Pier.md", "Bay.md"] {
+            assert_eq!(check_page(&conn, path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn page_links_absent_or_on_other_pages_do_not_prevent_a_read() {
+        assert_eq!(check_page(&Connection::open_in_memory().unwrap(), "Port.md"), Ok(()));
+        assert_eq!(check_page(&link_store(), "Port.md"), Ok(()));
+    }
+
+    #[test]
+    fn page_links_use_the_page_locator_and_all_three_live_indexes() {
+        let conn = link_store();
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", Reader::PAGE_LINKS)).unwrap();
+        let plan: Vec<String> = statement
+            .query_map(["Pier.md"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        println!("{}", plan.join("\n"));
+        for index in [
+            "store_unit_ids_by_locator",
+            "store_relationships_by_source",
+            "store_relationships_by_target_unit",
+            "store_relationships_by_target_page",
+        ] {
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH ") && line.contains(index)), "{index}: {plan:?}");
+        }
+    }
+
     fn state() -> State {
         serde_json::from_value(serde_json::json!({
             "surface": {"kind": "mcp", "links_by_title": false, "sensing": false},
@@ -2189,7 +2308,7 @@ mod tests {
                         "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
-                        "ocr_text": "ocr-v1:"},
+                        "ocr_text": "ocr-v1:", "video_hosts": ["films.example"]},
             "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
                        "links": 20, "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
             "registry": {"note_types": ""},
@@ -2326,6 +2445,9 @@ mod tests {
             "evermatter://memory/181AED12-961A-4507-A291-5121428BC89E",
             "evermatter://memory/181aed12-961a-4507-a291-5121428bc89e#unit-1",
             "exomem://memory/181aed12-961a-4507-a291-5121428bc89e",
+            // Catches a skill's file named by its address and looked up as a path: Python reads the address.
+            "skill://harbour-lists/references/tides.md",
+            "skill://harbour-lists",
         ] {
             assert_eq!(name_of(refused, &state), Err(Reason::NameUnresolved), "{refused}");
         }
@@ -2414,6 +2536,21 @@ mod tests {
         }
     }
 
+    /// A reply without what is saved of the video: an agent then fetches the comments that are already there.
+    #[test]
+    fn a_source_of_a_video_host_is_left_to_python() {
+        let sources = state().sources;
+        let asked = |header: &str| sources.may_be_video(&yaml::parse(header, Mode::Frontmatter).unwrap());
+        for header in ["type: source\nurl: https://films.example/a", "type: source\nurl: https://M.Films.Example/a?b=1"] {
+            assert!(asked(header), "{header}");
+        }
+        for header in
+            ["type: source\nurl: https://quay.example/a", "type: source", "type: insight\nurl: https://films.example/a"]
+        {
+            assert!(!asked(header), "{header}");
+        }
+    }
+
     #[test]
     fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
@@ -2421,6 +2558,7 @@ mod tests {
             sources.window_at(&format!("Note\n\n## Extracted text{rest}"), None).map(|cut| cut.map(|cut| cut.body))
         };
         assert_eq!(sources.window_at("A long text without the heading\n", None), Ok(None));
+        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
         for (rest, shown) in [
             // Five characters fit, whatever their bytes and what follows the text on the page.
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),
