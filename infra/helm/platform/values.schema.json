@@ -320,6 +320,7 @@
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
+        "storeBackupChecks": {"type": "boolean"},
         "storeMigrationCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}

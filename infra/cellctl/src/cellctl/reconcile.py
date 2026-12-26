@@ -790,6 +790,7 @@ class ClusterConfig:
     # hosted-tenant-cell: store migration admission, configuration data that an upgrade hold pins at its start
     # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
     # roll back, which stay out of `migrate` while listed.
+    store_backup_checks: bool = False
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
@@ -4613,6 +4614,7 @@ async def _reconcile_row(
             relocation_volume=decision.relocation_volume,
             upgrade_target=decision.upgrade_target,
             upgrade_phase=decision.upgrade_phase,
+            store_backup_checks=cluster_config.store_backup_checks,
             store_migration=decision.store_migration,
             store_restore_point=decision.store_restore_point,
             rollout_annotations=_rollout_annotation_items(observation),

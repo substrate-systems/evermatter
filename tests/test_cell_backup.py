@@ -378,3 +378,70 @@ def test_bad_vault_is_different_from_a_vault_check_that_could_not_run(job, monke
     code = "BACKUP_VAULT_CHECK_FAILED" if check_fails else "BACKUP_SOURCE_NOT_A_VAULT"
     assert (job / "report").read_text() == code
     assert not (job / "calls").exists()
+
+
+def store_volume(job, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from evermatter import cell_lease, state_migration, state_paths
+    from evermatter.collection_store import connection, derived_rows, schema
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    key = state_paths.vault_state_key(job / "data/vault")
+    directory = job / "data/host/.local/state/evermatter/state" / key
+    directory.mkdir(parents=True)
+    (directory / state_migration.MANIFEST_NAME).write_text(json.dumps({
+        "version": 1, "vault_identity": key, "descriptors": [state_migration.VAULT_STORE_COMPATIBILITY_ID],
+        "state": "complete", "families": {},
+    }))
+    with closing(sqlite3.connect(directory / connection.STORE_FILENAME)) as db, db:
+        db.execute("CREATE TABLE store_meta(key TEXT, value TEXT)")
+        db.execute("INSERT INTO store_meta VALUES (?, ?)", (schema.META_SCHEMA_VERSION, schema.VAULT_STORE_SCHEMA_VERSION))
+        db.execute("CREATE TABLE store_mode(id INTEGER, mode TEXT)")
+        db.execute("INSERT INTO store_mode VALUES (1, 'store')")
+    (directory / cell_lease.DATABASE_NAME).write_bytes(b"coordinator")
+    (directory / derived_rows.FILENAME).write_bytes(b"derived")
+    return directory
+
+
+@pytest.mark.parametrize("missing", ["collections.sqlite", "collections-derived.sqlite", "writer-leases.sqlite"])
+def test_a_snapshot_missing_a_store_member_cannot_replace_the_last_backup(job, repository, monkeypatch, missing):
+    directory = store_volume(job, monkeypatch)
+    # A same-named file elsewhere in the snapshot is no substitute for the cell's state.
+    (job / "data/vault" / missing).write_bytes((directory / missing).read_bytes())
+    monkeypatch.setattr(cell_backup, "STATE_EXCLUDES", (*cell_backup.STATE_EXCLUDES, missing))
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
+    snapshot, = restic_snapshots()
+    assert len(snapshot["id"]) == 64
+
+
+def test_a_store_manifest_without_its_store_fails_a_restic_restore(job, repository, monkeypatch):
+    directory = store_volume(job, monkeypatch)
+    (directory / "collections.sqlite").unlink()
+    monkeypatch.delenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS")
+    snapshot = backed_up(job, "none")
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    assert main(["cell-restore", "--snapshot", snapshot]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+
+
+@pytest.mark.parametrize("missing", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
+def test_an_incomplete_store_clone_leaves_the_destination_alone(job, monkeypatch, missing):
+    directory = store_volume(job, monkeypatch)
+    (directory / missing).unlink()
+    (job / "data").rename(job / "clone")
+    (job / "data/host").mkdir(parents=True)
+    (job / "data/vault").mkdir()
+    prior = job / "data/vault/prior"
+    prior.touch()
+    assert main(["cell-restore", "--from-clone"]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+    assert prior.exists()
+
+
+def test_a_file_cell_needs_no_store_listing(job, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    assert backed_up(job, "none") == SNAPSHOT
+    assert all(call["argv"][0] != "ls" for call in calls(job))

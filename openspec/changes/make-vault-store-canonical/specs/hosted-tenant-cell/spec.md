@@ -102,3 +102,16 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 
 - **WHEN** a restored vault holds a generation-1 marker and its coordinator database is absent
 - **THEN** an operator-credentialed process may take the first fence cut and the cell serves
+
+#### Scenario: An incomplete snapshot fails before retention runs
+
+- **WHEN** the operator enables store backup checks and a store-mode cell finishes a backup
+- **THEN** the Job checks the exact snapshot for the state manifest, store, coordinator, any captured derived database and their non-empty write-ahead logs
+- **AND** if the listing fails or omits a required file, the Job reports failure before pruning or reporting a restore point
+- **AND** file-mode backups need no store listing
+
+#### Scenario: A restore cannot establish the recorded store
+
+- **WHEN** store backup checks are enabled and the incoming state manifest or mode row indicates a store
+- **THEN** the restore requires both records to agree and the store and coordinator to exist
+- **AND** a failure reports `RESTORE_STORE_INCOMPLETE` and leaves the cell stopped

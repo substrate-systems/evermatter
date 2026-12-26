@@ -522,6 +522,8 @@ spec:
               value: {{ .Values.cellctl.sourceErasureCellIds | toJson | quote }}
             - name: CELLCTL_FACES_HOSTED_CELL_IDS
               value: {{ .Values.cellctl.facesHostedCellIds | toJson | quote }}
+            - name: CELLCTL_STORE_BACKUP_CHECKS
+              value: {{ .Values.cellctl.storeBackupChecks | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_CELL_IDS
               value: {{ .Values.cellctl.storeMigrationCellIds | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_FLEET_DEFAULT
@@ -1329,7 +1331,8 @@ spec:
     - name: backupAnchors
       expression: >-
         {variables.settingPrefix + 'CLOUD_BACKUP_ENDPOINT': {{ .Values.cellData.endpoint | toJson }},
-         variables.settingPrefix + 'CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}}
+         variables.settingPrefix + 'CLOUD_BACKUP_BUCKET': {{ .Values.cellData.backupBucketName | toJson }}
+         {{- if .Values.cellctl.storeBackupChecks }}, variables.settingPrefix + 'CLOUD_STORE_BACKUP_CHECKS': '1'{{ end }} }
     # This is the environment of the fixed restic entry points. Other AWS and process settings are outside it.
     - name: resticEnvironment
       expression: >-

@@ -464,6 +464,7 @@ class CellManifestSpec:
     backup_family_size_bytes: int | None = None
     upgrade_target: str | None = None
     upgrade_phase: str | None = None
+    store_backup_checks: bool = False
     store_migration: str | None = None
     store_restore_point: str | None = None
     # D4: the window and candidate-since annotations, copied from the live
@@ -1996,6 +1997,8 @@ def _render_backup_restore_job(
                               fallback=None if spec.enforce_pod_templates else " && ".join(legacy_commands)),
     )
     _with_backup_anchors(pod, spec, backup_endpoint, backup_bucket)
+    if spec.store_backup_checks:
+        pod["containers"][0]["env"].append({"name": spec.env_name("EXOMEM_CLOUD_STORE_BACKUP_CHECKS"), "value": "1"})
     if backup and spec.media_collector_url:
         _with_media_collector(pod, spec)
     return {

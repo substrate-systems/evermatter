@@ -151,13 +151,16 @@ def jobs(tmp_path, restic_binary, monkeypatch):
     monkeypatch.setattr(cell_backup, "TERMINATION_LOG", tmp_path / "report")
     spec = manifests.CellManifestSpec(
         cell_id=CELL, image="registry.example/cell@sha256:" + "a" * 64, replicas=1, read_only=False,
-        hold_started_at=CAPTURED, enforce_pod_templates=True, local_volume=True,
+        hold_started_at=CAPTURED, enforce_pod_templates=True, local_volume=True, store_backup_checks=True,
     )
 
     def run(render, **kwargs):
         job = render(spec, endpoint=ENDPOINT, bucket_name="backups", **kwargs)
         pod = job["spec"]["template"]["spec"]
         command = pod["containers"][0]["command"]
+        name = spec.env_name("EXOMEM_CLOUD_STORE_BACKUP_CHECKS")
+        assert {"name": name, "value": "1"} in pod["containers"][0]["env"]
+        monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
         if "claim_name" in kwargs:
             claim = next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"]
             assert claim == {"claimName": kwargs["claim_name"], "readOnly": True}
@@ -172,7 +175,7 @@ def _fingerprint(path):
         return hashlib.file_digest(source, "sha256").digest()
 
 
-def test_restic_recovers_the_last_store_revision_and_its_fence(tmp_path, jobs):
+def test_restic_recovers_the_last_store_revision_and_its_fence(tmp_path, jobs, monkeypatch):
     manifests, run = jobs
     live, mount = tmp_path / "volume", cell_backup.DATA
     with _cell(live) as (writer, pipe):
@@ -181,6 +184,7 @@ def test_restic_recovers_the_last_store_revision_and_its_fence(tmp_path, jobs):
         shutil.copytree(live, mount)
         # The clone retains the state key of the cell's vault, mounted at /data/vault in both pods.
         state = Path(os.environ["EVERMATTER_STATE_ROOT"]) / state_paths.vault_state_key(live / "vault")
+        monkeypatch.setattr(state_paths, "vault_state_key", lambda root: state.name)
         store = state / connection.STORE_FILENAME
         wal = store.with_name(store.name + "-wal")
         assert wal.stat().st_size > 32
