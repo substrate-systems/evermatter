@@ -49,7 +49,7 @@ from . import (
     resident_catalogue,
     sensitivity_lineage,
 )
-from .read import lexical_revision, page_source, vault_triple
+from .read import file_source, lexical_revision, vault_triple
 
 _log = logging.getLogger(__name__)
 
@@ -793,7 +793,7 @@ def _settle_category_limit(
     A store derived under a lower category limit read a longer list as plain Markdown, and the limit enters
     no generation, so only those pages change. The batch walks the full pass's page domain (``page_domain``:
     stored pages and the files the store does not own), reads up to ``BATCH_PAGES`` of them in path order from
-    the derivation's own source (``read.page_source``), keeps each that
+    their stored bodies or from disk, keeps each that
     ``semantic_units.holds_longer_category_list`` finds, derives them in the batch's transaction and saves
     the cursor with them. It moves the store revision only when it derived a page. The batch that reaches
     the end records this build's limit and drops the cursor.
@@ -804,13 +804,25 @@ def _settle_category_limit(
     with writer.handle.transaction() as tx:
         row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (CATEGORY_LIMIT_PASS,)).fetchone()
         found = "" if row is None else str(row[0])
-        scanned = [
-            row[0]
-            for row in tx.execute(
-                f"{page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
-            )
-        ]
-        kept = [path for path in scanned if _holds_longer_list(page_source(tx, root, path), floor)]
+        bodies = tx.execute(
+            f"WITH batch AS ({page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2) "
+            "SELECT batch.path, store_pages.body FROM batch LEFT JOIN store_pages ON store_pages.path = batch.path "
+            "ORDER BY batch.path",
+            (found, BATCH_PAGES),
+        ).fetchall()
+        scanned = [path for path, _body in bodies]
+        kept = []
+        for path, body in bodies:
+            if body is None:
+                try:
+                    source = file_source(root, path)
+                except OSError:
+                    continue
+                if source is None:
+                    continue
+                body = source[0]
+            if _holds_longer_list(body, floor):
+                kept.append(path)
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
         before = resident_catalogue.batch_start(root, tx, revision) if kept else None
         derived, delta = _derive_pieces(tx, root, writer, kept, before, deadline=deadline, stop=stop)
@@ -852,11 +864,9 @@ def _owe_vectors(root: Path, paths: list[str]) -> None:
         _log.warning("vectors not owed for %d page(s) after a category limit batch (%s)", len(paths), error)
 
 
-def _holds_longer_list(source: tuple[bytes, int] | None, limit: int) -> bool:
-    if source is None:
-        return False  # No page at the path: the derivation would read nothing either.
+def _holds_longer_list(body: bytes, limit: int) -> bool:
     try:
-        text = bytes(source[0]).decode("utf-8")
+        text = bytes(body).decode("utf-8")
     except UnicodeDecodeError:
         return False  # The parser reads no unit from bytes that are not text.
     return semantic_units.holds_longer_category_list(text, limit)

@@ -178,6 +178,31 @@ def test_a_store_derived_under_8_derives_exactly_its_pages_with_a_longer_list(
     assert semantic_index.current_registry_identity(root) == identity
 
 
+def test_a_batch_reads_its_owned_page_bodies_in_one_statement(stored, writer, monkeypatch, derivations):  # noqa: F811
+    prefix = f"{NOTES}/Short batch "
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 12)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(semantic_units, "MAX_CATEGORIES", 8)
+        write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "Short lists.", puts=tuple(
+            write.PagePut(f"{prefix}{index:02d}.md", HAND_WRITTEN[SHORT]) for index in range(12)
+        )))
+        with writer.handle.transaction() as tx:
+            tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.CATEGORY_LIMIT,))
+            tx.execute("INSERT INTO store_meta VALUES (?, ?)", (rederive.CATEGORY_LIMIT_PASS, prefix))
+
+    statements = []
+    writer.connection.set_trace_callback(statements.append)
+    try:
+        assert rederive.settle(stored, writer) == rederive.ADVANCED
+    finally:
+        writer.connection.set_trace_callback(None)
+
+    body_reads = [sql for sql in statements if "SELECT" in sql and "body" in sql and "store_pages" in sql]
+    assert len(body_reads) == 1
+    assert not derivations
+    assert meta(stored, rederive.CATEGORY_LIMIT_PASS) == f"{prefix}11.md"
+
+
 def test_a_limit_batch_moves_the_store_revision_only_when_it_derives_a_page(
     derived_under_8, writer, monkeypatch,  # noqa: F811
 ):
