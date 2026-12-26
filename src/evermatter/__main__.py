@@ -54,13 +54,14 @@ STARTED = time.monotonic()
 
 import argparse  # noqa: E402
 import asyncio  # noqa: E402
+import contextlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import sys  # noqa: E402
-from collections.abc import Callable  # noqa: E402
+from collections.abc import Callable, Iterable, Iterator  # noqa: E402
 from dataclasses import replace  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -141,6 +142,17 @@ def _main(argv: list[str] | None) -> int:
         from . import agenda_client
 
         return agenda_client.run(raw[1:], started=STARTED)
+    serving = (not raw or raw[0].startswith("-")) and not env_compat.asks_only_to_identify(raw)
+    from . import folder_settings
+
+    # Before the first read of a setting: only an HTTP server uses the `.env` of whatever folder it starts in.
+    folder_settings.begin(
+        http_server=serving and _serve_parser().parse_args(raw).transport != "stdio", vault=_vault_flag_value(raw)
+    )
+    if not serving:
+        from .fastmcp_env import ignore_working_folder
+
+        ignore_working_folder()
     if raw[:1] and raw[0] in _LEAN_COMMANDS:
         env_compat.refuse_process_conflicts()
         return _run_command(raw[0], raw[1:])
@@ -150,7 +162,6 @@ def _main(argv: list[str] | None) -> int:
     bootstrap()
     # Named commands and identification/help keep their completion wait. A
     # serving route skips it only when its managed lifecycle already joined.
-    serving = (not raw or raw[0].startswith("-")) and not env_compat.asks_only_to_identify(raw)
     try:
         return _run_cli(argv)
     finally:
@@ -274,7 +285,8 @@ def _dispatch_main(raw: list[str]) -> int:
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
         return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
-        return _simple_action_main(raw)
+        with _plain_command(raw[0], raw):
+            return _simple_action_main(raw)
     # A real tier-2 op invoked while EVERMATTER_DISABLE_TIER2 is set would otherwise fall
     # through to the serve parser and emit a confusing argparse error — name it instead.
     if (
@@ -299,6 +311,18 @@ class _DotenvConflict(Exception):
         self.keys = keys
 
 
+class _SessionStoreRefused(ValueError):
+    """The settings leave it open which session store the operator means; the message says what to set."""
+
+
+class _DamagedGeneration(Exception):
+    """The store answered with a generation record that cannot be read; the message says where the record is."""
+
+
+#: Settings that say where the service's own settings and mode come from: never the working folder's to choose.
+_SERVICE_PLACE_SETTINGS = ("EVERMATTER_SERVICE_ENV", "EVERMATTER_CLOUD_CELL")
+
+
 def _dotenv_conflict_message(command: str, conflict: _DotenvConflict) -> str:
     return (
         f"{command}: not run. The working-directory .env sets {', '.join(conflict.keys)} "
@@ -309,7 +333,7 @@ def _dotenv_conflict_message(command: str, conflict: _DotenvConflict) -> str:
     )
 
 
-def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
+def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> dict[str, str]:
     """Load the operator's cwd `.env`, as the local CLI always has.
 
     Never in a cloud cell: its environment is the pod spec, and "no `.env`
@@ -327,19 +351,38 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     that a placement setting in conflict always stops the command. The
     comparison uses the `.env`'s names renamed to `EVERMATTER_*`, so an
     `EXOMEM_X` line conflicts with an exported `EVERMATTER_X`.
+
+    No command takes one of fastmcp's settings from the file. With
+    `refuse_conflicts`, only Evermatter's own settings are taken, without the
+    two that say where the service's settings come from: any other line could
+    move the session store, which `agenda_session.take_service_store` finds
+    through the environment and the service's `service.env` only. The file's
+    shared storage is refused beside a signing key or a storage token that only
+    the environment holds.
+
+    A file that does not count is named on stderr, except with `refuse_conflicts`: that caller does so itself, once
+    it knows that it goes on.
+
+    Returns all that the file sets, also what was not taken.
     """
-    from . import cloud_cell
+    from . import cloud_cell, folder_settings
 
     if refuse_conflicts:
         env_compat.refuse_process_conflicts(every_setting=True)
     if cloud_cell.cloud_mode_enabled():
-        return
+        return {}
     from .dotenv_guard import working_directory_dotenv
 
-    dotenv_path = working_directory_dotenv()
+    dotenv_path = working_directory_dotenv(takes=None if refuse_conflicts else folder_settings.COMMAND_TAKES)
     if dotenv_path is None:
-        return
-    settings, conflicts = env_compat.dotenv_settings(dotenv_path)
+        return {}
+    accepted, conflicts = env_compat.dotenv_settings(dotenv_path)
+    settings = {key: value for key, value in accepted.items() if not env_compat.is_fastmcp_setting(key)}
+    if refuse_conflicts:
+        settings = {
+            key: value for key, value in settings.items()
+            if key.startswith(env_compat.CANONICAL_PREFIX) and key not in _SERVICE_PLACE_SETTINGS
+        }
     env_compat.settle_conflicts(
         conflicts, source="the working-directory .env", refuse_all=refuse_conflicts
     )
@@ -349,25 +392,128 @@ def _load_cwd_dotenv(*, refuse_conflicts: bool = False) -> None:
     )
     if replaced and refuse_conflicts:
         raise _DotenvConflict(replaced)
+    if refuse_conflicts:
+        _refuse_storage_for_an_exported_secret(settings)
     if replaced:
         print(
             f"warning: the working-directory .env replaces exported {', '.join(replaced)}",
             file=sys.stderr,
         )
     env_compat.apply_settings(settings, override=True)
+    return accepted
 
 
-def _build_auth_session_authority():
+def _refuse_storage_for_an_exported_secret(settings: dict[str, str]) -> None:
+    """Refuse a `.env` that picks the shared storage for a signing key or a storage token of the environment alone."""
+    from .session_settings import storage_identity
+
+    # The command proves itself to the storage with these two.
+    secrets = {"EVERMATTER_JWT_SIGNING_KEY": "signing key", "EVERMATTER_OAUTH_STORAGE_TOKEN": "storage token"}
+    exported = [what for name, what in secrets.items()
+                if os.environ.get(name, "").strip() and not settings.get(name, "").strip()]
+    if not exported:
+        return
+    chosen = storage_identity({**os.environ, **settings})
+    if chosen[0] and chosen != storage_identity(os.environ):
+        raise _SessionStoreRefused(
+            f"the working-directory .env sets EVERMATTER_OAUTH_STORAGE_* for a {' and a '.join(exported)} that comes "
+            "from the environment. Export the same EVERMATTER_OAUTH_STORAGE_URL and EVERMATTER_OAUTH_STORAGE_NAMESPACE "
+            "beside it, or run from a directory without that .env"
+        )
+
+
+def _say_unused_file(error: Exception | None = None) -> None:
+    """Name a file of the folder that does not count, once an auth command goes on without it or stops with `error`."""
+    from . import folder_settings
+
+    unused = folder_settings.current_notice(without=folder_settings.GO_ON if error is None else (
+        "To go on without the file, correct the environment that starts the command."))
+    if error is not None:
+        said = f"{str(error).rstrip('.')}. Also, {unused}" if unused else error
+        print(f"auth configuration error: {said}", file=sys.stderr)
+    elif unused:
+        print(f"warning: {unused}", file=sys.stderr)
+
+
+def _load_session_settings(*, writes: bool = False) -> None:
+    """The settings of a command that opens the session store, in place before fastmcp loads and reads its own.
+
+    The service's store is found before the working folder's `.env` is applied, so no line of it can move the store.
+    A command that `writes` stops when it cannot tell which store the operator means; a listing says so and goes on.
+    """
+    from . import cloud_cell, folder_settings
+    from .agenda_session import store_home, take_service_store
+    from .fastmcp_env import ignore_working_folder
+    from .session_settings import storage_identity
+
+    env_compat.refuse_process_conflicts(every_setting=True)
+    if cloud_cell.cloud_mode_enabled():
+        ignore_working_folder()
+        env_compat.promote_legacy()
+        return
+    named = bool(storage_identity(os.environ)[0] or (store_home(os.environ) or "").strip())
+    problem, shared = take_service_store()
+    folder = _load_cwd_dotenv(refuse_conflicts=True)
+    if not folder and (unused := folder_settings.unused_file()) is not None:
+        # Compared with the store in force and never applied: a person who meant that file must not write elsewhere.
+        # A line that needs the environment is unknown, so it gets a value that equals no store.
+        folder = {name: "${}" if value is None else value
+                  for name, value in folder_settings.unread_settings(unused).items()}
+    env_compat.promote_legacy()
+    remedy = ("The service's session store is unknown. Correct that, or set FASTMCP_HOME to the full path of the "
+              "service's fastmcp folder")
+    if problem is None and shared[0] and shared != storage_identity(os.environ):
+        problem = "the service's service.env names a shared session storage, which this environment does not"
+        remedy = ("Set EVERMATTER_OAUTH_STORAGE_URL, its namespace and its token in the environment that starts this "
+                  "command, as service.env sets them")
+    if problem is not None and not named:
+        if writes:
+            raise _SessionStoreRefused(f"{problem}. {remedy}")
+        print(f"warning: {problem}; the session store comes from this environment alone", file=sys.stderr)
+    if (ignored := _ignored_store(folder)) is not None:
+        if writes:
+            raise _SessionStoreRefused(
+                f"{ignored}. To use the store in force, run from another directory. "
+                f"{folder_settings.OWN_FOLDER}: to use the folder's store, export its line yourself"
+            )
+        print(f"warning: {ignored}", file=sys.stderr)
+
+
+def _ignored_store(folder: dict[str, str]) -> str | None:
+    """What to say when the working folder's `.env` names another session store than the one in force, or None."""
+    from .agenda_session import store_home
+    from .session_settings import session_store_name, storage_identity
+
+    storage = storage_identity(folder)
+    if storage[0] and storage != storage_identity(os.environ):
+        return ("the EVERMATTER_OAUTH_STORAGE_URL line in the working-directory .env is ignored; the session store in "
+                f"force is {session_store_name()}")
+    home = store_home(folder)
+    if home is None:
+        return None
+    if storage_identity(os.environ)[0]:
+        # A folder that sets the shared storage itself keeps no sessions under its FASTMCP_HOME.
+        same = bool(storage_identity(folder)[0])
+    else:
+        from fastmcp import settings
+
+        # As text: only the folder names `home`, so nothing asks the system about it.
+        in_force = (os.path.abspath(settings.home), os.path.realpath(settings.home))
+        same = os.path.normcase(os.path.abspath(home)) in map(os.path.normcase, in_force)
+    if same:
+        return None
+    return (f"the FASTMCP_HOME line in the working-directory .env is ignored; the session store in force is "
+            f"{session_store_name()}")
+
+
+def _build_auth_session_authority(*, writes: bool = False):
     """Load operator configuration and reuse the HTTP auth authority factory.
 
     Keeping this adapter tiny makes the CLI and HTTP paths share the exact same
     issuer, audience, storage namespace, and local-vs-HA selection without
     importing server auth during unrelated CLI startup.
     """
-    _load_cwd_dotenv(refuse_conflicts=True)
-    from . import env_compat
-
-    env_compat.promote_legacy()
+    _load_session_settings(writes=writes)
     base_url = os.environ.get("EVERMATTER_BASE_URL", "").strip().rstrip("/")
     if not base_url:
         raise ValueError("EVERMATTER_BASE_URL is required for session administration")
@@ -430,26 +576,26 @@ def _issue_local_main(args: argparse.Namespace) -> int:
     no usable session behind: the new session is revoked before returning.
     """
     from .auth_sessions import SessionStoreUnavailable
-    from .local_ingress import LOCAL_SCOPES
 
     output = Path(args.output).expanduser()
     if output.exists() or output.is_symlink():
         print(f"issue-local: {output} already exists; choose a new path", file=sys.stderr)
         return 2
     try:
-        _load_cwd_dotenv(refuse_conflicts=True)
+        _load_session_settings(writes=True)
     except _DotenvConflict as conflict:
         print(_dotenv_conflict_message("auth issue-local", conflict), file=sys.stderr)
         return 2
-    from . import env_compat
-
-    env_compat.promote_legacy()
+    except _SessionStoreRefused as refusal:
+        print(f"auth issue-local: not run: {refusal}.", file=sys.stderr)
+        return 2
     try:
         from .server_auth import build_local_session_authority
-        from .session_settings import local_owner_identity
+        from .session_settings import LOCAL_SCOPES, local_owner_identity
 
         identity = local_owner_identity()
         authority = build_local_session_authority()
+        _say_unused_file()
     except (SessionStoreUnavailable, OSError):
         print(
             "session authority unavailable; check storage configuration and connectivity",
@@ -457,7 +603,7 @@ def _issue_local_main(args: argparse.Namespace) -> int:
         )
         return 1
     except (ValueError, RuntimeError) as error:
-        print(f"auth configuration error: {error}", file=sys.stderr)
+        _say_unused_file(error)
         return 2
 
     async def run():
@@ -551,12 +697,16 @@ def _auth_main(argv: list[str]) -> int:
         if args.reason is not None and not args.reason.strip():
             parser.error("--reason must not be empty")
 
-    from .auth_sessions import SessionStoreUnavailable
+    from .auth_sessions import SessionStoreUnavailable, UnreadableRecord
 
     try:
-        authority = _build_auth_session_authority()
+        authority = _build_auth_session_authority(writes=args.command == "revoke")
+        _say_unused_file()
     except _DotenvConflict as conflict:
         print(_dotenv_conflict_message(f"auth {args.command}", conflict), file=sys.stderr)
+        return 2
+    except _SessionStoreRefused as refusal:
+        print(f"auth {args.command}: not run: {refusal}.", file=sys.stderr)
         return 2
     except (SessionStoreUnavailable, OSError):
         print(
@@ -565,7 +715,7 @@ def _auth_main(argv: list[str]) -> int:
         )
         return 1
     except (ValueError, RuntimeError) as error:
-        print(f"auth configuration error: {error}", file=sys.stderr)
+        _say_unused_file(error)
         return 2
 
     async def run() -> dict[str, object]:
@@ -573,7 +723,9 @@ def _auth_main(argv: list[str]) -> int:
             from .governance.principal import remote_owner_binding
 
             records = await authority.list_sessions()
-            current_generation = await authority.current_generation()
+            # Reading the generation creates it, so an empty store is left as it is: a record there would
+            # tell `revoke --all` that the store knows this signing key.
+            current_generation = await authority.current_generation() if records else ""
             binding = remote_owner_binding()
             return {
                 "sessions": [
@@ -589,6 +741,12 @@ def _auth_main(argv: list[str]) -> int:
             args.reason or ("operator-revoke-all" if args.revoke_all else "operator-revocation")
         ).strip()
         if args.revoke_all:
+            try:
+                known = await authority.has_generation()
+            except UnreadableRecord as error:
+                raise _DamagedGeneration(authority.generation_place()) from error
+            if not known:
+                return {"revoked_all": False}
             await authority.replace_generation()
             return {"revoked_all": True}
         revoked = await authority.tombstone(args.session_id, reason=reason)
@@ -596,6 +754,14 @@ def _auth_main(argv: list[str]) -> int:
 
     try:
         result = asyncio.run(run())
+    except _DamagedGeneration as damage:
+        print(
+            "auth revoke --all: no session ended. The record that every session is checked against is damaged. "
+            f"To repair it, delete {damage}. The service then starts a new record, which ends every session "
+            "issued before.",
+            file=sys.stderr,
+        )
+        return 1
     except SessionStoreUnavailable:
         print(
             "session authority unavailable; check storage configuration and connectivity",
@@ -603,6 +769,19 @@ def _auth_main(argv: list[str]) -> int:
         )
         return 1
 
+    if args.command == "revoke" and args.revoke_all:
+        from .session_settings import session_store_name
+
+        store = session_store_name()
+        if not result["revoked_all"]:
+            print(
+                f"auth revoke --all: no session ended. The session store in force ({store}) holds no record of this "
+                "signing key; check EVERMATTER_JWT_SIGNING_KEY and which store the service uses.",
+                file=sys.stderr,
+            )
+            return 1
+        if args.json:
+            print(f"auth revoke --all: the session store is {store}", file=sys.stderr)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
     elif args.command == "sessions":
@@ -623,12 +802,12 @@ def _auth_main(argv: list[str]) -> int:
                     f"{row['github_login']}  {row['issued_at']}"
                 )
     elif result.get("revoked_all"):
-        print("Revoked all durable MCP sessions.")
+        print(f"Revoked all durable MCP sessions in {store}.")
     elif result.get("revoked"):
         print(f"Revoked session {result['session_id']}.")
     else:
         print(f"Session {result['session_id']} was not found.")
-    return 0
+    return 1 if result.get("revoked") is False else 0
 
 
 def _sign_out_main(service: str | None) -> int:
@@ -1395,7 +1574,7 @@ def _send_upload_session(
     return 1
 
 
-def _serve_main(argv: list[str]) -> int:
+def _serve_parser() -> argparse.ArgumentParser:
     # Static protocol examples keep help independent of optional product imports.
     parser = argparse.ArgumentParser(
         prog="evermatter",
@@ -1430,7 +1609,11 @@ def _serve_main(argv: list[str]) -> int:
         default=8765,
         help="Bind port for HTTP transports (default: 8765).",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def _serve_main(argv: list[str]) -> int:
+    args = _serve_parser().parse_args(argv)
 
     from . import server
     from .cli_ops import OpError
@@ -2125,9 +2308,13 @@ def _doctor_main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
 
-    _load_cwd_dotenv()
-    from . import env_compat
+    from . import env_compat, folder_settings
 
+    # Before the file is looked at to load it: a command that stops prints only why.
+    if args.remove_retained_replica and (stopped := folder_settings.replica_removal_refusal()) is not None:
+        print(stopped, file=sys.stderr)
+        return 2
+    _load_cwd_dotenv()
     env_compat.promote_legacy()
     if args.remove_retained_replica:
         from .cli_ops import OpError
@@ -2770,7 +2957,7 @@ def _logs_main(argv: list[str]) -> int:
     choices = obs_cli.file_aliases()
     parser = argparse.ArgumentParser(
         prog="evermatter logs",
-        description="Tail, grep, or verify the per-process JSONL log files.",
+        description="Tail, grep, or verify the per-process JSONL log files, or close a latency item of the call ledger.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -2787,6 +2974,11 @@ def _logs_main(argv: list[str]) -> int:
         "verify",
         help="check the call ledger's hash chain for dropped, reordered, or edited rows",
     )
+    close = subcommands.add_parser(
+        "close-item",
+        help="close the open latency item of a name when no call decides about it any more",
+    )
+    close.add_argument("name", help="the name as `evermatter doctor` shows it, with ` (deep)` for a deep search")
 
     args = parser.parse_args(argv)
 
@@ -2798,6 +2990,13 @@ def _logs_main(argv: list[str]) -> int:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
+
+    if args.command == "close-item":
+        from . import latency_watch
+
+        closed, told = latency_watch.close_item(args.name)
+        print(told, file=sys.stdout if closed else sys.stderr)
+        return 0 if closed else 1
 
     path = obs_cli.resolve_log_file(args.file)
     if args.command == "tail":
@@ -2911,8 +3110,12 @@ def _lease_schema_admission_main(
 ) -> int:
     from . import writer_lease
 
-    operator_token = os.environ.get("EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN", "").strip()
-    if not operator_token:
+    try:
+        operator_token = writer_lease._credential(os.environ, "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+    except ValueError as error:
+        _lease_print_error(str(error), as_json=as_json)
+        return 1
+    if operator_token is None:
         _lease_print_error(
             "schema admission requires EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN.",
             as_json=as_json,
@@ -3361,10 +3564,13 @@ def _intake_main(argv: list[str]) -> int:
                        help="the save is not there: let the agent send it again")
     args = parser.parse_args(argv)
 
-    from . import context_refs, write_intake, write_intake_settle
+    from . import context_refs, write_intake, write_intake_settle, writer_lease
     from .cli_ops import OpError
     from .vault import resolve_local_vault
 
+    starting = OpError(
+        "SERVICE_STARTING", "Evermatter is starting; try again shortly.",
+        "Run the same command again in a few seconds.")
     try:
         root = resolve_local_vault(args.vault)
     except RuntimeError as e:
@@ -3383,6 +3589,9 @@ def _intake_main(argv: list[str]) -> int:
             except OpError as error:
                 result = error.as_public_dict()
                 failed = True
+            except writer_lease.IdempotencyInitializationBusy:
+                result = starting.as_public_dict()
+                failed = True
             results.append({"ref": ref, **result})
         print(json.dumps(results, indent=2, ensure_ascii=False))
         return int(failed)
@@ -3399,6 +3608,11 @@ def _intake_main(argv: list[str]) -> int:
             result = write_intake_settle.settle(root, ref, args.outcome)
         else:
             result = write_intake.dismiss(root, args.refs[0], effect_checked=args.effect_checked)
+    except writer_lease.IdempotencyInitializationBusy:
+        # The service holds the idempotency store's initialization lock while it restarts, and every open of the
+        # intake store waits on it through the identity coordination, so a read cannot skip it. Say so, not a traceback.
+        print(json.dumps(starting.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)
+        return 1
     except OpError as error:
         print(json.dumps(error.as_public_dict(), indent=2, ensure_ascii=False), file=sys.stderr)
         return 1
@@ -3970,7 +4184,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import init as init_module
-    from .cli_ops import OpError
+    from .cli_ops import OpError, one_line
     from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
@@ -3997,12 +4211,12 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     else:
         print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
-        print(f"  {managed_join(f'_Schema/{relative}')}")
+        print(one_line(f"  {managed_join(f'_Schema/{relative}')}"))
     if report["declined"]:
         kept = len(report["declined"])
         print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
-            print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
+            print(one_line(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}"))
     if not report["applied"]:
         print("Re-run with --apply to delete.")
     return 0
@@ -4307,6 +4521,44 @@ def _package_skills_main(argv: list[str]) -> int:
     return 0
 
 
+def _install_antigravity(args: argparse.Namespace) -> int:
+    """`install-hook --client antigravity`: one plugin holds the hooks, the rule, the skills and the connection."""
+    from . import antigravity_plugin
+    from .env_compat import inherited_environment
+
+    try:
+        if args.check:
+            report = antigravity_plugin.check()
+        else:
+            route = antigravity_plugin.connection(
+                mcp_url=args.mcp_url, vault=args.vault, environ=dict(inherited_environment()), cwd=Path.cwd()
+            )
+            report = antigravity_plugin.install(route)
+    except (OSError, RuntimeError, ValueError) as e:
+        print(f"evermatter install-hook: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report))
+        return 0 if report["success"] else 1
+    if args.check:
+        said = f"[{'ok' if report['success'] else '!!'}] antigravity: {report['installed'] or 'no plugin'}"
+        print(said if report["success"] else f"{said}. {report['outcome']}")
+        for name in report["differs"][:10]:
+            print(f"  differs: {name}")
+        if not report["success"]:
+            print("Run `evermatter install-hook --client antigravity` to install this package's plugin.")
+        return 0 if report["success"] else 1
+    print(f"{report['outcome']} It connects to {report['connection']}.")
+    if report["server_answered"] is False:
+        print("That server did not answer now. Antigravity connects when it runs.")
+    print("Remove it with `agy plugin uninstall evermatter`.")
+    print(
+        "If Antigravity is open, close it now and start it again: until then it goes on with its old server. "
+        "Before a later change of the connection, close it first."
+    )
+    return 0
+
+
 def _install_hook_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter install-hook",
@@ -4317,15 +4569,28 @@ def _install_hook_main(argv: list[str]) -> int:
             "a UserPromptSubmit hook that reminds the agent to consult the KB before "
             "answering (read), plus structural PreCompact/SessionStart recovery. "
             "Claude also supports SessionEnd; pinned Codex 0.144.3 does not. "
+            "For Antigravity it installs one plugin with the connection, the "
+            "skills, the rule and the hooks. "
             "Language-agnostic and cheap (gated + cooldown). "
             "Re-running is idempotent."
         ),
     )
     parser.add_argument(
         "--client",
-        choices=("claude", "codex", "all"),
+        choices=("claude", "codex", "antigravity", "all"),
         default=None,
-        help="client hook config to wire/check (default: claude for install; both for --check)",
+        help=(
+            "client hook config to wire/check (default: claude for install; claude and codex for --check, "
+            "which `all` means too)"
+        ),
+    )
+    connection = parser.add_mutually_exclusive_group()
+    connection.add_argument(
+        "--mcp-url",
+        help="with --client antigravity: the server that the plugin connects to (default: the one your other clients use)",
+    )
+    connection.add_argument(
+        "--vault", help="with --client antigravity: the vault folder of a server that the plugin starts itself"
     )
     parser.add_argument(
         "--activation-mode",
@@ -4392,6 +4657,15 @@ def _install_hook_main(argv: list[str]) -> int:
         or args.refresh_max_activation_chars is not None
     ) and (args.check or args.uninstall or args.client == "all"):
         parser.error("checkpoint selection requires a single-client installation")
+    if args.client == "antigravity":
+        if args.uninstall:
+            parser.error("remove the plugin with `agy plugin uninstall evermatter`")
+        known = {"client", "check", "json", *(() if args.check else ("mcp_url", "vault"))}
+        if others := sorted(name for name, value in vars(args).items() if value and name not in known):
+            parser.error(f"--client antigravity takes no {', '.join('--' + name.replace('_', '-') for name in others)} here")
+        return _install_antigravity(args)
+    if args.mcp_url or args.vault:
+        parser.error("--mcp-url and --vault belong to --client antigravity")
 
     from . import install_hook as hook_module
 
@@ -4747,7 +5021,9 @@ def _faces_on_main(argv: list[str]) -> int:
         while face_scan.backfill_running(root):
             progress = face_scan.progress(root)
             total = "unknown" if progress.total is None else progress.total
-            print(f"\rScanned {progress.processed} of {total} pictures.", end="", flush=True)
+            # The return to the start of the line is the product's own, so it goes past `_PlainStream`.
+            print(end="\r", file=getattr(sys.stdout, "_stream", sys.stdout))
+            print(f"Scanned {progress.processed} of {total} pictures.", end="", flush=True)
             time.sleep(2)
     except KeyboardInterrupt:
         face_scan.stop_backfill(root, timeout=30)
@@ -5825,6 +6101,47 @@ def _normalize_cli_edit(cmd, raw: dict, cli_ops) -> dict:  # noqa: ANN001
     )
 
 
+#: The control characters, which a terminal obeys instead of showing them, except the tab and the end of a line.
+_TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class _PlainStream:
+    """A text stream that writes a space for each control character."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        return self._stream.write(_TERMINAL_CONTROL.sub(" ", text))
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+    def __getattr__(self, name: str):
+        return getattr(self._stream, name)
+
+
+@contextlib.contextmanager
+def _plain_output(*, as_written: tuple[str, ...] = ()) -> Iterator[None]:
+    """What a command prints here for a person to read is plain text, whatever a saved title or path holds.
+
+    `as_written` names the streams that keep every character.
+    """
+    with contextlib.ExitStack() as streams:
+        if "stdout" not in as_written:
+            streams.enter_context(contextlib.redirect_stdout(_PlainStream(sys.stdout)))
+        if "stderr" not in as_written:
+            streams.enter_context(contextlib.redirect_stderr(_PlainStream(sys.stderr)))
+        yield
+
+
+def _plain_command(name: str, argv: list[str]) -> contextlib.AbstractContextManager[None]:
+    """`_plain_output` for a whole command, but for its JSON and for the streams that `_AS_WRITTEN` names."""
+    as_written = _AS_WRITTEN.get(name, ())
+    return _plain_output(as_written=(*as_written, "stdout") if "--json" in argv else as_written)
+
+
 def _print_adopt_human(result: dict) -> None:
     summary = result.get("summary") or {}
     totals = summary.get("totals") or {}
@@ -5884,7 +6201,10 @@ def _print_adopt_human(result: dict) -> None:
             print(f"  Ref: {plan.get('proposal_ref')}")
 
 
+@_plain_output()
 def _print_human(result, *, op: str | None = None) -> None:
+    from .cli_ops import one_line
+
     specialized_op = op in {"adopt", "adopt_vault", "review_memory", "triage_memory"}
     if specialized_op and isinstance(result, dict):
         # A committed write answers with an outcome sentence; its leaf is under `diagnostics`.
@@ -5903,13 +6223,13 @@ def _print_human(result, *, op: str | None = None) -> None:
             print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
             return
     if op in {"adopt", "adopt_vault"} and isinstance(result, dict):
-        _print_adopt_human(result)
+        _print_adopt_human(one_line(result))
         return
     if op == "review_memory" and isinstance(result, dict) and "items" in result:
-        _print_review_human(result)
+        _print_review_human(one_line(result))
         return
     if op == "triage_memory" and isinstance(result, dict):
-        _print_triage_human(result)
+        _print_triage_human(one_line(result))
         return
     if isinstance(result, dict) and isinstance(result.get("hits"), list) and "user_summary" in result:
         # A search reply: the human view lists the hits and then prints the notice;
@@ -5917,7 +6237,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         rest = {key: value for key, value in result.items() if key not in {"user_summary", "notice"}}
         _print_human(rest["hits"] if set(rest) == {"hits"} else rest, op=op)
         if isinstance(result.get("notice"), str):
-            print(f"note: {result['notice']}")
+            print(f"note: {one_line(result['notice'])}")
         return
     if (
         isinstance(result, dict)
@@ -5929,7 +6249,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         )
     ):
         _print_human(result["hits"], op=op)
-        referents = result["referents"]
+        referents = one_line(result["referents"])
         resolved = ", ".join(
             str(item.get("title") or item.get("path") or "")
             for item in referents.get("resolved") or []
@@ -5949,8 +6269,7 @@ def _print_human(result, *, op: str | None = None) -> None:
             return
         for item in result:
             if isinstance(item, dict) and "path" in item:
-                title = item.get("title") or ""
-                print(f"{item['path']}  {title}".rstrip())
+                print(one_line(f"{item['path']}  {item.get('title') or ''}").rstrip())
             else:
                 print(json.dumps(item, ensure_ascii=False, default=str))
     else:
@@ -6106,7 +6425,8 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
             if "--json" in argv:
                 print(json.dumps(cli_ops.envelope(False, error=err), default=str))
             else:
-                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                with _plain_output():
+                    print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             return 1
 
     parser = _CLIParser(prog="kb", description="Query and write the local vault.")
@@ -6213,12 +6533,13 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
                 reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
             print(json.dumps(reply, default=str))
         else:
-            print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
-            # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
-            if fate := cli_ops.person_fate(err):
-                print(fate, file=sys.stderr)
-            if err.get("remediation"):
-                print(err["remediation"], file=sys.stderr)
+            with _plain_output():
+                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
+                if fate := cli_ops.person_fate(err):
+                    print(fate, file=sys.stderr)
+                if err.get("remediation"):
+                    print(err["remediation"], file=sys.stderr)
         return 1
     finally:
         from . import writer_lease
@@ -6540,6 +6861,15 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "move-state",
     }
 )
+#: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
+#: JSON that needs no `--json`, the progress bars of a download, and a screen. A stream of bytes has no text to change.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_AS_WRITTEN: dict[str, tuple[str, ...]] = {
+    "attach": ("stdout",),
+    "intake": ("stdout",),
+    "warm": ("stderr",),
+    "tui": ("stdout", "stderr"),
+}
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
@@ -6553,13 +6883,14 @@ def _run_command(name: str, argv: list[str], *, unread_layout: Exception | None 
     """
     from .vault_store import cli_fence
 
-    try:
-        if unread_layout is not None:
-            cli_fence.refuse_unread_layout([name, *argv], unread_layout)
-        return _COMMANDS[name](argv)
-    except cli_fence.StoreFenceRefusal as refused:
-        print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
-        return 1
+    with _plain_command(name, argv):
+        try:
+            if unread_layout is not None:
+                cli_fence.refuse_unread_layout([name, *argv], unread_layout)
+            return _COMMANDS[name](argv)
+        except cli_fence.StoreFenceRefusal as refused:
+            print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":

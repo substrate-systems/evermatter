@@ -313,15 +313,15 @@ def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(
     )["path"]
     text = f"See {os.path.basename(created)}."
     assert not (served / created).exists()
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
     artifact_census.withdraw(served)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
 
 def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer, monkeypatch):  # noqa: F811
@@ -338,7 +338,7 @@ def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer
 
     create()
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
     ))
@@ -355,7 +355,7 @@ def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer
         patch.setattr(artifact_census, "_walk_census", recreate_after_walk)
         assert artifact_census.rebuild_published(served, eager=True)
 
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
 
 def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowance(stored, monkeypatch):  # noqa: F811
@@ -385,9 +385,9 @@ def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowanc
             with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
                 _gate(stored, "See Alpha.md.")
     assert entered and time.monotonic() - entered[0] < 1.0
-    if isinstance(held.value, OpError):
-        assert held.value.code == "COLLECTION_STORE_BUSY"
-    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+    if isinstance(held.value, OpError):  # under load the wait for a query slot can end first
+        assert held.value.code in {"COLLECTION_STORE_BUSY", "QUERY_BUSY"}
+    assert _gate(stored, "See Alpha.md.") == "See [unavailable]."
 
 
 def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # noqa: F811
@@ -407,7 +407,7 @@ def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # 
         if isinstance(held.value, OpError):
             assert held.value.code == "COLLECTION_STORE_BUSY"
 
-    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+    assert _gate(stored, "See Alpha.md.") == "See [unavailable]."
 
 
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(

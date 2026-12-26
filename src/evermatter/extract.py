@@ -48,6 +48,8 @@ from . import (
     capture_metadata,
     diarizer_sidecar,
     language_runs,
+    media_open,
+    page_text,
     runtime_resources,
     speech_tracks,
 )
@@ -64,6 +66,7 @@ from .asr_facts import (
     AsrFacts,
 )
 from .capture_metadata import CaptureFacts
+from .env_compat import no_dotenv_autoload
 from .media_types import (
     DOC_READERS as _DOC_READERS,
 )
@@ -76,11 +79,20 @@ from .media_types import (
 from .media_types import (
     media_type_for as _registry_media_type_for,
 )
-from .ocr_facts import OcrFacts, OcrWords
+from .ocr_facts import (
+    LARGER_LIMIT,
+    LIMIT,
+    PAGE_NOTICE,
+    OcrFacts,
+    OcrWords,
+    incomplete_engine,
+    with_incomplete_notice,
+    without_notices,
+)
 from .speech_tracks import Track
 
 if TYPE_CHECKING:
-    from .ocr_models import OcrReading
+    from .ocr_models import OcrReading, ReadingStart
 
 log = logging.getLogger(__name__)
 
@@ -158,9 +170,13 @@ class ExtractResult:
 
         An empty extraction takes a placeholder, so that it is not read as unfinished. When OCR read
         words and every one fell under the floor, the section that holds them is the record, and the
-        text stays empty.
+        text stays empty. An incomplete reading of a picture opens with the sentence that says so.
         """
         text = self.text.strip()
+        if self.ocr is not None and self.ocr.incomplete:
+            from . import ocr_models
+
+            return with_incomplete_notice(text, self.ocr.incomplete, listed=ocr_models.reads_with_a_list())
         if text or (self.ocr is not None and self.ocr.low_confidence_text):
             return text
         return NO_TEXT_DETECTED
@@ -173,6 +189,20 @@ class ExtractionUnavailable(Exception):
     def missing_module(self) -> str | None:
         """The top-level module whose import failed anywhere in the cause chain, else None."""
         return _missing_module(self)
+
+
+class ModelNameRefused(ExtractionUnavailable):
+    """The working directory holds an entry with the speech model's name, so no engine got it."""
+
+
+def _require_hub_name(model_name: str) -> str:
+    """`model_cache.require_hub_name`, with a refusal that a media job reports as unavailable."""
+    from . import model_cache
+
+    try:
+        return model_cache.require_hub_name(model_name)
+    except model_cache.ModelNameShadowed as refusal:
+        raise ModelNameRefused(str(refusal)) from refusal
 
 
 class UnsupportedLanguage(Exception):
@@ -270,6 +300,7 @@ def extract_text(
     diarize: bool | None = None,
     tracks: object = None,
     scene_frame: bool = False,
+    reading_start: ReadingStart | None = None,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -289,6 +320,9 @@ def extract_text(
     single_voice}` (`speech_tracks.declaration`). Without it, published fields that the speech
     data maps to a microphone decide; the shipped data maps none, so the file is read as one mix
     from its first audio stream.
+
+    `reading_start` says how the OCR of a picture or a PDF starts and how much time it has
+    (`ocr_models.ReadingStart`). A file that no pass could read within its limits raises `ocr_models.OcrStopped`.
     """
     p = Path(path)
     mt = media_type or media_type_for(p)
@@ -306,12 +340,13 @@ def extract_text(
         if mt == "video":
             result.capture = capture_metadata.read(p, mt)
         return result
+    reading = {} if reading_start is None else {"start": reading_start}
     if mt == "image":
-        result = _ocr_image(p, scene_frame=scene_frame)
+        result = _ocr_image(p, scene_frame=scene_frame, **reading)
         result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "pdf":
-        return _extract_pdf(p)
+        return _extract_pdf(p, **reading)
     # The registry names each document kind's library; each one has its own code here.
     match _DOC_READERS.get(mt):
         case "markitdown":
@@ -468,6 +503,7 @@ def _get_whisper():
         with _WHISPER_LOCK:
             if _WHISPER is not None and not (on_cpu and _runs_on_cuda(_WHISPER)):
                 return _WHISPER
+            _require_hub_name(WHISPER_MODEL)
             # A job moved to the CPU replaces a GPU model; the media child ends after that job.
             _WHISPER = _WHISPER_FREE_MIB = None
             selection = asr_runtime.select_asr_runtime()
@@ -487,7 +523,7 @@ def _get_whisper():
 
             def load(chosen: asr_runtime.ASRSelection):
                 return WhisperModel(
-                    WHISPER_MODEL,
+                    _require_hub_name(WHISPER_MODEL),
                     device=chosen.device,
                     compute_type=chosen.compute_type,
                     cpu_threads=runtime_resources.resolve_policy().cpu_threads,
@@ -1016,8 +1052,7 @@ class _MlxSegment:
 class MlxWhisperBackend:
     """mlx-whisper on Apple Silicon (Metal GPU) — what accelerates ASR on a Mac, since
     faster-whisper/CTranslate2 has no Metal path. Audio is decoded via PyAV (the shared
-    16 kHz whisper timebase) when faster-whisper is present, else the file path is handed
-    to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
+    16 kHz whisper timebase). MLX caches the model in memory after the first load."""
 
     @staticmethod
     def _require_mlx():
@@ -1029,13 +1064,11 @@ class MlxWhisperBackend:
 
     @staticmethod
     def _load_audio(path: Path):
-        """16 kHz mono float32 array via PyAV when available (no ffmpeg, shared timebase);
-        else the path string, which mlx-whisper decodes itself (via ffmpeg)."""
+        """The speech model's samples through the shared decoder; mlx-whisper's own loader is never given a path."""
         try:
-            from faster_whisper.audio import decode_audio
-        except ImportError:
-            return str(path)
-        return decode_audio(str(path), sampling_rate=16000)
+            return _decode_audio_float32(path)
+        except ImportError as e:
+            raise ExtractionUnavailable(f"PyAV not installed: {e}") from e
 
     def transcribe(
         self,
@@ -1051,11 +1084,13 @@ class MlxWhisperBackend:
         if multilingual or languages:
             raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
         # A track needs its own stream or channel, which mlx-whisper's loader cannot select.
         audio = self._load_audio(path) if track is None else _decode_audio_float32(path, track)
-        result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
+        model = _require_hub_name(MLX_WHISPER_MODEL)
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=model, **options)
         if report is not None:
             report.language = result.get("language")
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
@@ -1065,6 +1100,7 @@ class MlxWhisperBackend:
         import numpy as np
 
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # A 1 s silent buffer forces the download + model load into MLX's in-memory cache
         # (public API only — no reliance on mlx-whisper internals), so the first real job
         # isn't a cold start.
@@ -1641,9 +1677,7 @@ def _diarizer_timeout(path: Path) -> float:
             pass
     duration = 0.0
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             if container.duration:  # AV_TIME_BASE microseconds
                 duration = float(container.duration) / 1_000_000.0
     except Exception:  # noqa: BLE001 — can't probe → use the floor
@@ -1937,9 +1971,7 @@ def _has_audio_stream(path: Path) -> bool:
     """True if the container has an audio stream. On any probing error, assume yes
     (let Whisper try) rather than wrongly skipping a transcribable file."""
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             return any(s.type == "audio" for s in container.streams)
     except Exception:  # noqa: BLE001 — can't probe → don't pre-empt Whisper
         return True
@@ -1994,23 +2026,26 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
+def _ocr_png(source: Path, *, combined: bool = True, **options: ReadingStart) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass.
+
+    `options` may hold the `start` of a picture.
+    """
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source, combined=combined)
+        return ocr_models.read_image(cmd, source, combined=combined, **options)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
 
-def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
+def _ocr_image(path: Path, *, scene_frame: bool = False, start: ReadingStart | None = None) -> ExtractResult:
     from . import image_codecs, ocr_models, ocr_second_reader
 
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         try:
             image = image_codecs.open_image(path)
@@ -2028,9 +2063,10 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
             upright = img.size
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
-        reading = _ocr_png(source)
-        # The second reader reads the PNG that Tesseract read, so it runs before the file goes.
-        second = ocr_second_reader.read_again(
+        reading = _ocr_png(source) if start is None else _ocr_png(source, start=start)
+        # The second reader reads the PNG that Tesseract read, so it runs before the file goes. Its thresholds were
+        # set on the whole always-read pass, so an incomplete reading gets none.
+        second = None if reading.incomplete else ocr_second_reader.read_again(
             reading, source, tesseract_cmd=resolve_tesseract_cmd(), scene_frame=scene_frame
         )
     # Words under the confidence floor stay in the sidecar, outside the text every search reads.
@@ -2047,6 +2083,7 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip()),
         # A second reader's text has no boxes, so Tesseract's words do not describe the searched text.
         words=None if replaced or scene_frame else _boxed_words(reading, text, upright),
+        incomplete=reading.incomplete,
     )
     return ExtractResult(
         text=text,
@@ -2100,7 +2137,9 @@ def leading_pages(text: str, count: int) -> tuple[str, ...]:
     """The text of pages 1 to `count` of a PDF extraction, read back from its `page_marker` lines.
 
     A page that held no text has no marker and reads as "". Text with no marker at all reads as page 1.
+    The lines that say a reading was stopped are no page's text.
     """
+    text = without_notices(text)
     pages = [""] * count
     marks: list[re.Match[str]] = []
     for mark in _PAGE_MARKER_LINE.finditer(text):
@@ -2115,7 +2154,7 @@ def leading_pages(text: str, count: int) -> tuple[str, ...]:
     return tuple(pages)
 
 
-def _extract_pdf(path: Path) -> ExtractResult:
+def _extract_pdf(path: Path, *, start: ReadingStart | None = None) -> ExtractResult:
     try:
         import pypdfium2 as pdfium
     except ImportError as e:
@@ -2127,6 +2166,9 @@ def _extract_pdf(path: Path) -> ExtractResult:
     ocr_pages = 0
     scanned_pages = 0
     refused_pages: list[int] = []
+    stopped_pages: list[int] = []
+    unreadable: ocr_models.OcrFailed | None = None
+    pages_lost = 0
     unread_pages: list[int] = []
     no_engine: ExtractionUnavailable | None = None
     # PDFium answers a failed allocation of its own by aborting the process, which the media worker
@@ -2142,7 +2184,8 @@ def _extract_pdf(path: Path) -> ExtractResult:
             raise
         return _extract_damaged_pdf(path, refusal)
     with doc:
-        for number in range(1, len(doc) + 1):
+        page_count = len(doc)
+        for number in range(1, page_count + 1):
             page = doc[number - 1]
             try:
                 page_text = pdf_page_text(page)
@@ -2150,21 +2193,27 @@ def _extract_pdf(path: Path) -> ExtractResult:
                     # Scanned/image-only page → rasterize and OCR it.
                     scanned_pages += 1
                     try:
-                        ocr_text = _ocr_pdf_page(page)
-                    except ocr_models.OcrFailed:
-                        # Tesseract refused this page's image for a reason other than memory: the page
-                        # is damaged, so it stays unread and the rest of the document completes.
-                        refused_pages.append(number)
-                        ocr_text = ""
+                        ocr_text, stopped = _ocr_pdf_page(page) if start is None else _ocr_pdf_page(page, start)
+                    except ocr_models.OcrFailed as failure:
+                        # Tesseract refused this page's image for a reason other than memory, or no pass over it
+                        # ended within its limit: the page stays unread and the rest of the document completes.
+                        ocr_text, stopped = "", isinstance(failure, ocr_models.OcrStopped)
+                        if not stopped:
+                            refused_pages.append(number)
+                        unreadable = failure if stopped else unreadable or failure
+                        pages_lost += 1
                     except ExtractionUnavailable as missing:
                         # No OCR engine can read the page (no Tesseract binary, say): it stays unread, as it
                         # does when OCR is switched off, and the pages with a text layer are still stored.
                         unread_pages.append(number)
                         no_engine = no_engine or missing
-                        ocr_text = ""
+                        ocr_text, stopped = "", False
                     if ocr_text:
                         page_text = ocr_text
                         ocr_pages += 1
+                    if stopped:
+                        stopped_pages.append(number)
+                        page_text = f"{PAGE_NOTICE}\n{ocr_text}".rstrip()
             finally:
                 page.close()
             if page_text:
@@ -2175,14 +2224,24 @@ def _extract_pdf(path: Path) -> ExtractResult:
     if not parts and no_engine is not None:
         # The same wait as for a switched-off engine: no page was read, and installing OCR reads them.
         raise no_engine
+    if unreadable is not None and pages_lost == page_count:
+        # Completing now would store "no text" for a document of which no page could be read.
+        raise unreadable
     if ocr_pages:
         warnings.append(f"{ocr_pages} scanned page(s) recovered via OCR")
     if unread_pages:
         warnings.append(f"OCR is unavailable for scanned page(s) {', '.join(map(str, unread_pages))}; they are not in the text")
     if refused_pages:
         warnings.append(f"OCR refused scanned page(s) {', '.join(map(str, refused_pages))}; they are not in the text")
-    engine = "pdfium+tesseract" if ocr_pages else "pdfium"
-    return ExtractResult(text="\n\n".join(parts).strip(), media_type="pdf", engine=engine, warnings=warnings)
+    if stopped_pages:
+        warnings.append(f"the reading of page {', '.join(map(str, stopped_pages))} was stopped before its end")
+    engine = "pdfium+tesseract" if ocr_pages or stopped_pages else "pdfium"
+    text = "\n\n".join(parts).strip()
+    if stopped_pages:
+        # Nothing stores the warnings, so the text and the label say it as well.
+        cause = LIMIT if start is None or start.factor == 1 else LARGER_LIMIT
+        text, engine = with_incomplete_notice(text, cause, stopped_pages), incomplete_engine(engine)
+    return ExtractResult(text=text, media_type="pdf", engine=engine, warnings=warnings)
 
 
 def _extract_damaged_pdf(path: Path, refusal: Exception) -> ExtractResult:
@@ -2215,9 +2274,15 @@ def _extract_document(path: Path, media_type: str) -> ExtractResult:
 
     Runs fully local — plugins disabled, no cloud/LLM. PDF deliberately does NOT route
     here: markitdown's PDF path is weaker than PDFium + our scanned-page OCR fallback.
+    A web page whose body is not text, such as one kept in a compressed format, has no text.
     """
+    if media_type == "html":
+        with path.open("rb") as stream:
+            if not page_text.is_text(stream.read(page_text.HEAD_BYTES)):
+                return ExtractResult(text="", media_type=media_type, engine="markitdown")
     try:
-        from markitdown import FileConversionException, MarkItDown, MissingDependencyException
+        with no_dotenv_autoload():
+            from markitdown import FileConversionException, MarkItDown, MissingDependencyException
     except ImportError as e:
         raise ExtractionUnavailable(f"markitdown not installed: {e}") from e
     try:
@@ -2528,19 +2593,19 @@ def _render_pdf_page(page):
         bitmap.close()
 
 
-def _ocr_pdf_page(page) -> str:
-    """Rasterize a PDF page to an image and OCR it.
+def _ocr_pdf_page(page, start: ReadingStart | None = None) -> tuple[str, bool]:
+    """Rasterize a PDF page to an image and OCR it: its text, and whether a pass over it was stopped.
 
     A deployment whose OCR engine is switched off reads only the text layer, so it gets "". A render or
     OCR failure propagates, so that a page lost to a resource failure ends the extraction as a memory
     stop or a failure and never as a stored extraction that lacks the page. `_extract_pdf` alone
-    skips a page that Tesseract refuses as damaged (`OcrFailed`).
+    skips a page that Tesseract refuses as damaged or that no pass could read within its limit (`OcrFailed`).
     """
-    from . import media_engines
+    from . import media_engines, ocr_models
 
     if not media_engines.stage_enabled("image"):
-        return ""
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+        return "", False
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         with _render_pdf_page(page) as image:
             _save_png_for_ocr(image, source, dpi=_PDF_OCR_DPI)
@@ -2551,4 +2616,5 @@ def _ocr_pdf_page(page) -> str:
         page.close()
         # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
         # on pictures, stays off here: a scanned page keeps routing by its detected script.
-        return _ocr_png(source, combined=False).text
+        reading = _ocr_png(source, combined=False) if start is None else _ocr_png(source, combined=False, start=start)
+        return reading.text, reading.incomplete is not None

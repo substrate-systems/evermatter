@@ -26,7 +26,9 @@ import json
 import logging
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -176,16 +178,13 @@ def _keep_pass(kept: _Pass) -> None:
         _KEPT_PASSES[kept.key[0]] = kept
 
 
-def _history_kept(root: Path, spec: Any) -> bool:
-    """False when the registry has no history directory: nothing was ever kept, so nothing is owed.
+def _history_kept(directory: Path) -> bool:
+    """Whether the history path might contain saved versions.
 
-    One stat spares a registry that was never saved the governed check, which walks the path twice.
-    It only withholds rows: a directory that exists still passes `history_refusal` for the caller.
+    Only absence skips the governed checks. Other errors still go through them.
     """
-    from . import registry_history
-
     try:
-        registry_history.history_dir(root, spec.stem).lstat()
+        directory.lstat()
     except FileNotFoundError:
         return False
     except OSError:
@@ -206,21 +205,28 @@ def _additions(
     follows its audience, declared purpose, authorization session and the policy, so rows read for
     one caller are not another's.
     """
-    from .registry_history import HistoryAdmissionRefused
+    from . import registry_history
     from .vocabulary import bootstrap, contract
 
+    if not admitted:
+        return []
+    request_budget.checkpoint()
+    history = registry_history.history_dir(root, "")
+    # One fresh miss covers every registry. Present history still needs per-registry admission.
+    if not _history_kept(history):
+        return []
     policy, tombstones = plane
     since = dt.datetime.now(dt.UTC).date() - dt.timedelta(days=bootstrap.NEW_WINDOW_DAYS)
     found: dict[tuple[str, str], tuple[str, Any]] = {}
     for spec, snapshot in admitted:
         request_budget.checkpoint()
-        if not _history_kept(root, spec):
+        if not _history_kept(history / spec.stem):
             continue
         if contract.history_refusal(root, spec, policy=policy, tombstones=tombstones) is not None:
             continue
         try:
             rows = bootstrap.added_entries(root, spec, snapshot, since=since, after=after)
-        except HistoryAdmissionRefused:
+        except registry_history.HistoryAdmissionRefused:
             continue
         for stamp, key in rows:
             held = found.get((spec.name, key))
@@ -304,11 +310,48 @@ def _suggestions_off() -> bool:
     return envelope.active().get("structural_suggestions") == "off"
 
 
+#: The deliveries of a reply that may still leave the block out, or None when the release fixes the reply.
+_HELD: ContextVar[list[Callable[[dict[str, Any]], None]] | None] = ContextVar("evermatter_vocabulary_held", default=None)
+
+
+@contextmanager
+def held(active: bool = True) -> Iterator[list[Callable[[dict[str, Any]], None]]]:
+    """Hold this call's deliveries: the caller runs each on the packet that its reply delivers, or drops them."""
+    deliveries: list[Callable[[dict[str, Any]], None]] = []
+    token = _HELD.set(deliveries if active else None)
+    try:
+        yield deliveries
+    finally:
+        _HELD.reset(token)
+
+
+def holding() -> list[Callable[[dict[str, Any]], None]] | None:
+    """The deliveries that this call holds (``held``), or None when nothing runs after the release."""
+    return _HELD.get()
+
+
+def delivery(record: Callable[[], bool], charge: int) -> Callable[[dict[str, Any]], None]:
+    """What a caller runs on the packet that its reply delivers: `record` the block when the packet still holds it, and
+    take out one that the packet lost or that could not be recorded."""
+    from . import context_views
+
+    def finish(released: dict[str, Any]) -> None:
+        if released.get("vocabulary_delta") and record():
+            return
+        released.pop("vocabulary_delta", None)
+        context_views.count_attached(released, -charge)
+
+    return finish
+
+
 def for_packet(
     vault_root: Path, packet: dict[str, Any], *, session: str | None = None,
     after_release: list[Callable[[dict[str, Any]], None]] | None = None,
 ) -> None:
     """Attach the owed block to an activation packet, counted inside its `limit_chars`. Never raises."""
+    if (seam := holding()) is not None:
+        # The seam's fit comes after the release, so it decides last whether the reply holds the block.
+        after_release = seam
     try:
         if (packet.get("abstention") or {}).get("reason") == "disabled" or _suggestions_off():
             return
@@ -335,13 +378,8 @@ def for_packet(
         packet["vocabulary_delta"] = owed.block
         context_views.count_attached(packet, charge)
         if after_release is not None:
-            def finish(released: dict[str, Any]) -> None:
-                if released.get("vocabulary_delta") and deliver(owed, vault_root, session=session) is not None:
-                    return
-                released.pop("vocabulary_delta", None)
-                context_views.count_attached(released, -charge)
-
-            after_release.append(finish)
+            after_release.append(
+                delivery(lambda: deliver(owed, vault_root, session=session) is not None, charge))
     except Exception:  # noqa: BLE001 - optional guidance never breaks an activation
         log.debug("vocabulary delta unavailable (non-fatal)", exc_info=True)
         packet.pop("vocabulary_delta", None)

@@ -31,6 +31,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA
 
 from evermatter import (
+    embedding_index,
     embeddings,
     find,
     find_candidates,
@@ -41,20 +42,24 @@ from evermatter import (
     memory_refs,
     picture_terms,
     readiness,
+    recall_migration,
     recall_space,
     runtime_resources,
     semantic_drain,
+    semantic_index,
     warmup,
 )
 from evermatter import vault as vault_module
 from evermatter.embedding_index import (
+    COVERAGE_PREFIX,
     STORE_CURSOR_REVISION,
     STORE_CURSOR_SEQ,
     EmbeddingIndex,
+    StoreRecord,
     StoreStamp,
 )
 from evermatter.ranking_config import DEFAULT_RANKING
-from evermatter.vault_store import mode, read, vectors, write
+from evermatter.vault_store import mode, read, rederive, vectors, write
 
 # The store-mode vault and its writer are that suite's fixtures; a name here is how pytest finds
 # them.
@@ -209,6 +214,143 @@ def test_the_first_pass_stamps_every_embeddable_page_once_and_then_goes_quiet(st
     assert index_of(stored).store_cursor() is not None
     assert first.embedded == len(stamps) and encoded_by_first_pass > 0
     assert (second.embedded, second.purged, len(encoder.texts)) == (0, 0, encoded_by_first_pass)
+
+
+@pytest.mark.parametrize("drained_first", [False, True], ids=["empty-sidecar", "stamped-sidecar"])
+def test_a_restored_store_mode_vault_embeds_each_page_once_in_one_sidecar(
+    stored, encoder, monkeypatch, drained_first
+):
+    # Defect: the recall job planned an initial build of its own beside the drain, so a restored vault was embedded
+    # twice at the same time. It did so too when the drain had finished, because no pointer named the sidecar.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    if drained_first:
+        catch_up(stored)
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    catch_up(stored)
+    with sqlite3.connect(index_of(stored).path) as sidecar:
+        # Counted against the rows, not for repeats: two pages may hold the same text.
+        rows = sum(
+            sidecar.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in ("chunks", "semantic_unit_vectors")
+        )
+    assert encoder.texts and len(encoder.texts) == rows
+    sidecars = [path.name for path in index_of(stored).path.parent.glob("*embeddings*.sqlite")]
+    assert sidecars == [index_of(stored).path.name]
+    assert index_paths.active_sidecar_name(stored) is None
+
+
+def test_recall_is_marked_partly_covered_until_the_drain_has_seen_every_page(stored, encoder):
+    def degraded() -> list[str]:
+        out: list[str] = []
+        find.find(stored, query="harbour pilot", mode="vector", graph=False, rerank=False, degraded_out=out)
+        return out
+
+    assert recall_migration.coverage_unchecked(stored)
+    vectors.drain(stored, pages=1)
+    assert recall_migration.coverage_unchecked(stored) and "embeddings" in degraded()
+    catch_up(stored)
+    assert not recall_migration.coverage_unchecked(stored) and "embeddings" not in degraded()
+
+
+def test_the_recall_job_embeds_the_files_that_the_store_does_not_own_and_leaves_the_drains_rows(
+    stored, encoder, monkeypatch
+):
+    # Defect: with the drain as the only builder, a file outside the store never got a vector after a restore.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
+    outside = stored / "Elsewhere" / "Outside.md"
+    outside.parent.mkdir()
+    outside.write_text("---\ntitle: Outside\n---\n# Outside\n\nA lantern outside the store.\n", encoding="utf-8")
+    recall_migration.will_start(stored)
+    catch_up(stored)
+    drained = sidecar_state(stored)
+    assert recall_migration.coverage_unchecked(stored), "the file outside the store has no vector yet"
+
+    assert recall_migration.run(stored, threading.Event()) == "current"
+
+    assert not recall_migration.coverage_unchecked(stored)
+    assert any("lantern" in text for text in chunk_texts(stored, "Elsewhere/Outside.md"))
+    before = len(encoder.texts)
+    outside.unlink()
+    find.clear_cache()
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    assert len(encoder.texts) == before
+    after = sidecar_state(stored)
+    assert tuple([row for row in rows if vectors.owned(row[0])] for rows in after) == drained
+    others = {row[0] for row in after[0] if not vectors.owned(row[0])}
+    assert others and all(rel.endswith("/_collection.md") for rel in others)
+
+
+def test_the_recall_job_encodes_only_the_new_text_of_a_changed_file_outside_the_store(stored, encoder, monkeypatch):
+    # Defect: one new line in a long log had all of its texts encoded again at the next start.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
+    outside = stored / "Elsewhere" / "Outside.md"
+    outside.parent.mkdir()
+    sections = [f"## Entry {n}\n\n{f'A lantern of lot {n} hangs by the harbour gate. ' * 40}\n" for n in range(6)]
+    outside.write_text("---\ntitle: Outside\n---\n# Outside\n\n" + "\n".join(sections), encoding="utf-8")
+    catch_up(stored)
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    held = chunk_texts(stored, "Elsewhere/Outside.md")
+    assert len(held) > 3
+    before = len(encoder.texts)
+
+    with outside.open("a", encoding="utf-8") as log:
+        log.write("\n## Entry 6\n\nA new buoy was moored today.\n")
+    os.utime(outside, (outside.stat().st_atime, outside.stat().st_mtime + 5))
+    find.clear_cache()
+    assert recall_migration.run(stored, threading.Event()) == "current"
+
+    encoded, now = encoder.texts[before:], chunk_texts(stored, "Elsewhere/Outside.md")
+    assert any("buoy" in text for text in now)
+    assert encoded and not set(encoded) & set(held)
+
+
+def test_a_recall_job_planned_on_an_empty_sidecar_goes_on_when_the_drain_writes_first(stored, encoder):
+    # Defect: the plan of an empty sidecar names no encoder, and the job stopped on it once the drain had written.
+    plan = recall_migration.MigrationPlan(None, None, index_of(stored).path)
+    catch_up(stored)
+    finished, _encoded = recall_migration._pass(stored, plan, should_stop=lambda: False, skip=vectors.owned)
+    assert finished
+
+
+@pytest.mark.parametrize("ends, marked", [("failed", True), ("disabled", False)])
+def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stored, encoder, monkeypatch, ends, marked):
+    # Defect: a job that stopped on an error cleared the mark, although files outside the store had no vectors.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    catch_up(stored)
+    if ends == "failed":
+        monkeypatch.setattr(recall_migration, "_pass", lambda *args, **kwargs: 1 / 0)
+    else:
+        monkeypatch.setenv("EVERMATTER_RECALL_REEMBED", "off")
+    recall_migration.will_start(stored)
+
+    recall_migration._run_logged(stored, threading.Event())
+
+    assert recall_migration.status(stored)["state"] == ends
+    assert recall_migration.coverage_unchecked(stored) is marked
+
+
+def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
+    for number in range(vectors.OWED_RETRIES_PER_TURN + 1):
+        commit(writer, note(f"P{number}", "refused text"), f"Knowledge Base/Notes/P{number}.md")
+    encoder.refuse = "refused"
+    catch_up(stored)
+    assert recall_migration.coverage_unchecked(stored)
+    index_of(stored).purge_paths_if_present(["Knowledge Base/Notes/P0.md"])
+    assert not recall_migration.coverage_unchecked(stored)
 
 
 def test_before_the_drain_runs_the_vector_lane_leaves_out_the_edited_page_and_lexical_find_keeps_it(
@@ -467,7 +609,7 @@ def test_a_drain_killed_between_publications_resumes_with_the_rows_of_an_uninter
     for suffix in ("", "-wal", "-shm"):
         path = index_of(stored).path
         path.with_name(path.name + suffix).unlink(missing_ok=True)
-    embeddings._INDEX_CACHE.clear()
+    embeddings.clear_embedding_indexes()
 
     child = multiprocessing.get_context("spawn").Process(
         target=drain_and_die, args=(dict(os.environ), 2)
@@ -730,12 +872,15 @@ def test_the_store_drain_embeds_the_pages_that_the_file_mode_walk_embeds(vault):
     assert disagreements == {}
 
 
+@pytest.mark.parametrize("gap", ["the store cannot be read", "the only page waits for its vectors"])
 def test_find_reports_the_chunk_lane_degraded_when_the_store_cannot_say_what_to_trust(
-    stored, encoder, monkeypatch
+    stored, writer, encoder, monkeypatch, gap
 ):
-    """A store that cannot be read withholds every page's vectors, and the chunk lane then answers
-    with nothing: `find` must not report that as the lane searching and finding no match."""
+    """A store that cannot be read withholds every page's vectors, and one that was just written withholds
+    those of the new page. The chunk lane then answers with nothing: `find` must not report that as the lane
+    searching and finding no match."""
     catch_up(stored)
+    recall = {ALPHA, BETA}
 
     def lane(degraded: list[str]):
         return find_candidates.collect_candidates(
@@ -747,13 +892,17 @@ def test_find_reports_the_chunk_lane_degraded_when_the_store_cannot_say_what_to_
             keyword_match_paths=lambda *_a, **_k: [],
             outbound_wikilink_paths=lambda *_a, **_k: [],
             get_query_resolver=lambda *_a, **_k: None, record_degradation=lambda _lane: None,
-            degraded_out=degraded, failed_out=[], recall_paths={ALPHA, BETA}, capture_trace=True,
+            degraded_out=degraded, failed_out=[], recall_paths=recall, capture_trace=True,
         )
 
     readable = lane([])
     assert readable.lane_statuses["vector"]["status"] == "participated"
 
-    monkeypatch.setattr(vectors, "in_store_mode", unreadable_mode)
+    if gap == "the store cannot be read":
+        monkeypatch.setattr(vectors, "in_store_mode", unreadable_mode)
+    else:
+        commit(writer, HARBOUR)
+        recall = {ALPHA}
     degraded: list[str] = []
     unproved = lane(degraded)
 
@@ -939,3 +1088,369 @@ def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_
         )
     finally:
         drain.stop()
+
+
+STATEMENTS = (
+    b"---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\n"
+    b"- [decision] The harbour gate closes at dusk ^gate\n- [fact] The buoy is green ^buoy\n"
+)
+
+
+def statement_hits(root) -> int:
+    query = Encoder()(["harbour gate closes at dusk"], is_query=True)[0]
+    return len(index_of(root).search_semantic_units(query, 5))
+
+
+def coverage_versions(root) -> dict[str, int]:
+    """The parser version that each page's statement rows were last cut with."""
+    with closing(sqlite3.connect(index_of(root).path)) as database:
+        rows = database.execute(
+            "SELECT key, json_extract(value, '$.parser_version') FROM meta WHERE substr(key, 1, ?) = ?",
+            (len(COVERAGE_PREFIX), COVERAGE_PREFIX),
+        ).fetchall()
+        units = database.execute("SELECT DISTINCT parent_path, parser_version FROM semantic_unit_vectors").fetchall()
+    found = {key.removeprefix(COVERAGE_PREFIX): version for key, version in rows}
+    assert all(found[path] == version for path, version in units)
+    return found
+
+
+def restart_process() -> None:
+    """A new process knows only what the files hold: its first use opens the sidecar again."""
+    embeddings.clear_embedding_indexes()
+
+
+def raise_parser_version(root, writer_, monkeypatch) -> int:
+    """What a release with a newer parser does: the store derives its pages again, the sidecar waits."""
+    restart_process()
+    version = semantic_index.PARSER_VERSION + 1
+    monkeypatch.setattr(semantic_index, "PARSER_VERSION", version)
+    for _ in range(300):
+        if rederive.settle(root, writer_) == rederive.IDLE:
+            return version
+    raise AssertionError("the store never settled")
+
+
+def watch_pages(monkeypatch, on_page=lambda _rel: None) -> list[str]:
+    """Each page whose rows the drain prepares, in order; `on_page` runs before each and may raise."""
+    real = embeddings.parent_rows_from_source
+    tried: list[str] = []
+
+    def prepare(root, index, rel, body, **kwargs):
+        tried.append(rel)
+        on_page(rel)
+        return real(root, index, rel, body, **kwargs)
+
+    monkeypatch.setattr(embeddings, "parent_rows_from_source", prepare)
+    return tried
+
+
+def test_a_newer_parser_renews_every_pages_statements_without_a_save_or_an_encode(
+    stored, writer, encoder, monkeypatch
+):
+    """After a release with a newer parser, statement search skips every page until its next save."""
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    assert statement_hits(stored) == 2
+    version = raise_parser_version(stored, writer, monkeypatch)
+    assert statement_hits(stored) == 0, "the case needs the fault"
+    encoded, text_hits = len(encoder.texts), hit_paths(stored, "harbour gate")
+    pages = len(coverage_versions(stored))
+    assert ALPHA in text_hits and pages > 2
+
+    for _ in range(pages + 1):
+        drained = vectors.drain(stored, pages=1)
+        assert hit_paths(stored, "harbour gate") == text_hits, "a page lost its text hits during the walk"
+        if not drained.more:
+            break
+
+    assert set(coverage_versions(stored).values()) == {version}
+    assert encoder.texts[encoded:] == []
+    assert statement_hits(stored) == 2
+
+
+def chunk_state(root) -> tuple:
+    """What a reader of the chunk vectors follows: the rows, their log and their generation."""
+    with closing(sqlite3.connect(index_of(root).path)) as database:
+        return (
+            database.execute("SELECT rowid, * FROM chunks ORDER BY rowid").fetchall(),
+            database.execute("SELECT * FROM chunk_path_log ORDER BY file_path").fetchall(),
+            EmbeddingIndex.cache_token(root),
+        )
+
+
+def test_the_renewal_leaves_the_chunk_rows_and_their_generation_alone(stored, writer, encoder, monkeypatch):
+    """Each step of the walk moves the chunk generation: every reader of the chunk vectors catches up
+    for nothing. A page whose chunks exceed the reuse limit is also encoded again for them."""
+    from evermatter import runtime_resources
+
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    before, units, encoded = chunk_state(stored), EmbeddingIndex.unit_cache_token(stored), len(encoder.texts)
+    with closing(sqlite3.connect(index_of(stored).path)) as database:
+        limit = database.execute(
+            "SELECT SUM(2 * length(vector) + 4 * length(CAST(content AS BLOB)) + 512) "
+            "FROM semantic_unit_vectors WHERE parent_path = ?", (ALPHA,),
+        ).fetchone()[0]
+    # Room for the statements of the page, and not for its chunks beside them.
+    prepared = runtime_resources.SemanticPreparation.__init__
+
+    def small(self, *args, **kwargs):
+        prepared(self, *args, **kwargs)
+        self.reuse_allowance = limit
+
+    monkeypatch.setattr(runtime_resources.SemanticPreparation, "__init__", small)
+    catch_up(stored)
+
+    assert set(coverage_versions(stored).values()) == {version}
+    assert chunk_state(stored) == before
+    assert EmbeddingIndex.unit_cache_token(stored) != units, "a cached search must not outlive the renewal"
+    assert encoder.texts[encoded:] == []
+    assert statement_hits(stored) == 2
+
+
+def test_a_renewal_does_not_vouch_for_chunk_rows_that_changed_since_it_was_planned(
+    stored, writer, encoder, monkeypatch
+):
+    """Another writer replaces a page's chunk rows while its statements are prepared: the renewal's
+    stamp then says that rows it never saw match the page, and search serves them."""
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+
+    def replace_chunks(rel):
+        if rel == ALPHA and tried.count(ALPHA) == 1:
+            sidecar_execute(stored, "DELETE FROM chunks WHERE file_path = ?", ALPHA)
+
+    tried = watch_pages(monkeypatch, replace_chunks)
+    while not tried.count(ALPHA):
+        vectors.drain(stored, pages=1)
+    assert index_of(stored).store_stamps([ALPHA])[ALPHA].owed
+    catch_up(stored)
+
+    assert ALPHA in hit_paths(stored, "harbour gate")
+    assert set(coverage_versions(stored).values()) == {version}
+
+
+def test_a_restart_during_the_renewal_tries_failed_pages_again_and_repeats_no_renewed_page(
+    stored, writer, encoder, monkeypatch
+):
+    """A restart that renews pages again, or that forgets a page whose renewal failed before it."""
+    catch_up(stored)
+    raise_parser_version(stored, writer, monkeypatch)
+    pages = sorted(coverage_versions(stored))
+    broken = {pages[0]}
+
+    def refuse_broken(rel):
+        if rel in broken:
+            raise RuntimeError("this page fails")
+
+    tried = watch_pages(monkeypatch, refuse_broken)
+    assert vectors.drain(stored, pages=2).more
+    assert tried == pages[:2]
+
+    broken.clear()
+    restart_process()
+    catch_up(stored)
+
+    assert tried == [*pages[:2], pages[0], *pages[2:]]
+
+
+def test_a_save_during_the_renewal_is_embedded_before_the_next_page_of_the_walk(
+    stored, writer, encoder, monkeypatch
+):
+    """A save that waits until a whole batch of old pages is renewed: search leaves the page out until then."""
+    saved = "Knowledge Base/Notes/Zz.md"
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    pages = sorted(coverage_versions(stored))
+
+    def save_once(_rel):
+        if len(tried) == 1:
+            commit(writer, note("Zz", "A new buoy was moored."), saved)
+
+    tried = watch_pages(monkeypatch, save_once)
+    first = vectors.drain(stored)
+    assert (tried, first.more) == (pages[:1], True)
+
+    catch_up(stored)
+    assert tried == [pages[0], saved, *pages[1:]]
+    assert set(coverage_versions(stored).values()) == {version}
+
+
+@pytest.mark.parametrize("fails", ["prepare", "publish"])
+def test_a_page_whose_renewal_fails_keeps_its_text_hits_and_is_tried_again_after_each_rest(
+    stored, writer, encoder, monkeypatch, fails
+):
+    """A failed renewal that withholds a page whose rows still match its bytes, that stops the pages
+    behind it, or that every idle poll repeats."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(vectors, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    text_hits = hit_paths(stored, "harbour gate")
+    publish = EmbeddingIndex.upsert_batch
+    broken = {ALPHA}
+
+    def refuse(rel):
+        if rel in broken and fails == "prepare":
+            raise RuntimeError("this page fails")
+
+    def refuse_publication(self, replacements, *args, **kwargs):
+        if fails == "publish" and broken & kwargs["store_stamps"].keys():
+            raise RuntimeError("this page fails")
+        return publish(self, replacements, *args, **kwargs)
+
+    tried = watch_pages(monkeypatch, refuse)
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", refuse_publication)
+
+    catch_up(stored, publication=1)
+    behind = [path for path, held in coverage_versions(stored).items() if held != version]
+    assert behind == [ALPHA], "the other pages are renewed"
+    assert not index_of(stored).store_stamps([ALPHA])[ALPHA].owed
+    assert ALPHA in text_hits and hit_paths(stored, "harbour gate") == text_hits
+    for _ in range(3):
+        catch_up(stored, publication=1)
+    assert tried.count(ALPHA) == 1, "an idle poll repeats the failure"
+
+    for tries in (2, 3):
+        now[0] += vectors.RENEWAL_REST_SECONDS + 1
+        for _ in range(3):
+            catch_up(stored, publication=1)
+        assert tried.count(ALPHA) == tries
+    broken.clear()
+    now[0] += vectors.RENEWAL_REST_SECONDS + 1
+    catch_up(stored, publication=1)
+
+    assert set(coverage_versions(stored).values()) == {version} and statement_hits(stored) == 2
+    assert len(tried) == len(set(tried)) + 3, "a later walk takes only the page that was left"
+
+
+def test_a_page_that_keeps_failing_neither_holds_back_the_renewal_nor_costs_each_of_its_turns(
+    stored, writer, encoder, monkeypatch
+):
+    """One page that the encoder refuses for good: no other page gets its statements back, or each turn
+    of a walk of hours pays a full attempt on it."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(vectors, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    for number in range(8):
+        path = f"Knowledge Base/Notes/Many{number}.md"
+        commit(writer, note(path, f"buoy {number}"), path)
+    catch_up(stored)
+    encoder.refuse = "kettle"
+    commit(writer, note("Beta", "stubborn kettle"), BETA)
+    catch_up(stored)
+    assert index_of(stored).store_stamps([BETA])[BETA].owed
+    version = raise_parser_version(stored, writer, monkeypatch)
+    tried = watch_pages(monkeypatch)
+
+    for _ in range(3):
+        assert vectors.drain(stored, pages=2).more
+    assert tried.count(BETA) == 1
+    now[0] += semantic_drain.IDLE_POLL_SECONDS
+    assert vectors.drain(stored, pages=2).more
+    assert tried.count(BETA) == 2, "it is still tried at the pace of the idle poll"
+    catch_up(stored)
+
+    assert {path for path, held in coverage_versions(stored).items() if held != version} == {BETA}
+
+
+@pytest.mark.parametrize("wrote", ["a save", "an owed page's retry", "a full rebuild"])
+def test_pages_that_an_earlier_release_cut_after_a_rollback_are_renewed_by_the_next_update(
+    stored, writer, encoder, monkeypatch, wrote
+):
+    """A finished walk that a rollback leaves behind: the pages cut meanwhile stay out of statement
+    search. The retry and the rebuild do not move the cursor, so the sidecar has no trace of them."""
+    earlier = semantic_index.PARSER_VERSION
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    catch_up(stored)
+    if wrote == "an owed page's retry":
+        encoder.refuse = "One more line"
+        commit(writer, STATEMENTS + b"\nOne more line.\n")
+        assert catch_up(stored).owed == 1
+        encoder.refuse = None
+    elif wrote == "a save":
+        commit(writer, STATEMENTS + b"\nOne more line.\n")
+    cursor = index_of(stored).store_cursor()
+
+    restart_process()
+    with monkeypatch.context() as rolled_back:
+        rolled_back.setattr(semantic_index, "PARSER_VERSION", earlier)
+        rolled_back.setattr(vectors, "_walk_due", lambda _index: None)  # it has no walk
+        if wrote == "a full rebuild":
+            index_of(stored).rebuild_all()
+        assert catch_up(stored).embedded
+    assert coverage_versions(stored)[ALPHA] == earlier
+    assert (index_of(stored).store_cursor() == cursor) == (wrote != "a save")
+    encoded = len(encoder.texts)
+
+    restart_process()
+    assert statement_hits(stored) == 0
+    catch_up(stored)
+
+    # A full rebuild also writes rows for files that are not the store's pages. The drain leaves those.
+    held = {path: held for path, held in coverage_versions(stored).items() if vectors.owned(path)}
+    assert held and set(held.values()) == {version}
+    assert encoder.texts[encoded:] == []
+    assert statement_hits(stored) == 2
+
+
+def test_after_the_renewal_neither_an_idle_poll_nor_a_save_reads_the_coverage_records(
+    stored, writer, encoder, monkeypatch
+):
+    """A poll, or each save, that reads every page's coverage record although no parser changed."""
+    catch_up(stored)
+    raise_parser_version(stored, writer, monkeypatch)
+    scans = []
+    scan = StoreRecord.outdated_pages
+
+    def counted(*arguments):
+        scans.append(arguments)
+        return scan(*arguments)
+
+    monkeypatch.setattr(StoreRecord, "outdated_pages", counted)
+    catch_up(stored)
+    assert scans, "the walk reads them"
+    scans.clear()
+
+    vectors.drain(stored)
+    for body in (HARBOUR, STATEMENTS):
+        commit(writer, body)
+        assert catch_up(stored).embedded == 1
+
+    assert scans == []
+
+
+def test_a_statement_search_after_a_long_renewal_does_not_load_the_matrix_again(
+    stored, writer, encoder, monkeypatch
+):
+    """A search during or after a walk over more pages than a search may catch up: each one loads every
+    statement vector again, for as long as the walk lasts."""
+    for number in range(embedding_index.UNIT_CATCHUP_MAX_PATHS):
+        body = f"---\ntitle: Many {number}\ntype: note\n---\n# Many\n\n- [fact] Buoy {number} is green ^b\n"
+        commit(writer, body.encode(), f"Knowledge Base/Notes/Many{number:02}.md")
+    commit(writer, STATEMENTS)
+    catch_up(stored)
+    version = raise_parser_version(stored, writer, monkeypatch)
+    statement_hits(stored)  # the matrix is resident now
+    loads = []
+    load = EmbeddingIndex._load_unit_rows
+
+    def counted(*arguments):
+        loads.append(threading.current_thread().name)
+        return load(*arguments)
+
+    monkeypatch.setattr(EmbeddingIndex, "_load_unit_rows", counted)
+    renewed = catch_up(stored)
+    assert renewed.embedded > embedding_index.UNIT_CATCHUP_MAX_PATHS
+    query = Encoder()(["harbour gate closes at dusk"], is_query=True)[0]
+
+    found = index_of(stored).search_semantic_units(query, 10)
+
+    assert loads == []
+    assert set(coverage_versions(stored).values()) == {version}
+    restart_process()
+    assert found and found == index_of(stored).search_semantic_units(query, 10), "a cold load finds the same"

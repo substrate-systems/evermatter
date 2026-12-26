@@ -43,6 +43,7 @@ from . import (
     semantic_contract,
     semantic_language_registry,
     semantic_units,
+    source_corrections,
     state_paths,
     traversal_profiles,
     vault,
@@ -153,6 +154,7 @@ class _Graph:
         self.caller = caller
         self.view = epistemic_graph.GraphView(
             root, conn, keep=caller.visible, reads_placeholders=False, governed=governed,
+            replaced=source_corrections.silence(root),
         )
         #: For a restricted store caller, the cut that a read of pages' nodes takes before it counts them.
         self.released = self.view.released
@@ -427,11 +429,13 @@ def _find_seed(
     if named is not None and graph.sees(path):
         return named, None, False
     from . import commands
+    from . import find as find_module
 
-    found = commands.op_find(
-        root, query=subject, types=list(graph.types.keys(note_types.compiled)), detail="compact",
-        limit=1 + RELATED_CAP + NOTE_CAP, result_level="page", purpose=purpose,
-    )
+    with find_module.graph_walk_follows():
+        found = commands.op_find(
+            root, query=subject, types=list(graph.types.keys(note_types.compiled)), detail="compact",
+            limit=1 + RELATED_CAP + NOTE_CAP, result_level="page", purpose=purpose,
+        )
     hits = found.get("hits", []) if isinstance(found, Mapping) else found
     lagging = isinstance(found, Mapping) and bool(found.get("warming") or found.get("degraded"))
     paths = list(dict.fromkeys(str(hit["path"]) for hit in hits if isinstance(hit, Mapping) and hit.get("path")))

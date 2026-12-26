@@ -189,3 +189,236 @@ def test_json_text_with_another_key_is_refused_with_the_form_that_names_a_row(st
             _edit(store, json.dumps({"id": KEY, "item_version": "v1"}), "Renamed")
     assert refused.value.code == "INVALID_ARGUMENT"
     assert "Name the row by its `id`" in refused.value.message
+
+
+def test_an_edit_by_a_stale_id_applies_when_only_other_fields_moved_and_history_keeps_both_versions(store):
+    """Defect: an edit by an id that a later change to other fields made stale was refused, though it meant the same
+    on the current version, and the save was lost. It now applies to the current version; the receipt and history keep
+    the version the caller named beside the one it was applied to. A change to the same field still refuses."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        (row,) = record_memory(store.root, "query", collection=CID, columns=["title", "item_version"])["rows"]
+        named = page_ids.part_id(KEY, row["item_version"])
+        moved = record_memory(store.root, "update", collection=CID, item_id=named, changes={"count": 2},
+                              why="recount")
+
+        applied = record_memory(store.root, "update", collection=CID, item_id=named,
+                                changes={"title": "Renamed"}, why="rename")
+        with pytest.raises(OpError) as conflicting:
+            record_memory(store.root, "update", collection=CID, item_id=named, changes={"count": 3}, why="recount")
+        (after,) = record_memory(store.root, "query", collection=CID, columns=["title", "count"])["rows"]
+        latest = record_memory(store.root, "history", collection=CID, item_key=KEY)["revisions"][0]
+
+    assert (after["title"], after["count"]) == ("Renamed", 2)
+    assert applied["applied_to_current"]["named_id"] == named
+    assert applied["applied_to_current"]["applied_id"] == page_ids.part_id(KEY, moved["after_item_hash"])
+    assert page_ids.part_id(KEY, applied["named_item_hash"]) == named
+    assert applied["before_item_hash"] == moved["after_item_hash"]
+    assert (latest["named_item_hash"], latest["before_item_hash"]) == (
+        applied["named_item_hash"], moved["after_item_hash"])
+    assert conflicting.value.code == "STALE_ITEM"
+
+
+def _seen(store) -> tuple[dict, str]:
+    """The row and the id that a caller holds after it read the row."""
+    (row,) = record_memory(store.root, "query", collection=CID, columns=["title", "count", "item_version"])["rows"]
+    return row, page_ids.part_id(KEY, row["item_version"])
+
+
+def _update(store, item_id: str, why: str = "edit", **arguments) -> dict:
+    return record_memory(store.root, "update", collection=CID, item_id=item_id, why=why, **arguments)
+
+
+def test_a_held_edit_resumed_by_a_stale_id_is_refused_when_a_field_it_holds_moved(store):
+    """Defect: the check read only the changes that the call supplied, so a resumed candidate overwrote a value that
+    another session wrote after the id was read. The merged edit decides, and the refusal names what moved."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        with pytest.raises(OpError) as invalid:
+            _update(store, named, changes={"count": 5, "title": 7.5})
+        held = invalid.value.details["held"]["held_id"]
+        _update(store, named, changes={"count": 7})
+        _, current = _seen(store)
+
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"title": "Renamed"}, held=held)
+        after, _ = _seen(store)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert stale.value.details["current_id"] == current
+    assert "count" in stale.value.message and current in stale.value.message
+    assert (after["title"], after["count"]) == ("Allowed", 7)
+
+
+def test_an_edit_by_a_stale_id_that_removes_a_field_is_refused_only_when_that_field_moved(store):
+    """A removed field is a written field: its removal must not take a value that another session wrote since."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, first = _seen(store)
+        _update(store, first, changes={"count": 7})
+        with pytest.raises(OpError) as stale:
+            _update(store, first, delete_fields=["count"])
+        kept, second = _seen(store)
+        _update(store, second, changes={"title": "Renamed"})
+        applied = _update(store, second, delete_fields=["count"])
+        after, _ = _seen(store)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert kept["count"] == 7
+    assert applied["applied_to_current"]["named_id"] == second
+    assert (after["title"], after.get("count")) == ("Renamed", None)
+
+
+def test_an_edit_by_a_stale_id_is_refused_when_a_later_change_removed_the_field(store):
+    """A field that a later version removed moved, though that version holds no value of it."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        _update(store, named, delete_fields=["count"])
+        for arguments in ({"changes": {"count": 3}}, {"changes": {"title": "Renamed"}, "delete_fields": ["count"]}):
+            with pytest.raises(OpError) as stale:
+                _update(store, named, **arguments)
+            assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+        after, _ = _seen(store)
+
+    assert (after["title"], after.get("count")) == ("Allowed", None)
+
+
+def test_a_held_removal_resumed_by_a_stale_id_is_refused_when_the_field_moved(store):
+    """The held candidate's removals are part of the merged edit, as its changes are."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        with pytest.raises(OpError) as invalid:
+            _update(store, named, changes={"title": 7.5}, delete_fields=["count"])
+        held = invalid.value.details["held"]["held_id"]
+        _update(store, named, changes={"count": 7})
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"title": "Renamed"}, held=held)
+        after, _ = _seen(store)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert (after["title"], after["count"]) == ("Allowed", 7)
+
+
+def test_a_past_dated_edit_by_a_stale_id_is_refused_when_a_later_change_wrote_the_field_at_a_past_time(store):
+    """Defect: the check compared current values only, so a past value that another session recorded after the id was
+    read was overwritten in the row's timeline, and a resend of the same edit was recorded twice."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture",
+                        effective_at="2026-03-01")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        _update(store, named, changes={"count": 4}, effective_at="2026-01-01")
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"count": 3}, effective_at="2026-01-01")
+        spans = record_memory(store.root, "query", collection=CID,
+                              timeline={"field": "count", "from": "2020-01-01", "to": "2026-12-31"})["spans"]
+        applied = _update(store, named, changes={"title": "Earlier title"}, effective_at="2026-01-01")
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert [(span["value"], span["effective_from"]) for span in spans] == [(4, "2026-01-01"), (1, "2026-03-01")]
+    assert applied["applied_to_current"]["named_id"] == named
+
+
+def test_a_correction_by_a_stale_id_is_refused_when_the_write_it_corrects_was_corrected_since(store):
+    """A correction that names no field writes the fields of the write it corrects, so those decide."""
+    create(store)
+    first = store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture",
+                                effective_at="2026-03-01")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        point = _update(store, named, changes={"count": 4}, effective_at="2026-04-01")["audit_correlation"]
+        _, seen = _seen(store)
+        _update(store, seen, changes={"title": "Renamed"}, why="another field")
+        applied = _update(store, seen, corrects=point, effective_at="2026-04-02")
+        with pytest.raises(OpError) as stale:
+            _update(store, seen, corrects=point, effective_at="2026-04-03")
+
+    assert first["audit_correlation"] != point
+    assert applied["applied_to_current"]["named_id"] == seen
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+
+
+def test_an_edit_by_a_stale_id_is_refused_when_the_body_it_writes_moved(store):
+    """No Records call sends a body, but a held candidate can carry one, so the writer decides it with the fields."""
+    from evermatter.collection_store import record_inputs
+    from evermatter.structured_collections import CollectionError
+
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture", body="First.")
+
+    def edit(item_id, **arguments):
+        container, version = store.current_guards(CID, KEY)
+        with record_inputs.named_row(KEY, item_id):
+            return store.update_record(CID, item_key=KEY, expected_container_hash=container,
+                                       expected_item_version=version, why="edit", **arguments)
+
+    with request_scope(owner_principal()):
+        with preview_store(store.root, store.handle):
+            _, named = _seen(store)
+        edit(named, changes={}, body="Second.")
+        with pytest.raises(CollectionError) as stale:
+            edit(named, changes={}, body="Third.")
+        applied = edit(named, changes={"title": "Renamed"})
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["body"])
+    assert page_ids.part_id(KEY, applied["named_item_hash"]) == named
+
+
+@pytest.mark.parametrize("field", ["title", "colour"])
+def test_a_stale_edit_with_new_fields_keeps_the_version_its_caller_named(store, field):
+    """Defect: with `new_fields` the write ran as a second call that no longer knew the id, so neither the reply nor
+    the history said that the edit named an older version."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        moved = _update(store, named, changes={"count": 7})
+        applied = _update(store, named, changes={field: "Red"}, new_fields=[field])
+        latest = record_memory(store.root, "history", collection=CID, item_key=KEY)["revisions"][0]
+
+    assert applied["applied_to_current"]["named_id"] == named
+    assert page_ids.part_id(KEY, applied["named_item_hash"]) == named
+    assert (latest["named_item_hash"], latest["before_item_hash"]) == (
+        applied["named_item_hash"], moved["after_item_hash"])
+
+
+def test_a_stale_edit_that_new_fields_carries_is_refused_before_it_declares_a_field(store):
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _, named = _seen(store)
+        _update(store, named, changes={"count": 7})
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"count": 3, "colour": "Red"}, new_fields=["colour"])
+        manifest = record_memory(store.root, "inspect", collection=CID)
+
+    assert (stale.value.code, stale.value.details["moved_fields"]) == ("STALE_ITEM", ["count"])
+    assert "colour" not in json.dumps(manifest, default=str)
+
+
+def test_a_stale_id_that_two_kept_versions_share_proves_nothing(store, monkeypatch):
+    """Defect: a row id keeps 20 bits of a version, and the first version with those bits was taken as the named one."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed", "count": 1}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        first, named = _seen(store)
+        second = _update(store, named, changes={"count": 2})["after_item_hash"]
+        _, current = _seen(store)
+        _update(store, current, changes={"count": 3})
+        whole = page_ids.part_id
+        monkeypatch.setattr(page_ids, "part_id", lambda key, version: whole(
+            key, first["item_version"] if version == second else version))
+        with pytest.raises(OpError) as stale:
+            _update(store, named, changes={"title": "Renamed"})
+        after, _ = _seen(store)
+
+    assert stale.value.code == "STALE_ITEM" and "moved_fields" not in stale.value.details
+    assert after["title"] == "Allowed"

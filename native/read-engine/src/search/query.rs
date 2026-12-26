@@ -1,0 +1,259 @@
+//! What a query asks for: its literal needles, its stems and the words they come from (`find_results.py`,
+//! `find_policy.py`).
+
+use std::collections::HashSet;
+
+use crate::protocol::Reason;
+
+use super::filters::Filters;
+use super::words::{self, Unit};
+
+/// `commands._validated_find_limit`.
+const MOST_HITS: usize = 100;
+
+/// Python's `str.isspace` of one character.
+pub fn space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// One word of the query: its distinct stems and how many of them a page must hold to hold the word.
+struct Word {
+    stems: Vec<String>,
+    run: bool,
+    required: usize,
+}
+
+impl Word {
+    fn present(&self, page: &HashSet<String>) -> bool {
+        self.stems.iter().filter(|stem| page.contains(*stem)).count() >= self.required
+    }
+
+    fn content(&self, function: &HashSet<String>) -> bool {
+        self.run || !self.stems.iter().all(|stem| function.contains(stem))
+    }
+}
+
+pub struct Query {
+    /// As the caller wrote it.
+    pub text: String,
+    /// `text.lower().strip()`.
+    pub norm: String,
+    pub needles: Vec<String>,
+    /// The query-side stems, repeats included, as the text index is asked for them.
+    pub stems: Vec<String>,
+    /// `stem_tokens_present`: per white-space word, its own stem or the units it holds.
+    tokens: Vec<Token>,
+    words: Vec<Word>,
+    /// The limit that the caller wrote, which the search log keeps.
+    pub asked: i64,
+    /// The caller ruled out a rerank, which the search log keeps.
+    pub never_rerank: bool,
+    /// Whether each hit says all that it holds (`detail` "full").
+    pub full: bool,
+    /// Whether the text lanes also read the notes outside the managed folder (`scope` "vault").
+    pub vault: bool,
+    /// What the caller asks of the pages besides the words.
+    pub filters: Filters,
+    /// How many hits the reply may hold.
+    pub shown: usize,
+    /// How many hits the search looks for, which sets how deep each lane is read.
+    pub pool: usize,
+}
+
+enum Token {
+    Stem(String),
+    Units(Vec<Unit>),
+}
+
+impl Query {
+    /// The catalogue's flag on each page that the text lanes and the filters read (`lexstore._browse_scope_column`).
+    pub fn scope(&self) -> &'static str {
+        if self.vault { "in_vault" } else { "in_kb" }
+    }
+
+    /// A query the port reads. Characters whose class or case the worker may read differently refuse.
+    /// `spare` is how many more hits the worker looks for, at most as many again (`egress.pool_limit`).
+    pub fn parse(text: &str, asked: i64, spare: i64) -> Result<Query, Reason> {
+        if !words::portable(text) || text.chars().any(unsafe_case) {
+            return Err(Reason::ArgsUnported);
+        }
+        let norm = text.to_lowercase().trim_matches(space).to_owned();
+        // An empty query lists the newest pages: another path, not ported.
+        if norm.is_empty() || norm.contains('\0') {
+            return Err(Reason::ArgsUnported);
+        }
+        let units = |text: &str| words::units(text, true).map_err(|_| Reason::ArgsUnported);
+        let stems = units(text)?.into_iter().flat_map(|unit| unit.stems).collect();
+        let mut tokens = Vec::new();
+        let mut grouped = Vec::new();
+        for word in norm.split(space).filter(|word| !word.is_empty()) {
+            let found = units(word)?;
+            tokens.push(if word.is_ascii() || found.is_empty() {
+                Token::Stem(words::stem_word(word))
+            } else {
+                Token::Units(found.clone())
+            });
+            group(word, found, &mut grouped);
+        }
+        let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
+        let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
+        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
+    }
+
+    pub fn words(&self) -> impl Iterator<Item = &str> {
+        self.norm.split(space).filter(|word| !word.is_empty())
+    }
+
+    /// `find_policy.query_word_count`: white-space words, each unspaced run inside one counted as a word.
+    pub fn word_count(&self) -> usize {
+        self.words()
+            .map(|word| match words::units(word, true) {
+                Ok(units) if !word.is_ascii() => {
+                    let runs = units.iter().filter(|unit| unit.run).count();
+                    runs + usize::from(units.is_empty() || runs != units.len())
+                }
+                _ => 1,
+            })
+            .sum()
+    }
+
+    /// `literal_tokens_present`.
+    pub fn literal_in(&self, title_norm: &str, body_norm: &str) -> bool {
+        self.needles.iter().all(|needle| title_norm.contains(needle.as_str()) || body_norm.contains(needle.as_str()))
+    }
+
+    /// `stem_tokens_present`: every word of the query is in the page, by stem.
+    pub fn stems_in(&self, page: &HashSet<String>) -> bool {
+        self.tokens.iter().all(|token| match token {
+            Token::Stem(stem) => page.contains(stem),
+            Token::Units(units) => units.iter().all(|unit| words::present(unit, page)),
+        })
+    }
+
+    /// Most words of the query are in the page, and one of them is no function word (`_supported_stems`).
+    pub fn supported(&self, page: &HashSet<String>, function: &HashSet<String>) -> bool {
+        let present = self.words.iter().filter(|word| word.present(page)).count();
+        2 * present > self.words.len() && self.content_held(page, function) > 0
+    }
+
+    /// How many words of the query carry more than grammar.
+    pub fn content_words(&self, function: &HashSet<String>) -> usize {
+        self.words.iter().filter(|word| word.content(function)).count()
+    }
+
+    /// The stems by which each of these is looked for inside a value (`dataset_values._groups`): a single letter
+    /// says too little, unless it is a number.
+    pub fn value_groups(&self, function: &HashSet<String>) -> Vec<Vec<String>> {
+        let mut groups: Vec<Vec<String>> = Vec::new();
+        for word in self.words.iter().filter(|word| word.content(function)) {
+            let telling = |stem: &&String| stem.chars().count() > 1 || stem.chars().all(char::is_numeric);
+            let group: Vec<String> = word.stems.iter().filter(telling).cloned().collect();
+            if !group.is_empty() && !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
+    /// How many of these the page holds.
+    pub fn content_held(&self, page: &HashSet<String>, function: &HashSet<String>) -> usize {
+        self.words.iter().filter(|word| word.content(function) && word.present(page)).count()
+    }
+}
+
+/// A character whose lower case or word class differs between Python's `re` and the marker matcher.
+fn unsafe_case(c: char) -> bool {
+    use unicode_properties::{GeneralCategory as Category, GeneralCategoryGroup as Group, UnicodeGeneralCategory};
+    if c.is_ascii() {
+        return false;
+    }
+    matches!(c, '\u{130}' | '\u{131}' | '\u{17f}' | '\u{212a}' | '\u{200c}' | '\u{200d}')
+        || c.general_category_group() == Group::Mark
+        || matches!(
+            c.general_category(),
+            Category::OtherNumber | Category::LetterNumber | Category::ConnectorPunctuation
+        )
+}
+
+/// `literal_needles`: each quoted phrase whole, then each other word. A phrase opens only where a word starts.
+fn needles(norm: &str) -> Vec<String> {
+    let text: Vec<char> = norm.chars().collect();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        if space(text[at]) {
+            at += 1;
+            continue;
+        }
+        let opens = text[at] == '"' && (at == 0 || space(text[at - 1]));
+        if let Some((phrase, after)) = opens.then(|| phrase(&text, at)).flatten() {
+            found.push(phrase);
+            at = after;
+            continue;
+        }
+        let start = at;
+        while at < text.len() && !space(text[at]) {
+            at += 1;
+        }
+        found.push(text[start..at].iter().collect());
+    }
+    found
+}
+
+/// `"\s*([^\s"][^"]*)"` from an opening quote: the phrase without its last white space, and where it ends.
+fn phrase(text: &[char], open: usize) -> Option<(String, usize)> {
+    let start = (open + 1..text.len()).find(|at| !space(text[*at]))?;
+    if text[start] == '"' {
+        return None;
+    }
+    let close = (start..text.len()).find(|at| text[*at] == '"')?;
+    let phrase: String = text[start..close].iter().collect();
+    Some((phrase.trim_end_matches(space).to_owned(), close + 1))
+}
+
+/// `query_word_stem_groups` for one white-space word.
+fn group(word: &str, units: Vec<Unit>, words: &mut Vec<Word>) {
+    let mut add = |stems: Vec<String>, run: bool| {
+        let mut seen = HashSet::new();
+        let stems: Vec<String> = stems.into_iter().filter(|stem| seen.insert(stem.clone())).collect();
+        let required = if run { stems.len() / 2 + 1 } else { stems.len() };
+        words.push(Word { stems, run, required });
+    };
+    let runs: Vec<Vec<String>> = if word.is_ascii() {
+        Vec::new()
+    } else {
+        let kept = units.iter().filter(|unit| unit.run);
+        kept.map(|unit| words::content_stems(&unit.stems).into_iter().cloned().collect()).collect()
+    };
+    let spaced: Vec<String> = units.into_iter().filter(|unit| !unit.run).flat_map(|unit| unit.stems).collect();
+    if !spaced.is_empty() {
+        add(spaced, false);
+    }
+    for run in runs {
+        add(run, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A quote inside a word opens no phrase: the search would then ask for text no page holds.
+    #[test]
+    fn a_phrase_opens_only_where_a_word_starts() {
+        assert_eq!(needles(r#"" harbor tide " 7" key="a b""#), ["harbor tide", "7\"", "key=\"a", "b\""]);
+        assert_eq!(needles(r#""" tide "open"#), ["\"\"", "tide", "\"open"]);
+        assert_eq!(needles(r#""a"b"#), ["a", "b"]);
+    }
+
+    /// A page that shares only function words with the question must not count as a match.
+    #[test]
+    fn a_page_supports_a_query_by_most_words_and_one_content_word() {
+        let set = |stems: &[&str]| stems.iter().map(|stem| (*stem).to_owned()).collect::<HashSet<String>>();
+        let query = Query::parse("where is the harbor", 15, 0).unwrap();
+        let function = set(&["where", "is", "the"]);
+        assert!(!query.supported(&set(&["where", "is", "the"]), &function));
+        assert!(!query.supported(&set(&["the", "harbor"]), &function));
+        assert!(query.supported(&set(&["is", "the", "harbor"]), &function));
+    }
+}

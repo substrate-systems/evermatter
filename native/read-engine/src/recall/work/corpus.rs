@@ -1,0 +1,285 @@
+//! The words of the pages that a task may lead to and of their units, held between recalls
+//! (`lexstore._admitted_corpus_statistics` and `_admitted_unit_statistics`).
+//!
+//! A load reads every page once. After it, a recall reads again only the pages that the store's change journal names
+//! since the last one, and compares the paths of the catalogue's entries when the catalogue itself moved.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::journal::Position;
+use crate::protocol::Reason;
+use crate::recall::catalogue::World;
+use crate::store::Control;
+
+use super::methods::{self, Units};
+use super::okapi::Corpus;
+
+/// A commit that changed more pages than this is read by a new load, not by the recall that finds it.
+pub const FOLLOWED: usize = 256;
+/// The words of one page of the scope.
+pub const TEXT: &str = "SELECT fts.stemmed FROM pages p CROSS JOIN fts ON fts.rowid = p.rowid WHERE p.path = ? AND p.in_kb = 1";
+/// What a load reserves before it knows better: for the vocabulary, for each entry and for each unit.
+pub const VOCABULARY: u64 = 16 << 20;
+pub const PAGE: u64 = 4096;
+const UNIT: u64 = 1024;
+
+/// Whether the held words are those of a recall's own snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    Current,
+    /// They were brought there, and hold about so many bytes now.
+    Moved(u64),
+    /// The snapshot is older than what another recall already read.
+    Older,
+    /// Only a new load can tell.
+    Lost,
+}
+
+/// A read of the words of every entry. It takes longer than a recall may, so it runs on no recall's thread, and where its
+/// window ends, it goes on in the next one: a busy machine makes it late, not endless.
+pub struct Load {
+    world: Arc<World>,
+    rules: Arc<methods::Rules>,
+    read: Option<Corpora>,
+    /// The last page whose text was read.
+    row: i64,
+    /// The pages whose units are still to be read, the next one last. None until every text was read.
+    left: Option<Vec<String>>,
+}
+
+impl Load {
+    pub fn new(world: Arc<World>, rules: Arc<methods::Rules>) -> Load {
+        Load { world, rules, read: None, row: i64::MIN, left: None }
+    }
+
+    /// Read on at the snapshot of `conn`.
+    pub fn read(&mut self, conn: &Connection, control: &Control) -> Result<Corpora, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        if let Some(read) = &mut self.read {
+            if matches!(read.follow(conn, &self.world, &self.rules, control)?, Stand::Older | Stand::Lost) {
+                *self = Load::new(self.world.clone(), self.rules.clone());
+            }
+        }
+        let read = match &mut self.read {
+            Some(read) => read,
+            none => none.insert(Corpora {
+                at: Position::read(conn).map_err(fail)?.ok_or(Reason::RowsOutdated)?,
+                world: self.world.clone(),
+                rules: self.rules.clone(),
+                pages: Corpus::default(),
+                units: Units::default(),
+                silent: HashSet::new(),
+            }),
+        };
+        let carriers = &self.world.carriers;
+        if self.left.is_none() {
+            texts(conn, control, &mut self.row, &mut read.pages, |path| carriers.contains_key(path))?;
+            read.silent = carriers.keys().filter(|path| !read.pages.holds(path.as_str())).cloned().collect();
+            // In the order of the file: by path, a cold file is read at random, and that takes far longer.
+            let sql = "SELECT parent_path FROM semantic_units WHERE in_kb = 1 GROUP BY parent_path ORDER BY MIN(rowid) DESC";
+            let mut statement = conn.prepare(sql).map_err(fail)?;
+            let paths = statement.query_map([], |row| row.get(0)).map_err(fail)?;
+            self.left = Some(paths.collect::<rusqlite::Result<_>>().map_err(fail)?);
+        }
+        let left = self.left.get_or_insert_default();
+        while let Some(path) = left.last() {
+            if carriers.contains_key(path) {
+                let found = methods::read(conn, &self.rules, path, control)?;
+                if !read.units.hold(path, found) {
+                    return Err(Reason::MemoryGrant);
+                }
+            }
+            left.pop();
+        }
+        self.read.take().ok_or(Reason::Warming)
+    }
+}
+
+/// Read the words of the scope's pages that `admits` lets through, from the one behind `row` on. `row` moves with it.
+pub fn texts(
+    conn: &Connection,
+    control: &Control,
+    row: &mut i64,
+    pages: &mut Corpus,
+    admits: impl Fn(&str) -> bool,
+) -> Result<(), Reason> {
+    let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+    let sql = "SELECT p.path, fts.stemmed, fts.rowid FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
+               WHERE fts.rowid > ? AND p.in_kb = 1 ORDER BY fts.rowid";
+    let mut statement = conn.prepare(sql).map_err(fail)?;
+    let mut rows = statement.query([*row]).map_err(fail)?;
+    while let Some(read) = rows.next().map_err(fail)? {
+        let text = |at| read.get_ref(at).ok().and_then(|text| text.as_str().ok()).ok_or(Reason::StoreError);
+        if admits(text(0)?) && !pages.hold(text(0)?.into(), text(1)?) {
+            return Err(Reason::MemoryGrant);
+        }
+        *row = read.get(2).map_err(fail)?;
+    }
+    Ok(())
+}
+
+pub struct Corpora {
+    at: Position,
+    world: Arc<World>,
+    rules: Arc<methods::Rules>,
+    pub pages: Corpus,
+    pub units: Units,
+    /// The entries that have no words: a page that the index does not hold, and the manifest of a collection.
+    silent: HashSet<String>,
+}
+
+impl Corpora {
+    /// About how many bytes a load will hold at most. `bytes` tells it afterwards.
+    pub fn size(conn: &Connection, world: &World) -> rusqlite::Result<u64> {
+        let units: i64 = conn.query_row("SELECT COUNT(*) FROM semantic_units", [], |row| row.get(0))?;
+        Ok(VOCABULARY + world.carriers.len() as u64 * PAGE + units as u64 * UNIT)
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.pages.bytes() + self.units.bytes()
+    }
+
+    /// Catch up with the snapshot that `conn` reads, whose entries are those of `world`. Nothing is changed unless all
+    /// of it could be read.
+    pub fn follow(
+        &mut self,
+        conn: &Connection,
+        world: &Arc<World>,
+        rules: &Arc<methods::Rules>,
+        control: &Control,
+    ) -> Result<Stand, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let Some(now) = Position::read(conn).map_err(fail)? else { return Ok(Stand::Lost) };
+        if self.at.follows(&now) {
+            return Ok(Stand::Older);
+        }
+        if self.rules != *rules {
+            return Ok(Stand::Lost);
+        }
+        let Some(mut changed) = self.at.changed(&now, conn, FOLLOWED).map_err(fail)? else { return Ok(Stand::Lost) };
+        if !Arc::ptr_eq(&self.world, world) {
+            let known = |path: &str| self.pages.holds(path) || self.silent.contains(path);
+            changed.extend(world.carriers.keys().filter(|path| !known(path)).cloned());
+            let held = self.pages.keys().map(|path| &**path).chain(self.silent.iter().map(String::as_str));
+            changed.extend(held.filter(|path| !world.carriers.contains_key(*path)).map(str::to_owned));
+            if changed.len() > FOLLOWED {
+                return Ok(Stand::Lost);
+            }
+        }
+        let moved = !changed.is_empty();
+        let mut statement = conn.prepare_cached(TEXT).map_err(fail)?;
+        let mut read = Vec::new();
+        for path in changed {
+            let (mut text, mut units): (Option<String>, _) = (None, None);
+            if world.carriers.contains_key(&path) {
+                text = statement.query_row([&path], |row| row.get(0)).optional().map_err(fail)?;
+                units = methods::read(conn, rules, &path, control)?;
+            }
+            read.push((path, text, units));
+        }
+        for (path, text, units) in read {
+            self.silent.remove(&path);
+            if !self.units.hold(&path, units) {
+                return Ok(Stand::Lost);
+            }
+            match text {
+                Some(text) if !self.pages.hold(path.as_str().into(), &text) => return Ok(Stand::Lost),
+                Some(_) => {}
+                None => {
+                    self.pages.drop(path.as_str());
+                    if world.carriers.contains_key(&path) {
+                        self.silent.insert(path);
+                    }
+                }
+            }
+        }
+        (self.at, self.world) = (now, world.clone());
+        Ok(if moved { Stand::Moved(self.bytes()) } else { Stand::Current })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::recall::catalogue::Carrier;
+
+    fn store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (path TEXT, in_kb INTEGER); CREATE TABLE fts (stemmed TEXT);
+             CREATE TABLE semantic_units (unit_ref TEXT, parent_path TEXT, in_kb INTEGER);
+             CREATE TABLE unit_fts (stemmed TEXT);
+             CREATE TABLE catalogue_changes (seq INTEGER PRIMARY KEY, path TEXT, stamp BLOB DEFAULT x'01');
+             CREATE TRIGGER catalogue_change_pages_insert AFTER INSERT ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (new.path); END;
+             CREATE TRIGGER catalogue_change_pages_update AFTER UPDATE ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (new.path); END;
+             CREATE TRIGGER catalogue_change_pages_delete AFTER DELETE ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (old.path); END;
+             WITH RECURSIVE at (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM at WHERE n < 600)
+                 INSERT INTO pages SELECT 'page ' || n, 1 FROM at;
+             INSERT INTO fts (rowid, stemmed) SELECT rowid, 'tide ' || path FROM pages;",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn world() -> Arc<World> {
+        let carrier = |at: i32| {
+            let empty = String::new;
+            let (reference, title, status, skill, skill_mode) = (empty(), empty(), empty(), empty(), empty());
+            (format!("page {at}"), Carrier { reference, title, status, collection: false, skill, skill_mode, class: None })
+        };
+        let carriers = (1..=600).map(carrier).collect();
+        let (named, newest) = (HashMap::new(), HashMap::new());
+        Arc::new(World { map: Vec::new(), named, empty: false, carriers, records: Vec::new(), newest, offers: Vec::new() })
+    }
+
+    /// On a busy machine a window ends before the load does. A load that then started anew would never end, and one that
+    /// lost a page there, or kept what a page said before a commit between two windows, would hide it from every recall.
+    #[test]
+    fn a_load_goes_on_where_its_window_ended() {
+        let rules: methods::Rules = methods::Rules {
+            vocabulary: serde_json::from_str(
+                r#"{"format": 1, "headings": {}, "scoped": [], "title_level": 1, "precisions": {}, "precision": "day"}"#,
+            )
+            .unwrap(),
+            methods: serde_json::from_str(
+                r#"{"categories": [], "known": [], "labels": [], "scoped": [], "most": 1, "parser_version": 1}"#,
+            )
+            .unwrap(),
+        };
+        let (mut conn, world, rules) = (store(), world(), Arc::new(rules));
+        let control = Control::until(Instant::now());
+        let mut load = Load::new(world.clone(), rules.clone());
+        let mut windows = 0;
+        let read = loop {
+            conn.progress_handler(2000, Some(|| true)).unwrap();
+            let found = load.read(&conn, &control);
+            conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+            windows += 1;
+            match found {
+                Ok(read) => break read,
+                Err(reason) => assert_eq!(reason, Reason::Deadline),
+            }
+            if windows == 1 {
+                conn.execute_batch(
+                    "UPDATE fts SET stemmed = 'ebb' WHERE rowid = 2; UPDATE pages SET in_kb = 1 WHERE rowid = 2;
+                     DELETE FROM pages WHERE rowid = 3; DELETE FROM fts WHERE rowid = 3;",
+                )
+                .unwrap();
+            }
+        };
+        let whole = Load::new(world, rules).read(&conn, &control).unwrap();
+        assert!(windows > 2, "{windows}");
+        assert!(read.pages.keys().eq(whole.pages.keys()) && read.silent == whole.silent);
+        assert_eq!((read.pages.len(), read.pages.frequency("tide"), read.pages.frequency("ebb")), (599, 598, 1));
+        assert!(read.at == whole.at);
+    }
+}

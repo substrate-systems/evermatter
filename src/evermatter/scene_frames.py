@@ -727,8 +727,10 @@ def nearest_frame(vault_root: Path, video_rel: str, ts: float) -> tuple[str, flo
     """The persisted frame nearest `ts` for a video → `(jpg_rel, frame_ts)`, or None.
 
     Resolved purely from filenames (no index) — used by `find` to attach a
-    viewable frame to a CLIP-lane video hit.
+    viewable frame to a CLIP-lane video hit. A frame that a correction replaced is passed over.
     """
+    from . import originals, source_corrections
+
     d = vault_root / (video_rel + FRAMES_DIR_SUFFIX)
     if not d.is_dir():
         return None
@@ -737,10 +739,12 @@ def nearest_frame(vault_root: Path, video_rel: str, ts: float) -> tuple[str, flo
         entries = list(d.iterdir())
     except OSError:
         return None
+    replaced = source_corrections.silence(vault_root)
     for f in entries:
         fts = parse_frame_ts(f.name)
-        if fts is None:
+        if fts is None or (best is not None and abs(fts - ts) >= abs(best[1] - ts)):
             continue
-        if best is None or abs(fts - ts) < abs(best[1] - ts):
-            best = (f"{video_rel}{FRAMES_DIR_SUFFIX}/{f.name}", fts)
+        frame = f"{video_rel}{FRAMES_DIR_SUFFIX}/{f.name}"
+        if not replaced.covers(originals.sidecar_path(Path(frame)).as_posix()):
+            best = (frame, fts)
     return best

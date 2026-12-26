@@ -168,17 +168,27 @@ Delivery SHALL grant no authority: the agent decides whether an item applies.
 
 ### Requirement: The catalogue's turn points the agent at it
 
-On the turn that receives listed items, `next_action` SHALL be `skill_check`, pointing the agent at the catalogue, unless a reset, a review-due stance, a selected item or a budget cut of task context, positions or topic profiles takes precedence. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
+On the turn that lists catalogue items, `next_action` SHALL point to the catalogue with `skill_check` unless a higher priority action applies. Resets, review-due stances, cut reads of strongly reached Records collections, selected items and budget cuts of task context, positions or topic profiles take priority. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
 
 #### Scenario: The catalogue's turn points at the catalogue
 
-- **WHEN** a response lists catalogue items and no item was selected for the turn
+- **WHEN** a response lists catalogue items and no higher priority action applies
 - **THEN** `next_action.state` is `skill_check`, and a later turn that holds the catalogue is not pointed at it again
 
 #### Scenario: A budget cut outranks the catalogue
 
 - **WHEN** a response lists catalogue items and a lead, and the budget skipped task context
 - **THEN** `next_action.state` is `task_refresh`
+
+#### Scenario: A budget cut leaves no lead
+
+- **WHEN** a budget cut skips task context, positions or topic profiles and recall found no lead and kept nothing earlier
+- **THEN** `next_action.state` is `unfinished` and the tool points to `search_memory`
+
+#### Scenario: A cut Records read outranks the catalogue
+
+- **WHEN** a response lists catalogue items and a strongly reached Records collection's rows were cut, with no higher priority action
+- **THEN** `next_action.state` is `records_query`
 
 ### Requirement: A caller can omit the skills it loads natively
 
@@ -555,3 +565,27 @@ The skill scaffold SHALL teach that an agent writes, changes, moves or deletes a
 
 - **WHEN** the person asks the agent to keep a way of working as a skill
 - **THEN** the agent writes it as a `SKILL.md` page with a name and a description
+
+### Requirement: A short reply keeps the turn's own skills while they fit after the leads
+
+Without room for the catalogue, a default connector reply SHALL drop the general list whole and keep in `turn_items`, while they have room, the items that fit the turn: those that the engine named for it, then, within `skills_turn_max_chars`, those whose page it reached or that share its words. The rest SHALL become a count in `note` with the calls that list and find them. They SHALL yield before anything that the turn reached and before `user_summary` or `limits` shorten.
+
+#### Scenario: A listed skill fits the turn
+
+- **WHEN** the owner asks about a price in lower case, one of many listed skills is about prices, and the reply has no room for the list
+- **THEN** `turn_items` holds that skill with its `ref`, and `note` counts the others
+
+#### Scenario: A fitting skill and a lead do not both fit
+
+- **WHEN** a reply has room for the leads or for an own item, but not for both
+- **THEN** it holds the leads, and its summary and limits are those of the same packet without own items
+
+#### Scenario: A fitting skill is known by name only
+
+- **WHEN** the catalogue could give a fitting skill by name alone
+- **THEN** `turn_items` holds its kind and name, and `names_advice` says how to open it
+
+#### Scenario: No skill fits the turn
+
+- **WHEN** no listed or named item fits the turn
+- **THEN** the block holds the count and the two calls

@@ -1069,3 +1069,71 @@ name the declaration as invalid rather than absent.
 - **WHEN** a stored manifest carries a `follow_up` that names a missing field
 - **THEN** its collection still reads, its rows serve null owner values, the census names it as
   `invalid_follow_up`, and its next create or revise refuses
+
+### Requirement: A Records update can remove fields from an item
+
+The Records update SHALL accept `delete_fields`, a list of declared field names, and SHALL remove those fields from the item with the ordinary update guards and history. It SHALL refuse a name that the schema does not declare, and an update that would leave a required field absent. When an update resumes a held candidate, a name in the call's own `delete_fields` or `changes` SHALL win over the same name in the candidate.
+
+#### Scenario: An update removes an optional field
+- **WHEN** a caller updates an item with `delete_fields` naming an optional field that the item holds as an empty string
+- **THEN** the item reads back without the field, with its other values unchanged and a new audited version
+
+#### Scenario: A resumed update removes a field that the held candidate sets
+
+- **GIVEN** a refused update that is held and sets an optional field `note`
+- **WHEN** an update resumes it with a correction and `delete_fields: ["note"]`
+- **THEN** the item holds the correction and no `note`
+
+#### Scenario: An update cannot remove a required field
+- **WHEN** a caller updates an item with `delete_fields` naming a required field
+- **THEN** the update refuses and the item is unchanged
+
+### Requirement: A revise refused by a removed field names the remedy
+
+A store-mode revise refused because a removed field is held by some current item SHALL keep `SCHEMA_UNKNOWN_FIELD` and SHALL name the field, how many items hold it, at most ten of their item keys, a Records `query` that lists them (the `is_missing` filter on a filterable field, else a select of the field) and the call that removes the field for that collection. For a required field it SHALL say to make the field optional with a revise first.
+
+#### Scenario: The refusal leads to a revise that commits
+- **WHEN** a store-mode Records revise removing an optional field is refused because two items hold it, and the caller removes it from the items that the named query lists with the named call
+- **THEN** a revise of the same manifest, with fresh guards from validate, commits
+
+#### Scenario: A field held only as blanks refuses with the remedy
+- **WHEN** a store-mode Records revise removes an optional field that current items hold only as empty strings or `null`
+- **THEN** the revise refuses before any write, changes nothing, and names the items and the `delete_fields` update
+
+#### Scenario: A required field asks for the optional step
+- **WHEN** a store-mode revise removes a required field that items hold
+- **THEN** the refusal says to make the field optional with a revise first
+
+#### Scenario: Edit-back holds the edit with the remedy
+- **WHEN** a manifest edit applied through edit-back removes a field that a current item holds
+- **THEN** the edit is held as a view correction whose reason names the remedy
+
+### Requirement: A collection manifest may declare one capture method
+
+A collection manifest MAY carry an optional `capture` block with one key, `method`: a non-empty string of at most 512 characters naming one vault page by wiki link or Exomem reference. The page MAY be of any kind, such as a procedure, a pattern, a skill page or a note. The system SHALL validate the block with the manifest and round-trip it unchanged through inspection and `describe`. An unknown key, a block that is not a mapping, and a missing, empty, non-string or oversized `method` SHALL refuse with `INVALID_COLLECTION_CAPTURE` naming the key. Validation SHALL NOT require the page to exist.
+
+The system SHALL resolve the reference only when a route or an inspection needs it, for the caller asking, through the existing link resolver confined to the vault. A reference that names no page, that leaves the vault or that names a reserved path SHALL resolve to nothing. A page the caller may not read SHALL resolve to nothing as well, and nothing in an answer SHALL tell the two cases apart. A resolved method SHALL carry the page's stable reference where it holds an identity, its path otherwise, and its title without link markup, bounded to 160 characters. Inspection of the collection SHALL report one `CAPTURE_METHOD_UNAVAILABLE` finding when a declared method resolves to nothing for the caller, with the same reason for missing and withheld pages. A switched-off skill SHALL NOT resolve. Inspection SHALL say it is switched off only if the caller may read it. Routing, validation and writes SHALL NOT depend on the resolution, and a failure to resolve SHALL cost only the method.
+
+#### Scenario: A declared capture method round-trips
+- **WHEN** a manifest declares `capture: {method: "[[Dock capture method]]"}`
+- **THEN** validation accepts it, inspection returns the block unchanged, and `describe` documents its key and bound
+
+#### Scenario: A malformed capture block refuses
+- **WHEN** `capture` is a list, names an unknown key, omits `method`, or gives `method` as an empty string, a number or a string over 512 characters
+- **THEN** manifest validation refuses with `INVALID_COLLECTION_CAPTURE` naming the offending key
+
+#### Scenario: A reference resolves to the page's stable identity
+- **WHEN** the declared reference is a wiki link by title, with an alias or an anchor, an Exomem reference or a vault path, naming an available method page that holds an identity
+- **THEN** each form resolves to the same method, carrying that page's stable reference and its title
+
+#### Scenario: A missing and a withheld page are indistinguishable
+- **WHEN** one manifest declares a page that does not exist and another declares a page that governance withholds from the caller
+- **THEN** both resolve to nothing, inspection reports the same `CAPTURE_METHOD_UNAVAILABLE` finding for both, and no answer names the withheld page
+
+#### Scenario: A resolved method leaves inspection quiet
+- **WHEN** the declared page exists, the caller may read it, and it is not a switched-off skill
+- **THEN** inspection reports no capture finding
+
+#### Scenario: A title carries no link and stays bounded
+- **WHEN** the declared page's title contains wiki-link markup or exceeds 160 characters
+- **THEN** the resolved title carries the link's text without markup and at most 160 characters

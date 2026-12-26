@@ -1,0 +1,429 @@
+{
+  "about": [
+    "Searches over small invented picture libraries, for every engine that ranks pictures.",
+    "pictures: name; kind (image unless it says video); text, the words read off the picture, or the transcript of a video, whose lines may begin with a time and a speaker's label; similarity, the cosine of the picture and the query. A picture without text holds the no-text placeholder.",
+    "Optional fields of a picture: title, caption, folder, notes; unsure_text, the words the reader was not sure of; readings, each a text that a client read off the picture, or that text with the client's confidence from 0 to 1; people; frames, each with at (seconds), text and similarity. A video with frames has no similarity of its own. An entry with a count is a series: name-01, name-02 and so on, evenly spaced from the first similarity to the last.",
+    "Pictures enter the library in the order listed, which decides nothing: pictures of equal similarity rank by the path of the picture file.",
+    "others: a series of textless pictures named other, with an optional kind and people.",
+    "search: the query, its filters and its mode, which is hybrid unless named. A case without file_types or people is not restricted to pictures.",
+    "rerank: the search asks for a rerank, whose reranker gives each named picture this score and every other picture 0. A case without it asks for none.",
+    "expected: the first results, in order. listed: how many results the search returns."
+  ],
+  "cases": [
+    {
+      "name": "one-word",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "Please water the quillwort today", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "quillwort", "file_types": ["image"], "limit": 8},
+      "expected": ["greenhouse-sign", "other-01", "other-02", "other-03", "other-04", "other-05", "other-06", "other-07"],
+      "listed": 8
+    },
+    {
+      "name": "one-word-in-a-library-too-small-to-measure-chance",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "Please water the quillwort today", "similarity": -0.2}
+      ],
+      "others": {"count": 11, "from": 0.3, "to": 0.1},
+      "search": {"query": "quillwort", "file_types": ["image"], "limit": 20},
+      "expected": ["greenhouse-sign", "other-01", "other-02", "other-03", "other-04"],
+      "listed": 12
+    },
+    {
+      "name": "capitals-and-punctuation",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "WATER THE QUILLWORT!", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "Quillwort", "file_types": ["image"]},
+      "expected": ["greenhouse-sign", "other-01", "other-02"]
+    },
+    {
+      "name": "several-words",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "Quillwort: water twice a week", "similarity": -0.2},
+        {"name": "tap-label", "text": "Drinking water", "similarity": -0.1}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "water quillwort", "file_types": ["image"]},
+      "expected": ["greenhouse-sign", "other-01", "other-02"]
+    },
+    {
+      "name": "a-picture-that-holds-only-some-of-the-words-gets-no-place",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "Please water the quillwort today", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "quillwort in a pond", "file_types": ["image"]},
+      "expected": [
+        "other-01", "other-02", "other-03", "other-04", "other-05", "other-06",
+        "other-07", "other-08", "other-09", "other-10"
+      ]
+    },
+    {
+      "name": "no-picture-holds-the-words",
+      "pictures": [
+        {"name": "surf-photo", "similarity": 0.12},
+        {"name": "beach-rules", "text": "Beach rules: no fires, no glass", "similarity": 0.02},
+        {"name": "dog-licence", "text": "Dog licence renewal form", "similarity": 0.01}
+      ],
+      "others": {"count": 57, "from": 0.11, "to": -0.1},
+      "search": {"query": "dog on a beach", "file_types": ["image"]},
+      "expected": [
+        "surf-photo", "other-01", "other-02", "other-03", "other-04", "other-05",
+        "other-06", "beach-rules", "other-07", "other-08"
+      ]
+    },
+    {
+      "name": "a-part-of-a-longer-word-is-not-the-word",
+      "pictures": [
+        {"name": "sleeping-pet", "similarity": 0.35},
+        {"name": "shop-shelf", "text": "Category: garden tools", "similarity": 0.05}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "cat", "file_types": ["image"]},
+      "expected": [
+        "sleeping-pet", "other-01", "other-02", "other-03", "other-04", "other-05",
+        "other-06", "other-07", "other-08", "other-09"
+      ]
+    },
+    {
+      "name": "the-word-leads-and-the-longer-word-does-not",
+      "pictures": [
+        {"name": "sleeping-pet", "similarity": 0.35},
+        {"name": "shop-shelf", "text": "Category: garden tools", "similarity": 0.05},
+        {"name": "missing-poster", "text": "Lost cat, grey, answers to Plume", "similarity": -0.2}
+      ],
+      "others": {"count": 57, "from": 0.3, "to": 0.01},
+      "search": {"query": "cat", "file_types": ["image"]},
+      "expected": ["missing-poster", "sleeping-pet", "other-01", "other-02"]
+    },
+    {
+      "name": "another-form-of-the-word-is-not-the-word",
+      "pictures": [
+        {"name": "easel-photo", "similarity": 0.35},
+        {"name": "tin-label", "text": "Paint for wood", "similarity": -0.2}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "painting", "file_types": ["image"]},
+      "expected": [
+        "easel-photo", "other-01", "other-02", "other-03", "other-04", "other-05",
+        "other-06", "other-07", "other-08", "other-09"
+      ]
+    },
+    {
+      "name": "a-common-word-on-many-pictures-leaves-every-second-place-to-the-photos",
+      "pictures": [
+        {"name": "dog-on-sofa", "similarity": 0.35},
+        {"name": "dog-in-snow", "similarity": 0.34},
+        {"name": "dog-and-ball", "similarity": 0.33},
+        {"name": "flyer-1", "text": "Dog show on Saturday", "similarity": 0.2},
+        {"name": "flyer-2", "text": "Dog show on Sunday", "similarity": 0.19},
+        {"name": "flyer-3", "text": "Dog food, two for one", "similarity": 0.18},
+        {"name": "flyer-4", "text": "Dog walker wanted", "similarity": 0.17},
+        {"name": "flyer-5", "text": "Keep your dog on a lead", "similarity": 0.16},
+        {"name": "flyer-6", "text": "Dog groomer opening hours", "similarity": 0.15},
+        {"name": "flyer-7", "text": "Dog training on Monday", "similarity": 0.14},
+        {"name": "flyer-8", "text": "No dog mess", "similarity": 0.13}
+      ],
+      "others": {"count": 49, "from": 0.1, "to": -0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 6},
+      "expected": ["flyer-1", "dog-on-sofa", "flyer-2", "dog-in-snow", "flyer-4", "dog-and-ball"],
+      "listed": 6
+    },
+    {
+      "name": "words-about-the-picture-are-not-on-it",
+      "pictures": [
+        {"name": "captioned", "caption": "The harbour at dawn", "similarity": -0.11},
+        {"name": "titled", "title": "Harbour", "similarity": -0.12},
+        {"name": "harbour", "similarity": -0.13},
+        {"name": "filed", "folder": "Harbour", "similarity": -0.14},
+        {"name": "annotated", "text": "Berth 4", "notes": "Ask the harbour office", "similarity": -0.15},
+        {"name": "guessed", "text": "Berth 5", "unsure_text": "harbour", "similarity": -0.16},
+        {"name": "berth-board", "text": "Harbour office: berth 6", "similarity": -0.2}
+      ],
+      "others": {"count": 53, "from": 0.3, "to": 0.01},
+      "search": {"query": "harbour", "file_types": ["image"]},
+      "expected": [
+        "berth-board", "other-01", "other-02", "other-03", "other-04", "other-05",
+        "titled", "other-06", "captioned", "harbour"
+      ]
+    },
+    {
+      "name": "the-note-that-a-picture-has-no-text-is-not-its-text",
+      "pictures": [
+        {"name": "first", "similarity": 0.4}
+      ],
+      "others": {"count": 11, "from": 0.3, "to": 0.1},
+      "search": {"query": "text", "file_types": ["image"], "limit": 20},
+      "expected": ["first", "other-01", "other-02", "other-03"],
+      "listed": 12
+    },
+    {
+      "name": "a-word-a-client-read-off-the-picture",
+      "pictures": [
+        {"name": "greenhouse-sign", "text": "Please water the qu1llw0rt", "readings": ["quillwort"], "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "quillwort", "file_types": ["image"]},
+      "expected": ["greenhouse-sign", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-a-client-was-just-sure-enough-of",
+      "pictures": [
+        {"name": "pier", "text": "Berth 5", "readings": [{"text": "harbour", "confidence": 0.7}], "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "harbour", "file_types": ["image"]},
+      "expected": ["pier", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-a-client-was-not-sure-of",
+      "pictures": [
+        {"name": "pier", "text": "Berth 5", "readings": [{"text": "harbour", "confidence": 0.69}], "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "harbour", "file_types": ["image"]},
+      "expected": ["other-01", "other-02", "other-03"]
+    },
+    {
+      "name": "a-word-said-in-a-video",
+      "pictures": [
+        {"name": "garden-tour", "kind": "video", "text": "and here is the quillwort by the pond", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01, "kind": "video"},
+      "search": {"query": "quillwort", "file_types": ["video"]},
+      "expected": ["garden-tour", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-in-a-video-frame",
+      "pictures": [
+        {
+          "name": "garden-tour",
+          "kind": "video",
+          "text": "welcome to the garden",
+          "frames": [
+            {"at": 5.0, "text": "Ferns", "similarity": -0.25},
+            {"at": 75.0, "text": "Quillwort, collected 1998", "similarity": -0.2}
+          ]
+        }
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01, "kind": "video"},
+      "search": {"query": "quillwort", "file_types": ["video"]},
+      "expected": ["garden-tour", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-in-a-video-frame-among-photos",
+      "pictures": [
+        {
+          "name": "garden-tour",
+          "kind": "video",
+          "text": "welcome to the garden",
+          "frames": [
+            {"at": 5.0, "text": "Ferns", "similarity": -0.25},
+            {"at": 75.0, "text": "Quillwort, collected 1998", "similarity": -0.2}
+          ]
+        }
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "quillwort", "file_types": ["image", "video"]},
+      "expected": ["garden-tour", "other-01", "other-02"]
+    },
+    {
+      "name": "a-person-filter",
+      "pictures": [
+        {"name": "banner", "text": "Happy retirement", "similarity": -0.2, "people": ["Ada Fixture"]},
+        {"name": "card-of-someone-else", "text": "Happy retirement", "similarity": 0.4}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01, "people": ["Ada Fixture"]},
+      "search": {"query": "retirement", "people": ["Ada Fixture"], "limit": 100},
+      "expected": ["banner", "other-01", "other-02"],
+      "listed": 59
+    },
+    {
+      "name": "an-accent-on-the-picture-only",
+      "pictures": [
+        {"name": "street-corner", "text": "Café Aurora", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "cafe", "file_types": ["image"]},
+      "expected": ["street-corner", "other-01", "other-02"]
+    },
+    {
+      "name": "an-accent-in-the-query-too",
+      "pictures": [
+        {"name": "street-corner", "text": "CAFÉ AURORA", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01},
+      "search": {"query": "café", "file_types": ["image"]},
+      "expected": ["street-corner", "other-01", "other-02"]
+    },
+    {
+      "name": "cyrillic",
+      "pictures": [
+        {"name": "platform", "text": "ВЫХОД К ПОЕЗДАМ", "similarity": -0.2},
+        {"name": "menu", "text": "выходные цены", "similarity": -0.1}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "выход", "file_types": ["image"]},
+      "expected": ["platform", "other-01", "other-02"]
+    },
+    {
+      "name": "a-script-without-spaces",
+      "pictures": [
+        {"name": "platform", "text": "非常出口はこちら", "similarity": -0.2},
+        {"name": "shop-door", "text": "出入口", "similarity": -0.1}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "出口", "file_types": ["image"]},
+      "expected": ["platform", "other-01", "other-02"]
+    },
+    {
+      "name": "a-word-that-wraps-in-a-script-without-spaces",
+      "pictures": [
+        {"name": "platform", "text": "非常\n出口はこちら", "similarity": -0.2},
+        {"name": "two-signs", "text": "非常\n\n出口", "similarity": -0.1}
+      ],
+      "others": {"count": 58, "from": 0.3, "to": 0.01},
+      "search": {"query": "非常出口", "file_types": ["image"]},
+      "expected": ["platform", "other-01", "other-02"]
+    },
+    {
+      "name": "a-keyword-search-keeps-its-order",
+      "pictures": [
+        {"name": "poster", "text": "Lost cat", "similarity": -0.2},
+        {"name": "shelf", "text": "Category: tools", "similarity": 0.1},
+        {"name": "sofa", "caption": "The cat asleep", "similarity": 0.2}
+      ],
+      "others": {"count": 8, "from": 0.3, "to": 0.1},
+      "search": {"query": "cat", "file_types": ["image"], "mode": "keyword"},
+      "expected": ["sofa", "shelf", "poster"],
+      "listed": 3
+    },
+    {
+      "name": "a-vector-search-keeps-its-order",
+      "pictures": [
+        {"name": "poster", "text": "Lost cat", "similarity": -0.2}
+      ],
+      "others": {"count": 11, "from": 0.3, "to": 0.1},
+      "search": {"query": "cat", "file_types": ["image"], "mode": "vector", "limit": 20},
+      "expected": ["other-01", "other-02", "other-03"]
+    },
+    {
+      "name": "a-search-of-everything-keeps-its-order",
+      "pictures": [
+        {"name": "dog-on-sofa", "similarity": 0.35},
+        {"name": "dog-in-snow", "similarity": 0.34},
+        {"name": "dog-and-ball", "similarity": 0.33},
+        {"name": "flyer-1", "text": "Dog show on Saturday", "similarity": 0.2},
+        {"name": "flyer-2", "text": "Dog show on Sunday", "similarity": 0.19},
+        {"name": "flyer-3", "text": "Dog food, two for one", "similarity": 0.18},
+        {"name": "flyer-4", "text": "Dog walker wanted", "similarity": 0.17},
+        {"name": "flyer-5", "text": "Keep your dog on a lead", "similarity": 0.16},
+        {"name": "flyer-6", "text": "Dog groomer opening hours", "similarity": 0.15},
+        {"name": "flyer-7", "text": "Dog training on Monday", "similarity": 0.14},
+        {"name": "flyer-8", "text": "No dog mess", "similarity": 0.13}
+      ],
+      "others": {"count": 49, "from": 0.1, "to": -0.1},
+      "search": {"query": "dog"},
+      "expected": [
+        "flyer-8", "flyer-4", "flyer-7", "flyer-6", "dog-and-ball", "dog-in-snow",
+        "dog-on-sofa", "flyer-1", "flyer-2", "flyer-5"
+      ]
+    },
+    {
+      "name": "equal-pictures-rank-by-path",
+      "pictures": [
+        {"name": "sign-b", "text": "quillwort", "similarity": -0.2},
+        {"name": "sign-a", "text": "quillwort", "similarity": -0.2},
+        {"name": "photo-b", "similarity": 0.35},
+        {"name": "photo-a", "similarity": 0.35}
+      ],
+      "others": {"count": 8, "from": 0.3, "to": 0.1},
+      "search": {"query": "quillwort", "file_types": ["image"]},
+      "expected": ["sign-a", "sign-b", "photo-a", "photo-b", "other-01"]
+    },
+    {
+      "name": "equal-pictures-rank-by-path-in-a-larger-library",
+      "pictures": [
+        {"name": "sign-b", "text": "quillwort", "similarity": -0.2},
+        {"name": "sign-a", "text": "quillwort", "similarity": -0.2},
+        {"name": "photo-b", "similarity": 0.35},
+        {"name": "photo-a", "similarity": 0.35}
+      ],
+      "others": {"count": 57, "from": 0.3, "to": 0.1},
+      "search": {"query": "quillwort", "file_types": ["image"]},
+      "expected": ["sign-a", "photo-a", "sign-b", "photo-b", "other-01"]
+    },
+    {
+      "name": "a-rerank-scores-the-photos-it-scored-before-and-the-next-pictures-with-the-word",
+      "pictures": [
+        {"name": "photo", "count": 12, "from": 0.35, "to": 0.24},
+        {"name": "flyer", "count": 30, "from": 0.0, "to": -0.2, "text": "Dog show"}
+      ],
+      "others": {"count": 100, "from": 0.2, "to": 0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 4},
+      "rerank": {"photo-08": 3, "flyer-02": 2, "flyer-03": 1},
+      "expected": ["flyer-02", "photo-08", "flyer-01", "photo-01"],
+      "listed": 4
+    },
+    {
+      "name": "pictures-that-only-the-turns-bring-to-a-rerank-push-no-photo-below-double-its-place",
+      "pictures": [
+        {"name": "photo", "count": 30, "from": 0.35, "to": 0.21},
+        {"name": "flyer", "count": 8, "from": 0.0, "to": -0.2, "text": "Dog show"}
+      ],
+      "others": {"count": 200, "from": 0.2, "to": 0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 10},
+      "rerank": {"flyer-01": 9, "flyer-02": 9, "flyer-03": 9, "flyer-04": 9, "flyer-05": 9, "photo-01": 5},
+      "expected": [
+        "flyer-01", "photo-01", "flyer-02", "photo-02", "flyer-03", "photo-03",
+        "flyer-04", "photo-04", "flyer-05", "photo-05"
+      ],
+      "listed": 10
+    },
+    {
+      "name": "a-rerank-holds-back-no-picture-with-the-word-for-a-photo-behind-them",
+      "pictures": [
+        {"name": "flyer", "count": 12, "from": 0.35, "to": 0.24, "text": "Dog show"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "dog", "file_types": ["image"], "limit": 3},
+      "rerank": {"flyer-09": 1},
+      "expected": ["flyer-09", "flyer-01", "flyer-02"],
+      "listed": 3
+    },
+    {
+      "name": "pictures-with-all-the-words-stay-ahead-of-those-with-some",
+      "pictures": [
+        {"name": "pass", "count": 4, "from": 0.35, "to": 0.32, "text": "Blue ferry ticket, adult"},
+        {"name": "timetable", "count": 4, "from": 0.31, "to": 0.28, "text": "Blue ferry timetable, winter"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "blue ferry ticket", "file_types": ["image"], "limit": 8},
+      "expected": ["pass-01", "pass-02", "pass-03", "pass-04", "timetable-01", "timetable-02", "timetable-03", "timetable-04"],
+      "listed": 8
+    },
+    {
+      "name": "pictures-with-all-the-words-fill-a-short-page-that-they-filled-before",
+      "pictures": [
+        {"name": "pass", "count": 4, "from": 0.35, "to": 0.32, "text": "Blue ferry ticket, adult"},
+        {"name": "timetable", "count": 4, "from": 0.31, "to": 0.28, "text": "Blue ferry timetable, winter"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "blue ferry ticket", "file_types": ["image"], "limit": 4},
+      "expected": ["pass-01", "pass-02", "pass-03", "pass-04"],
+      "listed": 4
+    },
+    {
+      "name": "the-label-of-a-speaker-is-not-a-word-of-the-video",
+      "pictures": [
+        {"name": "garden-tour", "kind": "video", "text": "[0:05] [Speaker A]: welcome to the garden", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01, "kind": "video"},
+      "search": {"query": "speaker", "file_types": ["video"]},
+      "expected": ["other-01", "other-02"]
+    }
+  ]
+}

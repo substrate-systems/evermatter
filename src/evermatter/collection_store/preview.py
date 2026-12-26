@@ -334,13 +334,19 @@ OPENING = ("this collection lives in the collection store, which the running Eve
 #: What it hears once that open failed, with the code the store refused with. The service keeps retrying the open.
 _NOT_OPEN = ("this collection lives in the collection store, which the running Evermatter service could not open "
              "({code}) and keeps retrying; send the same call again later")
+#: What it hears when the refusal waits on a step that only the owner takes (`admission.OWNER_ONLY_REFUSALS`), which a
+#: retry never clears.
+_OWNER_MUST_ACT = ("this collection lives in the collection store, which the running Evermatter service could not "
+                   "open ({code}); only the owner of this vault can clear that, so do not send the call again")
 # Only the code varies, and only in an error code's shape, so the notice stays a fixed text that the egress filter
 # can recognise: a refusal's free-text reason could carry a path or differ between the reply's two filter passes.
-_NOT_OPEN_SHAPE = re.compile(re.escape(_NOT_OPEN).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*"))
+_NOT_OPEN_SHAPE = re.compile("|".join(
+    re.escape(template).replace(re.escape("{code}"), "[A-Z][A-Z0-9_]*") for template in (_NOT_OPEN, _OWNER_MUST_ACT)))
 
 
 def unserved_notice(vault_root) -> str:
     """The notice this process gives a store collection it cannot read, by whether and how a service here serves it."""
+    from .admission import OWNER_ONLY_REFUSALS
     from .runtime import opening_refusal
 
     refusal = opening_refusal(vault_root)
@@ -349,7 +355,7 @@ def unserved_notice(vault_root) -> str:
     tried, code = refusal
     if not tried:
         return OPENING
-    notice = _NOT_OPEN.format(code=code)
+    notice = (_OWNER_MUST_ACT if code in OWNER_ONLY_REFUSALS else _NOT_OPEN).format(code=code)
     # A refusal whose code has no error code's shape would fail the egress filter's check and drop the collection.
     return notice if is_unserved_notice(notice) else _NOT_OPEN.format(code=collections.STORE_UNAVAILABLE)
 
@@ -741,6 +747,36 @@ def presentation_label(vault_root, path):
     return views.presentation_label(writer._operation, path)
 
 
+@canonical_read(projection=True, unavailable=lambda: None)
+def waiting_manifest_is_released(vault_root, path):
+    """Whether the caller may read the manifest at `path` as the store has it now, though its file is not written yet.
+
+    The release of a file compares it with what the store renders, so it refuses an older file to everybody. This is the
+    same decision over the text that the store will write: the store's own for that view, with the fields that the caller
+    may not read and the scopes of the text, behind the floors of a file. None when nothing can decide it now.
+    """
+    from ..governance import egress
+    from . import views
+
+    writer = bound_writer(vault_root)
+    if writer is None:
+        return None
+    found = writer.connection.execute("SELECT collection_id FROM collections WHERE manifest_path=?", (path,)).fetchone()
+    if found is None:
+        return None
+    operation = writer._operation
+    _version, text = views.render_view(writer.connection, views.store_identity(writer.connection),
+                                       {"kind": "manifest", "collection_id": found[0]}, None)
+    written = text.encode("utf-8")
+    decision = operation.projection_decision(
+        path, content=written,
+        manifest_for=lambda cid: writer._collection_manifest(writer._collection_row(cid))[0],
+    )
+    if decision is None or decision.level < egress.RELEASE_FLOOR:
+        return False
+    return egress.content_permits(vault_root, path, operation.who, snapshot=written)
+
+
 def presentation_wikilinks(vault_root):
     """Use a bound canonical namespace; offline migration supplies its own verified snapshot."""
     from .. import vault
@@ -857,8 +893,18 @@ def bind_row(
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
-    binds an id whose version has moved on, for a reader that guards no write.
+    binds an id whose version has moved on, for a reader that guards no write. A request that runs
+    beside the store thread binds in a unit of that thread, as its `dispatch` does.
     """
+    from . import source_dependencies
+
+    binding = _BOUND.get()
+    server = source_dependencies.request_server()
+    if (binding is None or not _bound_to(binding, vault_root)) and (
+            server is not None and server.root == Path(vault_root).resolve()):
+        return source_dependencies.store_unit(
+            server, lambda: bind_row(vault_root, collection, item_id, stale_ok=stale_ok, profile=profile),
+            wake_maintenance=False)
     writer = _row_reader(vault_root, collection)
     if writer is None:
         return None
@@ -1029,6 +1075,12 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "sql_view_draft":
+        from ..query_engine import sql_views
+
+        # The facade's `save_view` sends the revise this drafts; a draft writes nothing.
+        return True, sql_views.draft_save(writer, collection=args["collection"], name=args["name"], sql=args["sql"],
+                                          description=args["description"], production=binding[2])
     if action == "held_values":
         return True, writer.held_values(args["collection"], args["held"], args["name"])
     if action == "edited_values":
@@ -1049,14 +1101,22 @@ def dispatch(
     if action == "query" and "view" in args:
         # A version-1 saved view runs on the query engine, on any facade profile.
         from .. import structured_collections as _collections
-        from ..query_engine import route
+        from ..query_engine import route, sql_views
 
         with writer.read_snapshot():
             # A view resolves against its author's whole manifest and must also hold against the caller's.
             _manifest = writer._collection(args["collection"], facade_profile=profile, action=action)[1]
-            _plan = writer._operation.field_plan(_manifest)
-            view = _collections.resolve_saved_view(
-                _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+            sql_view = sql_views.named(_manifest, args["view"])
+            if sql_view is None:
+                _plan = writer._operation.field_plan(_manifest)
+                view = _collections.resolve_saved_view(
+                    _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+        if sql_view is not None:
+            # A SQL view is a relation of governed SQL, so it runs as the statement that selects all of it.
+            return True, sql_views.run_named(writer, _manifest.collection_id, sql_view, args, production=binding[2])
+        if "limit" in args:
+            # Only a SQL view takes `limit`; a JSON view pages at the limit its own query declares.
+            raise _collections.CollectionError("INVALID_RECORD_ARGUMENTS", _collections.JSON_VIEW_LIMIT)
         definition = view.definition
         raw_view_query = definition.get("query") if isinstance(definition, Mapping) else None
         if isinstance(raw_view_query, Mapping) and "version" in raw_view_query:
@@ -1309,14 +1369,22 @@ def _prepare_row_save(vault_root, binding, profile, action, values, *, released_
 
 
 def row_save_refusal(vault_root, profile, action, values, *, released_manifest) -> collections.CollectionError | None:
-    """Read the first refusal of a row save after resolving its manifest in the same snapshot."""
+    """Read the first refusal of a row save after resolving its manifest in the same snapshot.
+
+    A request that runs beside the store thread, such as one that resumes a held candidate, reads it in a unit of that
+    thread, as its `dispatch` does.
+    """
     from inspect import signature
 
-    from . import record_inputs
+    from . import record_inputs, source_dependencies
 
     binding = _BOUND.get()
     if binding is None or not _bound_to(binding, vault_root):
-        return None
+        server = source_dependencies.request_server()
+        if server is None or server.root != Path(vault_root).resolve():
+            return None
+        return source_dependencies.store_unit(server, lambda: row_save_refusal(
+            vault_root, profile, action, values, released_manifest=released_manifest), wake_maintenance=False)
     save = _prepare_row_save(vault_root, binding, profile, action, values, released_manifest=released_manifest)
     if save is None or isinstance(save, _Replayed):
         return None

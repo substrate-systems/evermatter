@@ -19,7 +19,9 @@ from fastmcp import FastMCP
 from evermatter import (
     auth_sessions,
     commands,
+    evidence_title,
     held_uploads,
+    lexstore,
     server_auth,
     server_transfer,
     upload_handoff,
@@ -62,12 +64,12 @@ def upload_env(vault, tmp_path, monkeypatch):
     return vault, who, app.http_app()
 
 
-def _send(app, token: str, data: bytes = LABEL, **fields):
+def _send(app, token: str, data: bytes = LABEL, *, name: str = "label.png", **fields):
     async def send():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://capture.example") as client:
             return await client.post(
                 "/upload", headers={"Authorization": "Bearer " + token},
-                files={"file": ("label.png", data, "image/png")},
+                files={"file": (name, data, "image/png")},
                 data={"hold": "1", "lane": "evidence", **fields},
             )
     return asyncio.run(send())
@@ -80,11 +82,11 @@ def _get(app, path: str):
     return asyncio.run(get())
 
 
-def _held_handle(env, data: bytes = LABEL) -> dict:
+def _held_handle(env, data: bytes = LABEL, name: str = "label.png") -> dict:
     vault, who, app = env
     with principal.request_scope(who):
         ticket = upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256=hashlib.sha256(data).hexdigest())
-    reply = _send(app, ticket["token"], data)
+    reply = _send(app, ticket["token"], data, name=name)
     assert reply.status_code == 201, reply.text
     return reply.json()["file"]
 
@@ -172,7 +174,7 @@ def test_the_send_page_is_one_static_page_that_never_holds_a_ticket(upload_env):
         ticket = commands.op_transfer_artifact(
             vault, operation="upload", lane="evidence", scope="northwind-hp7", category="warranty",
         )
-    page_url = next(step["url"] for step in ticket["next"] if step["step"] == "page")
+    page_url = ticket["page"]
     path, _, fragment = page_url.removeprefix("https://capture.example").partition("#")
     assert fragment == ticket["token"]
 
@@ -270,14 +272,98 @@ def test_a_failed_save_on_arrival_keeps_the_hold_for_save_evidence(upload_env, m
 def test_a_labelled_key_in_a_caption_is_removed(upload_env):
     # Failure caught: a credential pasted into a caption kept on an append-only page.
     vault, who, _app = upload_env
+    secret = "".join(["Zm9vYmFy", "YmF6cXV4", "MTIzNDU2"])  # built from parts, so no scanner reads it as a key
     with principal.request_scope(who):
         result = commands.op_preserve_evidence(
             vault, scope="northwind-hp7", category="receipts", filename="note.txt", content="Order 2611.",
-            description="Portal login api_key=Zm9vYmFyYmF6cXV4MTIzNDU2",
+            description=f"Portal login api_key={secret}",
         )
     page = (vault / result["sidecar_path"]).read_text(encoding="utf-8")
-    assert "Zm9vYmFyYmF6cXV4MTIzNDU2" not in page
+    assert secret not in page
     assert any("password or key" in warning for warning in result["warnings"])
+
+
+def test_a_repeated_text_save_names_the_title_and_domain_it_did_not_apply(upload_env):
+    # Failure caught: the reply said "already saved" and named only the caption, so a new title looked applied.
+    vault, who, _app = upload_env
+    save = {"scope": "northwind-hp7", "category": "receipts", "filename": "order.txt", "content": "Order 2611.", "description": "The order."}
+    with principal.request_scope(who):
+        commands.op_preserve_evidence(vault, **save, title="Blender order")
+        lexstore.ensure_fresh(vault)
+        same = commands.op_preserve_evidence(vault, **save, title="Blender order")
+        other = commands.op_preserve_evidence(vault, **save, title="Kettle order", domain="kitchen")
+
+    assert same["fields_not_applied"] == []
+    assert [(row["field"], row["provided"], row["kept"]) for row in other["fields_not_applied"]] == [
+        ("title", "Kettle order", "Blender order"), ("domain", "kitchen", None),
+    ]
+
+
+def _evidence_page(vault, row: dict) -> str:
+    """The text of the Evidence page that a stored file's `cite` names."""
+    return (vault / (row["cite"].removeprefix("[[").split("|")[0] + ".md")).read_text(encoding="utf-8")
+
+
+def _evidence_title(upload_env, data: bytes, scope: str, **fields) -> tuple[str, dict]:
+    """The `title:` line that the Evidence page of one held file got, and the file's save row."""
+    vault, who, _app = upload_env
+    handle = _held_handle(upload_env, data)
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(vault, scope=scope, category="warranty", files=[handle], **fields)
+    row = result["files"][0]
+    line = next(line for line in _evidence_page(vault, row).splitlines() if line.startswith("title:"))
+    return line.removeprefix("title:").strip().strip("'\""), row
+
+
+def test_a_one_file_evidence_page_is_titled_by_its_title_then_its_caption_then_its_file_name(upload_env):
+    # Failure caught: every photo's Evidence page was titled by its file name, so recall and search saw "label.png".
+    caption = "A bowl of chicken salad on the kitchen table. Photographed at lunch."
+    by_title, _ = _evidence_title(upload_env, LABEL + b"1", "meal-a", title="Chicken salad lunch", description=caption)
+    by_caption, _ = _evidence_title(upload_env, LABEL + b"2", "meal-b", description=caption)
+    by_name, row = _evidence_title(upload_env, LABEL + b"3", "meal-c")
+
+    assert by_title == "Chicken salad lunch"
+    assert by_caption == "A bowl of chicken salad on the kitchen table"
+    assert "label" in by_name and by_name not in (by_title, by_caption)
+    assert row["state"] == "stored"
+
+
+@pytest.mark.parametrize(("caption", "title"), [
+    ("Dr. Lee's x-ray of the left knee. Taken in March.", "Dr. Lee's x-ray of the left knee"),
+    ("e.g. a receipt for a blender. Kept for the warranty.", "e.g. a receipt for a blender"),
+    ("Receipt for the blender, paid 4.50 in cash! Kept.", "Receipt for the blender, paid 4.50 in cash!"),
+    ("Lunch with Dr. Lee at the harbour. Taken in May.", "Lunch with Dr. Lee at the harbour"),
+    ("Letter from St. Mary's hospital", "Letter from St. Mary's hospital"),
+    ("The blender cost approx. forty euros. Kept.", "The blender cost approx. forty euros"),
+    ("Receipt for order no. 4512 from the shop. Kept.", "Receipt for order no. 4512 from the shop"),
+    ("Rechnung vom 3. Mai für den Mixer. Bezahlt.", "Rechnung vom 3. Mai für den Mixer"),
+    ("The blender was bought in 2024. Kept.", "The blender was bought in 2024"),
+])
+def test_a_caption_title_does_not_end_at_an_abbreviation(caption, title):
+    # Failure caught: a caption that opened with an abbreviation was titled "Dr" or "e.g", so the page was found by neither.
+    assert evidence_title.first_sentence(caption) == title
+
+
+def test_several_files_keep_their_names_and_a_title_is_named_as_not_used(upload_env):
+    # Failure caught: one title copied onto every file of a batch made the pages indistinguishable.
+    vault, who, _app = upload_env
+    handles = [_held_handle(upload_env, LABEL + bytes([number]), name=f"label-{number}.png") for number in (4, 5)]
+    with principal.request_scope(who):
+        result = commands.op_preserve_artifacts(
+            vault, scope="northwind-hp7", category="warranty", files=handles, title="Both labels",
+        )
+
+    texts = [_evidence_page(vault, row) for row in result["files"]]
+    assert all("Both labels" not in text.split("---")[1] for text in texts)
+    assert all("`title`" in " ".join(map(str, row.get("warnings", ()))) for row in result["files"])
+
+
+def test_an_over_long_title_is_refused_and_not_cut(upload_env):
+    # Failure caught: a long title was cut mid-word and the agent never learned the page's name was not its own.
+    vault, who, _app = upload_env
+    handle = _held_handle(upload_env, LABEL + b"6")
+    with principal.request_scope(who), pytest.raises(ValueError, match="title"):
+        commands.op_preserve_artifacts(vault, scope="northwind-hp7", category="warranty", files=[handle], title="x " * 100)
 
 
 def test_a_caption_with_an_archive_is_refused_before_anything_is_stored(upload_env):

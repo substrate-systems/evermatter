@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import (
+    access,
     corpus_aware,
     memory_refs,
     note_types,
@@ -65,11 +66,12 @@ def propose_compilation(
     body_parts: list[str] = []
     warnings: list[str] = []
     keep = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, keep)
 
     for s in sources:
-        # Withheld matches must not change a visible source's ambiguity or result.
+        # Withheld and excluded matches must not change a visible source's ambiguity or result.
         canonical, _w = normalize_wikilink(
-            s, vault_root, resolver=resolver, strict=False, visible=keep,
+            s, vault_root, resolver=resolver, strict=False, visible=visible,
         )
         try:
             current = source_corrections.resolve_current(vault_root, canonical)

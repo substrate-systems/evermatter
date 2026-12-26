@@ -25,6 +25,7 @@ from . import (
     semantic_labels,
     semantic_language_registry,
     semantic_units,
+    source_corrections,
     structured_filters,
     traversal_profiles,
     vault,
@@ -767,6 +768,7 @@ def indexed_relation_observations(
         EpistemicGraphIndex,
         GraphView,
         edge_columns,
+        speaking_rows,
         trusted_source,
     )
     from .governance import egress
@@ -848,6 +850,9 @@ def indexed_relation_observations(
                     "AND source.origin_date <= ?)"
                 )
                 parameters = (*parameters, end.isoformat())
+            predicate += speaking_rows(
+                snapshot, source_corrections.silence(vault_root), "source_path"
+            )
             if has_authored_provenance:
                 GraphView(vault_root, snapshot).register_relation_functions()
                 columns = edge_columns("")

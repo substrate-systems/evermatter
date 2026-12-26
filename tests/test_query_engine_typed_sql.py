@@ -150,6 +150,21 @@ def test_index_proof_rejects_other_key_filters_and_opposite_null_order(db):
     assert reverse.usable_index is None and not reverse.page_bound
 
 
+def test_an_index_that_bounds_the_filter_wins_over_an_earlier_one_that_only_orders(db):
+    """The newest row of one artist charged as a walk of every row on the time index, refused at scale, while an
+    index on (artist, time) declared after it answers with one seek."""
+    fields = {"artist": {"type": "string"}, "at": {"type": "integer"}}
+    indexes = (IndexSpec("newest", (IndexKey("at", "desc"),)),
+               IndexSpec("by_artist", (IndexKey("artist"), IndexKey("at", "desc"))))
+    plan = install(db, fields, [{"artist": "A", "at": 1}, {"artist": "B", "at": 3}, {"artist": "A", "at": 2}], indexes)
+    compiled = compile_rows(query(fields, where={"field": "artist", "op": "eq", "value": "A"},
+                                  order_by=[{"field": "at", "direction": "desc"}]), plan, as_of=AS_OF)
+    assert (compiled.usable_index, compiled.page_bound) == (plan.index_names[1], True)
+    assert run(db, plan, compiled) == [2, 0]
+    newest = compile_rows(query(fields, order_by=[{"field": "at", "direction": "desc"}]), plan, as_of=AS_OF)
+    assert newest.usable_index == plan.index_names[0]
+
+
 def test_continuations_are_exact_and_never_implicitly_authorized(db):
     """Ties, nulls and mixed descending keys must not skip or duplicate rows."""
     fields = {"value": {"type": "integer"}}

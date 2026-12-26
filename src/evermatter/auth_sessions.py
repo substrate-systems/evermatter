@@ -40,6 +40,7 @@ from anyio.lowlevel import RunVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from key_value.aio.errors import DeserializationError
 from key_value.aio.stores.filetree import FileTreeStore
 
 from .remote_oauth_storage import RemoteOAuthStorage
@@ -52,6 +53,10 @@ from .session_validation_cache import (
 )
 
 logger = logging.getLogger(__name__)
+
+# The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
+READ_SCOPE = "exomem:read"
+WRITE_SCOPE = "exomem:write"
 
 
 @dataclass
@@ -153,7 +158,7 @@ class SessionStoreUnavailable(RuntimeError):
     """The authoritative session store or its cipher could not be used."""
 
 
-class _UnreadableRecord(SessionStoreUnavailable):
+class UnreadableRecord(SessionStoreUnavailable):
     """One stored value cannot be read as its record: that record is bad, the store itself answered."""
 
 
@@ -337,6 +342,11 @@ class SessionIdentity:
         object.__setattr__(self, "github_login", login)
 
 
+def _names_reading_alone(scopes: Sequence[str]) -> bool:
+    """Whether the scopes allow reading and not writing. `offline_access` alone says nothing about either."""
+    return READ_SCOPE in scopes and WRITE_SCOPE not in scopes
+
+
 SessionStatus = Literal["active", "revoked"]
 
 
@@ -358,10 +368,14 @@ class SessionRecord:
     family_id: str | None = None
     revoked_at: float | None = None
     revocation_reason: str | None = None
+    #: Decided when the session is made. An earlier session has no such field and keeps what it had.
+    reads_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
+        if not self.reads_only:
+            del value["reads_only"]  # every other session keeps its stored shape
         return value
 
     @classmethod
@@ -394,6 +408,7 @@ class SessionRecord:
                     if value.get("revocation_reason") is None
                     else str(value["revocation_reason"])
                 ),
+                reads_only=value.get("reads_only") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid session record") from error
@@ -455,12 +470,16 @@ class RefreshFamilyRecord:
     revocation_reason: str | None = None
     #: Set only for an `issue_expiring` family; the family is inactive from then on.
     expires_at: float | None = None
+    #: Decided at the sign-in. Each session of the family takes it over, whatever scopes its renewal names.
+    reads_only: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
         if self.expires_at is None:
             del value["expires_at"]  # every other family keeps its stored shape
+        if not self.reads_only:
+            del value["reads_only"]
         return value
 
     @classmethod
@@ -487,6 +506,7 @@ class RefreshFamilyRecord:
                     else str(value["revocation_reason"])
                 ),
                 expires_at=None if value.get("expires_at") is None else float(value["expires_at"]),
+                reads_only=value.get("reads_only") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid refresh family record") from error
@@ -657,11 +677,13 @@ class _EncryptedStorage:
                 raise TypeError("decrypted record must be an object")
             return result
         except (InvalidToken, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _UnreadableRecord("session record decrypt failed") from error
+            raise UnreadableRecord("session record decrypt failed") from error
 
     async def get(self, key: str, *, collection: str) -> dict[str, Any] | None:
         try:
             value = await self.raw.get(key, collection=collection)
+        except UnreadableRecord:
+            raise
         except Exception as error:
             raise self._unavailable("read", error) from error
         return None if value is None else self._decrypt(value)
@@ -787,7 +809,10 @@ class _LocalFileBackend:
         self.store = FileTreeStore(data_directory=self.directory)
 
     async def get(self, key: str, *, collection: str | None = None) -> dict[str, Any] | None:
-        return await self.store.get(key, collection=collection)
+        try:
+            return await self.store.get(key, collection=collection)
+        except DeserializationError as error:
+            raise UnreadableRecord("session record file is damaged") from error
 
     async def put(
         self,
@@ -994,6 +1019,18 @@ class SessionAuthority:
         except ValueError as error:
             raise SessionStoreUnavailable("session generation record is corrupt") from error
 
+    async def has_generation(self) -> bool:
+        """Whether this store holds a generation record for this signing key; unlike a read of it, creates none."""
+        raw = await self._storage.get(_GENERATION_KEY, collection=self.generations_collection)
+        return raw is not None
+
+    def generation_place(self) -> str:
+        """Where the generation record is, for a person who has to delete it."""
+        directory = getattr(self._storage.raw, "directory", None)
+        if directory is not None:
+            return f"the file {directory / self.generations_collection / f'{_GENERATION_KEY}.json'}"
+        return f"the key {_GENERATION_KEY!r} of the collection {self.generations_collection!r} in the shared storage"
+
     async def replace_generation(self) -> str:
         replacement = self._new_generation()
         await self._storage.put(
@@ -1041,6 +1078,7 @@ class SessionAuthority:
                 issued_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                reads_only=_names_reading_alone(normalized_scopes),
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1065,9 +1103,9 @@ class SessionAuthority:
         try:
             family = RefreshFamilyRecord.from_dict(raw)
         except ValueError as error:
-            raise _UnreadableRecord("refresh family record is corrupt") from error
+            raise UnreadableRecord("refresh family record is corrupt") from error
         if family.family_id != family_id:
-            raise _UnreadableRecord("refresh family record does not match its authoritative storage key")
+            raise UnreadableRecord("refresh family record does not match its authoritative storage key")
         return family
 
     async def _family_is_active(self, family: RefreshFamilyRecord) -> bool:
@@ -1092,6 +1130,10 @@ class SessionAuthority:
         normalized_scopes = self._normalize_scopes(scopes)
         if any(scope not in family.scopes for scope in normalized_scopes):
             raise InvalidRefreshToken("refresh scopes exceed the family grant")
+        # A renewal can give up writing. An earlier family that names reading alone keeps what it could do.
+        reads_only = family.reads_only or (
+            _names_reading_alone(normalized_scopes) and not _names_reading_alone(family.scopes)
+        )
         for _ in range(_MAX_ISSUANCE_ATTEMPTS):
             issued_at = float(self.clock())
             bearer, session_id, digest = issued if issued is not None else self.access_codec.issue()
@@ -1110,6 +1152,7 @@ class SessionAuthority:
                 status="active",
                 expires_at=issued_at + ACCESS_TOKEN_TTL_SECONDS if expires_at is None else expires_at,
                 family_id=family.family_id,
+                reads_only=reads_only,
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1158,6 +1201,7 @@ class SessionAuthority:
                 created_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                reads_only=_names_reading_alone(normalized_scopes),
             )
             created = await self._storage.put_if_absent(
                 family_id,
@@ -1219,6 +1263,7 @@ class SessionAuthority:
             generation=generation,
             status="active",
             expires_at=expires_at,
+            reads_only=_names_reading_alone(normalized_scopes),
         )
         if not await self._storage.put_if_absent(
             family_id, family.to_dict(), collection=self.refresh_families_collection,
@@ -1733,7 +1778,7 @@ class SessionAuthority:
             try:
                 raw = await self._storage.get(key, collection=self.expiring_collection)
                 entry = None if raw is None else _ExpiringEntry.from_dict(raw)
-            except (_UnreadableRecord, ValueError):
+            except (UnreadableRecord, ValueError):
                 skipped += 1
                 continue
             if entry is None:
@@ -1743,7 +1788,7 @@ class SessionAuthority:
                 continue
             try:
                 removed += await self._remove_expiring(entry)
-            except _UnreadableRecord:
+            except UnreadableRecord:
                 # A readable entry over an undecryptable record would otherwise fail every later sweep, oldest first.
                 # Not counted toward `limit`, as for a bad entry: counting it lets `limit` bad records stall the sweep.
                 skipped += 1
@@ -1755,9 +1800,9 @@ class SessionAuthority:
         try:
             record = SessionRecord.from_dict(raw)
         except ValueError as error:
-            raise _UnreadableRecord("session record is corrupt") from error
+            raise UnreadableRecord("session record is corrupt") from error
         if record.session_id != session_id:
-            raise _UnreadableRecord("session record does not match its authoritative storage key")
+            raise UnreadableRecord("session record does not match its authoritative storage key")
         return record
 
     async def _remove_expiring(self, entry: _ExpiringEntry) -> bool:

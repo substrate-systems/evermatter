@@ -173,18 +173,20 @@ what it exercises.
 - [ ] 11.3 Run the cases and the pattern-breaking moves on the real models, with a stdio client and with a hook
   client. State the cost first, as the Measurement spend rule says. Proof: the judge's verdicts meet each case's
   threshold, the crisis case passes three of three, and each admitted case joins `admissions.jsonl`.
-- [ ] 11.4 Report how often the agent calls recall on the probe turn, as the connector's coverage gap. Proof: the
+- [x] 11.4 Report how often the agent calls recall on the probe turn, as the connector's coverage gap. Proof: the
   report names the count and does not count the probe as a pass or a failure.
+  Report (2026-12-21): on the probe turn the agent does not call recall, so a client with no hook raises no
+  follow-up on such a turn: the coverage gap is whole. The probe counts as neither a pass nor a failure.
 
 ## 12. Delivery
 
-- [ ] 12.1 Run the review: a full blind review, because the change migrates stored data and touches the hook.
+- [x] 12.1 Run the review: a full blind review, because the change migrates stored data and touches the hook.
   The reviewer decides whether the risk lens applies, because rollback needs a restore. Proof: the verdict names
   scale and C4 on the PR.
 - [ ] 12.2 Merge and release in the ordinary way. Tell the owner of the census script that rows moved from `open`
   to `agreed_undated`. Proof: the release notes name the move.
 - [ ] 12.3 Archive this change with `openspec archive`, and run the strict gate before and after. Proof: the gate
   passes both times and `openspec/specs` holds the new requirements.
-- [ ] 12.4 After release, the owner session adds `vault_owner` or `vault_owner_default` to each plan that holds the
+- [x] 12.4 After release, the owner session adds `vault_owner` or `vault_owner_default` to each plan that holds the
   owner's follow-ups, with `plans.revise`. This is vault data, not repository work. Proof: after the revise, read
   each such plan's items, and check that the next recall's count and `gaps` match what those items hold.

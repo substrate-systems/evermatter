@@ -293,11 +293,11 @@ def test_every_declared_site_is_actually_used() -> None:
     A name nobody raises is dead documentation that will drift; a raise that
     uses a name outside the vocabulary escapes the closed set.
     """
-    # Reference resolution and page naming raise the same public refusal from
+    # Reference resolution, page naming and skill addresses raise the same public refusal from
     # their owning modules; checking only find.py would call those live sites dead code.
     source = "\n".join(
         path.read_text(encoding="utf-8")
-        for path in (SOURCE, SOURCE.with_name("memory_refs.py"), SOURCE.with_name("page_names.py"))
+        for path in (SOURCE, *map(SOURCE.with_name, ("memory_refs.py", "page_names.py", "skills_extension.py")))
     )
     used = set(re.findall(r'site="([a-z0-9_]+)"', source))
     declared = set(find_module.RETRIEVAL_WARMING_SITES)

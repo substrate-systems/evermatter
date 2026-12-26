@@ -64,16 +64,18 @@ def test_upload_issues_while_the_collection_store_refuses_its_writes(
     """
     store_thread = object()
     busy_calls: list[str] = []
-    routed = store_runtime.route
+    routed = store_runtime.route_with_proof
 
     def route(command, vault_root, arguments, *, write=False):
-        return store_thread if write else routed(command, vault_root, arguments, write=write)
+        if write:
+            return store_runtime.Routed(store_thread, store_mode_write=True)
+        return routed(command, vault_root, arguments, write=write)
 
     def busy(_manager, _func, command, *_arguments, **_keywords):
         busy_calls.append(command.name)
         raise connection.busy("the store thread is still serving earlier writes")
 
-    monkeypatch.setattr(store_runtime, "route", route)
+    monkeypatch.setattr(store_runtime, "route_with_proof", route)
     monkeypatch.setattr(writer_lease.LeaseManager, "_attempt_store_write", busy)
     with TestClient(_build_replica(vault, monkeypatch)) as client:
         upload = _call(client, 1, {"lane": "source"}, tool_name="upload_files")

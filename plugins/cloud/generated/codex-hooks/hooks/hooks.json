@@ -1,0 +1,67 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -s -E \"${PLUGIN_ROOT}/hooks/evermatter_retrieve_nudge.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "commandWindows": "py -3 -s -E -X utf8 \"%PLUGIN_ROOT%/hooks/evermatter_retrieve_nudge.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -s -E \"${PLUGIN_ROOT}/hooks/evermatter_tool_result.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "commandWindows": "py -3 -s -E -X utf8 \"%PLUGIN_ROOT%/hooks/evermatter_tool_result.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "timeout": 5
+          }
+        ],
+        "matcher": "mcp__.*(?:[Ee]vermatter|[Ee]xomem).*"
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -s -E \"${PLUGIN_ROOT}/hooks/evermatter_capture_nudge.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "commandWindows": "py -3 -s -E -X utf8 \"%PLUGIN_ROOT%/hooks/evermatter_capture_nudge.py\" --client codex --hook-home-env PLUGIN_DATA --activation-mode mcp --account-level",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -s -E \"${PLUGIN_ROOT}/hooks/evermatter_continuation_checkpoint.py\" --client codex --hook-home-env PLUGIN_DATA",
+            "commandWindows": "py -3 -s -E -X utf8 \"%PLUGIN_ROOT%/hooks/evermatter_continuation_checkpoint.py\" --client codex --hook-home-env PLUGIN_DATA",
+            "timeout": 5
+          }
+        ],
+        "matcher": "manual|auto"
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -s -E \"${PLUGIN_ROOT}/hooks/evermatter_continuation_checkpoint.py\" --client codex --hook-home-env PLUGIN_DATA",
+            "commandWindows": "py -3 -s -E -X utf8 \"%PLUGIN_ROOT%/hooks/evermatter_continuation_checkpoint.py\" --client codex --hook-home-env PLUGIN_DATA",
+            "timeout": 5
+          }
+        ],
+        "matcher": "compact|resume"
+      }
+    ]
+  }
+}

@@ -38,7 +38,6 @@ from evermatter import (
     commands,
     due_state,
     lexstore,
-    semantic_writes,
     structure_promotion,
     working_set_heat,
     working_set_index,
@@ -340,25 +339,29 @@ def test_a_mixed_script_turn_resolves_by_its_latin_name(ja_vault: Path) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _turn(vault: Path, terms: list[str]) -> dict | None:
+    return collection_claims.route_turn(terms, due_state.routing_targets(vault))
+
+
 @pytest.mark.parametrize(
     "terms",
     [["エアコンの故障と水漏れ", "修理"], ["空調機の故障"], ["故障", "水漏れ"]],
     ids=["title-and-tag", "compound", "tags"],
 )
-def test_a_japanese_incident_page_routes_to_its_records_collection(
+def test_a_japanese_incident_turn_reaches_its_records_collection(
     ja_vault: Path, terms: list[str]
 ) -> None:
-    routing = semantic_writes._records_routing_from_terms(ja_vault, terms, {"type": ["note"]})
+    routing = _turn(ja_vault, terms)
     assert routing is not None
     assert routing["title"] == "設備の不具合", routing
 
 
-def test_a_japanese_page_routes_by_its_own_subject_or_not_at_all(ja_vault: Path) -> None:
-    weight = semantic_writes._records_routing_from_terms(ja_vault, ["朝の体重測定", "健康"], {})
+def test_a_japanese_turn_routes_by_its_own_subject_or_not_at_all(ja_vault: Path) -> None:
+    weight = _turn(ja_vault, ["朝の体重測定", "健康"])
     assert weight is not None and weight["title"] == "体重の記録", weight
     # One shared claim word is coincidence, in Japanese as in English.
-    assert semantic_writes._records_routing_from_terms(ja_vault, ["故障した時計"], {}) is None
-    assert semantic_writes._records_routing_from_terms(ja_vault, ["茶道教室の予定"], {}) is None
+    assert _turn(ja_vault, ["故障した時計"]) is None
+    assert _turn(ja_vault, ["茶道教室の予定"]) is None
 
 
 def test_japanese_claims_terms_survive_normalisation() -> None:

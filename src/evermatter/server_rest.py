@@ -11,8 +11,8 @@ import os
 import secrets
 import time
 import typing
-from collections.abc import Awaitable, Callable
-from contextlib import ExitStack, nullcontext
+from collections.abc import Awaitable, Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -40,18 +40,125 @@ from . import (
 )
 from . import commands as commands_module
 from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
-from .command_surface import canonical_request_id, compact_input_schema, mcp_request_correlation
+from .command_surface import (
+    canonical_request_id,
+    compact_input_schema,
+    mcp_request_correlation,
+    with_access_warning,
+)
 from .governance import authorization_request, authorization_transport, projection_timing
+from .governance import principal as principal_module
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
 from .speech_tracks import MAX_TRACKS
 
 _log = logging.getLogger(__name__)
 
+#: The recall, the only REST call that the call ledger records: what the hook fetches comes this way alone.
+_RECALL = "activate_context"
+
+
+class _RecallRow:
+    """One REST recall as the call ledger records it: the row that an MCP call gets, and which of the hook's
+    fetches it was. It is written once the reply no longer waits for it, so no caller waits longer for a row."""
+
+    def __init__(self, request: Request, rendering: str, params: Iterable[str]) -> None:
+        from . import read_door
+
+        self.token = secrets.token_hex(16)
+        #: Set in the read door alone.
+        self.attempt = read_door.ATTEMPT.get()
+        self.unrecorded = _unrecorded()
+        self.rendering = rendering
+        self.params = frozenset(params)
+        self.headers = request.headers
+        self.hook_fetch: dict | None = None
+        self.passed = read_door.PASSED.get()
+        self.arguments: dict[str, Any] = {}
+        self.principal_kind: str | None = None
+        self.error_code: str | None = None
+
+    def called_by(self, principal: principal_module.RequestPrincipal) -> None:
+        """Note the kind of caller. Only the owner's hook decides about the mark, so no other caller's header is kept."""
+        from .governance.raw_protection import is_owner
+
+        self.principal_kind = principal.principal_kind
+        self.hook_fetch = hook_cadence_carrier.fetch_note(self.headers) if is_owner(principal) else None
+
+    def sent(self, body: dict[str, Any]) -> None:
+        """Keep the arguments that the command has. A refused one carries text that no field of a row may hold."""
+        self.arguments = {name: value for name, value in body.items() if name in self.params}
+
+    @contextmanager
+    def collecting(self) -> Iterator[None]:
+        """Give the call a token, so that its spans and facts are kept for the row."""
+        from . import call_spans
+
+        reset = call_spans.MCP_CALL_TOKEN.set(self.token)
+        try:
+            with call_spans.in_flight(self.token):
+                yield
+        finally:
+            call_spans.MCP_CALL_TOKEN.reset(reset)
+
+    def submit(self, **end: Any) -> None:
+        from . import call_ledger
+
+        if not self.unrecorded:
+            call_ledger.write_later(partial(self.write, **end))
+            return
+        row, facts = self.fields(**end)
+        if self.attempt is not None and self.attempt.served:
+            # The ledger is one hash chain, so only the worker appends to it, once this reply has left.
+            self.attempt.leave(
+                "call", request_id=end["request_id"], row=row, facts=facts, watch=_watched(_RECALL, **end))
+
+    def write(self, **end: Any) -> None:
+        from . import call_ledger
+
+        row, facts = self.fields(**end)
+        call_ledger.record_call(**row, facts=facts)
+
+    def fields(self, *, outcome: str, duration_ms: float, request_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        """What the ledger takes for this call, and the facts that the call noted. It asks for them once."""
+        from . import call_ledger, call_spans, query_log, read_door
+
+        spans, facts = call_spans.pop_call_spans(self.token), call_ledger.pop_call_facts(self.token)
+        if self.passed is not None:
+            spans = [*spans, self.passed]
+            if self.passed["name"] != f"door.pass.{read_door.NOT_A_READ}":
+                facts = {**facts, "implementation": "fallback"}
+        return dict(
+            request_id=request_id, tool=_RECALL, rendering=self.rendering, transport="rest", outcome=outcome,
+            duration_ms=duration_ms, error_code=self.error_code, arguments=self.arguments,
+            principal_kind=self.principal_kind, client_name=query_log.declared_client(self.arguments.get("client")),
+            spans=spans, hook_fetch=self.hook_fetch,
+        ), facts
+
+
+def _watched(tool: str, *, outcome: str, duration_ms: float | None, request_id: str | None) -> dict[str, Any]:
+    """What the latency watch takes for one REST call."""
+    return dict(
+        tool=tool, client=None, deep=False, surface="rest", outcome=outcome, total_ms=duration_ms,
+        correlated=bool(request_id and request_id != "unknown"), excluded=duration_ms is None)
+
+
+def _unrecorded() -> bool:
+    """Whether this process counts and logs nothing of the request.
+
+    In the read door the worker does it: when it answers a request that the door passed, or once a served reply has left
+    (``read_door_control``). And a read that the door asks for only to compare the two is no request of a caller's, who
+    has a row for it already."""
+    from . import read_door
+
+    return read_door.ATTEMPT.get() is not None or read_door.asked_again()
+
 
 def _log_rest_failure(
     *, tool: str, request_id: str, code: str, duration_ms: float, message: str, scope: str
 ) -> None:
+    if _unrecorded():
+        return
     try:
         from . import metrics
         from .log_events import log_event
@@ -77,6 +184,8 @@ def _log_rest_failure(
 
 
 def _log_rest_success(*, tool: str, duration_ms: float) -> None:
+    if _unrecorded():
+        return
     try:
         from . import metrics
 
@@ -84,6 +193,24 @@ def _log_rest_success(*, tool: str, duration_ms: float) -> None:
         metrics.observe_duration_ms("evermatter_tool_duration_ms", duration_ms, {"tool": tool})
     except Exception:  # noqa: BLE001 - observability must never break a REST call
         pass
+
+
+def _commands() -> tuple[bool, list[commands_module.Command]]:
+    """Whether Tier 2 is exposed, and the commands that the facade then serves."""
+    expose_tier2 = not os.environ.get("EVERMATTER_DISABLE_TIER2")
+    return expose_tier2, commands_module.product_commands_for("rest", expose_tier2=expose_tier2)
+
+
+def surface() -> capabilities.ActiveSurfaceDescriptor:
+    """The surface under which the facade runs a command. The read door rehearses a recall under it too."""
+    expose_tier2, rest_commands = _commands()
+    return capabilities.ActiveSurfaceDescriptor(
+        surface="rest",
+        profile="openapi",
+        tier2_enabled=expose_tier2,
+        product_commands=tuple(command.public_name for command in rest_commands if command.agent_listed),
+        compatibility_commands=tuple(command.name for command in rest_commands if command.preferred_name),
+    )
 
 
 class RestJSONResponse(JSONResponse):
@@ -315,15 +442,8 @@ def register_rest_facade(
     rest_enabled = rest_api_key is not None
     if rest_enabled:
         authorization_transport.start_exact_observation_worker()
-    expose_tier2 = not os.environ.get("EVERMATTER_DISABLE_TIER2")
-    rest_commands = commands_module.product_commands_for("rest", expose_tier2=expose_tier2)
-    surface_descriptor = capabilities.ActiveSurfaceDescriptor(
-        surface="rest",
-        profile="openapi",
-        tier2_enabled=expose_tier2,
-        product_commands=tuple(command.public_name for command in rest_commands if command.agent_listed),
-        compatibility_commands=tuple(command.name for command in rest_commands if command.preferred_name),
-    )
+    expose_tier2, rest_commands = _commands()
+    surface_descriptor = surface()
 
     def _rest_principal(request: Request) -> tuple[bool, str | None]:
         if rest_api_key is not None:
@@ -336,7 +456,7 @@ def register_rest_facade(
                     return True, None
                 if upload_tokens.verify(presented, rest_api_key, scope="rest"):
                     return True, None
-        if transfer_config.cf_jwks is not None:
+        if transfer_config.cf_jwks is not None and not cf_access.from_another_site(request.headers):
             claims = cf_access.verified_claims(
                 request.headers.get("cf-access-jwt-assertion"),
                 jwks_client=transfer_config.cf_jwks,
@@ -373,6 +493,12 @@ def register_rest_facade(
             )
         authorized, principal_scope = _rest_principal(request)
         if not authorized:
+            # The access log shows only a 401; this line says a credential, a bearer key or an Access assertion, was
+            # presented and refused, never its text.
+            presented = (request.headers.get("authorization", "").startswith("Bearer ")
+                         or bool(request.headers.get("cf-access-jwt-assertion")))
+            if not _unrecorded():  # the door passes such a request, and the worker logs it
+                _log.info("event=rest_key_presented outcome=%s", "rejected" if presented else "missing")
             return (
                 _rest_err("UNAUTHORIZED", "missing or invalid REST API key", 401),
                 None,
@@ -394,34 +520,43 @@ def register_rest_facade(
 
     def _observe_rest(tool: str, *, outcome: str, duration_ms: float | None = None,
                       request_id: str | None = None) -> None:
+        if _unrecorded():
+            return
         try:
             from . import latency_watch
 
-            latency_watch.observe(
-                tool=tool, client=None, deep=False, surface="rest", outcome=outcome,
-                total_ms=duration_ms,
-                correlated=bool(request_id and request_id != "unknown"),
-                excluded=duration_ms is None,
-            )
+            latency_watch.observe(**_watched(tool, outcome=outcome, duration_ms=duration_ms, request_id=request_id))
         except Exception:  # noqa: BLE001 - observation must not change a REST response
             from . import latency_watch
 
             latency_watch.current().record_failure()
 
+    def stopped_response(command: commands_module.Command, stopped: request_budget.ReadBudgetExhausted) -> JSONResponse:
+        from .writer_lease import stopped_answer
+
+        error = cli_ops.error_dict(stopped_answer(stopped, write=not command.read_only))
+        return JSONResponse(cli_ops.envelope(False, error=error), status_code=cli_ops.http_status_for(error["code"]))
+
     def _register_rest(cmd: commands_module.Command, exposed_name: str) -> None:
         @mcp_app.custom_route(f"/api/{exposed_name}", methods=["POST"])
         async def _served(request: Request, _cmd: commands_module.Command = cmd) -> Response:
             entered = time.monotonic()
+            row = _RecallRow(request, exposed_name, (param.name for param in _cmd.params)) if _cmd.name == _RECALL else None
             # Everything the handler does with a restricted refusal happens inside its floor.
-            with ExitStack() as receipt_scope:
+            with ExitStack() as receipt_scope, row.collecting() if row else nullcontext():
                 async with projection_timing.surface_refusal_floor():
-                    response = await _handler(request, _cmd, entered, receipt_scope)
+                    try:
+                        response = await _handler(request, _cmd, entered, receipt_scope, row)
+                    except request_budget.ReadBudgetExhausted as stopped:
+                        # The dispatcher answers its own; this one came from a check around it.
+                        response = stopped_response(_cmd, stopped)
                 if isinstance(response, _SignedRestResponse):
                     response.receipt_scope = receipt_scope.pop_all()
                 return response
 
         async def _handler(
             request: Request, _cmd: commands_module.Command, entered: float, receipt_scope: ExitStack,
+            row: _RecallRow | None,
         ) -> Response:
             # On local ingress the gate in front of this route already verified
             # a local client token; nothing else is accepted there.
@@ -471,6 +606,9 @@ def register_rest_facade(
                 or "unknown"
             )
             t0 = time.perf_counter()
+            from . import read_door
+
+            in_door, unrecorded = read_door.ATTEMPT.get() is not None, _unrecorded()
             outcome = "error"
             observation_deferred = False
             exact_receipt = False
@@ -493,10 +631,21 @@ def register_rest_facade(
 
                 def record() -> None:
                     log(round(duration_ms, 2))
+                    if row is not None:
+                        row.write(outcome=outcome, duration_ms=duration_ms, request_id=request_id)
                     _observe_rest(_cmd.name, outcome=outcome, duration_ms=duration_ms, request_id=request_id)
 
                 async def submit() -> None:
-                    authorization_transport.submit_exact_observation(record)
+                    if unrecorded:
+                        if row is not None:
+                            row.submit(outcome=outcome, duration_ms=duration_ms, request_id=request_id)
+                        return
+                    if row is None:
+                        authorization_transport.submit_exact_observation(record)
+                        return
+                    from . import call_ledger
+
+                    call_ledger.write_later(record)
 
                 # Send the authorized result or content-free refusal before telemetry can block.
                 response.background = BackgroundTask(submit)
@@ -507,6 +656,8 @@ def register_rest_facade(
                 nonlocal outcome
                 outcome = "refused"
                 error = cli_ops.error_dict(exc)
+                if row is not None:
+                    row.error_code = str(error.get("code") or fallback_code)
                 defer = exact_receipt or protected_delivery or signed and isinstance(
                     exc, (write_intake._ReceiptUnavailable, write_intake._ScopedRetryUnavailable),
                 )
@@ -539,14 +690,27 @@ def register_rest_facade(
             try:
                 try:
                     from . import auth_sessions, write_intake, write_intake_access
-                    from .governance import principal as principal_module
-                    from .writer_lease import invoke_command
+
+                    invoke_command = read_door.command_dispatcher()
 
                     principal = (
                         principal_module.local_owner_principal(surface="rest")
                         if local_grant is not None
                         else principal_module.resolve_rest_principal(principal_scope)
                     )
+                    if in_door:
+                        from . import read_door_serve
+                        from .governance.raw_protection import is_owner
+
+                        if not is_owner(principal):
+                            # Before anything is read for this caller: what a slow request of another's costs the door
+                            # would be the hook's loss, which one read that ran out of time leaves to the worker.
+                            read_door_serve.hand_back("not_owner")
+                        if not request_carrier.is_absent:
+                            # Only the worker resolves an authorization session, and says why it cannot.
+                            read_door_serve.hand_back("authorization_session")
+                    if row is not None:
+                        row.called_by(principal)
                     forbidden_identity_fields = {
                         "authorization_session_credential",
                         "principal",
@@ -606,7 +770,7 @@ def register_rest_facade(
                                 )
                             except Exception:
                                 # A refusal is an outcome the agent reports too (choose-memory-reporting-detail).
-                                if not exact_receipt and check is None:
+                                if not exact_receipt and check is None and not in_door:
                                     from . import reporting_detail
 
                                     reporting_wording = reporting_detail.guidance(vault_root)
@@ -676,6 +840,8 @@ def register_rest_facade(
                         body = await _rest_body(request)
                     if body is None:
                         raise cli_ops.OpError("INVALID_BODY", "request body must be a JSON object")
+                    if row is not None:
+                        row.sent(body)
                     if forbidden_identity_fields.intersection(body):
                         raise authorization_request.AuthorizationContextUnavailable
                     rule = authorization_request.credential_rule(_cmd.name, body)
@@ -745,6 +911,9 @@ def register_rest_facade(
                                 write_intake_notice.save_notice, vault_root, bound_principal,
                             )
                             result = write_intake_notice.with_save_notice(result, notice)
+                        if receipt_refusal is None and not cadence_only:
+                            result = await run_in_threadpool(
+                                with_access_warning, result, bound_principal, vault_root)
                         protected_delivery = signed and delivery.needs_release
 
                         def check_boundary() -> None:
@@ -839,9 +1008,9 @@ def register_rest_facade(
                                 return await refuse(authorization_request.AuthorizationContextUnavailable(), "OP_ERROR")
                             response = RestJSONResponse(success_reply(write_intake.withhold_receipt_counts(result, delivery)))
                             return observe_after_send(response, log_success)
-                        except request_budget.ReadBudgetExhausted:
+                        except request_budget.ReadBudgetExhausted as stopped:
                             if check is None:
-                                raise
+                                return stopped_response(_cmd, stopped)
                             from .reclassify_source import preview_warming
 
                             return await refuse(preview_warming(), "OP_ERROR")
@@ -865,10 +1034,13 @@ def register_rest_facade(
                 if not send_receipt:
                     receipt_scope.close()
                 if not observation_deferred:
-                    await run_in_threadpool(
-                        _observe_rest, _cmd.name, outcome=outcome, duration_ms=(time.perf_counter() - t0) * 1000,
-                        request_id=request_id,
-                    )
+                    ended = {
+                        "outcome": outcome, "duration_ms": (time.perf_counter() - t0) * 1000, "request_id": request_id,
+                    }
+                    if row is not None:
+                        # Before the wait below, which a caller who left can end: that call needs its row the most.
+                        row.submit(**ended)
+                    await run_in_threadpool(_observe_rest, _cmd.name, **ended)
 
         _served.__name__ = f"_api_{exposed_name}"
 

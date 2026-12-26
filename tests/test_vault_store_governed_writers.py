@@ -531,6 +531,28 @@ def test_a_dataset_backfill_finds_its_card_in_the_store_whether_or_not_a_file_pr
     assert companions.classify(served, DATASET).tags == ("confidential",)
 
 
+def test_a_dataset_lookup_reads_only_the_stored_pages_that_declare_the_dataset(served, monkeypatch):
+    """Defect: one release check of a dataset read and parsed every page that the store holds."""
+    (served / DATASET).parent.mkdir(parents=True, exist_ok=True)
+    (served / DATASET).write_bytes(DATASET_BYTES)
+    escaped = "Knowledge Base/Notes/Datasets/escaped.md"
+    vault_module.batch_atomic_write([
+        planned(served, DATASET_CARD, DATASET_CARD_TEXT, create_only=True),
+        planned(served, escaped, DATASET_CARD_TEXT.replace("data_file:", '"data\\x5Ffile":'), create_only=True),
+        planned(served, "Knowledge Base/Notes/Other dataset.md",
+                DATASET_CARD_TEXT.replace(DATASET, "Knowledge Base/Data/other.json"), create_only=True),
+    ], vault_root=served, post_commit_fanout=False)
+    opened, page = [], read.StoreSnapshot.page
+    monkeypatch.setattr(read.StoreSnapshot, "page", lambda view, rel: opened.append(rel) or page(view, rel))
+
+    cards = companions._dataset_cards(served, DATASET)
+
+    assert sorted(path for path, *_ in cards) == [escaped, DATASET_CARD]
+    assert set(opened) == {escaped, DATASET_CARD}
+    with pytest.raises(companions.CompanionClassificationError, match="companion_ambiguous"):
+        companions.classify(served, DATASET)
+
+
 def test_a_backfill_planned_before_the_companion_changed_in_the_store_refuses_as_stale(served):
     """A backfill that commits over a companion the store changed after the owner's review,
     because a stored page has no file identity to bind."""
@@ -630,10 +652,23 @@ def test_a_saved_adoption_manifest_logs_into_a_stored_log_that_no_file_projects_
     assert b"Saved existing-vault adoption manifest" in read.owned_bytes(served, LOG)
 
 
-def test_a_folder_holding_one_page_does_not_take_the_single_page_settlement():
-    """Defect: a one-page folder's manifest has one item, so the folder entered the bounded page path."""
-    from evermatter.vault_store import governed
+@pytest.mark.parametrize(("what", "indexes_settle_it"), [("page", True), ("folder", False)])
+def test_a_recovered_folder_holding_one_page_is_not_told_that_its_indexes_will_settle_it(
+    served, monkeypatch, what, indexes_settle_it
+):
+    """Defect: a one-page folder's manifest has one item, so the folder entered the bounded page path and was
+    told, as a page is, that its indexes would settle it, when only reconcile settles a folder."""
+    [page] = store_folder(served, 1, folder="Knowledge Base/Projects/Solo")
+    govern(served, page)
+    if what == "page":
+        trash_path = delete_file.delete_file(served, path=page, confirm=True, force_orphan=True).trash_path
+    else:
+        trash_path = delete_directory.delete_directory(
+            served, path=str(Path(page).parent), confirm=True, recursive=True, force_orphan=True
+        ).trash_path
+    monkeypatch.setattr(lifecycle, "finish_recovery", lambda *_args, **_kwargs: False)
 
-    page = {"source_path": "Notes/a.md", "trash_path": ".trash/Notes/a.md"}
-    assert governed._page("Notes/a.md", ".trash/Notes/a.md", [page]) == "Notes/a.md"
-    assert governed._page("Notes", ".trash/Notes", [page]) is None
+    warnings = recover_from_trash.recover_from_trash(served, trash_path=trash_path).warnings
+
+    assert any("Recovery is staged" in warning for warning in warnings) is indexes_settle_it
+    assert (lifecycle.RECOVERY_NOT_EXACT in warnings) is not indexes_settle_it

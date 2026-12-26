@@ -196,6 +196,38 @@ def read_allowance_spent(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def stopped_read(stopped: request_budget.ReadBudgetExhausted):
+    """The refusal of a read that `stopped` ended, for the boundary of a call that no caller's allowance bounds.
+
+    `ReadBudgetExhausted` is no `Exception`, so that no fallback scan starts in its place. Past the last boundary it
+    would end the connection that every caller shares."""
+    from ..governance import store as governance_store
+
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        refusal = readers_busy("Evermatter is still checking which pages it may show; send the same read again in a moment")
+        refusal.details["diagnostics"] = {"sensitivity_lineage": stopped.reason}
+        return refusal
+    if isinstance(stopped, governance_store.GovernanceStoreBusy):
+        return governance_store_busy()
+    return read_allowance_spent("this read ran out of time")
+
+
+def stopped_save(stopped: request_budget.ReadBudgetExhausted):
+    """The refusal of a save that `stopped` ended before it committed: retryable, nothing committed."""
+    from ..governance import store as governance_store
+
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        lead = "Evermatter is still checking which pages it may use for this save"
+    elif isinstance(stopped, governance_store.GovernanceStoreBusy):
+        lead = "Evermatter was busy with another save"
+    else:
+        lead = "A check that this save needs ran out of time"
+    refusal = busy("a check before the commit was stopped; send the same save again", lead=lead)
+    if isinstance(stopped, governance_store.LineageUnsettled):
+        refusal.details["diagnostics"] = {"sensitivity_lineage": stopped.reason}
+    return refusal
+
+
 def basis_moved(message: str):
     """Another write or a native edit moved what this call prepared: retryable, nothing committed.
 
@@ -391,8 +423,9 @@ class WriterConnection:
         self._inspection_identity = self.writer_identity = object()
         # A checkout wraps this handle anew on each access, so a cache keyed by the wrapper loses every sample.
         self.derivation_page_seconds: float | None = None
-        # The registry pass's own cost per page (``rederive``): its pages re-derive whole, not from intents.
-        self.registry_page_seconds: float | None = None
+        # The registry pass's own pace (``rederive``), as its last piece of pages measured it: the seconds that no page
+        # of the piece added to, and the seconds of each page beside them. Its pages re-derive whole, not from intents.
+        self.registry_pace: tuple[float, float] | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and
@@ -411,6 +444,9 @@ class WriterConnection:
         # Each collection's row-id head map at the generation it was read, or None for a collection
         # too large to keep one (``row_binding``); a write advances the generation, and a new handle starts with none.
         self.row_heads: dict[str, tuple[tuple[int, str], Any]] = {}
+        # Each collection's unit-check answers (``unit_declarations.ever_held``) at the generation and audit head
+        # they were read at: a revise reuses its validate pass's answers, and any write moves the pair.
+        self.ever_held: dict[str, tuple[tuple[int, str], dict[str, bool]]] = {}
         self.import_last_turn: tuple[str, str] | None = None
         # This handle's connection to the derived-rows file (``derived_rows``), opened and
         # reconciled on first use, so a new handle, as after a takeover, reconciles again.
@@ -418,6 +454,7 @@ class WriterConnection:
         self.view_census: Any = None
         # Read-only connections this tenure lends to any thread; closed first by ``close``.
         self.readers = ReaderPool(path)
+        self.ahead = AheadPool(path)
         from .governance import KeptProjections
 
         # The projection decisions that its readers keep for each other; this handle's release cache drops them.
@@ -573,10 +610,12 @@ class WriterConnection:
             self.kept_projections.close()
             # Before the writer's own connection: an open reader keeps the last commits in the WAL.
             self.readers.close()
+            self.ahead.close()
             for reader in self.import_readers.values():
                 reader.close()
             self.import_readers.clear()
             self.row_heads.clear()
+            self.ever_held.clear()
             if self.derived is not None:
                 self.derived.close()
                 self.derived = None
@@ -923,6 +962,8 @@ class SnapshotHandle:
         # snapshot's generation is reused; one built here stays this reader's, so the store
         # thread's own maps are never written off that thread.
         self.row_heads = dict(live.row_heads)
+        # Answers read here stay this reader's, like its head maps.
+        self.ever_held = {}
         # Read before this reader's first store read, so a record either names a member the store
         # snapshot has not checkpointed past or is dropped (``derived_rows.member_progress``).
         # None, unread or unreadable, is a status's unknown, never an absent member.
@@ -1419,7 +1460,7 @@ def pinned_read(path: Path, holder: str) -> Iterator[None]:
 
     A reader on an older snapshot keeps the commits made after it in the WAL, and the store thread's
     bound on the WAL (``runtime.StoreServer._checkpoint``) names the oldest such reader. ``holder``
-    is a fixed label such as a tool's name, never caller data.
+    is a fixed label such as a tool's name, or a code location, never caller data.
     """
     key = object()
     with _PINS_GUARD:
@@ -1429,6 +1470,15 @@ def pinned_read(path: Path, holder: str) -> Iterator[None]:
     finally:
         with _PINS_GUARD:
             del _PINS[key]
+
+
+def report_pin(key: object, path: Path, started: float | None, holder: str) -> None:
+    """Record the oldest read snapshot that a holder outside this process reports, or forget it with no ``started``."""
+    with _PINS_GUARD:
+        if started is None:
+            _PINS.pop(key, None)
+        else:
+            _PINS[key] = (Path(path), started, holder)
 
 
 def oldest_pin(path: Path) -> tuple[float, str] | None:
@@ -1571,6 +1621,13 @@ class ReaderPool:
                     self._idle[head].append(_Idle(conn, identity))
                     return
         _close_quietly(conn)
+
+
+class AheadPool(ReaderPool):
+    """The readers that fetch a search's rows into memory beside it (``vault_store.read_ahead``), kept apart so
+    that they never take a reader from a request."""
+
+    IDLE_PER_CLASS = 8
 
 
 def _quiet(conn: sqlite3.Connection) -> bool:

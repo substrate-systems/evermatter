@@ -362,6 +362,19 @@ def pressure_exceeded(cell: CellMemory, config: Settings) -> bool:
     return limit is not None and cell.anon is not None and cell.anon >= limit
 
 
+def short_of_memory(*, proc: Path = Path("/proc"), sys_root: Path = Path("/sys/fs/cgroup")) -> bool:
+    """Whether optional work beside a serving process must wait: `pressure_exceeded` on a Cloud cell. A personal
+    install has no limit to check, so there the same memory stall of its own cgroup decides alone."""
+    if enabled():
+        cell = read_cell(proc=proc, sys_root=sys_root)
+        return pressure_exceeded(cell, settings(cell=cell))
+    try:
+        stalled = _pressure(_cgroup_dir(proc, sys_root) / "memory.pressure")
+    except _Unexpected:
+        return False
+    return stalled is not None and stalled > settings().pressure_avg10
+
+
 def status(env: Mapping[str, str] | None = None) -> dict[str, object]:
     """The brakes as runtime status and doctor report them.
 

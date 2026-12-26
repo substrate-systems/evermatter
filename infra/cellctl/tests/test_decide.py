@@ -15,7 +15,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from cellctl.decide import ReconcileConfig, decide, nightly_backup_due
+from cellctl.cell_readiness import REBUILD_FAILED, REBUILD_PROGRESS
+from cellctl.decide import (
+    REBUILD_PROGRESS_TOLERANCE,
+    REBUILD_RESTARTS_TOLERATED,
+    ReconcileConfig,
+    decide,
+    nightly_backup_due,
+)
 from cellctl.manifests import STORAGE_CLASS
 from cellctl.rollout import select_upgrade_candidates
 from cellctl.state import (
@@ -1160,6 +1167,56 @@ def test_readiness_deadline_is_anchored_to_target_applied_at_not_hold_started_at
     assert decision.hold_kind == "upgrade"  # still waiting, not restoring
 
 
+def _rebuilding(waited: timedelta, **overrides) -> str | None:
+    """The hold that decide() keeps for a target applied `waited` ago that is not ready."""
+    applied = NOW - waited
+    fields = dict(
+        statefulset_exists=True, statefulset_image=IMAGE_B, statefulset_replicas=1, statefulset_hold_kind="upgrade",
+        statefulset_hold_started_at=applied, statefulset_previous_image=IMAGE_A,
+        statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT, statefulset_target_applied_at=applied, pod_ready=False,
+        target_pod_restarts=0, target_rebuild_evidence=REBUILD_PROGRESS)
+    decision = decide(row(hold_kind="upgrade", hold_started_at=applied, observed_image=IMAGE_A), rollout(),
+                      obs(**{**fields, **overrides}), now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG)
+    # A miss pauses the rollout in the same decision; a wait never does.
+    assert decision.rollout_updates.get("paused", False) is (decision.hold_kind == "restore")
+    return decision.hold_kind
+
+
+def test_one_restart_of_a_rebuilding_target_keeps_it_waiting_once_progress_is_read_again() -> None:
+    # automate-cloud-releases D10: a restarted process rebuilds from nothing, and one restart does not make the
+    # release a failure.
+    assert _rebuilding(timedelta(minutes=90), target_pod_restarts=1) == "upgrade"
+
+
+def test_a_restarted_target_has_the_tolerance_to_show_progress_again() -> None:
+    waited, unread = timedelta(minutes=90), dict(target_pod_restarts=1, target_rebuild_evidence=None)
+    last_seen = NOW - REBUILD_PROGRESS_TOLERANCE
+    assert _rebuilding(waited, statefulset_rebuild_seen_at=last_seen, **unread) == "upgrade"
+    assert _rebuilding(waited, statefulset_rebuild_seen_at=last_seen - timedelta(seconds=1), **unread) == "restore"
+    assert _rebuilding(waited, **unread) == "restore"
+
+
+def test_repeated_restarts_of_a_rebuilding_target_miss_despite_progress() -> None:
+    # A release that crashes at start has restarted more often than this by the readiness deadline.
+    restarts = REBUILD_RESTARTS_TOLERATED + 1
+    assert _rebuilding(PAST_READY_DEADLINE, target_pod_restarts=restarts) == "restore"
+    assert _rebuilding(timedelta(minutes=90), target_pod_restarts=restarts) == "restore"
+
+
+@pytest.mark.parametrize("restarts", [0, 1])
+def test_a_failed_repair_or_the_rebuild_deadline_misses_whatever_the_restarts(restarts: int) -> None:
+    seen = dict(target_pod_restarts=restarts, statefulset_rebuild_seen_at=NOW)
+    assert _rebuilding(timedelta(minutes=90), target_rebuild_evidence=REBUILD_FAILED, **seen) == "restore"
+    assert _rebuilding(CONFIG.upgrade_rebuild_deadline, **seen) == "upgrade"
+    assert _rebuilding(CONFIG.upgrade_rebuild_deadline + timedelta(seconds=1), **seen) == "restore"
+
+
+@pytest.mark.parametrize("evidence", [None, REBUILD_FAILED, REBUILD_PROGRESS])
+def test_before_the_readiness_deadline_no_evidence_or_restart_ends_the_attempt(evidence: str | None) -> None:
+    assert _rebuilding(CONFIG.upgrade_ready_deadline, target_pod_restarts=9,
+                       target_rebuild_evidence=evidence) == "upgrade"
+
+
 def test_upgrade_stall_bound_ends_the_attempt_when_the_target_is_never_applied() -> None:
     # D6 step 5: 30 minutes with no target-applied-at at all.
     decision = decide(
@@ -2108,3 +2165,49 @@ def test_a_restore_hold_without_a_snapshot_pauses_the_rollout_once_so_a_resume_s
 ])
 def test_a_backup_is_due_once_per_window_occurrence(window, now, last_backup, due) -> None:
     assert nightly_backup_due(row(last_backup_at=last_backup), obs(), now, ReconcileConfig(backup_window=window)) is due
+
+
+def test_a_restore_missing_the_store_stays_stopped_after_the_job_expires() -> None:
+    code = "RESTORE_STORE_INCOMPLETE"
+    for expired in (False, True):
+        decision = decide(
+            row(hold_kind="restore", hold_started_at=NOW, observed_image=IMAGE_A,
+                last_error_code=code if expired else None),
+            rollout(),
+            obs(statefulset_exists=True, statefulset_hold_kind="restore", statefulset_hold_started_at=NOW,
+                statefulset_previous_image=IMAGE_A, statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT,
+                restore_job_failed=not expired, restore_store_incomplete=not expired),
+            now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG,
+        )
+        assert decision.hold_kind == "restore" and decision.replicas == 0
+        assert decision.row_updates["last_error_code"] == code
+        assert decision.run_restore_job_snapshot is None and not decision.run_clone_restore_job
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_a_volume_that_the_operator_repaired_starts_after_an_incomplete_restore(local) -> None:
+    """Defect: the refusal outlives the operator's good restore, so the repaired cell stays stopped for ever."""
+    held = row(hold_kind="restore", hold_started_at=NOW, observed_image=IMAGE_A,
+               last_error_code="RESTORE_STORE_INCOMPLETE")
+    point = dict(statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT)
+    if local:
+        point |= dict(statefulset_pre_upgrade_volume_snapshot="attempt-volume-snapshot", snapshot_exists=True,
+                      snapshot_ready=True, clone_exists=True, clone_bound=True)
+    fields = dict(statefulset_exists=True, statefulset_hold_kind="restore", statefulset_hold_started_at=NOW,
+                  statefulset_previous_image=IMAGE_A, statefulset_image=IMAGE_A, statefulset_replicas=0,
+                  statefulset_restored_snapshot=ATTEMPT_SNAPSHOT, restore_job_failed=True,
+                  restore_store_incomplete=True, **point)
+
+    def step(**changes):
+        return decide(held, rollout(), obs(**{**fields, **changes}), now=NOW, cell_image=IMAGE_B,
+                      start_upgrade=False, config=CONFIG)
+
+    started = step()
+    assert (started.hold_kind, started.replicas, started.image) == ("restore", 1, IMAGE_A)
+    assert started.run_restore_job_snapshot is None and not started.run_clone_restore_job
+    served = dict(statefulset_replicas=1, pod_ready=True, pod_exists=True)
+    ended = step(**served, **(dict(snapshot_exists=False, clone_exists=False) if local else {}))
+    assert ended.hold_kind is None and ended.replicas == 1
+    assert ended.row_updates["last_error_code"] is None
+    # A mark for another snapshot repairs nothing.
+    assert step(statefulset_restored_snapshot="0" * 64).replicas == 0

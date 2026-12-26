@@ -51,8 +51,8 @@ Read diagnostics with care. A recall reply leads with `user_summary` and `limits
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
-  It names the stage responsible.
+- A `latency` block on a `read_instructions` reply means a command is slow on this service, or this
+  client's recent recalls were. It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
   A graph rebuild never stops ordinary recall.
 
@@ -187,8 +187,9 @@ effort; if refresh is unavailable, keep ordinary reads within their bounds.
 A hook installed with an explicit memory binding reports a checkpoint controller: its arguments, an
 opaque `scope_id`, the limits and the coverage.
 
-1. Send the declaration on standard input through `controller.argv` and `controller.declare_args`.
-   Expect a checkpoint association.
+1. Send `controller.declare_input` as JSON on standard input through `controller.argv` and
+   `controller.declare_args`. Change its `task_revision` or `source_versions` only when they changed.
+   Expect a checkpoint association; a refusal names the field to change.
 2. Make the memory reads the gap needs. Expect each covered read to reserve its allowance first.
 3. End with `scope_id` and `checkpoint_id` through `controller.argv` and `controller.end_args`.
    Expect the association to clear; totals do not renew.

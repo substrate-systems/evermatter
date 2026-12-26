@@ -16,6 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
+- `source_correction_unanswered`: a correction receipt that leads from a kept Source to no page, because it cannot
+  be read or the replacement page is gone; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -129,7 +131,7 @@ import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
 from pathlib import Path, PurePosixPath
@@ -139,6 +141,7 @@ import yaml
 
 from . import (
     access,
+    audit_pages,
     call_spans,
     capabilities,
     context_refs,
@@ -157,6 +160,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     source_closure,
+    source_corrections,
     source_coverage,
     source_taxonomy,
     temporal,
@@ -203,6 +207,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: A corrected Source for which nothing speaks. In the default audit: a vault whose receipts all lead on never sees it.
+SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
 #: An unknown voice that recurs across recordings (`voice_print_review`); only the owner's prints raise it.
@@ -258,6 +264,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
+    SOURCE_CORRECTION_UNANSWERED,
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
@@ -366,7 +373,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEVANCE_LOGS_DIR = logging_config.resolve_log_dir()
 _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
-# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
+# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths. Scan with
+# `vault.iter_wikilinks`, never `finditer`.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
@@ -685,6 +693,7 @@ def audit(
     role_state = None
     backfill_cursors: dict[str, str] = {}
     completed: list[str] = []
+    pending = set(selected)
 
     @contextmanager
     def stage(names):
@@ -692,6 +701,7 @@ def audit(
         if not names:
             yield False
             return
+        pending.difference_update(names)
         runnable = corpus_complete
         if runnable:
             try:
@@ -710,8 +720,16 @@ def audit(
         previous_metadata = dict(metadata)
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
+        # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
+        allowance = request_budget.current() if budget is not None and pending else None
+        reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
-            yield True
+            with (
+                request_budget.leaving(reserve) if allowance else nullcontext(),
+                request_budget.checking(request_budget.nearest_checkpoint()) if allowance else nullcontext(),
+            ):
+                yield True
+            # A check that finished counts while the request itself has time, also after its own share.
             request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
             del findings[before:]
@@ -766,7 +784,7 @@ def audit(
             )
     @lru_cache(maxsize=1)
     def backlog_resolver() -> vault_module.WikilinkResolver:
-        # One snapshot, built on first use, for both backlog checks.
+        # One snapshot, built on first use, for every check that reads a frontmatter link.
         return find_module.writer_resolver_snapshot(vault_root)
 
     # A custody-only parse admitted no derivative or predecessor: the pages a
@@ -793,7 +811,8 @@ def audit(
             findings.extend(_check_index_drift(vault_root))
     with stage('tag_inconsistency') as run:
         if run:
-            findings.extend(_check_tag_inconsistency(pages))
+            replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
+            findings.extend(_check_tag_inconsistency(page for page in pages if not replaced.covers_page(page)))
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
@@ -875,7 +894,9 @@ def audit(
             )
     with stage('supersession_integrity') as run:
         if run:
-            findings.extend(_check_supersession_integrity(vault_root, pages))
+            findings.extend(
+                _check_supersession_integrity(vault_root, pages, resolver=backlog_resolver)
+            )
     with stage('corpus_contradictions') as run:
         if run:
             findings.extend(
@@ -932,7 +953,9 @@ def audit(
     with stage('derivation_double_counting') as run:
         if run:
             findings.extend(
-                _check_derivation_double_counting(vault_root, pages, status_basis=status_basis)
+                _check_derivation_double_counting(
+                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver
+                )
             )
     with stage('governance_receipts') as run:
         if run:
@@ -1018,6 +1041,9 @@ def audit(
     with stage('source_identity_conflict') as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
+    with stage(SOURCE_CORRECTION_UNANSWERED) as run:
+        if run:
+            findings.extend(_check_unanswered_corrections(vault_root))
     semantic_categories = selected & _SEMANTIC_AUDIT_CATEGORIES
     with stage(semantic_categories) as run:
         if run:
@@ -1041,6 +1067,7 @@ def audit(
                 "truncation": {"findings_complete": False, "observation_complete": False},
             }
 
+    findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
     for f in findings:
         summary[f.category] = summary.get(f.category, 0) + 1
@@ -1058,6 +1085,50 @@ def audit(
         role_state=role_state,
         backfill_cursors=backfill_cursors,
     )
+
+
+def _without_replaced_sources(
+    findings: list[AuditFinding], replaced: source_corrections.Silence,
+) -> list[AuditFinding]:
+    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
+
+    A group keeps its other members, and goes when fewer than two are left. A list in `meta` keeps its other entries
+    too. A finding whose words or whose one named page would still be the replaced page goes.
+    """
+    if not replaced:
+        return findings
+    kept: list[AuditFinding] = []
+    for finding in findings:
+        members = None if finding.paths is None else [path for path in finding.paths if not replaced.covers(path)]
+        if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
+            continue
+        left_out: set[str] = set()
+        meta = _meta_without(finding.meta, replaced, left_out)
+        if meta is _REPLACED_PAGE or any(path in finding.detail for path in left_out):
+            continue
+        unchanged = members == finding.paths and not left_out
+        kept.append(finding if unchanged else replace(finding, paths=members, meta=meta))
+    return kept
+
+
+#: What `_meta_without` gives for a value that a replaced page is, or that rests on one.
+_REPLACED_PAGE = object()
+
+
+def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: set[str]) -> Any:
+    """`value` with each list entry that names a replaced page left out, and those pages added to `left_out`."""
+    if isinstance(value, str):
+        if not value.endswith(".md") or not replaced.covers(value):
+            return value
+        left_out.add(value)
+        return _REPLACED_PAGE
+    if isinstance(value, Mapping):
+        fields = {name: _meta_without(item, replaced, left_out) for name, item in value.items()}
+        return _REPLACED_PAGE if any(item is _REPLACED_PAGE for item in fields.values()) else fields
+    if isinstance(value, (list, tuple)):
+        entries = [entry for item in value if (entry := _meta_without(item, replaced, left_out)) is not _REPLACED_PAGE]
+        return type(value)(entries) if entries or not value else _REPLACED_PAGE
+    return value
 
 
 @call_spans.timed("audit.collection_view_corrections")
@@ -1130,6 +1201,34 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
     from . import original_fixity
 
     return original_fixity.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.source_correction_unanswered")
+def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
+    """A corrected Source that leads to no page: the receipt is damaged, or the page that replaced it is gone.
+
+    The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
+    correction took out of every reply.
+    """
+    return [
+        AuditFinding(
+            category=SOURCE_CORRECTION_UNANSWERED,
+            severity="warn",
+            path=path,
+            detail=(
+                "the replacement is gone, so neither the corrected Source nor its replacement answers"
+                if readable else
+                "the receipt cannot be read, so nothing leads from the corrected Source to its replacement, which "
+                "still answers by itself"
+            ),
+            proposed_fix=(
+                "Restore the replacement page from the trash or a backup." if readable else
+                "Restore the named file from a backup."
+            ),
+            meta={"source_ref": reference},
+        )
+        for path, reference, readable in source_corrections.unanswered_receipts(vault_root)
+    ]
 
 
 @call_spans.timed("audit.source_identity_conflict")
@@ -2888,7 +2987,7 @@ def _parse_all(
     keep: Any = _AUDIT_RELEASE_DEFAULT,
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
-) -> list[find_module.ParsedPage]:
+) -> audit_pages.HeldPages:
     """Parse the admitted Markdown pages in the knowledge base.
 
     `select` runs before authorization: an unselected page is never admitted
@@ -2902,9 +3001,11 @@ def _parse_all(
     admitted = (
         egress.restricted_release_filter(vault_root) if keep is _AUDIT_RELEASE_DEFAULT else keep
     )
-    from . import find_corpus
+    from . import find_corpus, semantic_contract
 
-    pages: list[find_module.ParsedPage] = []
+    pages = audit_pages.HeldPages()
+    # A page's text that the resident semantic corpus already holds is not held again.
+    resident = semantic_contract.resident_pages(vault_root)
     corpus = find_corpus.corpus_pages(
         vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
@@ -2912,12 +3013,15 @@ def _parse_all(
         and (not append_only or in_append_only_tree(rel) is not None)
         and egress.content_permits(vault_root, rel, who, snapshot=content)
         and (admitted is None or admitted(rel)),
+        # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
+        replaced=source_corrections.READS_REPLACED_PAGES,
     )
-    # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
+    # One unit per page. A bulk pass holds no snapshot of the store here (`find_corpus.corpus_sources`).
     for page in foreground_priority.yielding_in_bulk(corpus):
         # A hidden part page is its Source's own text, so no check counts or flags it as a memory.
         if page.part_of is None:
-            pages.append(page)
+            state = resident.get(page.rel_path)
+            pages.append(page, None if state is None else state.body)
     return pages
 
 
@@ -3013,7 +3117,7 @@ def _named_page_lookup(
 
     who = effective_principal()
     admitted = egress.restricted_release_filter(vault_root)
-    parsed = {page.rel_path: page for page in pages}
+    parsed = audit_pages.by_path(pages)
     resolved: dict[str, find_module.ParsedPage | None] = {}
     listings: dict[Path, frozenset[str] | None] = {}
 
@@ -3084,7 +3188,8 @@ def _check_unregistered_entity_types(
     """Surface authored entity kinds/folders absent from the active registry."""
     registry = entity_types_module.load_entity_types(vault_root)
     prefix = managed_join("Entities/")
-    entities: list[tuple[find_module.ParsedPage, str]] = []
+    entities: list[tuple[str, str]] = []
+    page_at = audit_pages.by_path(pages)
     for page in pages:
         request_budget.checkpoint()
         if not page.rel_path.startswith(prefix):
@@ -3092,7 +3197,7 @@ def _check_unregistered_entity_types(
         remainder = page.rel_path[len(prefix):]
         folder, separator, _tail = remainder.partition("/")
         if separator and folder:
-            entities.append((page, folder))
+            entities.append((page.rel_path, folder))
 
     def definition_payload(
         definition: entity_types_module.EntityTypeDefinition,
@@ -3201,23 +3306,26 @@ def _check_unregistered_entity_types(
             return label
         return f"{label}s"
 
-    folder_pages: dict[str, list[find_module.ParsedPage]] = {}
+    folder_paths: dict[str, list[str]] = {}
     folder_spelling: dict[str, str] = {}
     authored_type_counts: dict[str, int] = {}
     authored_type_folder_counts: dict[str, dict[str, int]] = {}
     authored_type_folder_spelling: dict[tuple[str, str], str] = {}
-    unknown_entities: list[tuple[find_module.ParsedPage, str, str]] = []
-    for page, folder in sorted(entities, key=lambda item: item[0].rel_path):
+    unknown_entities: list[tuple[str, str, str]] = []
+    # The folders that an unknown entity type's own finding already exposes.
+    reported_folders: set[str] = set()
+    for path, folder in sorted(entities, key=lambda item: item[0]):
         request_budget.checkpoint()
         key = folder.casefold()
-        folder_pages.setdefault(key, []).append(page)
+        folder_paths.setdefault(key, []).append(path)
         folder_spelling.setdefault(key, folder)
-        raw_type = page.frontmatter.get("entity_type")
+        raw_type = page_at[path].frontmatter.get("entity_type")
         if isinstance(raw_type, str):
             type_id = entity_types_module.normalize_entity_token(raw_type)
             authored_type_counts[type_id] = authored_type_counts.get(type_id, 0) + 1
             if registry.resolve(raw_type) is None:
-                unknown_entities.append((page, folder, type_id))
+                unknown_entities.append((path, folder, type_id))
+                reported_folders.add(key)
                 folder_counts = authored_type_folder_counts.setdefault(type_id, {})
                 folder_counts[key] = folder_counts.get(key, 0) + 1
                 authored_type_folder_spelling.setdefault((type_id, key), folder)
@@ -3239,9 +3347,9 @@ def _check_unregistered_entity_types(
     }
 
     carrier_path_by_type_folder: dict[tuple[str, str], str] = {}
-    for page, folder, type_id in unknown_entities:
+    for path, folder, type_id in unknown_entities:
         request_budget.checkpoint()
-        carrier_path_by_type_folder.setdefault((type_id, folder.casefold()), page.rel_path)
+        carrier_path_by_type_folder.setdefault((type_id, folder.casefold()), path)
 
     def proposal_meta(
         *,
@@ -3285,8 +3393,9 @@ def _check_unregistered_entity_types(
         )
 
     findings: list[AuditFinding] = []
-    for page, folder, type_id in unknown_entities:
+    for path, folder, type_id in unknown_entities:
         request_budget.checkpoint()
+        page = page_at[path]
         raw_type = str(page.frontmatter["entity_type"])
         label = type_id.replace("-", " ").title()
         entry, proposal, reason = proposed_entry(
@@ -3314,22 +3423,17 @@ def _check_unregistered_entity_types(
             )
         )
 
-    for key in sorted(folder_pages):
+    for key in sorted(folder_paths):
         request_budget.checkpoint()
-        members = sorted(folder_pages[key], key=lambda page: page.rel_path)
-        if len(members) < 3 or registry.by_folder.get(key) is not None:
+        paths = sorted(folder_paths[key])
+        if len(paths) < 3 or registry.by_folder.get(key) is not None:
             continue
         # Page-level unknown-type findings already expose this folder. The
         # threshold signal is for registered-looking pages stored under a new
         # folder, so do not duplicate the same proposal on one attention pass.
-        if any(
-            isinstance(page.frontmatter.get("entity_type"), str)
-            and registry.resolve(str(page.frontmatter["entity_type"])) is None
-            for page in members
-        ):
+        if key in reported_folders:
             continue
         folder = folder_spelling[key]
-        paths = [page.rel_path for page in members]
         signal = content_hash("\n".join(paths))[:16]
         type_id = entity_types_module.normalize_entity_token(folder)
         entry, proposal, reason = proposed_entry(
@@ -3500,7 +3604,7 @@ def _check_wikilinks(
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
         request_budget.checkpoint()
         body_masked = _mask_code_spans(page.body)
-        for match in WIKILINK_PATTERN.finditer(body_masked):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, body_masked):
             request_budget.checkpoint()
             target = match.group(1).strip()
             if target.endswith("/"):
@@ -3632,7 +3736,8 @@ def _check_unresolved_source_citations(
     resolver = find_module.writer_resolver_snapshot(root)
     type_basis = note_types.Basis(root)
     findings: list[AuditFinding] = []
-    for page in sorted(pages, key=lambda item: item.rel_path.encode("utf-8")):
+    # Text order is the order of the UTF-8 bytes.
+    for page in audit_pages.in_path_order(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.compiled) or not page.frontmatter.get(
             "sources"
@@ -3790,7 +3895,7 @@ def _extract_wikilinks_from_value(value) -> list[str]:
     """Pull `[[...]]` strings out of a frontmatter value (string / list / nested)."""
     out: list[str] = []
     if isinstance(value, str):
-        for m in WIKILINK_PATTERN.finditer(value):
+        for m in vault_module.iter_wikilinks(WIKILINK_PATTERN, value):
             out.append(m.group(1).strip())
     elif isinstance(value, list):
         for item in value:
@@ -3842,7 +3947,7 @@ def _check_unprocessed_sources(
     type_basis = note_types.Basis(vault_root)
     visible = vault_module.writer_link_visibility(vault_root)
     if lookup is None:
-        lookup = {page.rel_path: page for page in pages}.get
+        lookup = audit_pages.by_path(pages).get
 
     if resolver is None:
 
@@ -3851,6 +3956,7 @@ def _check_unprocessed_sources(
             # Built on first use: a vault whose Sources name no derivative never pays for it.
             return find_module.writer_resolver_snapshot(vault_root)
 
+    replaced = source_corrections.silence(vault_root)
     rows: list[tuple[int, AuditFinding]] = []  # (age_days for sort, finding)
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
@@ -3870,6 +3976,9 @@ def _check_unprocessed_sources(
             ).lifecycle_class
             == "superseded"
         ):
+            continue
+        # The same holds for a Source that a correction replaced.
+        if replaced.covers_page(page):
             continue
         # Kept for safekeeping on purpose, a custody Source never waits as `unprocessed_source`.
         custody = page.frontmatter.get("custody_only") is True
@@ -3992,11 +4101,12 @@ def _check_uncompiled_episodes(
     page the caller can see names it in `sources:`. `lookup` finds that page and
     defaults to `pages`, so a citing page the caller cannot see reads as absent.
     """
+    replaced = source_corrections.silence(vault_root)
     rows: list[AuditFinding] = []
     for coverage in episode_coverage.survey(
         vault_root, pages, lookup=lookup, resolver=resolver, status_basis=status_basis
     ):
-        if not coverage.open:
+        if not coverage.open or replaced.covers(coverage.path):
             continue
         captured = _parse_fm_date(coverage.captured)
         rows.append(
@@ -4146,7 +4256,7 @@ def _extract_tags(value) -> list[str]:
 
 @call_spans.timed("audit.tag_inconsistency")
 def _check_tag_inconsistency(
-    pages: list[find_module.ParsedPage],
+    pages: Iterable[find_module.ParsedPage],
 ) -> list[AuditFinding]:
     """Detect variant clusters: distinct raw tags that normalize to the same
     key (e.g. `move_in_checklist` vs `move-in-checklist` vs
@@ -5269,7 +5379,9 @@ class _DerivationWalk:
 
 
 def _derivation_direct_sources(
+    vault_root: Path,
     pages: list[find_module.ParsedPage],
+    resolver: Callable[[], vault_module.WikilinkResolver],
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """(direct_sources, raw_by_key).
 
@@ -5278,19 +5390,29 @@ def _derivation_direct_sources(
     self-reference is caught by cycle detection rather than silently dropped
     from the graph.
 
+    A link that writes a page's path is that page; any other link goes by the
+    vault's link rule, so `resolver` is asked only for those.
+
     `raw_by_key`: canon key -> the first raw `sources:` wikilink text observed
     for it, so an UNRESOLVED target (no matching page) can still be rendered
     as a plausible vault-relative path in a finding rather than an internal
     lowercase canon key an agent cannot open.
     """
+    from .epistemic_graph import linked_page
+
     direct: dict[str, list[str]] = {}
     raw_by_key: dict[str, str] = {}
+    known = {_relevance_canon(page.rel_path) for page in pages}
+    visible = vault_module.writer_link_visibility(vault_root)
     for page in pages:
         key = _relevance_canon(page.rel_path)
         seen: set[str] = set()
         targets: list[str] = []
         for link in _extract_wikilinks_from_value(page.frontmatter.get("sources")):
             target_key = _relevance_canon(link)
+            if target_key and target_key not in known:
+                named = linked_page(link, vault_root, resolver=resolver(), visible=visible)
+                target_key = _relevance_canon(named) if named else target_key
             if not target_key or target_key in seen:
                 continue
             seen.add(target_key)
@@ -5414,6 +5536,7 @@ def _check_derivation_double_counting(
     pages: list[find_module.ParsedPage],
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Walk `sources:` chains for support-collapse and circular derivation.
 
@@ -5425,14 +5548,18 @@ def _check_derivation_double_counting(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
-    direct_sources, raw_by_key = _derivation_direct_sources(pages)
-    pages_by_canon = {_relevance_canon(page.rel_path): page for page in pages}
+    direct_sources, raw_by_key = _derivation_direct_sources(
+        vault_root, pages, resolver or (lambda: find_module.shared_resolver(vault_root))
+    )
+    paths_by_canon = {_relevance_canon(page.rel_path): page.rel_path for page in pages}
+    page_at = audit_pages.by_path(pages)
     max_depth, max_edges = _derivation_traversal_limits()
     budget = _DerivationBudget(max_edges)
     walk_cache: dict[str, _DerivationWalk] = {}
     truncated_reasons_seen: set[str] = set()
     findings: list[AuditFinding] = []
     cycles_reported: set[frozenset[str]] = set()
+    replaced = source_corrections.silence(vault_root)
 
     def walk(key: str) -> _DerivationWalk:
         if key not in walk_cache:
@@ -5442,9 +5569,9 @@ def _check_derivation_double_counting(
         return walk_cache[key]
 
     def display_path(key: str) -> str:
-        page = pages_by_canon.get(key)
-        if page is not None:
-            return page.rel_path
+        path = paths_by_canon.get(key)
+        if path is not None:
+            return path
         raw = raw_by_key.get(key)
         return _derivation_best_effort_path(raw) if raw else key
 
@@ -5461,7 +5588,7 @@ def _check_derivation_double_counting(
         if identity in cycles_reported:
             continue
         cycles_reported.add(identity)
-        origin_page = pages_by_canon.get(key)
+        origin_page = page_at.get(paths_by_canon.get(key, ""))
         cycle_display = [display_path(k) for k in result.cycle_path]
         findings.append(
             AuditFinding(
@@ -5508,7 +5635,8 @@ def _check_derivation_double_counting(
         if BREADTH_TAGS & set(page.tags):
             continue
         key = _relevance_canon(page.rel_path)
-        directs = direct_sources.get(key, [])
+        # A replaced Source is no support and no shared ancestor, but the chain still leads through it.
+        directs = [source for source in direct_sources.get(key, []) if not replaced.covers(display_path(source))]
         if len(directs) < 2:
             continue
 
@@ -5532,6 +5660,8 @@ def _check_derivation_double_counting(
         # A page can never be its own shared ancestor — a back-citing source
         # placing `key` in its own closure is a cycle, reported separately.
         collapse_roots.pop(key, None)
+        collapse_roots = {
+            root: via for root, via in collapse_roots.items() if not replaced.covers(display_path(root))}
         if not collapse_roots:
             continue
         # One converging tail (C <- D <- E, both A and B reaching all three)
@@ -6288,9 +6418,9 @@ def unreflected_observation_component(
 ) -> AuditFinding | None:
     """Compose one claimed observation finding from audience-visible terms.
 
-    A page that satisfies a collection's `claims.match` predicates belongs to it
-    by declaration, so the predicates stand in for the two-term coverage floor
-    and join the signal version; a plain coverage route keeps its old version.
+    A page that satisfies a collection's whole `claims.match` belongs to it by
+    declaration, so the predicates stand in for the two-term coverage floor and
+    join the signal version. A page that holds a part of it has no predicates here.
     """
     terms = sorted({str(term) for term in matched_terms if str(term)})
     predicates = sorted({str(item) for item in matched_predicates if str(item)})
@@ -6367,9 +6497,12 @@ def unreflected_observation_component(
 BACKFILL_SAMPLE_REFS = 8
 #: PROVISIONAL: the most pre-lookback pages one recompute parses for backfill,
 #: per collection. The bound is on parsed candidates, not on the walk: a page
-#: sharing fewer than two cheap claim words and no declared predicate is never
-#: parsed. A collection that runs out resumes after its cursor next time.
+#: whose frontmatter fails a declared predicate is never parsed. A collection
+#: that runs out resumes after its cursor next time.
 BACKFILL_MAX_PAGES = 500
+#: The rule that found a group's pages, stored with the group. A group is served
+#: without routing its pages again, so one that another rule found must not show.
+BACKFILL_RULE = "declaration"
 
 
 def _claims_signal(manifest: Any) -> str:
@@ -6400,11 +6533,14 @@ def backfill_component(
 
     THE composer for the grouped kind, used by the recompute and by a serve
     under a narrower audience alike, so the count and sample a withheld page
-    would change are recomposed rather than stored. The signal version is the
-    collection plus the claims it was computed against, never the page list:
-    a decision about it holds while more matching pages accumulate, and
-    changing the claims asks again.
+    would change are recomposed rather than stored. None for a group that does
+    not carry `BACKFILL_RULE`. The signal version is the collection plus the
+    claims it was computed against, never the page list or the rule: a decision
+    about it holds while more matching pages accumulate, and changing the claims
+    asks again.
     """
+    if component.get("rule") != BACKFILL_RULE:
+        return None
     collection = str(component.get("collection") or "")
     collection_id = str(component.get("collection_id") or "")
     claims_signal = str(component.get("claims_signal") or "")
@@ -6518,19 +6654,11 @@ def _observation_page_signal(
     return terms, facets
 
 
-def _backfill_prefilter(
-    page: find_module.ParsedPage, targets: list[tuple[Any, frozenset[str]]]
-) -> list[Any]:
-    """The collections a pre-lookback page could route to, without parsing its body.
-
-    A target qualifies when the page's title and tags share at least two of its
-    claim words and the page's frontmatter does not contradict its predicates,
-    or when its declared predicates hold.
-    """
+def _backfill_prefilter(page: find_module.ParsedPage, targets: Iterable[Any]) -> list[Any]:
+    """The declaring collections a pre-lookback page could satisfy, without parsing its body."""
     from . import collection_claims
 
     frontmatter = page.frontmatter or {}
-    cheap_terms = collection_claims.normalize_terms([page.title, *page.tags])
     facets = collection_claims.normalize_match(
         {
             "type": frontmatter.get("type"),
@@ -6540,28 +6668,13 @@ def _backfill_prefilter(
         }
     )
 
-    def knowable(target: Any) -> Any:
+    def satisfiable(target: Any) -> bool:
         # Unit categories are unknowable without the parse this avoids, so a
         # `category` predicate is assumed to hold here and decided after it.
-        return replace(
-            target, match={key: values for key, values in target.match.items() if key != "category"}
-        )
+        knowable = {key: values for key, values in target.match.items() if key != "category"}
+        return all(facets.get(key, frozenset()) & values for key, values in knowable.items())
 
-    def declared(target: Any) -> bool:
-        if not target.match:
-            return False
-        cheap = knowable(target)
-        return not cheap.match or collection_claims.matched_predicates(cheap, facets) is not None
-
-    return [
-        target
-        for target, claims in targets
-        if declared(target)
-        or (
-            len(cheap_terms & claims) >= collection_claims.MIN_CLAIM_COVERAGE
-            and not collection_claims.contradicts(knowable(target), facets)
-        )
-    ]
+    return [target for target in targets if satisfiable(target)]
 
 
 def _observation_moment(page: find_module.ParsedPage) -> dt.datetime | None:
@@ -6604,8 +6717,8 @@ def _link_targets_observation(
             continue
         if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+        wikilinks = vault_module.iter_wikilinks(WIKILINK_PATTERN, text)
+        if any(_relevance_canon(link.group(1)) in path_keys for link in wikilinks):
             return True
     return False
 
@@ -6672,12 +6785,13 @@ def _check_unreflected_observations(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     authorize = _release_filter(root)
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    targets = due_state.routing_targets(root, payload=claims_payload, authorize_path=authorize)
+    released, manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    targets = [target for target in released if target.match]
     if not targets:
         return []
+    corpus = collection_claims.RoutingCorpus.of(targets)
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     projection = due_state.load(root) or {}
@@ -6698,41 +6812,52 @@ def _check_unreflected_observations(
     def collection_state(collection: str) -> tuple[Any, Any] | None:
         cached = collection_cache.get(collection)
         if cached is None:
-            manifest = due_state._load_manifest(root, collection)
+            manifest = manifests.get(collection) or due_state._load_manifest(root, collection)
             if manifest is None:
                 return None
             try:
-                snapshot = record_formats.load_adapter(
-                    root,
-                    manifest,
-                    authorize_path=None if retain_reflected else authorize,
-                ).read()
+                snapshot = record_formats.read_served_snapshot(
+                    root, manifest, authorize_path=None if retain_reflected else authorize
+                )
             except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
                 snapshot = None
             cached = collection_cache[collection] = (manifest, snapshot)
         return cached
 
     findings: list[AuditFinding] = []
-    # Existing pages older than the discovery lookback that a collection's
-    # claims cover. They are not individual entries -- that is what the
-    # lookback bounds -- but one grouped item per collection, so creating a
-    # collection or changing its claims looks back at what it now covers.
+    # Existing pages older than the discovery lookback that satisfy a
+    # collection's whole declaration. They are not individual entries -- that
+    # is what the lookback bounds -- but one grouped item per collection, so
+    # declaring or changing a match looks back at what it now covers.
     # Each collection parses at most BACKFILL_MAX_PAGES candidates per
     # recompute, in path order, resuming after the cursor it left last time
     # under its identity and claims signal (two collections may declare the
-    # same claims, or none); what earlier windows found is carried forward.
+    # same claims); what earlier windows found is carried forward. A group that
+    # another rule found carries nothing forward, its cursor included.
+    groups = {
+        str(component.get("collection") or ""): component
+        for component in stored_components
+        if component.get("kind") == due_state.BACKFILL_KIND
+    }
+    previous = {
+        collection: component
+        for collection, component in groups.items()
+        if component.get("rule") == BACKFILL_RULE
+    }
     stored_cursors = projection.get("backfill_cursors")
     stored_cursors = stored_cursors if isinstance(stored_cursors, Mapping) else {}
     scans: dict[str, dict[str, Any]] = {}
     for target in targets:
         request_budget.checkpoint()
-        manifest = due_state._load_manifest(root, str(target.collection))
+        manifest = manifests.get(str(target.collection)) or due_state._load_manifest(root, str(target.collection))
         if manifest is None:
             continue
         signal = _claims_signal(manifest)
         cursor_key = f"{manifest.collection_id}:{signal}"
-        cursor = stored_cursors.get(cursor_key)
-        scans[str(target.collection)] = {
+        collection = str(target.collection)
+        outdated = collection in groups and collection not in previous
+        cursor = None if outdated else stored_cursors.get(cursor_key)
+        scans[collection] = {
             "signal": signal,
             "cursor_key": cursor_key,
             "start": cursor if type(cursor) is str else "",
@@ -6742,11 +6867,8 @@ def _check_unreflected_observations(
             "found": [],
         }
     historical_pages: dict[str, tuple[str, str, Any]] = {}
-    prefilter_targets = [
-        (target, collection_claims.normalize_terms(target.claims)) for target in targets
-    ]
     compiled_prefixes = _compiled_area_prefixes(root)
-    for page in sorted(pages, key=lambda page: page.rel_path):
+    for page in audit_pages.in_path_order(pages):
         request_budget.checkpoint()
         if not (
             page.rel_path.startswith(compiled_prefixes)
@@ -6777,7 +6899,7 @@ def _check_unreflected_observations(
             historical_pages[page.rel_path] = (
                 observation_ref, observed_at.isoformat(), artifact_path
             )
-            for target in _backfill_prefilter(page, prefilter_targets):
+            for target in _backfill_prefilter(page, targets):
                 request_budget.checkpoint()
                 scan = scans.get(str(target.collection))
                 if scan is None or page.rel_path <= scan["start"]:
@@ -6791,15 +6913,15 @@ def _check_unreflected_observations(
             if not charged:
                 continue
         terms, facets = _observation_page_signal(page, language=language, relations=relations)
-        routing = collection_claims.route(terms, targets, facets=facets)
+        routing = collection_claims.route_page(terms, facets, corpus)
         if routing is None:
             continue
         collection = str(routing["collection"])
         if historical and (
             collection not in charged
-            # Only a confident route joins the group: a moderate word overlap
-            # is not worth one question about many notes.
-            or (routing.get("strength") != "strong" and not routing.get("matched_predicates"))
+            # Only a whole declaration joins the group: a part of one is not
+            # worth one question about many notes.
+            or not routing.get("matched_predicates")
         ):
             continue
         cached = collection_state(collection)
@@ -6861,11 +6983,6 @@ def _check_unreflected_observations(
         )
         if finding is not None:
             findings.append(finding)
-    previous = {
-        str(component.get("collection") or ""): component
-        for component in stored_components
-        if component.get("kind") == due_state.BACKFILL_KIND
-    }
     for collection, scan in sorted(scans.items()):
         # The window this recompute scanned: after the start cursor, up to the
         # last charged page when the budget ran out, else to the end.
@@ -6919,6 +7036,7 @@ def _check_unreflected_observations(
                 "collection_id": str(manifest.collection_id),
                 "collection_title": str(manifest.title),
                 "claims_signal": scan["signal"],
+                "rule": BACKFILL_RULE,
                 "pages": [
                     {"path": path, "ref": ref}
                     for path, (_moment, ref) in sorted(
@@ -7058,16 +7176,10 @@ def _check_collection_candidate(
                     "text": unit.content,
                 }
             )
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    covered = {
-        term
-        for target in due_state.routing_targets(
-            root, payload=claims_payload, authorize_path=authorize
-        )
-        for term in target.claims
-    }
+    released, _manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    covered = {term for target in released for term in target.claims}
     projects = project_keys.load_project_registry(root).keys
     common = collection_candidate.common_terms(rows)
     candidates = collection_candidate.select(
@@ -7865,6 +7977,8 @@ def _supersession_link_target(raw: str) -> str:
 def _check_supersession_integrity(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Surface supersession pointers that do not describe a real, single-headed chain.
 
@@ -7894,14 +8008,16 @@ def _check_supersession_integrity(
 
     Measurement-only: nothing is repaired, relinked, or re-pointed.
     """
+    from .epistemic_graph import linked_page
+
     known: set[str] = set()
-    by_stem: dict[str, list[str]] = {}
     for page in pages:
         request_budget.checkpoint()
         rel = page.rel_path
         known.add(rel)
         known.add(rel[:-3] if rel.endswith(".md") else rel)
-        by_stem.setdefault(page.path.stem, []).append(rel)
+    visible = vault_module.writer_link_visibility(vault_root)
+    resolver = resolver or (lambda: find_module.shared_resolver(vault_root))
 
     def _resolve(raw: str) -> str | None:
         target = _supersession_link_target(raw)
@@ -7918,14 +8034,12 @@ def _check_supersession_integrity(
             request_budget.checkpoint()
             if candidate in known:
                 return candidate if candidate.endswith(".md") else f"{candidate}.md"
-        # A bare name is a legitimate Obsidian spelling; resolve it only when it
-        # is UNAMBIGUOUS, because guessing between two stems would invent a chain.
-        if "/" not in target:
-            matches = by_stem.get(target) or by_stem.get(
-                target[:-3] if target.endswith(".md") else target
-            )
-            if matches and len(matches) == 1:
-                return matches[0]
+        # A name or the end of a path is a legitimate spelling, and the one a writer
+        # uses in a `root` vault. The vault's link rule resolves it only when it is
+        # UNAMBIGUOUS, because guessing between two pages would invent a chain.
+        named = linked_page(target, vault_root, resolver=resolver(), visible=visible)
+        if named is not None:
+            return named
         # Last resort: the page may live outside the walked set (a curated tree),
         # so believe the filesystem before calling a pointer broken.
         for candidate in (target, f"{target}.md", prefixed, f"{prefixed}.md"):
@@ -7935,7 +8049,7 @@ def _check_supersession_integrity(
         return None
 
     findings: list[AuditFinding] = []
-    in_scope: list[find_module.ParsedPage] = []
+    in_scope: list[str] = []
     resolved_edges: list[tuple[str, str]] = []  # (older, newer)
 
     for page in pages:
@@ -7944,7 +8058,7 @@ def _check_supersession_integrity(
             continue
         if access.access_tier(vault_root, page.rel_path) != access.TIER_READ_WRITE:
             continue
-        in_scope.append(page)
+        in_scope.append(page.rel_path)
         for pointer in _SUPERSESSION_POINTERS:
             request_budget.checkpoint()
             for raw in getattr(page, pointer):
@@ -7998,7 +8112,8 @@ def _check_supersession_integrity(
                 if older != newer:
                     resolved_edges.append((older, newer))
 
-    findings.extend(_multi_headed_chain_findings(in_scope, resolved_edges))
+    findings.extend(_multi_headed_chain_findings(
+        audit_pages.by_path(pages, in_scope), resolved_edges, source_corrections.silence(vault_root)))
     # Deterministic: path, then the partition that distinguishes two defects on
     # one page. Nothing here has an age or an urgency to order by.
     findings.sort(key=lambda f: (f.path, str((f.meta or {}).get("review_partition"))))
@@ -8006,13 +8121,16 @@ def _check_supersession_integrity(
 
 
 def _multi_headed_chain_findings(
-    pages: list[find_module.ParsedPage],
+    by_path: Mapping[str, find_module.ParsedPage],
     edges: list[tuple[str, str]],
+    replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
-    """One finding per supersession component carrying more than one current head."""
+    """One finding per supersession component carrying more than one current head.
+
+    A replaced Source still joins the pages that supersede it, but is itself no member and no head.
+    """
     if not edges:
         return []
-    by_path = {page.rel_path: page for page in pages}
     parent: dict[str, str] = {}
 
     def _find(node: str) -> str:
@@ -8038,7 +8156,8 @@ def _multi_headed_chain_findings(
             components.setdefault(_find(node), set()).add(node)
 
     findings: list[AuditFinding] = []
-    for members in components.values():
+    for joined in components.values():
+        members = replaced.without(joined)
         heads = sorted(node for node in members if node not in superseded)
         if len(heads) < 2:
             continue
@@ -8143,7 +8262,7 @@ def _inbound_degree(pages: list[find_module.ParsedPage]) -> dict[str, int]:
             continue
         self_key = _relevance_canon(page.rel_path)
         targets: set[str] = set()
-        for match in WIKILINK_PATTERN.finditer(page.body):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, page.body):
             target = managed_relative(match.group(1).strip()).lstrip("/")
             if target:
                 targets.add(_relevance_canon(target))
@@ -8637,7 +8756,7 @@ def _asserted_fix() -> str:
 
 
 def _asserted_contradictions(
-    eligible: dict[str, find_module.ParsedPage],
+    eligible: Mapping[str, find_module.ParsedPage],
     pairs: list[tuple[str, str]],
 ) -> tuple[list[AuditFinding], set[tuple[str, str]]]:
     """Authored `contradicts` edges as contradiction findings, plus their pair keys.
@@ -8961,13 +9080,14 @@ def _entity_recurrence_findings(
     if not pages:
         return []
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    replaced = source_corrections.silence(vault_root)
     return [
         _entity_recurrence_finding(candidate)
         for candidate in entity_recurrence_module.collect_pages(
             pages,
             vault_root=vault_root,
             entity_types=entity_types_module.load_entity_types(vault_root),
-            indexable=lambda rel_path: access.is_indexable(vault_root, rel_path),
+            indexable=lambda rel_path: not replaced.covers(rel_path) and access.is_indexable(vault_root, rel_path),
             make_resolver=_entity_recurrence_resolver(vault_root),
             attachment_probe=_entity_recurrence_attachment_probe(vault_root),
             status_basis=status_basis,
@@ -9224,13 +9344,13 @@ def _check_corpus_contradictions(
         # the eligibility walk this category used to skip entirely.
         return []
     type_basis = note_types.Basis(vault_root)
-    eligible: dict[str, find_module.ParsedPage] = {
-        page.rel_path: page
+    eligible = audit_pages.by_path(pages, [
+        page.rel_path
         for page in pages
         if _is_active_compiled_rw(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
         )
-    }
+    ])
     asserted, asserted_keys = _asserted_contradictions(eligible, pairs)
     return asserted + _proximity_contradictions(
         vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope
@@ -9239,7 +9359,7 @@ def _check_corpus_contradictions(
 
 def _proximity_contradictions(
     vault_root: Path,
-    eligible: dict[str, find_module.ParsedPage],
+    eligible: Mapping[str, find_module.ParsedPage],
     *,
     today: dt.date | None = None,
     exclude: set[tuple[str, str]] | None = None,

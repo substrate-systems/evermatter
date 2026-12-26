@@ -60,6 +60,7 @@ SETTLE_PAGE = (
 # The environment the test suite gives every test: no model, no watcher, no network warm-up.
 OFFLINE_ENV = {
     "EVERMATTER_DISABLE_EMBEDDINGS": "1",
+    "EVERMATTER_DISABLE_QUERY_LOG": "1",
     "EVERMATTER_DISABLE_FILE_WATCHER": "1",
     "EVERMATTER_DISABLE_RELEVANCE_CHECK": "1",
     "EVERMATTER_DISABLE_WARMUP": "1",

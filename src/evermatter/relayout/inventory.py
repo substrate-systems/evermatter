@@ -11,16 +11,17 @@ from __future__ import annotations
 
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from sqlite3 import Connection
 
 from .. import extraction_parts, kbdir, layout, relayout_record
 from ..cli_ops import OpError
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
 from ..vault_store import mode, ownership, read
-from . import journal
+from . import disk_entries, journal
 from .facts import FrontmatterUnread, PageFact, read_fact
 from .sampled import SAMPLE_LIMIT
 
@@ -201,6 +202,23 @@ class Inventory:
 
     def outside_files(self) -> tuple[str, ...]:
         return tuple(path for entry in self.outside.values() for path in (*entry.markdown, *entry.attachments))
+
+    def leave_out(self, paths: Collection[str]) -> None:
+        """Take these files outside the managed root out of every later answer of this inventory."""
+        for entry in self.outside.values():
+            entry.markdown = [path for path in entry.markdown if path not in paths]
+            entry.attachments = [path for path in entry.attachments if path not in paths]
+
+
+def unheld_files(root: Path, conn: Connection) -> list[str]:
+    """Each file that belongs to the store and that the store does not hold: the service takes it in when it runs.
+
+    In a `root` vault the former wrapper counts too. The access file does not: a move carries it as a policy input.
+    """
+    held = {path for (path,) in conn.execute("SELECT path FROM store_pages UNION ALL SELECT path FROM store_binaries")}
+    managed = layout.managed_of(root)
+    held.update(kbdir.managed_join(name, layout=managed.layout) for name in disk_entries.POLICY_NAMES)
+    return sorted(item.rel for item in ownership.iter_owned(root, managed=managed) if item.rel not in held)
 
 
 def _scan(directory: Path) -> list[os.DirEntry[str]] | None:

@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .kbdir import managed_join
+from .preserve import extracted_heading_at
 from .vault import _FM_PATTERN, parse_frontmatter, walk_vault_md
 
 PRESERVED_HEADING = "## Preserved notes"
@@ -65,7 +66,7 @@ def _segments(body: str) -> list[tuple[str, str]]:
         else body.split(PRESERVED_HEADING)
     )
     for segment in boundaries:
-        index = segment.find(EXTRACTED_HEADING)
+        index = extracted_heading_at(segment)
         if index == -1:
             out.append((segment, ""))
             continue

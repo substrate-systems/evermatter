@@ -1560,6 +1560,7 @@ def test_served_context_keeps_earlier_application_state_compatible(
 
     The brief watermark sidecar is the same kind of state: it is rebuilt from nothing (a missing
     watermark reads as a first read), so an earlier application that lacks it needs no migration.
+    So is the word index over Records rows, which a pass builds again.
     """
     from evermatter import state_migration
 
@@ -1572,7 +1573,7 @@ def test_served_context_keeps_earlier_application_state_compatible(
         runtime, actual = candidate_runtime
         actual["state_descriptors"] = [
             name for name in actual["state_descriptors"]
-            if name not in {"served-context", "brief-watermarks"}
+            if name not in {"served-context", "brief-watermarks", "record-words"}
         ]
         target = await runtime.inspect({"python": sys.executable, "version": "1.2.3"})
         assert runtime.migration_required(target) == (False, "declared_none")

@@ -29,6 +29,7 @@ def operator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.chdir(tmp_path)  # the CLI loads the working directory's `.env`: this one has none
     monkeypatch.setattr(settings, "home", tmp_path / "fastmcp-home")
+    monkeypatch.setenv("FASTMCP_HOME", str(tmp_path / "fastmcp-home"))
     for name in ("EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_WRITER_LEASE_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example")

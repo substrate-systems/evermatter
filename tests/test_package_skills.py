@@ -361,6 +361,7 @@ def test_builds_and_unpacks_every_public_contract_distribution(
         assert "evermatter/_scaffold/_Schema/references/page-types.md" in built.namelist()
         assert "evermatter/semantic_authoring.py" in built.namelist()
         assert "evermatter/_plugins/claude-server.zip" in built.namelist()
+        assert "evermatter/_plugins/antigravity-server.zip" in built.namelist()
         for name in skills:
             path = f"evermatter/_scaffold/_Schema/workflow-skills/{name}/SKILL.md"
             _assert_workflow_contract(

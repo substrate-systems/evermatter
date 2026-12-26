@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from _hidden_by import rule_globs
 from conftest import bind_root_vault, initialize_vault_state_offline
 
 from evermatter import (
@@ -50,6 +51,8 @@ def _withhold_from_external(vault: Path, *globs: str, ceiling: int = 0) -> None:
     governance = policy.governance_root(vault)
     (governance / "scopes").mkdir(parents=True, exist_ok=True)
     (governance / "rules").mkdir(parents=True, exist_ok=True)
+    if ceiling == 0:
+        globs = rule_globs(vault, *globs)
     paths = ", ".join(f'"{glob}"' for glob in globs)
     (governance / "scopes" / "withheld.yaml").write_text(
         "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\n"
@@ -124,7 +127,7 @@ def test_a_service_written_artifact_is_withheld_at_once_without_the_owner(
     by_path = _gate(vault, f"See {result.path} for the terms.")
     linked = _gate(vault, f"See [[{result.path}]] for the terms.")
     for released in (bare, by_path, linked):
-        assert egress.WITHHELD_REFERENCE in released
+        assert egress.UNAVAILABLE_REFERENCE in released
         assert "orchid-quarterly-terms" not in released
     assert walks == [], "the request walked the vault although a census was published"
 
@@ -140,7 +143,7 @@ def test_a_service_created_text_file_is_withheld_at_once(vault: Path, walks: lis
         )
 
     released = _gate(vault, "See orchid-service-note.txt for the note.")
-    assert egress.WITHHELD_REFERENCE in released
+    assert egress.UNAVAILABLE_REFERENCE in released
     assert walks == []
 
 
@@ -155,7 +158,7 @@ def test_a_file_created_outside_the_service_is_withheld_after_its_event_without_
     FileWatcher(vault)._record(created, deleted=False)
 
     released = _gate(vault, "See orchid-external-memo.txt for the memo.")
-    assert egress.WITHHELD_REFERENCE in released
+    assert egress.UNAVAILABLE_REFERENCE in released
     assert "orchid-external-memo" not in released
     assert walks == []
 
@@ -170,11 +173,11 @@ def test_a_path_shaped_reference_to_an_unindexed_file_is_checked_on_disk(
 
     by_path = _gate(vault, f"See {WITHHELD_DIR}/orchid-direct-memo.txt for the memo.")
     by_folder_path = _gate(vault, "See Notes/Patterns/orchid-direct-memo.txt for the memo.")
-    assert egress.WITHHELD_REFERENCE in by_path
-    assert egress.WITHHELD_REFERENCE in by_folder_path
+    assert egress.UNAVAILABLE_REFERENCE in by_path
+    assert egress.UNAVAILABLE_REFERENCE in by_folder_path
     assert "orchid-direct-memo" not in by_path + by_folder_path
     # The check found the file, so the next request resolves its bare name too.
-    assert egress.WITHHELD_REFERENCE in _gate(vault, "See orchid-direct-memo.txt for the memo.")
+    assert egress.UNAVAILABLE_REFERENCE in _gate(vault, "See orchid-direct-memo.txt for the memo.")
     assert walks == []
 
 
@@ -188,7 +191,7 @@ def test_an_unindexed_file_that_a_wikilink_names_exactly_wins_over_a_trailing_ma
     _write(vault, f"{WITHHELD_DIR}/orchid-direct-memo.md")  # no event reached the watcher
 
     gated = _gate(vault, f"See [[Notes/Patterns/orchid-direct-memo{link_suffix}]] for the memo.")
-    assert gated == f"See {egress.WITHHELD_REFERENCE} for the memo."
+    assert gated == f"See {egress.UNAVAILABLE_REFERENCE} for the memo."
 
 
 def test_a_bare_wikilink_probes_a_new_root_markdown_page_before_using_a_namesake(tmp_path, monkeypatch):
@@ -202,7 +205,7 @@ def test_a_bare_wikilink_probes_a_new_root_markdown_page_before_using_a_namesake
 
     _write(root, "Brief.md")  # The root Markdown page wins even before the census learns about it.
 
-    assert _gate(root, "[[Brief]]") == egress.WITHHELD_REFERENCE
+    assert _gate(root, "[[Brief]]") == egress.UNAVAILABLE_REFERENCE
 
 
 def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unicode_name(vault: Path) -> None:
@@ -211,8 +214,8 @@ def test_a_partial_wikilink_cannot_miss_a_withheld_page_with_an_equivalent_unico
     _write(vault, f"{KB}/Sources/Notes/Patterns/Café.md")
     _publish(vault)
 
-    assert _gate(vault, "See [[Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
-    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, "See [[Patterns/Café]].") == f"See {egress.UNAVAILABLE_REFERENCE}."
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.UNAVAILABLE_REFERENCE}."
 
 
 def test_a_wikilink_in_released_text_resolves_inside_the_editors_vault(vault: Path) -> None:
@@ -223,7 +226,7 @@ def test_a_wikilink_in_released_text_resolves_inside_the_editors_vault(vault: Pa
     _write(vault, f"{KB}/{page}")
     _publish(vault)
 
-    assert _gate(vault, f"See [[{page}]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, f"See [[{page}]].") == f"See {egress.UNAVAILABLE_REFERENCE}."
 
 
 def test_a_managed_relative_wikilink_keeps_both_editor_suffix_matches(vault: Path) -> None:
@@ -340,7 +343,7 @@ def test_a_published_unicode_namesake_cannot_hide_a_new_literal_wikilink_target(
         pytest.skip("This filesystem treats the two spellings as the same name.")
     literal.write_bytes(b"Another page with the exact spelling.")
 
-    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, "See [[Notes/Patterns/Café]].") == f"See {egress.UNAVAILABLE_REFERENCE}."
 
 
 def _case_insensitive_leaves(vault: Path, monkeypatch: pytest.MonkeyPatch, aliases: dict[str, str]) -> None:
@@ -401,7 +404,7 @@ def test_a_case_insensitive_open_uses_the_new_spelling_after_a_rename(vault: Pat
         # A later gate holds both the old base and the add-only overlay.
         later = egress._ArtifactReferenceGate(vault, principal=None, purpose=None)
         assert later.resolve(f"[[{requested.removeprefix(KB + '/')}]]") == (requested,)
-    assert _gate(vault, f"[[{requested}]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, f"[[{requested}]]") == egress.UNAVAILABLE_REFERENCE
 
 
 def test_case_aliases_resolve_without_enumerating_their_directory(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -438,7 +441,7 @@ def test_hard_linked_spellings_keep_separate_release_decisions(vault: Path) -> N
     _publish(vault)
     requested.hardlink_to(actual)
 
-    assert _gate(vault, f"[[{RELEASED_DIR}/BRIEF.md]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, f"[[{RELEASED_DIR}/BRIEF.md]]") == egress.UNAVAILABLE_REFERENCE
 
 
 def test_published_spelling_probes_stop_at_the_read_deadline(vault: Path, monkeypatch) -> None:
@@ -478,9 +481,9 @@ def test_a_withheld_path_can_contain_an_admitted_wikilink(vault: Path) -> None:
     _write(vault, secret)
     text = f"See [[Public]] and `{secret}`."
 
-    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.UNAVAILABLE_REFERENCE}`."
     _publish(vault)
-    assert _gate(vault, text) == f"See [[Public]] and `{egress.WITHHELD_REFERENCE}`."
+    assert _gate(vault, text) == f"See [[Public]] and `{egress.UNAVAILABLE_REFERENCE}`."
 
 
 def test_a_partial_attachment_name_checks_the_attachment_before_a_markdown_namesake(vault: Path) -> None:
@@ -489,7 +492,7 @@ def test_a_partial_attachment_name_checks_the_attachment_before_a_markdown_names
     _write(vault, f"{KB}/Papers/Brief.pdf.md")
     _publish(vault)
 
-    assert _gate(vault, "[[Papers/Brief.pdf]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, "[[Papers/Brief.pdf]]") == egress.UNAVAILABLE_REFERENCE
     assert _gate(vault, "[[Papers/Brief.pdf.md]]") == "[[Papers/Brief.pdf.md]]"
 
 
@@ -500,7 +503,7 @@ def test_an_unmatched_wikilink_redacts_a_withheld_url_encoded_path(vault: Path, 
     _write(vault, f"{WITHHELD_DIR}/{filename}")
     _publish(vault)
 
-    assert _gate(vault, f"See [[{WITHHELD_DIR}/{encoded}]].") == f"See {egress.WITHHELD_REFERENCE}."
+    assert _gate(vault, f"See [[{WITHHELD_DIR}/{encoded}]].") == f"See {egress.UNAVAILABLE_REFERENCE}."
 
 
 def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
@@ -523,9 +526,9 @@ def test_a_released_wikilink_keeps_its_literal_page_name(vault: Path) -> None:
     )
     assert _gate(vault, f"[[{RELEASED_DIR}/Project Plan.md]]") == f"[[{RELEASED_DIR}/Project Plan.md]]"
     assert _gate(vault, f"[[Brief]] and [[{RELEASED_DIR}/Brief]]") == f"[[Brief]] and [[{RELEASED_DIR}/Brief]]"
-    assert _gate(vault, "[[Brief.pdf]]") == egress.WITHHELD_REFERENCE
+    assert _gate(vault, "[[Brief.pdf]]") == egress.UNAVAILABLE_REFERENCE
     assert _gate(vault, f"[[{RELEASED_DIR}/Stop!#{WITHHELD_DIR}/Draft.md|{WITHHELD_DIR}/Draft.md]]") == (
-        f"[[{RELEASED_DIR}/Stop!#{egress.WITHHELD_REFERENCE}|{egress.WITHHELD_REFERENCE}]]"
+        f"[[{RELEASED_DIR}/Stop!#{egress.UNAVAILABLE_REFERENCE}|{egress.UNAVAILABLE_REFERENCE}]]"
     )
 
 
@@ -571,14 +574,14 @@ def test_a_removed_name_stays_in_the_census_until_a_rebuild_proves_the_removal(
     removed = _write(vault, f"{WITHHELD_DIR}/orchid.md.bak")
     text = "See orchid.md.bak for the old copy."
     _publish(vault)
-    assert egress.WITHHELD_REFERENCE in _gate(vault, text)
+    assert egress.UNAVAILABLE_REFERENCE in _gate(vault, text)
     walks.clear()
 
     removed.unlink()
     FileWatcher(vault)._record(removed, deleted=True)
 
     held = _gate(vault, text)
-    assert egress.WITHHELD_REFERENCE in held
+    assert egress.UNAVAILABLE_REFERENCE in held
     assert "orchid.md.bak" not in held
     assert walks == []
 
@@ -596,7 +599,7 @@ def test_an_unpublished_census_takes_the_walk_and_is_never_empty(
 
     released = _gate(vault, "See orchid-unpublished-memo.txt for the memo.")
 
-    assert egress.WITHHELD_REFERENCE in released
+    assert egress.UNAVAILABLE_REFERENCE in released
     assert "_walk_listings" in walks, "no census was published, yet the request did not walk"
     assert artifact_census.published_view(vault) is None
 
@@ -624,10 +627,12 @@ def test_a_cold_gate_obeys_its_deadline_while_indexing_pending_store_pages(
         with pytest.raises(request_budget.ReadBudgetExhausted):
             _gate(vault, "See second-pending.md.")
     assert indexed == [pending[0]]
-    assert _gate(vault, "See second-pending.md.") == "See [withheld]."
+    assert _gate(vault, "See second-pending.md.") == "See [unavailable]."
 
 
 MEMO = "See orchid-unpublished-memo.txt for the memo."
+#: The text of a page keeps a bare file name, whether a withheld file has that name or none does. It marks a path.
+MEMO_PATH = f"See {WITHHELD_DIR}/orchid-unpublished-memo.txt for the memo."
 
 
 def _dispatch(vault: Path, name: str, leaf, *, seconds_left: float, as_name: str | None = None, **arguments):
@@ -652,12 +657,12 @@ def test_a_read_whose_cold_census_walk_outlasts_its_deadline_gets_the_fixed_budg
     _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
 
     with pytest.raises(OpError) as refused:
-        _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=0)
+        _dispatch(vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=0)
     assert refused.value.code == "AUDIT_BUDGET_EXHAUSTED"
     assert artifact_census.published_view(vault) is None
 
-    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO, seconds_left=50)
-    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+    released = _dispatch(vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=50)
+    assert egress.UNAVAILABLE_REFERENCE in released and "orchid-unpublished-memo" not in released
 
 
 def test_a_gate_whose_index_was_cut_indexes_again_instead_of_releasing_on_an_empty_census(
@@ -682,7 +687,7 @@ def test_a_gate_whose_index_was_cut_indexes_again_instead_of_releasing_on_an_emp
         monkeypatch.setattr(artifact_census._Tables, "add_file", add_file)
         released = gate.gate_text(MEMO)
 
-    assert egress.WITHHELD_REFERENCE in released and "orchid-unpublished-memo" not in released
+    assert egress.UNAVAILABLE_REFERENCE in released and "orchid-unpublished-memo" not in released
 
 
 @pytest.mark.parametrize("outcome", ["returns", "raises"])
@@ -697,11 +702,11 @@ def test_a_write_past_its_deadline_still_reports_its_own_outcome_through_a_cold_
     def leaf(*_args, **_kwargs):
         if outcome == "raises":
             raise OpError("NOT_FOUND", "no page named orchid-unpublished-memo.txt")
-        return MEMO
+        return MEMO_PATH
 
     if outcome == "returns":
         reply = _dispatch(vault, "note", leaf, seconds_left=0)
-        assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
+        assert egress.UNAVAILABLE_REFERENCE in reply and "orchid-unpublished-memo" not in reply
     else:
         with pytest.raises(OpError) as refused:
             _dispatch(vault, "note", leaf, seconds_left=0)
@@ -715,9 +720,9 @@ def test_a_write_outside_the_writer_keeps_the_unbounded_census_walk_past_its_dea
     _write(vault, f"{WITHHELD_DIR}/orchid-unpublished-memo.txt")
 
     reply = _dispatch(
-        vault, "get", lambda *_a, **_k: MEMO, seconds_left=0, as_name="transfer_artifact", operation="cancel",
+        vault, "get", lambda *_a, **_k: MEMO_PATH, seconds_left=0, as_name="transfer_artifact", operation="cancel",
     )
-    assert egress.WITHHELD_REFERENCE in reply and "orchid-unpublished-memo" not in reply
+    assert egress.UNAVAILABLE_REFERENCE in reply and "orchid-unpublished-memo" not in reply
 
 
 def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
@@ -739,7 +744,7 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         assert entered.wait(10)
         assert walks == []
         text = "See orchid-pending-import.txt."
-        assert _gate(vault, text) == "See [withheld]."
+        assert _gate(vault, text) == "See [unavailable]."
         assert artifact_census.published_view(vault) is None
         watcher.start_census_publisher()
 
@@ -749,7 +754,7 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         assert artifact_census.published_view(vault) is not None
         assert not finish.is_set()
         walks.clear()
-        assert _gate(vault, text) == "See [withheld]."
+        assert _gate(vault, text) == "See [unavailable]."
         assert walks == []
 
         observer = watcher._observer
@@ -762,7 +767,7 @@ def test_an_observing_store_watcher_publishes_on_demand_during_its_first_import(
         assert observer.is_alive() and watcher.promotion_observation_stamp() is None
 
         _write(vault, f"{WITHHELD_DIR}/orchid-after-observer-loss.txt")
-        assert _gate(vault, "See orchid-after-observer-loss.txt.") == "See [withheld]."
+        assert _gate(vault, "See orchid-after-observer-loss.txt.") == "See [unavailable]."
         assert artifact_census.published_view(vault) is None
         assert "_walk_listings" in walks
     finally:
@@ -800,7 +805,7 @@ def test_store_polling_publishes_after_an_observed_watcher_restarts(
     monkeypatch.setattr(artifact_census, "_walk_census", held_walk)
     text = "See orchid-restart.txt."
     try:
-        assert _gate(vault, text) == "See [withheld]."
+        assert _gate(vault, text) == "See [unavailable]."
         assert completed_walk.wait(10)
         watcher.stop()
         assert publisher.is_alive(), "the stop must precede the end of the held walk"
@@ -814,7 +819,7 @@ def test_store_polling_publishes_after_an_observed_watcher_restarts(
         assert watcher.start()
         assert watcher.wait_until_seeded(timeout=10)
         assert artifact_census.published_view(vault) is not None
-        assert _gate(vault, text) == "See [withheld]."
+        assert _gate(vault, text) == "See [unavailable]."
     finally:
         finish.set()
         watcher.stop()
@@ -826,7 +831,7 @@ def test_an_unpublished_census_redacts_a_withheld_path_that_ends_a_sentence(vaul
 
     released = _gate(vault, f"Record it in {WITHHELD_DIR}/orchid-memo.md.")
 
-    assert released == f"Record it in {egress.WITHHELD_REFERENCE}."
+    assert released == f"Record it in {egress.UNAVAILABLE_REFERENCE}."
     assert artifact_census.published_view(vault) is None
 
 
@@ -837,7 +842,7 @@ def test_a_published_census_redacts_a_withheld_name_with_an_inner_full_stop_at_a
 
     released = _gate(vault, "The memo is Mr. Orchid.md.")
 
-    assert released == f"The memo is {egress.WITHHELD_REFERENCE}."
+    assert released == f"The memo is {egress.UNAVAILABLE_REFERENCE}."
 
 
 def test_a_burst_of_new_files_withdraws_the_census_to_the_walk(
@@ -857,7 +862,7 @@ def test_a_burst_of_new_files_withdraws_the_census_to_the_walk(
     assert artifact_census.published_view(vault) is None
     released = _gate(vault, "See orchid-burst-2.txt for the memo.")
 
-    assert egress.WITHHELD_REFERENCE in released
+    assert egress.UNAVAILABLE_REFERENCE in released
     assert "_walk_listings" in walks
 
 
@@ -886,7 +891,7 @@ def test_a_changed_release_decision_applies_on_the_next_request(
     _write(vault, f"{WITHHELD_DIR}/orchid-decided-memo.txt")
     text = "See orchid-decided-memo.txt for the memo."
     _publish(vault)
-    assert egress.WITHHELD_REFERENCE in _gate(vault, text)
+    assert egress.UNAVAILABLE_REFERENCE in _gate(vault, text)
     base = artifact_census.published_view(vault).base
 
     _withhold_from_external(vault, "Notes/Elsewhere/**")
@@ -926,7 +931,7 @@ def test_a_service_rename_into_a_withheld_folder_is_withheld_at_once(
         )
 
     released = _gate(vault, "See orchid-final-chart.pdf for the chart.")
-    assert egress.WITHHELD_REFERENCE in released
+    assert egress.UNAVAILABLE_REFERENCE in released
     assert walks == []
 
 
@@ -979,14 +984,14 @@ def test_a_pooled_original_is_named_to_a_restricted_caller_exactly_as_an_ordinar
     assert (vault / filed.path).exists() is not pooled
 
     # The scope matches the original's own path, not its companion page `orchid-quarterly-terms.pdf.md`.
-    assert _gate(vault, "See orchid-quarterly-terms.pdf for the terms.") == "See [withheld] for the terms."
+    assert _gate(vault, "See orchid-quarterly-terms.pdf for the terms.") == "See [unavailable] for the terms."
     assert _gate(vault, "See orchid-site-plan.png for the plan.") == "See orchid-site-plan.png for the plan."
 
     _withhold_from_external(vault, "Evidence/**", "Notes/Scratch/**")
     below = filed.path.removeprefix(f"{KB}/")
-    assert _gate(vault, "See orchid-quarterly-terms.pdf for the terms.") == "See [withheld] for the terms."
-    assert _gate(vault, "See [[orchid-quarterly-terms]] for the terms.") == "See [withheld] for the terms."
-    assert _gate(vault, f"See {below} for the terms.") == "See [withheld] for the terms."
+    assert _gate(vault, "See orchid-quarterly-terms.pdf for the terms.") == "See [unavailable] for the terms."
+    assert _gate(vault, "See [[orchid-quarterly-terms]] for the terms.") == "See [unavailable] for the terms."
+    assert _gate(vault, f"See {below} for the terms.") == "See [unavailable] for the terms."
     assert _gate(vault, "Ships as orchid-roadmap.v2 soon.") == "Ships as orchid-roadmap.v2 soon."
 
 
@@ -1013,4 +1018,4 @@ def test_a_suffixless_original_never_pools_so_its_name_redacts_like_any_withheld
     assert (vault / filed.path).is_file()
     assert originals.pooled(vault, filed.path) is None
 
-    assert _gate(vault, "See LICENSE for the terms.") == "See [withheld] for the terms."
+    assert _gate(vault, "See LICENSE for the terms.") == "See [unavailable] for the terms."

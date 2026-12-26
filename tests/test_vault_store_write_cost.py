@@ -680,7 +680,7 @@ def test_a_store_save_after_a_full_corpus_rebuild_enriches_only_the_pages_that_c
     cache_key = semantic_contract._corpus_cache_key(served)
     with semantic_contract._CORPUS_CONTEXT_CACHE_LOCK:
         semantic_contract._CORPUS_CONTEXT_CACHE.pop(cache_key, None)
-    assert semantic_contract.publish_store_corpus(served, wait=True)
+    assert semantic_contract.publish_store_corpus(served)
     counts.take()
     trace = EnrichmentTrace(monkeypatch)
     edit(served, path)

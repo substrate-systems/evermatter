@@ -10,17 +10,20 @@ Everything stays inside the call's deadline: the setup, the mint and the request
 and the cleanup gets what remains.
 
 It reads the session settings as the service does: each setting from the environment, else from the service's
-`service.env`. It imports the session settings and store, but never vault code: the store holds sessions, not
-notes.
+`service.env`, and never from a `.env` in the folder it runs in. It imports the session settings and store, but no
+vault code (except the guard of a file that an exported `FASTMCP_ENV_FILE` names): the store holds sessions, not notes.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 
+from . import fastmcp_env
 from ._hooks import evermatter_local_credentials as credentials
 
 #: The client label of the command's own session. It reaches the service's access log lines and
@@ -43,6 +46,7 @@ _REMEDY = ("set EVERMATTER_LOCAL_TOKEN_FILE to a token from `evermatter auth iss
 
 #: `read(lane, deadline, own_session=True)`: the census read, told that the bearer is this command's own session.
 Reader = Callable[..., tuple[int, dict]]
+_RELATIVE_HOME = "sets FASTMCP_HOME to a path that is not a full one"
 _NO_SESSION_BY_DEADLINE = "the command could not open its own session by the call's deadline; it sent no request"
 
 
@@ -89,9 +93,10 @@ def _authority():
     """The local session authority and owner identity, from the environment, else from `service.env`."""
     from . import env_compat
 
-    path = credentials.service_env_path()
+    fastmcp_env.ignore_working_folder()
+    path, relative = credentials.service_env_path(), False
     try:
-        settings, conflicts = _read_service_env()
+        settings, conflicts, elsewhere = _read_service_env()
     except (OSError, UnicodeDecodeError) as error:
         reason = error.strerror if isinstance(error, OSError) and error.strerror else "not valid UTF-8"
         raise _Unavailable("session_settings", f"this user cannot read the service's settings file {path} "
@@ -102,12 +107,17 @@ def _authority():
             raise _Unavailable("session_settings", f"the service's settings file {path} sets {names} to different "
                                "values; keep one name for each setting")
         # The environment keeps what it sets, as the port lookup does; the file fills each gap.
+        settings, relative = _without_relative_home(_yield_to_chosen_store(settings))
         env_compat.apply_settings(settings, override=False)
     env_compat.promote_legacy()
     try:
         env_compat.refuse_process_conflicts(every_setting=True)
     except env_compat.SettingsConflict as conflict:
         raise _Unavailable("session_settings", str(conflict)) from None
+    if (elsewhere or relative) and not _store_is_named():
+        said = f"sets {fastmcp_env.FILE_SETTING}" if elsewhere else _RELATIVE_HOME
+        raise _Unavailable("session_settings", f"{path} {said}, so the service's session "
+                           "store is unknown; set FASTMCP_HOME to the full path of the service's fastmcp folder")
     # After the settings are in place: the session store's folder is read from them when fastmcp loads.
     from . import session_settings
     from .auth_sessions import SessionStoreUnavailable
@@ -122,8 +132,88 @@ def _authority():
     return authority, identity
 
 
+def take_service_store() -> tuple[str | None, tuple[str, str]]:
+    """Find the local session store where the service does, for `evermatter auth`; call it before fastmcp loads.
+
+    It fills only the gaps in the `FASTMCP_*` settings, from `service.env`: that command takes every other setting
+    from its own environment. Returns why the service's store is unknown, or None, and the shared storage that
+    `service.env` selects (`storage_identity`), which that command must have from elsewhere.
+    """
+    from . import env_compat
+
+    fastmcp_env.ignore_working_folder()
+    path, problem = credentials.service_env_path(), None
+    try:
+        settings, _, elsewhere = _read_service_env()
+    except (OSError, UnicodeDecodeError) as error:
+        settings, elsewhere, problem = None, False, f"cannot read {path} ({type(error).__name__})"
+    else:
+        if settings is None and os.environ.get("EVERMATTER_SERVICE_ENV", "").strip():
+            problem = f"EVERMATTER_SERVICE_ENV names {path}, which is not a file"
+    store = {name: value for name, value in (settings or {}).items() if env_compat.is_fastmcp_setting(name)}
+    store, relative = _without_relative_home(_yield_to_chosen_store(store))
+    env_compat.apply_settings(store, override=False)
+    from .session_settings import storage_identity
+
+    shared = storage_identity(settings or {})
+    if (elsewhere or relative) and not shared[0] and not _store_is_named():
+        problem = f"{path} sets {fastmcp_env.FILE_SETTING}" if elsewhere else f"{path} {_RELATIVE_HOME}"
+    return problem, shared
+
+
+def _store_is_named() -> bool:
+    """Whether the environment, which holds the settings of `service.env` by now, or its chosen file names the store."""
+    from .session_settings import storage_identity
+
+    return bool(storage_identity(os.environ)[0]) or any(
+        store_home(held) is not None for held in (os.environ, _read_chosen_file()))
+
+
+def store_home(settings: Mapping[str, str]) -> str | None:
+    """The `FASTMCP_HOME` that `settings` holds in any case, as fastmcp reads it, or None."""
+    return next((value for name, value in settings.items() if name.upper() == "FASTMCP_HOME"), None)
+
+
+def _without_relative_home(settings: dict[str, str]) -> tuple[dict[str, str], bool]:
+    """`settings` without a `FASTMCP_HOME` that is not a full path, and whether they held one.
+
+    The service reads such a path from its own working folder, and this command would read it from the caller's.
+    """
+    home = store_home(settings)
+    if home is None or os.path.isabs(home):
+        return settings, False
+    return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}, True
+
+
+def _yield_to_chosen_store(settings: dict[str, str]) -> dict[str, str]:
+    """`settings` without `FASTMCP_HOME` when the environment, or the file its `FASTMCP_ENV_FILE` names, sets it."""
+    if store_home(os.environ) is None and store_home(_read_chosen_file()) is None:
+        return settings
+    return {name: value for name, value in settings.items() if name.upper() != "FASTMCP_HOME"}
+
+
+def _read_chosen_file() -> dict[str, str]:
+    """The settings of the file that an exported `FASTMCP_ENV_FILE` names; a file inside a vault counts for nothing.
+
+    Only a caller that exported the name reaches the guard, whose import loads vault code.
+    """
+    from . import env_compat
+
+    chosen = os.environ.get("FASTMCP_ENV_FILE", "").strip()
+    if not chosen or chosen == os.devnull:
+        return {}
+    from .dotenv_guard import dotenv_load_guard
+
+    path = dotenv_load_guard(Path(chosen).expanduser())
+    if path is None:
+        os.environ["FASTMCP_ENV_FILE"] = os.devnull  # fastmcp reads the same file when it loads
+        return {}
+    return env_compat.dotenv_settings(path)[0] if path.is_file() else {}
+
+
 def _read_service_env():
-    """The installer's `service.env` settings and conflicts, or `(None, ())` without one.
+    """The installer's `service.env` settings and conflicts, or `None` and `()` without one, and whether a line of it
+    sends the service's fastmcp to another file, which may name the session store.
 
     Not through `dotenv_guard`, which imports vault code. It resolves the path itself and takes none, so the loader
     invariant's exemption for it cannot pass another file.
@@ -132,7 +222,12 @@ def _read_service_env():
 
     path = credentials.service_env_path()
     # is_file() itself raises PermissionError on Python 3.11 to 3.13 when a folder on the path is closed.
-    return env_compat.dotenv_settings(path) if path is not None and path.is_file() else (None, ())
+    if path is None or not path.is_file():
+        return None, (), False
+    # `dotenv_settings` drops the line; one that needs the environment has the value None.
+    elsewhere = any(name.upper() == fastmcp_env.FILE_SETTING and value not in ("", os.devnull)
+                    for name, value in env_compat.compared_settings(path).items())
+    return *env_compat.dotenv_settings(path), elsewhere
 
 
 def _store_message(error: BaseException) -> str:

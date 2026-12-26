@@ -235,6 +235,23 @@ def test_a_caller_who_cannot_see_a_skill_is_told_nothing_of_it(skills_vault):
     assert restricted["generation"] == two_skill_vault["generation"]
 
 
+@pytest.mark.parametrize("waits", ["for a fold that was put off", "for a fold that failed"])
+def test_a_skill_that_waits_for_the_catalogue_is_told_only_to_a_caller_who_can_see_it(skills_vault, monkeypatch, waits):
+    _withhold(skills_vault, MID, ceiling=0)
+    _refresh(skills_vault)
+    settled = _activate(skills_vault, caller=_external())["skills"]
+    assert settled["state"] == "ready", "control"
+
+    if waits == "for a fold that failed":
+        context_catalogue._mark_behind(skills_vault, [MID])
+    else:
+        owed = {MID: context_catalogue.PENDING_CHANGED}
+        monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending", lambda self: owed)
+
+    assert _activate(skills_vault)["skills"]["state"] == "behind"
+    assert _activate(skills_vault, caller=_external())["skills"] == settled
+
+
 @pytest.mark.parametrize(("description", "listed"), [
     ("Plan evening capacity.", True),
     ("Plan evening capacity. Nights stay out.", True),
@@ -439,6 +456,25 @@ def test_a_records_collection_is_listed_after_the_skills_with_its_kind_name_summ
     assert collection["summary"] == "Observations of depot stock."
     opened = _read(skills_vault, collection["ref"])
     assert opened["path"] == manifest and "A closed row needs evidence." in opened["body"]
+
+
+def test_a_collection_that_left_or_changed_is_not_listed_as_it_was_before_the_index_follows(skills_vault, monkeypatch):
+    """Catches a listing whose rows are older than the vault: a managed runtime brings them forward in the background."""
+    gone = _collection(skills_vault, "Depot Stock", "Depot stock", DEPOT_BODY)
+    changed = _collection(skills_vault, "Crane Log", "Crane log", "Lifts by the harbour crane.")
+    _refresh(skills_vault)
+    listed = {item["name"]: item["summary"] for item in _activate(skills_vault)["skills"]["items"]}
+    assert listed["Depot stock"] and listed["Crane log"] == "Lifts by the harbour crane.", "control: both are listed"
+    monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_kwargs: False)
+
+    (skills_vault / gone).unlink()
+    page = skills_vault / changed
+    page.write_text(page.read_text(encoding="utf-8").replace("Lifts by", "Repairs of"), encoding="utf-8")
+
+    block = _activate(skills_vault)["skills"]
+    now = {item["name"]: item["summary"] for item in block["items"]}
+    assert "Depot stock" not in now and now["Crane log"] == "Repairs of the harbour crane."
 
 
 def test_a_planning_collection_is_not_listed_because_only_records_collections_are(skills_vault):

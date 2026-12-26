@@ -323,7 +323,7 @@ def status(vault_root: Path) -> dict:
     oldest intent; a store that has no queue yet reports ``unknown``.
     ``wal`` is the store thread's last record of the write-ahead log frames that a reader's snapshot
     kept it from copying: ``pending_frames`` against ``limit_frames`` at ``at``, and the ``oldest_pin``
-    (a tool's name) with its age in seconds among the read snapshots that the service holds. It is
+    (a tool's name, or the code location that asked for a read beside the store thread) with its age in seconds among the read snapshots that the service holds. It is
     written while frames wait past the limit and once more when they are back under it, so
     ``pending_frames`` at or below the limit says the log is clear and None says the service never recorded
     one. A store thread that starts after a stop that left frames waiting writes the clear record on its

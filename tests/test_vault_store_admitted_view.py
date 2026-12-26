@@ -27,7 +27,7 @@ from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
 from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
 import evermatter
-from evermatter import access, commands
+from evermatter import access, commands, state_paths
 from evermatter import vault as vault_paths
 from evermatter.collection_store import connection
 from evermatter.governance import (
@@ -165,10 +165,14 @@ def test_a_conflicted_policy_with_a_last_good_compile_still_serves_rows(stored, 
     assert SECRET not in seen
 
 
-def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_no_row(stored, writer, monkeypatch):  # noqa: F811
-    """Defect: a recall exclusion read from a half-loaded access file, which would publish an excluded tree."""
+def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_no_row_of_the_owner(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Defect: a recall exclusion read from a half-loaded access file, which would publish a tree.
+    A restricted caller gets no row of a page that the file excludes; the owner's rows stay."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     access_file = stored / "Knowledge Base" / "_access.yaml"
+    everything = read_as(stored, EXTERNAL, released)
     access_file.write_text("excluded:\n  - Notes/Open.md\n", encoding="utf-8")
 
     def excluded(snapshot):
@@ -176,20 +180,23 @@ def test_a_fail_closed_access_file_excludes_every_path_from_recall_and_changes_n
         return {path: bool(flag) for path, flag in rows}
 
     access._CACHE.clear()
-    healthy = read_as(stored, EXTERNAL, excluded)
+    healthy = read_as(stored, OWNER, excluded)
     assert healthy[OPEN] and not all(healthy.values())  # only the file's tree is excluded while the file reads
+    assert read_as(stored, EXTERNAL, released) == everything - {OPEN}
 
     # The file stats but never reads: the loader has no good load to fall back on, so it excludes everything.
     access._CACHE.clear()
+    (state_paths.vault_state_dir(stored) / access.KEPT_RULES_FILENAME).unlink()
     real_read = type(access_file).read_bytes
     monkeypatch.setattr(
         type(access_file), "read_bytes",
         lambda self: (_ for _ in ()).throw(PermissionError(13, "sharing violation")) if self == access_file else real_read(self),
     )
-    failed = read_as(stored, EXTERNAL, excluded)
+    failed = read_as(stored, OWNER, excluded)
 
     assert failed.keys() == healthy.keys()  # no row changed
     assert all(failed.values())
+    assert read_as(stored, EXTERNAL, released) == set()
 
 
 def test_no_field_of_the_view_outlives_its_request_and_the_next_request_decides_again(stored, writer):  # noqa: F811

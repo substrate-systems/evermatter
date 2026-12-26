@@ -692,7 +692,9 @@ def test_a_resume_checks_containment_of_a_collection_that_an_older_hint_omits(se
 
 
 @pytest.mark.parametrize("hint", ["older", "absent"])
-def test_owner_preview_binds_original_replica_bytes_despite_incomplete_hints(service, hint):
+def test_owner_preview_binds_original_replica_bytes_despite_incomplete_hints(service, hint, monkeypatch):
+    # A copy that meets the create's own publication is refused, and the publisher tries again after this interval.
+    monkeypatch.setattr(runtime, "PUBLISH_INTERVAL_SECONDS", 0.1)
     root = service.root
     older = authority.read_marker(root)
     call(root, "record_memory", action="create", manifest_path=DAILY_PATH,

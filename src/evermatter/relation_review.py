@@ -245,6 +245,30 @@ def review_applies(disposition_kind: str) -> bool:
     return disposition_kind in {"missing", "stale", "reviewed_none"}
 
 
+def creation_review_applies(
+    validation: CreationDraftValidation, supplied: Mapping[str, object | None]
+) -> bool:
+    """Whether a creation takes the reviewed-none decision that it carries.
+
+    The first page of an empty vault commits without a decision. It records a complete one that
+    binds this draft, so later edits carry the caller's reason; anything less is ignored, because
+    a page that commits without a decision is never refused for one.
+    """
+    disposition = validation.contract_result.relation_disposition
+    if "record_bootstrap_review" not in disposition.actions:
+        return review_applies(disposition.kind)
+    if (
+        supplied.get("relation_disposition") != "reviewed_none"
+        or supplied.get("relation_review_hash") != validation.draft_hash
+    ):
+        return False
+    try:
+        review_reason(supplied.get("relation_review_reason"))
+    except RelationReviewError:
+        return False
+    return True
+
+
 def check_review_fields(
     supplied: Mapping[str, object | None], review_applicable: bool
 ) -> ReviewFieldCheck:
@@ -3924,8 +3948,7 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_ID_IN_USE", "draft identity is already reserved"
             )
-    destination_exists = os.path.lexists(destination_path)
-    if destination_exists:
+    if os.path.lexists(destination_path):
         try:
             destination_info = destination_path.lstat()
         except OSError as error:
@@ -3942,6 +3965,11 @@ def _attempt(
             raise RelationReviewError(
                 "DRAFT_DESTINATION_OCCUPIED", "draft destination is already occupied"
             )
+    from .vault_store import read as store_read
+
+    # The store answers for its own pages: one that has no file yet takes the path, and a file that no page owns
+    # does not.
+    destination_exists = store_read.page_exists(root, destination)
     # Commit-only inputs (auxiliaries, disposition, reason, predecessor) are
     # read only by the exact-destination branch below, which runs on every
     # attempt, reused or not; everything else the verdict read is named here.
@@ -4518,7 +4546,7 @@ def _commit_plan(
     result = attempt.result
     record: RelationReviewRecord | None = None
     if requested_review:
-        if not review_applies(result.relation_disposition.kind):
+        if result.relation_disposition.kind == "qualifying_relation":
             raise RelationReviewError(
                 "RELATION_REVIEW_NOT_APPLICABLE", "reviewed-none is not applicable"
             )
@@ -4717,13 +4745,13 @@ def prepare_commit_creation_draft(
         )
         # Whether the page needs a review is only known once it is evaluated, so the
         # field check follows the attempt: a page that needs none drops the fields.
+        supplied = {
+            "relation_disposition": relation_disposition,
+            "relation_review_hash": relation_review_hash,
+            "relation_review_reason": relation_review_reason,
+        }
         fields = check_review_fields(
-            {
-                "relation_disposition": relation_disposition,
-                "relation_review_hash": relation_review_hash,
-                "relation_review_reason": relation_review_reason,
-            },
-            review_applies(preliminary.result.relation_disposition.kind),
+            supplied, creation_review_applies(preliminary.validation, supplied)
         )
         if fields.missing:
             raise missing_review_fields_error(

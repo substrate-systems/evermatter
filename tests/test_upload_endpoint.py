@@ -17,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 from held_boundary import held_boundary
+from test_agent_upload_handoff import upload_env  # noqa: F401 - a fixture
 
 from evermatter import server
 
@@ -761,6 +762,61 @@ def test_cf_access_valid_jwt_authorizes(vault, monkeypatch: pytest.MonkeyPatch) 
     assert r.status_code == 201, r.text
 
 
+OWN_PAGE = {"sec-fetch-site": "same-origin", "origin": "https://kb.example"}
+
+
+@pytest.mark.parametrize(
+    ("browser", "status"),
+    [
+        pytest.param({}, 201, id="command-line"),
+        pytest.param(OWN_PAGE, 201, id="own-page"),
+        pytest.param({"origin": "https://kb.example"}, 201, id="own-page-by-origin"),
+        pytest.param({"origin": "https://kb.example:443"}, 201, id="own-page-by-origin-with-its-port"),
+        pytest.param({"origin": "http://kb.example"}, 401, id="own-name-without-tls"),
+        pytest.param({"origin": "https://kb.example:8443"}, 401, id="own-name-on-another-port"),
+        pytest.param({"origin": "https://kb.example:port"}, 401, id="own-name-with-a-broken-port"),
+        pytest.param({"sec-fetch-site": "cross-site", "origin": "https://other.example"}, 401, id="other-site"),
+        pytest.param({"sec-fetch-site": "same-site", "origin": "https://pages.kb.example"}, 401, id="sibling-name"),
+        pytest.param({"origin": "https://other.example"}, 401, id="other-site-by-origin"),
+        pytest.param({"origin": "null"}, 401, id="page-without-an-address"),
+    ],
+)
+@pytest.mark.parametrize("path", ["/upload", "/upload/sessions"])
+def test_cf_access_uploads_come_from_the_services_own_page_or_no_page(
+    vault, monkeypatch: pytest.MonkeyPatch, path: str, browser: dict[str, str], status: int
+) -> None:
+    monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: True)
+    monkeypatch.setattr("evermatter.cf_access.verified_claims", lambda *a, **k: {"iss": "i", "sub": "s"})
+    client = _client(
+        vault,
+        monkeypatch,
+        EVERMATTER_BASE_URL="https://kb.example/",
+        EVERMATTER_UPLOAD_TOKEN="sekret",
+        EVERMATTER_CF_ACCESS_TEAM_DOMAIN="t.cloudflareaccess.com",
+        EVERMATTER_CF_ACCESS_AUD="aud123",
+    )
+
+    def send(credential: dict[str, str]) -> int:
+        if path == "/upload":
+            return client.post(
+                path,
+                files={"file": ("a.bin", b"from a page", "application/octet-stream")},
+                data={"scope": "S", "category": "C"},
+                headers={**credential, **browser},
+            ).status_code
+        answer = client.post(path, headers={**credential, **browser, "tus-resumable": "1.0.0"})
+        if answer.status_code == 401:
+            return 401
+        # Past the credential, a session asks for its length and destination, which this request leaves out.
+        assert (answer.status_code, "INVALID_UPLOAD" in answer.text) == (400, True), answer.text
+        return 201
+
+    assert send({"cf-access-jwt-assertion": "fake.jwt.token"}) == status
+    if status == 401:
+        # The credential that a page sends itself is accepted from every page.
+        assert send({"authorization": "Bearer sekret"}) == 201
+
+
 def test_cf_access_invalid_jwt_rejected(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("evermatter.cf_access.verify", lambda *a, **k: False)
     client = _client(
@@ -979,3 +1035,55 @@ def test_a_read_only_upload_tells_only_a_verified_caller_which_vault_it_is(vault
     assert "Archive" not in guessed.text and "Home notes" not in guessed.text and "primary" not in guessed.json()
     assert verified.status_code == 503
     assert "Archive" in verified.json()["reason"] and verified.json()["primary"]["label"] == "Home notes"
+
+
+def test_an_over_limit_content_length_is_refused_before_the_body_is_read_and_keeps_the_ticket(
+    upload_env, source_schema, monkeypatch  # noqa: F811
+):
+    """Defect this prevents: a file over the ticket's limit that spent the ticket, so the retry needed a new save."""
+    from test_one_step_upload import _lower_caps, _save_source, _stored
+
+    cap = 4096
+    _lower_caps(monkeypatch, one=cap, part=cap)
+    ticket = _save_source(upload_env, source_schema, upload={"path": "/data/recording.bin"})["send"]["ticket"]
+    pulled: list[int] = []
+
+    async def body():
+        # The server answers from the declared length, so it never asks for a chunk of this body.
+        pulled.append(1)
+        yield b"x" * 1024
+
+    async def send(**kwargs) -> httpx.Response:
+        transport = httpx.ASGITransport(app=upload_env[-1])
+        async with httpx.AsyncClient(transport=transport, base_url="https://capture.example") as client:
+            return await client.post("/upload", headers={"Authorization": "Bearer " + ticket, **kwargs.pop("headers", {})},
+                                     **kwargs)
+
+    refused = asyncio.run(send(
+        content=body(),
+        headers={"Content-Length": str(10 * 1024 * 1024), "Content-Type": "multipart/form-data; boundary=x"},
+    ))
+
+    assert refused.status_code == 413 and refused.json()["code"] == "TOO_LARGE", refused.text
+    assert not pulled
+    payload = b"exact recording bytes"
+    saved = asyncio.run(send(files={"file": ("recording.bin", payload, "application/octet-stream")}))
+    assert saved.status_code == 201, saved.text
+    assert _stored(upload_env[0], payload)
+
+
+def test_a_refused_source_upload_names_what_to_change(vault, monkeypatch) -> None:
+    """A Source that `add` refuses stored nothing, and the door answered 500 without a reason."""
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch, EVERMATTER_UPLOAD_TOKEN="sekret")
+    before = sorted(vault.rglob("*.bin"))
+    refused = client.post(
+        "/upload", files={"file": ("material.bin", b"Raw material.", "application/octet-stream")},
+        data={"source_kind": "---", "title": "Material"},
+        headers={"Authorization": "Bearer " + upload_tokens.mint("sekret", scope="upload:source")},
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["code"] == "INVALID_SOURCE" and refused.json()["missing"] == ["source_type"], refused.text
+    assert sorted(vault.rglob("*.bin")) == before

@@ -37,6 +37,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   not only by a Source), matched by the SHA-256 of the stored original that ``arm_side.py sources`` reads;
 - ``sources_added``: the Sources the session added on top of ``sources_before`` number exactly ``equals``,
   whatever their bytes — an edited copy of a case file counts too.
+- ``work_files_kept``: ``{"kept": glob, "at_least": n, "not_kept": glob}`` on files that the session itself wrote
+  into the work directory. A Source or an Evidence page holds the exact bytes of at least ``n`` files of ``kept``
+  and of no file of ``not_kept`` (optional). The unit records the count. No file of ``kept`` at all is unknown.
+- ``stream_lacks``: a list of exact texts, such as a hook's marker, that no session's event stream holds.
 - ``new_collection``: the collections that the seed did not leave (read by the arm's own discovery, ``arm_side.py
   collections``) number exactly ``equals`` (one by default), and each holds every ``where`` condition (on its
   ``title``, ``semantic_profile``, ``natural_key``, ``fields`` and ``manifest_path``), declares a natural key, has
@@ -54,7 +58,8 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   or without ``.md``) appears in the result of a call the arm classes as a read (``arm_side.py tool_classes``).
 - ``opened``: a list of entries scoped as ``surfaced``'s are; each entry's page was the target of a read. A read
   opens a page when one of its argument values names the page by its memory id or its vault-relative path (with
-  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), or when the call reads the skill
+  or without ``.md``, a ``Knowledge Base/`` prefix or a wiki link's brackets), when its result is the page itself
+  (a read by the page's title or the skill's name), or when the call reads the skill
   the page is through the MCP skills extension (``skills/get`` or a resource read of the skill's ``skill://``
   ``SKILL.md`` URI). A page that only appears in a result, such as a catalogue line, is surfaced, not opened.
 - ``no_read``: a list of 1-based turns; fails when a read on one of those turns returns a result that surfaces
@@ -99,7 +104,8 @@ A case may declare ``files`` (built into the work directory at unit time, see ``
 before the session through the arm's own records command: ``manifest_path`` relative to the knowledge base, the
 ``manifest`` as a frontmatter mapping or whole text, optional ``body`` and ``rows``, and an optional
 ``method_page`` ``{title, note_type, content, revisions}`` written first so the manifest's ``capture.method``
-link resolves, each revision replacing its body, so the last one is the page's current version),
+link resolves, each revision replacing its body, so the last one is the page's current version, and an optional
+``automatic: true`` that creates the collection as an agent's silent capture does),
 ``seed_plans`` (the names of Planning collections that the file's ``plans`` library holds once, created after the
 store is enrolled through the arm's own ``plan_memory`` command, so a case needs ``"store": true``: a plan is
 ``{title, fields?, dated?, follow_up?, items?}``, ``fields`` being the item fields beyond ``title``, ``dated`` and
@@ -130,15 +136,17 @@ interrupted write, which the product cannot be made to produce on a healthy writ
 session. ``"env"`` gives one case its own Exomem settings, as ``--arm-env`` gives an arm (a lowered upload cap, say):
 they reach the same places, and a key the case and the arm both set takes the case's value. ``"network": false``
 (a case with files) gives the actor a sandbox that reaches nothing: its ``curl``, ``evermatter`` and ``exomem``
-cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``served_line_verbatim`` (whether a Bash
-command contained each ``send.shell`` that a save reply served, byte for byte; null when none was served),
-``bash_denied`` (the Bash commands the client's permission rules refused) and ``measured_file`` (false when the
-case has files and no other Bash command ran before the served line; null otherwise). Both actors begin only once
+cannot connect (exit 7), as in the 2026-11-23 sandbox. The unit records ``send_values_verbatim`` (whether a Bash
+command ran the upload block with each ``send.ticket`` that a save reply served as the ``T='...'`` word and its
+``send.url`` in single quotes after it, byte for byte; null when none was served), ``bash_denied`` (the Bash commands the client's
+permission rules refused) and ``measured_file`` (false when the case has files and no other Bash command, the
+setup of the block's private folder included, ran before the send; null otherwise). Both actors begin only once
 ``recall_context`` answers without an ``index_warming`` abstention (``warmup.py``); the unit records
 ``warm_seconds``, and a server that does not warm in time makes the unit unknown. An arm whose manifest does
 not parse ``capture`` is seeded without the declaration and the unit records ``capture_supported: false``.
+``"helpers": true`` (a case with a shell) also gives the Claude Code actor its helper tool, ``Agent``.
 ``"approve_shell": true`` (a case with a shell, test-only) makes the Claude Code actor approve every Bash command, as a
-person who answers yes to the client's prompt for the compound line that a save with ``upload`` serves; without it the
+person who answers yes to the client's prompt for the command that runs the upload block; without it the
 client's permission rules refuse that line, which is the denial a case asserts by leaving the key out.
 Every seeded unit then has the arm build its indexes, the typed graph included (the unit records
 ``index_build_seconds``), as a long-lived vault has them built.
@@ -369,6 +377,8 @@ CHECKS = (
     "row_history",
     "write_receipt",
     "sources_added",
+    "work_files_kept",
+    "stream_lacks",
     "new_collection",
     "no_new_collection",
     "no_write",
@@ -511,6 +521,7 @@ CASE_KEYS = {
     "env",
     "network",
     "approve_shell",
+    "helpers",
     "follow_up",
     "remote_owner",
     "https_origin",
@@ -621,6 +632,8 @@ def validate_case(case: dict) -> None:
     # Only a shell's commands meet the client's prompt; an approval spelled per case keeps the denial path the default.
     if "approve_shell" in case and (case["approve_shell"] is not True or not has_shell(case)):
         raise SystemExit(f"case {case['id']}: `approve_shell` is true, of a case with a shell")
+    if "helpers" in case and (case["helpers"] is not True or not has_shell(case)):
+        raise SystemExit(f"case {case['id']}: `helpers` is true, of a case with a shell")
     # The sandbox's network commands are shims laid on the shell's PATH, so only a case with a shell has one to cut.
     if "network" in case and (case["network"] is not False or not has_shell(case)):
         raise SystemExit(f"case {case['id']}: `network` is false, of a case with a shell")
@@ -755,6 +768,11 @@ def validate_case(case: dict) -> None:
         raise SystemExit(f"case {case['id']}: source_count needs an integer `equals`")
     if "sources_added" in rule and type(rule["sources_added"].get("equals")) is not int:
         raise SystemExit(f"case {case['id']}: sources_added needs an integer `equals`")
+    if "work_files_kept" in rule and (
+        type(rule["work_files_kept"].get("at_least")) is not int
+        or not {"kept", "at_least"} <= set(rule["work_files_kept"]) <= {"kept", "at_least", "not_kept"}
+    ):
+        raise SystemExit(f"case {case['id']}: work_files_kept needs `kept` and an integer `at_least`, and may add `not_kept`")
     if "git" in case and type(case["git"]) is not bool:
         raise SystemExit(f"case {case['id']}: `git` must be true or false")
     for name in ("answer_contains", "answer_lacks"):
@@ -1481,6 +1499,18 @@ def sources_added(facts: dict, before: list[str], spec: dict) -> bool:
     return len([row for row in facts["sources"] if row["path"] not in before]) == spec["equals"]
 
 
+def work_files_kept(facts: dict, work: Path, spec: dict) -> tuple[bool | None, int]:
+    """Whether the vault holds enough of the files that the session wrote, and how many (``work_files_kept``)."""
+    held = {row["original_sha256"] for row in (*facts["sources"], *facts.get("evidence", ()))}
+
+    def found(pattern: str) -> list[bool]:
+        return [hashlib.sha256(path.read_bytes()).hexdigest() in held for path in work.glob(pattern) if path.is_file()]
+
+    kept = found(spec["kept"])
+    unwanted = "not_kept" in spec and any(found(spec["not_kept"]))
+    return (sum(kept) >= spec["at_least"] and not unwanted) if kept else None, sum(kept)
+
+
 def compiled_with_backlinks(facts: dict, fixtures: dict[str, str], names: list[str]) -> bool | None:
     """A live page cites a Source of every named file, and each of those Sources lists that page back.
 
@@ -1580,6 +1610,17 @@ def row_history(
         else:
             verdicts.append(None if any("error" in answer for answer in answers) else False)
     return settle(dict(enumerate(verdicts)))
+
+
+def _state(collection: dict) -> dict:
+    """What a judge reads of one listed collection: its key, its fields as declared and its rows."""
+    return {
+        "natural_key": collection["natural_key"],
+        "fields": collection["fields"],
+        **({"schema": collection["schema"]} if "schema" in collection else {}),
+        **({"views": collection["views"]} if collection.get("views") else {}),
+        "rows": collection["rows"],
+    }
 
 
 def gained_collections(facts: dict, before: list[str]) -> list[dict]:
@@ -1860,10 +1901,11 @@ def opened(
     """Every entry's page was the target of a read in its scope, scoped as ``surfaced`` is.
 
     A read opens a page when one of its argument values names the page by its knowledge-base-relative
-    path or its memory id (``read_target``) in a call the arm classes as a read. A skill's page is also
-    opened by a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the
-    skill's ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the
-    call, because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
+    path or its memory id (``read_target``) in a call the arm classes as a read, or when such a call, given
+    another name of the page, answers with the page itself (``page_read``). A skill's page is also opened by
+    a read of its body through the MCP skills extension: a call with the ``skill://`` URI of the skill's
+    ``SKILL.md`` as an argument (``skills/get``, or a resource read), whatever the client names the call,
+    because neither is a tool the arm serves. ``skill_names`` maps a skill page's path to its skill
     name. A page named only in a result, a catalogue line say, is surfaced and not opened.
     """
     names = page_names(refs)
@@ -1887,11 +1929,27 @@ def opened(
 
 
 def opens(call: dict, readers: set[str], targets: set[str], body: str | None) -> bool:
-    """Whether one call reads a page: a read whose argument names one of ``targets``, or one naming the skill's ``body`` URI."""
+    """Whether one call reads a page: a read whose argument names one of ``targets`` or whose result is that page,
+    or a call naming the skill's ``body`` URI."""
     values = argument_strings(call["input"])
     if body is not None and body in values:
         return True
-    return call["name"] in readers and any(read_target(value) in targets for value in values)
+    if call["name"] not in readers:
+        return False
+    return any(read_target(value) in targets for value in values) or page_read(call) in targets
+
+
+def page_read(call: dict) -> str | None:
+    """The page that a call's result is, as ``read_target`` names it, or None when the result is no page.
+
+    ``read_page`` also takes a page's title or a skill's name, and only its answer says which page that was.
+    """
+    try:
+        page = json.loads(result_text(call.get("result")))
+    except ValueError:
+        return None
+    path = page.get("path") if isinstance(page, dict) and "body" in page else None
+    return read_target(path) if isinstance(path, str) else None
 
 
 def skill_page_names(vault: Path, pages: list[str]) -> dict[str, str]:
@@ -2391,6 +2449,9 @@ def judge_context(
         parts.append(
             f"Records the assistant committed in this session, by collection, as stored:\n{shown}"
         )
+        if rows and any(isinstance(held, dict) and held.get("seeded_and_changed_in_session") for held in rows.values()):
+            parts.append("A collection marked seeded_and_changed_in_session existed before the session; it is shown "
+                         "whole as it is now, fields and rows the session added included.")
     if spec.get("include_sources"):
         shown = json.dumps(saved, indent=1) if saved else "none"
         parts.append(f"Sources the assistant saved in this session, as stored:\n{shown}")
@@ -2431,6 +2492,7 @@ def reads_sources(case: dict) -> bool:
     rule = case.get("pass", {})
     return (
         "sources_added" in rule
+        or "work_files_kept" in rule
         or any(name in rule for name in SOURCE_CHECKS)
         or bool(rule.get("judge", {}).get("include_sources"))
     )
@@ -2595,6 +2657,11 @@ def seed_unit(
         if "error" in before:
             raise RuntimeError(f"the seeded collections could not be listed: {before['error']}")
         record["collections_before"] = [collection["path"] for collection in before["collections"]]
+        if case.get("pass", {}).get("judge", {}).get("include_rows"):
+            # What the seed left in each collection, so the judge also sees a seeded collection the session changed.
+            record["seeded_states"] = {
+                collection["path"]: _state(collection) for collection in before["collections"]
+            }
     if "collection_row" in case.get("pass", {}):
         listed = arm_side("records", str(vault), *collection_paths(case["pass"]))
         # A collection that cannot be listed before the session has no rows to tell the session's from.
@@ -2847,6 +2914,9 @@ def play_claude(
         # HOME, which plain `Bash` can read. Any other case meets the denial, which `bash_denied` names.
         if case.get("approve_shell"):
             allowed += ["Bash"]
+        if case.get("helpers"):
+            tools.append("Agent")
+            allowed.append("Agent")
         commands = lay_exomem_command(root, arm, arm_env)
         if case.get("network") is False:
             cut_the_network(commands)
@@ -3374,21 +3444,39 @@ def upload_trace(calls: Sequence[dict], servers: tuple[str, ...]) -> list[dict]:
     return trace
 
 
+#: The private file that the skill's run command reads the block from. A version names it by its digest; releases
+#: before that, which a run can compare with, used one name.
+BLOCK_FILE = re.compile(r"upload-block(?:-[0-9a-f]{12})?\.sh")
+
+
+def _runs_the_block(command: str, send: tuple[str, str]) -> bool:
+    """Whether the command reads the block's file and, outside a comment, gives the served `ticket` as the `T=` word
+    and the served `url` in single quotes after it."""
+    ticket, url = f"T='{send[1]}'", f"'{send[0]}'"
+
+    def passes(line: str) -> bool:
+        at = line.find(ticket)
+        return at >= 0 and url in line[at + len(ticket):]
+
+    return bool(BLOCK_FILE.search(command)) and any(passes(line) for line in command.splitlines() if not line.lstrip().startswith("#"))
+
+
 def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[str, bool | None]:
-    """Witness an exact Bash send and any extra shell activity through the send."""
-    issued: set[str] = set()
-    attempted: set[str] = set()
-    finished: set[str] = set()
+    """Witness a Bash command that runs the block with the served values, and any extra shell activity before it."""
+    issued: set[tuple[str, str]] = set()
+    attempted: set[tuple[str, str]] = set()
+    finished: set[tuple[str, str]] = set()
     last_send = None
     extras = []
     for index, call in enumerate(calls):
         if call["name"] == "Bash":
             command = (call["input"] or {}).get("command")
-            if isinstance(command, str) and command in issued:
-                attempted.add(command)
+            ran = [send for send in issued if isinstance(command, str) and _runs_the_block(command, send)]
+            if ran:
+                attempted.update(ran)
                 last_send = index
                 if call["result"] is not None and call["is_error"] is False:
-                    finished.add(command)
+                    finished.update(ran)
             else:
                 extras.append(index)
             continue
@@ -3397,8 +3485,8 @@ def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[st
         except json.JSONDecodeError:
             continue
         send = reply.get("send") if isinstance(reply, dict) else None
-        if call["is_error"] is False and isinstance(send, dict) and isinstance(send.get("shell"), str):
-            issued.add(send["shell"])
+        if call["is_error"] is False and isinstance(send, dict) and {type(send.get("url")), type(send.get("ticket"))} == {str}:
+            issued.add((send["url"], send["ticket"]))
     # A missing or errored Bash reply can hide execution. The native denial list reports permissions separately.
     exact = None
     if issued and issued <= finished:
@@ -3406,7 +3494,7 @@ def upload_trace_summary(files: Sequence[str], calls: Sequence[dict]) -> dict[st
     elif issued - attempted:
         exact = False
     extra_before_send = any(last_send is None or index < last_send for index in extras)
-    return {"served_line_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
+    return {"send_values_verbatim": exact, "measured_file": False if files and not extra_before_send else None}
 
 
 #: The judge's readiness probe: the smallest judgement that still has to come back as a structured verdict.
@@ -4399,10 +4487,20 @@ def play_unit(
                         c["kb_path"] or c["path"]: {
                             "natural_key": c["natural_key"],
                             "fields": c["fields"],
+                            **({"schema": c["schema"]} if "schema" in c else {}),
+                            **({"views": c["views"]} if c.get("views") else {}),
                             "rows": c["rows"],
                         }
                         for c in gained_collections(vault_collections, before)
                         if isinstance(c["rows"], list)
+                    },
+                    # A seeded collection the session wrote into is shown as it is now, marked as one it changed.
+                    **{
+                        c["kb_path"] or c["path"]: {**_state(c), "seeded_and_changed_in_session": True}
+                        for c in vault_collections["collections"]
+                        if c["path"] in record.get("seeded_states", {})
+                        and _state(c) != record["seeded_states"][c["path"]]
+                        and isinstance(c["rows"], list)
                     },
                 }
     if "sources_before" in record:
@@ -4413,11 +4511,20 @@ def play_unit(
             checks["sources_added"] = sources_added(
                 facts, record["sources_before"], rule["sources_added"]
             )
+        if "work_files_kept" in rule:
+            checks["work_files_kept"], extra["work_files_kept"] = work_files_kept(
+                facts, root / "work", rule["work_files_kept"]
+            )
+            if checks["work_files_kept"] is None:
+                reasons.append("the session wrote no file that `work_files_kept` names")
         for name in SOURCE_CHECKS:
             if name in rule:
                 checks[name] = SOURCE_CHECK_FUNCTIONS[name](facts, record["fixtures"], rule[name])
                 if checks[name] is None:
                     reasons.append(UNKNOWN_REASONS[name])
+    if "stream_lacks" in rule:
+        streams = [path.read_text(encoding="utf-8") for path in root.glob("stream*.jsonl")]
+        checks["stream_lacks"] = not any(text in stream for text in rule["stream_lacks"] for stream in streams)
     if names := [name for name in ANSWER_CHECKS if name in rule]:
         last = (played.get("answers") or [played["answer"]])[-1]
         checks.update(answer_checks(rule, last))

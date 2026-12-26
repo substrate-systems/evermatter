@@ -145,12 +145,20 @@ def scan(vault_root: Path, pages: Iterable[Any]) -> Scan:
     was refused for, and which has not changed since, counts as refused (`record_refused`); the
     scan reads that memory and prepares nothing.
     """
-    from . import find, foreground_priority, memory_refs, relocate, request_budget, vault
+    from . import (
+        audit_pages,
+        find,
+        foreground_priority,
+        memory_refs,
+        relocate,
+        request_budget,
+        vault,
+    )
 
     root = Path(vault_root)
     basis = note_types.Basis(root)
     names = relocate.Names(root, resolver=lambda: find.writer_resolver_snapshot(root))
-    ordered = sorted(pages, key=lambda page: page.rel_path)
+    ordered = audit_pages.in_path_order(pages)
     remembered = _refusals(root)
     hashes = {page.rel_path: page.snapshot_hash for page in ordered} if remembered else {}
     drifted: list[Page] = []
@@ -508,6 +516,7 @@ def suggestion_after_write(
     question. May raise; the write path treats a raise as "suggest nothing".
     """
     from . import envelope, memory_refs, relocate, review_state, vault
+    from .governance import egress
 
     if previous is None:
         return None
@@ -528,15 +537,16 @@ def suggestion_after_write(
     if verdict is None or verdict.verdict != DRIFTED:
         return None
     ref = review_state.refs_for_paths(vault_root, [state.path])[state.path]
+    hidden = egress.hides_planned_names(vault_root)
     return {
         "kind": KIND,
         "ref": ref,
         "current_name": verdict.current,
-        "planned_name": verdict.planned,
+        "planned_name": egress.UNAVAILABLE_REFERENCE if hidden else verdict.planned,
         "call": relocate_call(pages=[ref]),
         "outcome": (
             f"The title changed, so the file name {verdict.current!r} no longer follows it. "
-            f"Rename it to {verdict.planned!r}; the user's edit is the approval."
+            f"{'Rename it with this call' if hidden else f'Rename it to {verdict.planned!r}'}; the user's edit is the approval."
         ),
     }
 
@@ -557,6 +567,7 @@ def listing(
     they are, in path order; `cursor` is the last path of the previous page.
     """
     from . import request_budget, review_state
+    from .governance import egress
 
     limit = max(1, min(limit, MAX_PAGE_SIZE))
     try:
@@ -581,6 +592,7 @@ def listing(
     refs = review_state.refs_for_paths(vault_root, [page.path for page in shown]) if shown else {}
     found = finding(vault_root, drift)
     codes = _refused_codes(drift)
+    hidden = egress.hides_planned_names(vault_root)
     result: dict[str, Any] = {
         "outcome": _summary(len(drift.drifted), len(drift.untitled), len(drift.refused), codes)
         if drift.drifted or drift.untitled or drift.refused
@@ -596,9 +608,10 @@ def listing(
                 "state": page.verdict,
                 "title": page.title,
                 "current_name": page.current,
-                **({"planned_name": page.planned} if page.verdict == DRIFTED else {}),
+                **({"planned_name": egress.UNAVAILABLE_REFERENCE if hidden else page.planned} if page.verdict == DRIFTED else {}),
                 **({"code": page.code} if page.code else {}),
-                **({"reason": page.reason} if page.reason else {}),
+                # The reason of a refusal can spell the new name.
+                **({"reason": page.reason} if page.reason and not hidden else {}),
             }
             for page in shown
         ],

@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from . import (
+    access,
     activation_conventions,
     context_roles,
     find_corpus,
@@ -30,11 +31,13 @@ from . import (
     memory_refs,
     procedure_approval,
     provenance,
+    read_door,
     request_budget,
     runtime_resources,
     semantic_index,
     semantic_units,
     skill_block,
+    source_corrections,
     vault,
     vault_skills,
     working_set,
@@ -53,6 +56,11 @@ MAX_COLLECTION_CARRIERS = 48
 COLLECTION_DESCRIPTION_CHARS = 600
 RESET_ADVICE = "Discard the skills, collections and approaches you hold."
 READ_ADVICE = "Retrieval lead; read the source and its current state before using it."
+#: A lead whose page the vault no longer stands behind says so in its reason, which every rendering of a lead shows.
+REPLACED_ADVICE = "Retrieval lead that is no longer current; read it only for its history."
+REPLACED_BY_ADVICE = (
+    "Retrieval lead that is no longer current; {successor} replaced it, so read that page for the current state."
+)
 #: The `kind` of a method item that is a whole vault skill rather than one unit of a page.
 SKILL_KIND = vault_skills.KIND_SKILL
 #: The `kind` of a method item that is a whole collection manifest: the collection's authored contract.
@@ -170,6 +178,9 @@ def _admission_leg(root: Path, source_ref: str, caller: Any) -> str | None:
     path = (root / source_ref).resolve()
     if not path.is_relative_to(root.resolve()) or path.relative_to(root.resolve()).as_posix() != source_ref:
         return "confinement"
+    # The owner's own rules hide a page from the owner's agents too, and the catalogue may be older than they are.
+    if not access.is_indexable(root, source_ref):
+        return "excluded"
     if not caller.sees(source_ref):
         return "caller"
     visibility = egress.page_visibility(root, source_ref, purpose=caller.purpose)
@@ -189,6 +200,70 @@ def _source(root: Path, source_ref: str, caller: Any):
     if page is None or _admission_leg(root, source_ref, caller) is not None:
         return None
     return page
+
+
+#: The most `superseded_by` links a replaced lead's successor is followed through, as a bound on a long chain.
+SUCCESSOR_HOPS = 16
+
+
+def replacement_marks(root: Path, source: SourceProjection, caller: Any) -> dict[str, Any]:
+    """The fields that mark a lead whose page the vault no longer stands behind, or none for a current page.
+
+    The marks are `current: false` and a reason that says so. For a caller from whom no source is withheld they
+    also name `successor_ref`, the ref of the current page that the page's `superseded_by` chain ends at, when the
+    caller may be served every page on that chain; the reason then names it. A restricted caller gets the marks
+    only when the page's own status retires it: a pointer alone could tell it that a page it may not see exists.
+    """
+    if source.current:
+        return {}
+    basis = lifecycle_statuses.Basis(root)
+    path = str(source.public.get("path") or "")
+    marks: dict[str, Any] = {"current": False, "reason": REPLACED_ADVICE}
+    if not full_source_access(root, caller):
+        frontmatter = source.public.get("frontmatter")
+        frontmatter = frontmatter if isinstance(frontmatter, Mapping) else {}
+        status = basis.classify(frontmatter.get("status"), path=path, frontmatter=frontmatter)
+        return {} if status.carryable else marks
+    try:
+        successor = _current_successor(root, path, caller, basis=basis)
+    except Exception:  # noqa: BLE001 - an unread chain leaves the lead marked, without a successor
+        log.debug("task lead successor unavailable for %s", path, exc_info=True)
+        successor = None
+    if successor is not None:
+        marks["successor_ref"] = successor
+        # The ref is quoted, as a lead's title is: no path can read as part of the fixed instruction.
+        marks["reason"] = REPLACED_BY_ADVICE.format(successor=json.dumps(successor, ensure_ascii=False))
+    return marks
+
+
+def _current_successor(root: Path, path: str, caller: Any, *, basis: lifecycle_statuses.Basis) -> str | None:
+    """The ref of the current page at the end of `path`'s `superseded_by` chain, or None.
+
+    It follows the first link of each page, as `find._current_successor` does, through pages the caller may be
+    served only, so the chain never crosses a page it may not see or shows that one exists.
+    """
+    from . import find
+
+    resolver = find.borrow_query_resolver(root, visible=caller.visible, schedule_rebuild=False)
+    page = _source(root, path, caller)
+    seen = {path}
+    while page is not None and (links := getattr(page, "superseded_by", None)):
+        if len(seen) > SUCCESSOR_HOPS:
+            return None  # a chain longer than the bound names no successor
+        written = find.successor_link_paths(root, str(links[0]), resolver=resolver, visible=caller.visible)
+        # Read, not looked for on the disk: a served store holds a page before its file is written.
+        page = next((found for target in written if (found := _source(root, target, caller)) is not None), None)
+        if page is None and resolver is None:
+            read_door.left_to_record(read_door.COLD_LEADS)
+        if page is None or page.rel_path in seen:
+            return None
+        seen.add(page.rel_path)
+    if page is None or page.rel_path == path:
+        return None
+    frontmatter = page.frontmatter if isinstance(page.frontmatter, Mapping) else {}
+    if not basis.classify(frontmatter.get("status"), path=page.rel_path, frontmatter=frontmatter).carryable:
+        return None
+    return working_set_index._page_ref(frontmatter) or page.rel_path  # noqa: SLF001 - activation's page-ref rule
 
 
 def _unit_candidates(page: Any, selected: Any) -> tuple[list[Any], dict[str, tuple[str, ...]]]:
@@ -1036,8 +1111,12 @@ def compile_context(
             needed = reserve + estimated_cost if projected else reserve
             return reserve if budget.can_afford(needed) else None
 
+        # A turn can still reach a Source that a correction replaced, through its thread or an earlier reply.
+        replaced = source_corrections.silence(root)
         for candidate in discovered:
             path = candidate["source_ref"]
+            if replaced.covers(path):
+                continue
             cache_hit = path in sources
             reserve = projection_hold(
                 path, default_cost=0.0 if cache_hit else request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
@@ -1101,6 +1180,8 @@ def compile_context(
                 item["kind"], item["name"] = SKILL_KIND, skill.name
             if source.carrier:
                 item["carrier"] = source.carrier
+            # A replaced page still leads when the turn reaches it, and says so; a current lead changes no bytes.
+            item.update(replacement_marks(root, source, caller))
             identity = item["ref"], item["source_version"]
             previous = identities.get(identity)
             if previous is not None:
@@ -1156,6 +1237,7 @@ def compile_context(
             if resolver_cold:
                 # The miss comes before any page is looked up, so it says nothing of a page the caller may not read.
                 _add_missing(block, "lane_failed")
+                read_door.left_to_record(read_door.COLD_LEADS)
             from . import context_fit
 
             with find_types.timing_span(timings, "working_set.context_fit"):

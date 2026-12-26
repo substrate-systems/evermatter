@@ -1,3 +1,12 @@
+## Status
+
+`move-the-evermatter-core-to-rust` (its design D5) replaces three decisions of this change:
+- The Rust arm's wait for `keep-saves-off-the-store-thread` S2.
+- Derivation staying in Python.
+- The rule that no production work starts before the spike's verdict.
+
+A writer design with an independent critic replaces the spike's verdict. That design rewrites this change before any writer code starts. Until then, use only the two lists of what a store process must settle.
+
 ## Why
 
 A save waits in the store queue. The store thread serves one turn at a time, so a save waits behind derivation, view and anchor turns before its own commit. The store thread also runs under the serving process's GIL, beside request threads and background work.

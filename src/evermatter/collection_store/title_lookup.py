@@ -5,13 +5,15 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .. import collection_refs, memory_refs, vault
 from .. import structured_collections as collections
 from ..cli_ops import OpError
-from ..governance import policy
+from ..governance import egress, policy
 from ..query_engine import cursors, ir, runtime, typed_sql
 from ..query_engine.errors import QueryError
 from ..query_engine.typed_rows import decode_item_key
@@ -25,6 +27,7 @@ from . import (
     native_rows,
     ownership,
     query_freshness,
+    row_ages,
     typed_storage,
 )
 from .native_layout import NativeLayout
@@ -94,6 +97,8 @@ class _Admitted:
     projection: NativeProjectionPlan
     layout: NativeLayout
     compiled: typed_sql.CompiledRows
+    #: The declared fields, or None for a caller whose field plan withholds one (`row_ages.Shown.fields`).
+    fields: Mapping[str, Any] | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,19 +216,21 @@ def _scope(session, request, store_path):
             continue
         details = tuple(name for name in declaration.details if name in fields)
         candidates = (*manifest.schema.natural_key, declaration.field, *details)
-        if (plan.natural_key_withheld or any(manifest.schema.fields[name].references is not None
+        # A match names its row by the item key.
+        if (plan.natural_key_withheld or plan.item_key_withheld or any(manifest.schema.fields[name].references is not None
                                            for name in manifest.schema.natural_key)
                 or not operation.admits_all_native_summary_rows(manifest, contract, check=session.check,
                                                                 row_metadata=cid in row_metadata)):
             catalogue[cid] = "incomplete"
             continue
         dependencies[cid] = candidates
-        plans[cid] = (manifest, details, plan.binding(candidates))
+        plans[cid] = (manifest, details, plan.binding(candidates),
+                      manifest.schema.fields if plan.holds_every_field(manifest) else None)
 
     layouts = index_migrations.ready_native_layouts(conn, tuple(plans), check=session.check)
     bases = query_freshness.uniform_bases(conn, dependencies, check=session.check)
     visible, grants, admitted = [], [], []
-    for cid, (manifest, details, field_grants) in plans.items():
+    for cid, (manifest, details, field_grants, whole_fields) in plans.items():
         session.check()
         declaration = manifest.title_lookup
         found = layouts.get(cid)
@@ -244,7 +251,7 @@ def _scope(session, request, store_path):
         catalogue[cid] = (manifest.title, manifest.path, projection.generation, declaration.field, details)
         visible.append((cid, cursors._hash(bases[cid])))
         grants.append((cid, field_grants))
-        admitted.append(_Admitted(manifest, details, projection, layout, compiled))
+        admitted.append(_Admitted(manifest, details, projection, layout, compiled, whole_fields))
 
     binding = cursors.caller_binding(session, _query("", "", request.title, request.limit))
     binding["query"] = cursors._hash(["records-title", request.title, request.selector, request.limit])
@@ -395,13 +402,14 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
             continue
         manifest = scope.manifest
         item_key = decode_item_key(scope.layout, key)
-        row = {"title": values.pop(manifest.title_lookup.field), "details": values,
+        row = {"title": values.pop(manifest.title_lookup.field), "details": session.read_by_view(values),
                "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
         yield physical[0], row
 
 
 def _page(session, scopes, request, token, codec):
+    """One page of matches with their ages, what the reply says once about those, and the continuation."""
     start, after = None, None
     if token is not None:
         try:
@@ -426,22 +434,29 @@ def _page(session, scopes, request, token, codec):
     session.charge_visits(len(arms) * limit)
     page = _execute_arms(session, arms, order_by="1,3", limit=limit)
     matches, size, last = [], 2, None
+    ranks = {row_id: rank for rank, row_id, _ in page}
+    shown = {}  # the stored row id and the match of each row shown, by its collection's rank
     more = len(page) > request.limit
     with closing(_hydrate(session, scopes, page[:request.limit])) as hydrated:
         for row_id, row in hydrated:
             if row is not None:
                 if row["title"] != request.title:
                     raise QueryError("QUERY_UNAVAILABLE")  # An indexed value cannot outlive its canonical row.
-                size += runtime.wire_bytes(row) + 2 * bool(matches)
+                size += (runtime.wire_bytes(row) + row_ages.reserve_bytes(scopes[ranks[row_id]].fields)
+                         + 2 * bool(matches))
             if row is None or size > _PAGE_WIRE_BYTES:
                 if last is None:
                     raise QueryError("QUERY_RESULT_TOO_LARGE")
                 more = True
                 break
             matches.append(row)
+            shown.setdefault(ranks[row_id], []).append((row_id, row))
             last = row_id
+    said, _ = row_ages.mark_rows(session, [
+        row_ages.Shown(scopes[rank].fields, [row_id for row_id, _ in found], [row for _, row in found],
+                       [row["details"] for _, row in found]) for rank, found in shown.items()])
     continuation = codec.mint(request.binding, as_of=request.as_of, boundary=str(last)) if more else None
-    return matches, continuation
+    return matches, said, continuation
 
 
 def lookup(writer, values, *, private):
@@ -451,6 +466,9 @@ def lookup(writer, values, *, private):
         raise QueryError("QUERY_VALUE_INVALID", "Use a non-empty exact title that fits the Records reply.")
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
+    # The index holds stored titles, and no title that a restricted caller reads spells an unanswered reference.
+    if (by_view := egress.stored_values_by_view(writer.root, rows=True)) is not None:
+        title = by_view([title])[0]
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())
     query_deadline = deadline()
@@ -484,10 +502,11 @@ def lookup(writer, values, *, private):
                     return unavailable("TITLE_LOOKUP_UNSUPPORTED")
                 return {"summary": "No Records collections are available to check.", "coverage": "complete",
                         "matches": []}
-            matches, continuation = _page(session, scopes, request, token, codec)
-            summary = "Found matching Records rows. They show no age; a query of the row by its key does." if matches else "Found no matching title in the collections checked."
+            matches, said, continuation = _page(session, scopes, request, token, codec)
+            summary = "Found matching Records rows." if matches else "Found no matching title in the collections checked."
             summary += _unchecked_note(unchecked)
-            payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches}
+            payload = {"summary": summary, "coverage": "partial" if unchecked else "complete", "matches": matches,
+                       **said}
             if continuation is not None:
                 payload["next_cursor"] = continuation
             operation = session._authorization

@@ -27,7 +27,15 @@ import uuid
 from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 
-from .. import held_fs, record_formats, records, state_migration, vault, writer_lease
+from .. import (
+    held_fs,
+    read_engine_client,
+    record_formats,
+    records,
+    state_migration,
+    vault,
+    writer_lease,
+)
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..vault_store import availability
@@ -102,6 +110,11 @@ def _unexportable(manifest, imported, rendered):
     if manifest.storage.strategy == collections.SQLITE_STORAGE:
         # A converted collection's item files went to the conversion archive; its rows live only in the store.
         return _blocker(STORE_NATIVE, "this collection keeps its rows only in the store, so file mode cannot hold it")
+    if manifest.sql_views:
+        # File mode refuses a SQL view on every write; written back, its statement would outlive every check on it.
+        names = ", ".join(f"views.{name}" for name in manifest.sql_views)
+        return _blocker(UNREPRESENTABLE, f"file mode holds no saved SQL view; remove {names} with a revise, "
+                                         "then export again")
     # A log's bound is the adapter's own: _render_log parses the rendered log through it.
     if rendered is None or manifest.storage.strategy == "markdown-log":
         return None
@@ -637,7 +650,7 @@ def _detach(session, manager):
         raise CollectionStoreError(takeover.BUSY, "the live store is still borrowed")
     with manager._lock:
         manager._collection_store = None
-    runtime._admitted_token = None
+    runtime.withdraw_admission()
     if _SERVING.get(session.root) is runtime:
         _SERVING.pop(session.root)
 
@@ -678,6 +691,7 @@ def _tombstone_store(session, at):
     availability.refuse_page_loss(session.root, "retiring the live collection store")
     path = session.path
     if path.exists():
+        read_engine_client.close_store()
         try:
             with closing(sqlite3.connect(path, isolation_level=None, timeout=0)) as live:
                 if live.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):

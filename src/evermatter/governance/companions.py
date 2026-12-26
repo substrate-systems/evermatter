@@ -128,6 +128,12 @@ class CompanionClassificationError(Exception):
     reason: CompanionReason
 
 
+def scene_video(path: str) -> str | None:
+    """The video whose scene the picture at `path` shows, by its canonical file name, or None for another file."""
+    match = _FRAME_PATH_RE.fullmatch(path)
+    return None if match is None else match.group("parent")
+
+
 def _canonical_relative_path(value: str) -> str:
     normalized = value.replace("\\", "/")
     path = PurePosixPath(normalized)
@@ -180,6 +186,17 @@ def _semantics(value: object) -> dict[str, tuple[str, ...]]:
             raise CompanionClassificationError("descriptor_invalid")
         result[key] = tuple(raw)
     return result
+
+
+def recorded_labels(page: bytes) -> BoundCompanion:
+    """The labels that a page records for its original, without a proof of its bytes: they may only restrict it."""
+    try:
+        descriptor = _descriptor(page)
+    except CompanionClassificationError as error:
+        if error.reason != "descriptor_missing":
+            raise
+        return BoundCompanion((), (), (), ())
+    return BoundCompanion(**_semantics(descriptor.get("semantics")))
 
 
 def _descriptor(raw: bytes) -> dict[str, object]:
@@ -351,13 +368,23 @@ def classify_proposed_sibling(artifact_path: str, *, artifact_sha256: str,
     return result
 
 
-def _dataset_documents(vault_root, pages: tuple[str, ...] | None):
+def _dataset_documents(vault_root, artifact_path: str, pages: tuple[str, ...] | None):
+    from ..vault_store import mode, read
+
     if pages is not None:
         for path in pages:
             yield path, _read_companion(vault_root, path)
         return
+    select = None
+    if mode.store_mode_for_reads(Path(vault_root)):
+        # The store names the pages that declare this artifact, so the listing reads no other stored page.
+        with read.snapshot(Path(vault_root)) as view:
+            others = view.page_paths() - view.pages_declaring("data_file", artifact_path)
+
+        def select(entries):
+            return [name for name, _kind in entries if managed_join(name) not in others]
     try:
-        entries = reserved_paths.list_generic_tree(vault_root, managed_root_rel(), recursive=True)
+        entries = reserved_paths.list_generic_tree(vault_root, managed_root_rel(), recursive=True, select=select)
     except reserved_paths.ReservedPathLeafError as error:
         raise CompanionClassificationError("companion_unsafe") from error
     for entry in entries:
@@ -374,9 +401,11 @@ def _dataset_cards(vault_root, artifact_path: str, pages: tuple[str, ...] | None
     cards: list[
         tuple[str, dict[str, object], reserved_paths.GenericFileSnapshot]
     ] = []
-    for path, snapshot in _dataset_documents(vault_root, pages):
+    for path, snapshot in _dataset_documents(vault_root, artifact_path, pages):
         try:
             text = snapshot.data.decode("utf-8")
+            if "data_file" not in text and "\\" not in text:
+                continue  # YAML spells a key with its own characters or with backslash escapes.
             frontmatter, _body, marker = vault.parse_frontmatter(text, strict=True)
         except (UnicodeDecodeError, vault.FrontmatterError):
             continue

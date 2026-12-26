@@ -777,11 +777,19 @@ class Projector:
             return None
         rel = relationship_files.path_for(intent.path)
         facts = self._facts(rel)
-        if facts.held:
-            return None
+        relation_files = self._relation_files
         disk = observe(filesystem, rel)
         manifest = facts.manifest
-        relation_files = self._relation_files
+        foreign = disk is not None and disk.sha256 != artifact.sha256 and (
+            manifest is None or disk.sha256 != manifest.sha256
+        )
+        if (foreign or facts.held_kind == HELD_EDIT) and self._is_rendering(filesystem, rel, intent.path, disk):
+            foreign = False
+            if facts.held_kind == HELD_EDIT and disk is not None and facts.held_sha256 == disk.sha256:
+                self._run(lambda writer: release_hold(writer, facts.held_row))
+                facts = replace(facts, held_row=None)
+        if facts.held:
+            return None
         if disk is not None and disk.sha256 == artifact.sha256:
             if relation_files is None:
                 def adopt(check, remember):
@@ -811,7 +819,7 @@ class Projector:
                 store_revision=intent.revision, sha256=manifest.sha256, body=None,
             )
             return None
-        if disk is not None and (manifest is None or disk.sha256 != manifest.sha256):
+        if foreign:
             self._hold_edit(filesystem, report, facts, store_revision=intent.revision)
             return None
         if relation_files is not None:
@@ -825,6 +833,9 @@ class Projector:
                     filesystem, rel, artifact.data, disk, check,
                     sha256=artifact.sha256, after_install=remember,
                 ),
+                # In the job that installs the file: the watcher or a later save can come before the page's
+                # own record, and would then take this file for a person's.
+                after=lambda writer, installed: _record_relation_file(writer, rel, installed, intent.revision),
             )
             assert installed is not None
         return rel, installed
@@ -832,7 +843,7 @@ class Projector:
     def _change_relation_identity(
         self, filesystem: held_fs.HeldFilesystem, rel: str, previous: OnDisk | None,
         effect: Callable[[Callable[[], None], Callable[[held_fs.StableIdentity], None]], OnDisk | None],
-        *, changing: bool = True,
+        *, changing: bool = True, after: Callable[[CollectionWriter, OnDisk | None], None] | None = None,
     ) -> OnDisk | None:
         """Publish the reserved identity that results from the writer's held file operation."""
         descriptor = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
@@ -863,7 +874,17 @@ class Projector:
                     remember(None)
                 return installed
 
-        return self._with_authority(guarded)
+        return self._with_authority(guarded, after=after)
+
+    def _is_rendering(
+        self, filesystem: held_fs.HeldFilesystem, rel: str, page: str, disk: OnDisk | None,
+    ) -> bool:
+        """Whether the relations file is Evermatter's own although no record names its bytes."""
+        kept = None if disk is None else observe(filesystem, rel, keep_body=True)
+        if kept is None or kept.body is None or disk is None or kept.sha256 != disk.sha256:
+            return False
+        with read.snapshot(self._root) as view:
+            return relationship_files.rendered_revision(view.connection, page, kept.body) is not None
 
     def _project_delete(
         self, filesystem: held_fs.HeldFilesystem, facts: Facts, report: PassReport
@@ -1141,6 +1162,77 @@ class Projector:
             self._run(work)
             log.info("the vault projector released %s: its file is the projection of its case twin %s", source, twin)
 
+    def answer_holds(self) -> None:
+        """Drop each hold that its file has answered, and queue each page whose file or relations file is gone.
+
+        ``mode.UNHELD_INTENT`` keeps a held intent from every pass until a person resolves the hold through the
+        service. An owner that keeps the service out calls this before it drains, because nobody can resolve one there.
+        A file answers its hold when it is gone or when a pass would no longer hold it. The pass writes a missing file
+        again from the store, so a person answers by moving a changed file away. Any other hold stays.
+        """
+        with read.snapshot(self._root) as view:
+            conn = view.connection
+            held = [write.HeldRow(*row) for row in conn.execute(
+                "SELECT path, kind, detected_at, sha256 FROM store_held ORDER BY path"
+            )]
+            stored = {path for (path,) in conn.execute("SELECT path FROM store_pages")}
+            projected = {path for (path,) in conn.execute("SELECT path FROM store_manifest")}
+            queued = {path for (path,) in conn.execute("SELECT path FROM store_projection_queue")}
+
+        def page_of(rel: str) -> str | None:
+            """The stored page that a pass writes the file at ``rel`` with."""
+            page = rel if rel in stored else relationship_files.source_path(rel)
+            return page if page in stored else None
+
+        answered: list[write.HeldRow] = []
+        with held_fs.acquire(anchor(self._root)).require() as filesystem:
+            for hold in held:
+                try:
+                    if self._is_answered(filesystem, hold.rel, page_of(hold.rel)):
+                        answered.append(hold)
+                except (Deferred, held_fs.HeldFsError, OSError):
+                    continue  # the hold stays, and the caller names it
+        gone = {
+            rel: page for rel in sorted(stored | projected)
+            if (page := page_of(rel)) is not None and page not in queued and not os.path.lexists(self._root / rel)
+        }
+        gone.update((hold.rel, page_of(hold.rel)) for hold in answered)
+        if not gone:
+            return
+
+        def work(writer: CollectionWriter) -> None:
+            # Holds, the manifest and the projection queue are the vault store's own tables.
+            with writer.handle.transaction(collection_free=True) as tx:
+                tx.executemany(
+                    "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+                    [(hold.rel, hold.kind, hold.detected_at, hold.sha256) for hold in answered],
+                )
+                # With its manifest row, a pass would take a missing file for a person's delete.
+                tx.executemany(
+                    "DELETE FROM store_manifest WHERE path = ?",
+                    [(rel,) for rel in gone if not os.path.lexists(self._root / rel)],
+                )
+                tx.executemany(
+                    "INSERT OR IGNORE INTO store_projection_queue(path, revision, operation, queued_at) "
+                    "SELECT ?, revision, 'write', ? FROM store_mode WHERE id = 1",
+                    [(page, write.timestamp()) for page in dict.fromkeys(gone.values()) if page is not None],
+                )
+
+        self._run(work)
+
+    def _is_answered(self, filesystem: held_fs.HeldFilesystem, rel: str, page: str | None) -> bool:
+        disk = observe(filesystem, rel)
+        if disk is None:
+            return True
+        if relationship_files.source_path(rel) is None:
+            here: dict[str, str | None] = {rel: disk.sha256}
+            with read.snapshot(self._root) as view:
+                return not preview_holds(view, here if page else {}, {} if page else here)
+        if page is not None:
+            return True  # The pass that writes the page judges its relations file again.
+        # The relations file of a page that has moved away: no queued intent names it.
+        return self._remove(filesystem, self._facts(rel), disk, PassReport(), store_revision=None)
+
     def _hold_edit(
         self,
         filesystem: held_fs.HeldFilesystem,
@@ -1342,6 +1434,11 @@ def drain(
     except Deferred as refusal:
         return {"*": str(refusal)}
     return report.deferred
+
+
+def answer_holds(vault_root: Path, writer: CollectionWriter) -> None:
+    """``Projector.answer_holds`` under the caller's writer, for an owner that keeps the service out."""
+    Projector(vault_root, run=lambda work: work(writer)).answer_holds()
 
 
 class Judgement(enum.Enum):
@@ -1643,6 +1740,23 @@ def record_held(
         "body = excluded.body",
         (rel, kind, base_revision, store_revision, sha256, body, write.timestamp()),
     )
+
+
+def release_hold(writer: CollectionWriter, held: write.HeldRow | None) -> None:
+    """Drop the hold that ``held`` read, unless a later change replaced it."""
+    assert held is not None
+    # A hold is the vault store's own row: no collection's release reads it.
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute(
+            "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+            (held.rel, held.kind, held.detected_at, held.sha256),
+        )
+
+
+def _record_relation_file(writer: CollectionWriter, rel: str, installed: OnDisk | None, revision: int) -> None:
+    assert installed is not None
+    with writer.handle.transaction(collection_free=True) as tx:
+        write.record_manifest(tx, rel, installed.sha256, installed.size, installed.mtime_ns, revision)
 
 
 def record_file(

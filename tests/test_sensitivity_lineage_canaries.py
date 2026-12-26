@@ -184,6 +184,46 @@ def test_a_records_aggregate_leaves_out_a_row_that_binds_a_withheld_source(serve
     assert released != everything and json.dumps(released) != json.dumps({}), "the caller reads the other rows"
 
 
+def test_a_class_policy_decides_a_summary_once_for_each_kind_of_row(served, writer, monkeypatch):  # noqa: F811
+    """Defect: under a class policy, a Records query decides each row several times and visits it twice, so a large
+    summary collection times out for a restricted caller and exceeds the visit limit for its owner."""
+    from test_collection_store_summary import sqlite_text
+
+    from evermatter.collection_store import governance
+    from evermatter.query_engine import runtime
+
+    restrict_external(served, HEALTH)
+    walk = "Knowledge Base/Sources/Harbour Scan.md"
+    commit(writer, {SCAN: scan(LABELS["inherited"]),
+                    walk: note(f"title: Harbour Scan\ntype: source\nexomem_id: {memory_refs.new_id()}\n")})
+    with request_scope(OWNER):
+        summary = "7d3f0c52-1b7e-4c7a-9a55-2f6f3f1f0a11"
+        text = sqlite_text(manifest_text()).replace(CID, summary).replace("title: Work", "title: Clinic Log")
+        writer.create_collection("Knowledge Base/Records/Clinic Log/_collection.md", text, why="log", scaffold=False)
+        after = writer.inspect_collection(summary)["lifecycle_guards"]["expected_container_hash"]
+        for source, titles in ((SCAN, ("Withheld 0", "Withheld 1")), (walk, [f"Open {n}" for n in range(6)])):
+            after = writer.bulk_upsert_records(
+                summary, rows=[{"item": {"title": title, "count": n}} for n, title in enumerate(titles)],
+                why="capture", source=source, expected_container_hash=after,
+            )["after_container_hash"]
+    settle_rows(served, writer)
+    decided = []
+    decide = governance.OperationAuthorization.decision
+    monkeypatch.setattr(governance.OperationAuthorization, "decision", lambda self, subject, **options: (
+        decided.append(subject) if subject.basis.domain == "row" else None, decide(self, subject, **options))[1])
+    monkeypatch.setitem(runtime.PROFILES["records"], "max_row_visits", 8)  # the collection's own rows
+
+    answers = {}
+    for name, caller in (("owner", OWNER), ("external", EXTERNAL)):
+        decided.clear()
+        with request_scope(caller):
+            found = record_memory(served, "query", collection=summary, columns=["title"], limit=8)
+        answers[name] = sorted(row["title"] for row in found["rows"])
+        assert len({subject.row_id for subject in decided}) <= 2, "the rows are of two kinds"
+    assert answers["external"] == [f"Open {n}" for n in range(6)]
+    assert answers["owner"] == [*answers["external"], "Withheld 0", "Withheld 1"]
+
+
 @pytest.mark.parametrize("variant", sorted(LABELS))
 def test_the_collection_history_page_names_no_row_that_binds_a_withheld_source(
     served, writer, monkeypatch, variant,  # noqa: F811
@@ -398,6 +438,38 @@ def test_a_store_held_relationship_gives_its_page_the_class_of_the_page_it_cites
             reason="Record where the claim comes from.",
         )
 
+    assert withheld_from_external(served, [claim_path, OPEN]) == {claim_path}
+
+
+def test_a_one_line_observation_that_cites_a_labelled_source_gives_its_page_the_class_at_that_save(
+    served, writer,  # noqa: F811
+):
+    """A one-line observation in a store vault lifts the Source it cites to the page's `sources`, so the page holds
+    that Source's class from the same save on, as a page that names the Source in its bytes does."""
+    claim_path = "Knowledge Base/Notes/Insights/Visit Summary.md"
+    restrict_external(served, HEALTH)
+    commit(writer, {
+        SCAN: scan("sensitivity: [Health]\ningested_into: []\n"),
+        claim_path: note("title: Visit Summary\ntype: insight\nstatus: active\n"
+                         "exomem_id: 0f6f2b4e-8d0a-4f43-b1d2-5c2e7a9d3e22\n", "# Summary\n\nThe visit went smoothly.\n"),
+        OPEN: WALK,
+    })
+    assert withheld_from_external(served, [claim_path, OPEN]) == set()
+
+    observation = dict(
+        path=claim_path, category="finding", content="The scan shows a healed knee.",
+        relations=[{"kind": "derived_from", "target": f"[[{SCAN.removesuffix('.md')}]]"}],
+    )
+    with request_scope(OWNER):
+        # A cited Source is no link to another note, so the page states why it stands alone.
+        semantic = commands.op_observe_memory(served, **observation, operation="validate")["semantic"]
+        saved = commands.op_observe_memory(
+            served, **observation, operation="add", transition_token=semantic["transition_token"],
+            relation_disposition="reviewed_none", relation_review_hash=semantic["transition_hash"],
+            relation_review_reason="A standalone reading of the scan.",
+        )
+
+    assert saved["mutated"] and saved["relations_cited"], saved
     assert withheld_from_external(served, [claim_path, OPEN]) == {claim_path}
 
 

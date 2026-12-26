@@ -49,11 +49,14 @@ INSIDE_FAILED = "advice_failed"
 #: Why advice that its allowance or the call's deadline stopped is missing: a deliberate skip, not a fault.
 ADVICE_SKIPPED = "advice_skipped"
 
-#: Why only the records routing is missing: a fault left the route unknown.
+#: Why only the records routing is missing: a fault, or the allowance, left the route unknown.
 ROUTING_UNVERIFIED = "records_routing_unverified"
 
 #: The inside block that tells `Run.merged` the route could not be computed. Server-internal.
 ROUTING_UNVERIFIED_KEY = "_routing_unverified"
+
+#: The inside block that tells `Run` the advice left out its later steps, out of time. Server-internal.
+SKIPPED_KEY = "_advice_skipped"
 
 
 #: How much CPU time of its own thread one save's advice may spend in the reply's snapshot before
@@ -97,8 +100,9 @@ def stop_at_deadline() -> None:
     """Raise `AdviceSkipped` when `out_of_time`, between the steps of one advice.
 
     An advice calls it after its first step, never before: that step can append durable review state (the
-    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. `Run` turns the raise
-    into the `ADVICE_SKIPPED` mark.
+    ownership item of a created page), which a whole-entry skip in `Run.inside` would lose. An advice with
+    finished blocks catches the raise and returns them with `SKIPPED_KEY`. `Run` turns that, or the raise, into
+    the `ADVICE_SKIPPED` mark.
     """
     if out_of_time():
         raise AdviceSkipped
@@ -312,7 +316,8 @@ class Run:
             for advice in self.collector.entries.values():
                 _guarded("advice before", advice.before)
             if self.delivery is not None:
-                _guarded("vocabulary notice", self.delivery.notice)
+                with call_spans.span("write_advice.vocabulary_notice"):
+                    _guarded("vocabulary notice", self.delivery.notice)
         if self.collector.projection:
             from . import due_state_queue
 
@@ -352,13 +357,15 @@ class Run:
                 _guarded("vocabulary carrier take", self.delivery.take_carrier)
 
     def _advice_inside(self, advice: Advice) -> Mapping[str, Any]:
-        """``advice.inside``'s blocks; none when it ran out of time, which marks the run skipped, not failed."""
+        """``advice.inside``'s finished blocks. An advice that ran out of time marks the run skipped, not failed."""
         try:
-            return advice.inside()
+            blocks = dict(advice.inside())
         except AdviceSkipped:
+            blocks = {SKIPPED_KEY: True}
+        if blocks.pop(SKIPPED_KEY, False):
             log.info("write advice skipped the rest of an advice: out of time")
             self.inside_skipped = True
-            return {}
+        return blocks
 
     def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
         """The canonical terminal with every block this run produced, marked when advice is missing.

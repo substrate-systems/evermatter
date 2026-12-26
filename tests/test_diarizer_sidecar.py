@@ -249,7 +249,11 @@ def test_built_sidecar_is_the_one_the_service_finds(monkeypatch, tmp_path) -> No
     monkeypatch.delenv("EVERMATTER_DIARIZE_SIDECAR_PYTHON", raising=False)
     monkeypatch.setattr(diarizer_sidecar.shutil, "which", lambda name: "/usr/bin/uv")
 
-    def _run(cmd, env=None, check=False):
+    ran, folders = [], []
+
+    def _run(cmd, env=None, check=False, cwd=None):
+        ran.append(cmd)
+        folders.append(cwd)
         if cmd[0] == "/usr/bin/uv":  # uv sync creates the interpreter in UV_PROJECT_ENVIRONMENT
             interpreter = Path(env["UV_PROJECT_ENVIRONMENT"]) / diarizer_sidecar._PYTHON
             interpreter.parent.mkdir(parents=True)
@@ -258,6 +262,9 @@ def test_built_sidecar_is_the_one_the_service_finds(monkeypatch, tmp_path) -> No
 
     monkeypatch.setattr(diarizer_sidecar.subprocess, "run", _run)
     assert extract._diarizer_sidecar_python() is None
-    built = diarizer_sidecar.build()
+    monkeypatch.setenv("HF_TOKEN", "synthetic")
+    built = diarizer_sidecar.build(prewarm=True)
     assert extract._diarizer_sidecar_python() == built
+    assert [cmd[:2] for cmd in ran[1:]] == [[str(built), "-P"]] * 2
+    assert folders[-1] == diarizer_sidecar.PROJECT
     assert extract._diarizer_worker_script().is_file()

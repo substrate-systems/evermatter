@@ -1089,24 +1089,24 @@ def _index_admitter(vault_root: Path):
 
     Stray rows -- a page moved to `_trash/`, one deleted before its rows were
     purged, a Records item -- must never reach a warning (observed 2026-07-04:
-    dup warnings flagging trash entries). The KB scope answers per page from
+    dup warnings flagging trash entries), and neither must a replaced Source. The KB scope answers per page from
     that page's own ancestry; the vault scope has no per-page twin and still
     walks, once per sweep.
     """
-    from . import index_paths
+    from . import index_paths, source_corrections
 
+    replaced = source_corrections.silence(vault_root)
     admits = index_paths.index_markdown_admitter(vault_root)
-    if admits is not None:
-        return admits
-    allowed = frozenset(
-        rel
-        for rel in (
-            index_paths.rel_to_vault(vault_root, path)
-            for path in index_paths.iter_index_markdown(vault_root)
-        )
-        if rel is not None
-    )
-    return allowed.__contains__
+    if admits is None:
+        admits = frozenset(
+            rel
+            for rel in (
+                index_paths.rel_to_vault(vault_root, path)
+                for path in index_paths.iter_index_markdown(vault_root)
+            )
+            if rel is not None
+        ).__contains__
+    return (lambda rel: not replaced.covers(rel) and admits(rel)) if replaced else admits
 
 
 def pairwise_best_cosine_from_sidecar(

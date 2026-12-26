@@ -16,6 +16,7 @@ from . import (
     memory_refs,
     semantic_index,
     semantic_units,
+    source_corrections,
     vault,
 )
 from .cli_ops import OpError
@@ -220,7 +221,8 @@ def visible_referrers(
             if names_home and addresses(fragment.removeprefix("#")):
                 sources.add(path)
                 break
-        ordered = sorted(sources)
+        replaced = source_corrections.silence(root)
+        ordered = sorted(source for source in sources if not replaced.covers(source))
         pages = [_titled(root, source) for source in ordered[:limit]]
     # The read only reports on a remove: a failure (a parser pass, a busy index) must not stop it.
     except Exception:  # noqa: BLE001

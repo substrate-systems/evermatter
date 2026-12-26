@@ -23,11 +23,13 @@ class _FakeHit:
         return dict(self._d)
 
 
-def test_noop_when_disabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_lexical_only_install_still_journals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The embeddings switch decides which models load; only the log switch silences the journals."""
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
     monkeypatch.setattr(query_log, "WRITES_PATH", tmp_path / "writes.jsonl")
     query_log.log_write_call(tool="note", written_path="x", cited_sources=[])
-    assert not (tmp_path / "writes.jsonl").exists()
+    assert (tmp_path / "writes.jsonl").exists()
 
 
 def test_logs_find_call_when_enabled(

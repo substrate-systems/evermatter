@@ -133,7 +133,7 @@ def test_a_restricted_search_returns_no_box_embedding_group_or_name(wire, album)
 
 def test_the_query_log_of_a_restricted_search_holds_no_person(album, vault, monkeypatch, tmp_path, caplog) -> None:
     """Catches names in local or hosted logs."""
-    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)  # It also turns the query log off.
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)  # The suite switches the journals off.
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     caplog.set_level(logging.DEBUG)
 

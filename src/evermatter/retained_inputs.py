@@ -234,7 +234,9 @@ def exact_text_verdict(
     if verdict != egress.TEXT_RELEASED:
         return verdict
     with egress.disclosure_boundary(vault_root, "retained-input-reference-validation") as collector:
-        redacted = egress.redact_withheld_references(vault_root, value, principal=principal)
+        # By the caller's view, as the reference gate above reads a name that a hidden page shares with a visible one.
+        redacted = egress.redact_withheld_references(
+            vault_root, value, principal=principal, by_view=egress.caller_restricted(vault_root, principal=principal))
         scrubbed = egress.postfilter("get", redacted, vault_root)
     if collector.credential_redactions:
         egress._record_credential_block(collector.credential_redactions)  # noqa: SLF001

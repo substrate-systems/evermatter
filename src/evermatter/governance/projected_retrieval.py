@@ -27,6 +27,8 @@ _MAX_RESULTS = projections.MAX_GOVERNED_CATALOG_ITEMS
 _SNIPPET_CHARS = 320
 MAX_PROJECTED_TRANSCRIPT_SAMPLES = 512
 TIMED_SOURCE_FIELD = "timed_source"
+#: What a hit of the full text shows beside its title (`find_types.ParsedPage.picture_label`).
+LABEL_FIELD = "label"
 TIMED_SOURCE_HEAD = "head"
 TIMED_SOURCE_GAP = "part"
 
@@ -631,8 +633,9 @@ def projection_text(variant: projections.ProjectionVariant) -> str:
 
 
 def searchable_text(fields: Mapping[str, str]) -> str:
-    # Source attribution and custody fields affect eligibility, never search tokens.
-    return " ".join(fields[key] for key in sorted(fields, key=_sort_key) if key not in {"sources", "source_erasure", TIMED_SOURCE_FIELD})
+    # Source attribution and custody fields affect eligibility, never search tokens. A label is only shown.
+    unsearched = {"sources", "source_erasure", TIMED_SOURCE_FIELD, LABEL_FIELD}
+    return " ".join(fields[key] for key in sorted(fields, key=_sort_key) if key not in unsearched)
 
 
 def clip_variant_applicable(variant: projections.ProjectionVariant) -> bool:

@@ -125,11 +125,6 @@ LANE = "evidence"
 #: `archive` are optional.
 # nosemgrep: ep-word-set -- the creation route fixes these metadata keys.
 REQUIRED_METADATA = ("filename", "sha256", "scope", "category")
-#: The shell recipe an upload handoff links to rather than carries.
-RECIPE_URL = (
-    "https://github.com/substrate-systems/evermatter/blob/main/docs/deployment.md"
-    "#resumable-uploads-from-a-shell"
-)
 
 RECEIVING = "receiving"
 VERIFYING = "verifying"
@@ -258,8 +253,8 @@ def required_metadata(lane: str) -> tuple[str, ...]:
 def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[str, Any]:
     """What an upload handoff tells a client about sessions under `base_url`.
 
-    Only what a client needs to open and fill a session; the recipe stays in
-    the docs, because every field here costs every caller's result. A session
+    Only what a client needs to open and fill a session: values, no command, because
+    every field here costs every caller's result. A session
     that an upload ticket opens takes only `TICKET_METADATA`.
     """
     return {
@@ -270,7 +265,6 @@ def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[st
         "part_bytes": PART_BYTES,
         "max_bytes": max_bytes_from_env(),
         "metadata": list(TICKET_METADATA if ticket else required_metadata(lane)),
-        "recipe": RECIPE_URL,
     }
 
 
@@ -766,6 +760,7 @@ def create(
     source_handoff: dict[str, Any] | None = None,
     recover_open: bool = False,
     supersede: bool = False,
+    kind_missing: bool = False,
 ) -> tuple[Session, str]:
     """Open a session for `length` bytes and return it with its secret.
 
@@ -774,6 +769,8 @@ def create(
     that `supersedes` matches, so its slot and room come back before they are counted.
     The Cloud route that supersedes fenced the commit's room before it spent the ticket,
     counting those sessions as free; when one of them stays, the open fences it again.
+    `kind_missing` says that the sender named no kind. It is for the receipt alone, so it stays out of
+    `target`, which decides what an open supersedes and which save a commit repeats.
     """
     if length < 0:
         raise SessionError("INVALID_UPLOAD", "`Upload-Length` must be a non-negative integer", 400)
@@ -794,7 +791,7 @@ def create(
                 # An older session stayed with the room that the precheck counted as free. This refusal comes
                 # before any record, so the route gives the ticket back.
                 require_commit_room(vault_root, length, target)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open, kind_missing)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
@@ -896,7 +893,7 @@ def _bound_session_id(ticket_sha256: str) -> str:
 
 def _create_locked(
     vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None, recover_open: bool,
+    source_handoff: dict[str, Any] | None, recover_open: bool, kind_missing: bool,
 ) -> tuple[Session, str]:
     now = _now()
     live, reserved, _ = _open_sessions(vault_root, now, binding=binding)
@@ -905,7 +902,7 @@ def _create_locked(
             "UPLOAD_SESSION_QUOTA",
             f"at most {MAX_LIVE_PER_BINDING} upload sessions may be open at once. An open upload of this vault "
             f"expires {TTL_SECONDS // 3600} hours after its last part, or after it opened if no part arrived; "
-            "finish an open one with its send line, or wait for it to expire",
+            "finish an open one by sending its file again, or wait for it to expire",
             429,
         )
     with _vault_upload_room(vault_root) as room:
@@ -929,6 +926,7 @@ def _create_locked(
         "state": RECEIVING if length else VERIFYING,
         "created": now,
         "expires": now + TTL_SECONDS,
+        **({"kind_missing": True} if kind_missing else {}),
         **({"source_handoff": source_handoff, "durable_offset": 0} if source_handoff is not None else {}),
     }
     if ticket_sha256 is not None:

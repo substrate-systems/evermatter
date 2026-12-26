@@ -9,19 +9,21 @@ chosen files, use the import rows in [tools](tools.md#intent-to-call) instead.
 ## Cloud prerequisites
 
 Call `observe_transfer(action="import_handoff")` before you send local files to Evermatter Cloud.
-Read `open_import` and the returned routes. Use the CLI route's `argv_folder` or `argv_zip`, with
-the real absolute path in place of its placeholder. The command carries the endpoints and runs
-through `uvx`, so no global install is needed. Cloud imports need no local vault or service.
+Read `open_import` and the returned routes. The `cli` route is a value, and no reply carries a command.
+Write the command yourself, pinned to this package's release, with the absolute path of the folder or
+ZIP that the person names:
+`uvx evermatter@<exomem-release> cloud import <folder>`. It opens the sign-in itself, so it needs no
+other value, and `uvx` runs it with no global install. Cloud imports need no local vault or service.
 
-Check that the command's runner and `age` are on `PATH` before you start it. `uvx` comes with
+Check that `uvx` and `age` are on `PATH` before you start the command. `uvx` comes with
 [uv](https://docs.astral.sh/uv/getting-started/installation/), and
 [age](https://github.com/FiloSottile/age#installation) has its own instructions. Use the official
 instructions for the current platform when either is missing.
 
-An unversioned `uvx` command can reuse a cached CLI, and a connector refresh does not update it.
-After a CLI fix ships, retry the returned command with its prefix pinned to the fixed release. This
-package's release is `uvx evermatter@<exomem-release>`. Keep the endpoints, the other arguments and
-the existing checkpoint. [uv's tool-version guidance](https://docs.astral.sh/uv/concepts/tools/#tool-versions)
+An unpinned `uvx` command can reuse a cached CLI, and a connector refresh does not update it, so
+always keep the `@<exomem-release>` pin. After a CLI fix ships, run the command again with the fixed
+release. Keep the other arguments and the existing checkpoint.
+[uv's tool-version guidance](https://docs.astral.sh/uv/concepts/tools/#tool-versions)
 explains pinned versions.
 
 The CLI opens its own browser sign-in, even when the connector is already signed in. Explain this
@@ -33,13 +35,15 @@ progress first and agree with the person whether to resume or cancel it.
 
 1. Send the files to the server. Never retype or paste file contents. Pick the route by server and
    client:
-   - Personal server, client with a shell or a networked sandbox: send the folder as one archive.
-     `read_instructions(topic="upload_files")` gives the three steps.
+   - Personal server, client with a shell or a networked sandbox: send the folder as one archive with
+     `upload_files` and the lane `import`, then send the archive with the upload block
+     ([upload-block](upload-block.md)), the reply's `send.url` and `send.ticket`, the lane `import` and the
+     archive's name. `read_instructions(topic="upload_files")` gives the three steps.
    - Personal server, shell on its machine: run `evermatter import <folder>` (CLI only). It copies the
      folder into a stage and prints its path.
    - Personal server, client with neither a shell nor a sandbox: give the person
      `evermatter import <folder>`.
-   - Evermatter Cloud with a shell: start the returned CLI command in the background, never in the
+   - Evermatter Cloud with a shell: start the pinned `cloud import` command in the background, never in the
      foreground. It can run for hours. A folder larger than the cell's room goes as several windows,
      each an ordinary import with its own ID. The folder is encrypted before it leaves the machine.
      The command files each window once it lands, and never discards. It also asks the cell to
@@ -48,7 +52,7 @@ progress first and agree with the person whether to resume or cancel it.
      IDs and filing stops. With `--no-file`, it only uploads, and you file each window in step 3.
      With `--no-wait`, it uploads and asks the cell to file, and makes no `file` call itself.
      Until the command finishes, the members it has not sent exist only at the source.
-   - Evermatter Cloud without a shell: give the person the returned CLI command or the Home link. For
+   - Evermatter Cloud without a shell: give the person the pinned `cloud import` command or the Home link. For
      a folder larger than the room, give only the command. Never upload the files yourself.
 2. Wait until the import, or its first window, reads `done`. On Cloud, poll `observe_transfer`.
    `inspect_memory(operation="imports.status")` lists each landed window's ID.

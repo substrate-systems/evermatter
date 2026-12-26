@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import gc
 import hashlib
 import logging
 import math
@@ -41,10 +40,12 @@ from . import (
     call_spans,
     embedding_backend,
     index_paths,
+    media_open,
     mode,
     model_cache,
     recall_policy,
     recall_space,
+    runtime_heap,
     runtime_resources,
     vecstore,
 )
@@ -211,7 +212,7 @@ def unload_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -229,7 +230,7 @@ def unload_activation_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -242,7 +243,7 @@ def unload_reranker() -> bool:
             return False
         m, _RERANKER = _RERANKER, None
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -257,7 +258,7 @@ def unload_clip_model() -> bool:
         query, _CLIP_QUERY_MODEL = _CLIP_QUERY_MODEL, None
     had_image = image is not None
     del image, query
-    gc.collect()
+    runtime_heap.collect_all()
     if had_image:
         accel.empty_cache()
     else:
@@ -356,6 +357,7 @@ def get_reranker():
             f"unknown {RERANKER_BACKEND_ENV}: {backend!r}; "
             f"valid: {sorted(_RERANKER_BACKENDS)}"
         )
+    model_cache.require_hub_name(RERANKER_NAME, folder_loads=False)
     # The tokenizer guard first, before any import a lean install lacks. Both run before the
     # model slot: a cold import under it held every query encode behind it for tens of seconds.
     embedding_backend.require_tokenizer(RERANKER_NAME)
@@ -381,11 +383,15 @@ def get_reranker():
                         if str(device).startswith("cuda")
                         else "CPUExecutionProvider"
                     )
-                    model_path = RERANKER_NAME
+                    model_path = model_cache.require_hub_name(RERANKER_NAME, folder_loads=False)
                     if kwargs.get("local_files_only"):
                         snapshot = model_cache.snapshot_path(RERANKER_NAME)
                         if snapshot is not None:
-                            model_path = str(snapshot)
+                            try:
+                                model_path = str(model_cache.require_library_classes(snapshot))
+                            except model_cache.ModelFilesUnavailable as refusal:
+                                # By its name the library applies the hub model's trust itself.
+                                log.warning("reranker loads by its hub name: %s", refusal)
                     return CrossEncoder(
                         model_path,
                         # SentenceTransformers probes torch.cuda when device is
@@ -402,7 +408,7 @@ def get_reranker():
                         **kwargs,
                     )
                 return CrossEncoder(
-                    RERANKER_NAME,
+                    model_cache.require_hub_name(RERANKER_NAME, folder_loads=False),
                     device=device,
                     backend=backend,
                     **kwargs,
@@ -476,6 +482,7 @@ def get_clip_model():
                 _CLIP_MODEL = OnnxClipImageEncoder()
                 CLIP_GUARD.touch()
                 return _CLIP_MODEL
+            model_cache.require_hub_name(CLIP_MODEL_NAME, folder_loads=False)
             runtime_resources.configure_torch()
             from sentence_transformers import SentenceTransformer
 
@@ -484,7 +491,10 @@ def get_clip_model():
             _CLIP_MODEL = _maybe_half(
                 model_cache.load_offline_first(
                     CLIP_MODEL_NAME,
-                    lambda **kw: SentenceTransformer(CLIP_MODEL_NAME, device=device, **kw),
+                    lambda **kw: SentenceTransformer(
+                        model_cache.require_hub_name(CLIP_MODEL_NAME, folder_loads=False),
+                        device=device, **kw
+                    ),
                 ),
                 device,
             )
@@ -731,8 +741,7 @@ def _sample_video_keyframes(
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     cap = _max_video_keyframes()
     frames: list[tuple[float, object]] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return frames
         stream = container.streams.video[0]
@@ -937,7 +946,7 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     out: list[tuple[float, int, np.ndarray]] = []
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return out
         stream = container.streams.video[0]
@@ -978,12 +987,11 @@ def _decode_frames_at(
     each time is a keyframe's own (`_keyframe_at`).
     """
     try:
-        import av
+        import av  # noqa: F401 - says what is missing before the reader opens
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     images: list[object] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             if hashes is not None:
                 hashes.extend([None] * len(ts_list))
@@ -1287,8 +1295,10 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
         terms = getattr(page, "metadata_terms", "")
         return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+    from .preserve import extracted_heading_at
+
     body = page.body or ""
-    idx = body.find("## Extracted text")
+    idx = extracted_heading_at(body)
     if idx == -1:
         return chunk_text(page.title, page.search_body)
     head = body[:idx]
@@ -2658,7 +2668,8 @@ def upsert_after_write(vault_root: Path, written_paths: list[Path]) -> bool:
 class ParentRows(NamedTuple):
     """One parent's encoded rows, ready for `EmbeddingIndex.upsert_batch`."""
 
-    replacement: tuple[str, list[str], np.ndarray, float]
+    #: None when the page's stored chunk rows stay.
+    replacement: tuple[str, list[str], np.ndarray, float] | None
     unit: tuple[Any, np.ndarray, float]
     producer: recall_space.SpaceIdentity
 
@@ -2672,6 +2683,7 @@ def parent_rows_from_source(
     mtime: float,
     preparation: Any,
     reuse_from: Sequence[str] = (),
+    statements_only: bool = False,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
 
@@ -2680,6 +2692,7 @@ def parent_rows_from_source(
     `preparation` holds the source (`SemanticPreparation.hold`). `reuse_from` names other paths
     whose stored vectors may be reused by text, such as the old path of a moved page. A page that
     cannot be parsed, chunked or encoded raises, and the caller decides what that page is owed.
+    `statements_only` is for a page whose stored chunk rows are current: it is not chunked.
     """
     from . import find_corpus, semantic_index
 
@@ -2691,7 +2704,7 @@ def parent_rows_from_source(
     identity = getattr(index, "identity", None)
     width = identity.dim if identity else recall_space.current_dim()
     preparation.check_page(page, vector_dim=0)  # This chunk pass encodes nothing.
-    chunks = _chunks_for_page(vault_root, page, allow_encode=False)
+    chunks = [] if statements_only else _chunks_for_page(vault_root, page, allow_encode=False)
     if chunks is None:
         # Timed segmentation encodes while it chunks, so its reservation comes first.
         preparation.check_page(page, vector_dim=width)
@@ -2701,7 +2714,9 @@ def parent_rows_from_source(
     )
     preparation.check_projections(chunks or [], state.occurrences, vector_dim=width)
     share = preparation.reuse_allowance // (1 + len(reuse_from))
-    stored_chunks, stored_units = _stored_text_vectors(index, rel_path, max_bytes=share)
+    stored_chunks, stored_units = _stored_text_vectors(
+        index, rel_path, max_bytes=share, units_only=statements_only
+    )
     for other in reuse_from:
         other_chunks, other_units = _stored_text_vectors(index, other, max_bytes=share)
         # A text has one vector, so which path it came from does not matter.
@@ -2710,7 +2725,9 @@ def parent_rows_from_source(
     vectors, producer = _encode_chunks(index, chunks, stored_chunks)
     unit_vectors, producer = _encode_units(index, chunks, producer, state.occurrences, stored_units)
     return ParentRows(
-        (rel_path, chunks or [], vectors, mtime), (state, unit_vectors, mtime), producer
+        None if statements_only else (rel_path, chunks or [], vectors, mtime),
+        (state, unit_vectors, mtime),
+        producer,
     )
 
 
@@ -2722,7 +2739,7 @@ def _live_embed_max_chunks() -> int:
 
 
 def _stored_text_vectors(
-    index: Any, rel_path: str, *, max_bytes: int | None = None
+    index: Any, rel_path: str, *, max_bytes: int | None = None, units_only: bool = False
 ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """The page's published vectors by text, or nothing when they cannot be read.
 
@@ -2731,7 +2748,8 @@ def _stored_text_vectors(
     try:
         chunks, units = (
             index.stored_text_vectors(rel_path)
-            if max_bytes is None else index.stored_text_vectors(rel_path, max_bytes=max_bytes)
+            if max_bytes is None
+            else index.stored_text_vectors(rel_path, max_bytes=max_bytes, units_only=units_only)
         )
     except Exception as e:  # noqa: BLE001 - fall back to encoding everything
         log.debug("stored vectors unavailable for reuse (%s)", type(e).__name__)

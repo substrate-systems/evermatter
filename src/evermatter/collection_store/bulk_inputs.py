@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, provenance, records
 from .. import structured_collections as collections
+from ..governance import connector_boundary, egress
 from ..kbdir import managed_join
 from . import (
     link_values,
@@ -268,7 +269,40 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     _current(writer, manifest.collection_id, candidates)
     if settlement is not None:
         _keep_unnamed(writer.root, manifest, candidates, unnamed, links)
+        _refuse_hidden_names(writer.root, manifest, candidates)
+    _keep_hidden_references(writer.root, candidates)
     return candidates
+
+
+def _refuse_hidden_names(root, manifest, candidates):
+    """Reject each new row of an import whose page would be named after text that the job's caller does not read in full.
+
+    The rows of an import are the text of a stored file. The rows of a direct bulk write are the caller's own words.
+    """
+    if manifest.storage.strategy == "markdown-log" or manifest.view_mode == summary.SUMMARY:
+        return  # Its rows have no page of their own.
+    hides_part_of = egress.title_hider(root)
+    for candidate in candidates:
+        if (candidate.error is None and candidate.before is None
+                and collections.names_hidden_text(manifest, candidate.values, hides_part_of)):
+            candidate.error = records._bulk_reject(
+                candidate.index, collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+
+
+def _keep_hidden_references(root, candidates):
+    """Reject each row whose replacement puts the marker over a reference that the writer cannot open."""
+    if not egress.caller_restricted(root):
+        return  # The owner's bulk write collects no row text.
+    replaced = [candidate for candidate in candidates if candidate.error is None and candidate.before is not None]
+    overwritten = connector_boundary.overwrites_hidden_references(root, [
+        (egress.reference_text(candidate.prior, candidate.before["body"]),
+         egress.reference_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
+        for candidate in replaced])
+    for candidate, refused in zip(replaced, overwritten, strict=True):
+        if refused:
+            candidate.error = records._bulk_reject(
+                candidate.index, "WRITE_REFUSED",
+                f"{connector_boundary.HIDDEN_REFERENCE_REFUSAL} {connector_boundary.HIDDEN_REFERENCE_REMEDY}")
 
 
 def _keep_unnamed(root, manifest, candidates, unnamed, links):

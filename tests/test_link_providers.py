@@ -93,3 +93,88 @@ def test_a_direct_http_row_lists_the_signatures_of_its_files_and_no_other_row_do
         link_providers.parse([_acquisition(route="direct-http"), _fallback()])
     with pytest.raises(registry.RegistryError, match="direct-http row lists the signatures"):
         link_providers.parse([_acquisition(magic=[{"at": 0, "hex": "25504446"}]), _fallback()])
+
+
+def _media_text_row(*, without: tuple[str, ...] = (), **attributes: object) -> registry.Entry:
+    base = {"hosts": ["example.com"], "route": "media-text", "max_bytes": 1024, "source_kind": "video",
+            "deployments": {"personal": "on", "hosted": "link-only", "business": "link-only"}, "reason": "a reason",
+            "resolver": "Example", **_canonical_attributes()}
+    return _row("media", **{**{key: value for key, value in base.items() if key not in without}, **attributes})
+
+
+def _canonical_attributes(**overrides: object) -> dict[str, object]:
+    base = {"canonical_url": "https://example.com/watch?v={id}",
+            "id_from": [{"host": "youtu.be", "segment": 0}, {"path": "/watch", "query": "v"}],
+            "id_shape": "^[A-Za-z0-9_-]{11}$"}
+    return {**base, **overrides}
+
+
+@pytest.mark.parametrize("column", ["hosted", "business"])
+def test_a_media_text_row_that_is_on_outside_the_personal_column_is_refused(column: str) -> None:
+    """Only the personal server installs the resolver, so a hosted or business `on` would promise a read nothing runs."""
+    deployments = {"personal": "on", "hosted": "link-only", "business": "link-only", column: "on"}
+
+    with pytest.raises(registry.RegistryError, match="only in the personal column"):
+        link_providers.parse([_media_text_row(deployments=deployments), _fallback()])
+
+
+@pytest.mark.parametrize("entry", [
+    _media_text_row(without=("resolver",)),
+    _media_text_row(resolver="Example --cookies x"),
+    _media_text_row(without=("canonical_url", "id_from", "id_shape")),
+])
+def test_a_media_text_row_names_its_resolver_extractor_and_its_canonical_address(entry: registry.Entry) -> None:
+    """A resolver option or path in the name, or a row without an address to build, would let a row steer the child."""
+    with pytest.raises(registry.RegistryError, match="resolver extractor|canonical_url, id_from and id_shape"):
+        link_providers.parse([entry, _fallback()])
+
+
+def test_a_row_of_another_route_cannot_name_a_resolver() -> None:
+    with pytest.raises(registry.RegistryError, match="only a media-text row names a resolver"):
+        link_providers.parse([_media_text_row(route="link-only", max_bytes=0, resolver="Example"), _fallback()])
+
+
+def test_the_shipped_pack_gives_a_youtube_link_one_canonical_address_and_a_resolver_on_the_personal_column_only() -> None:
+    (row,) = [row for row in link_providers.rows() if "youtu.be" in row.hosts]
+
+    assert (row.route, row.resolver) == ("media-text", "Youtube")
+    assert (row.state("personal"), row.state("hosted"), row.state("business")) == ("on", "link-only", "link-only")
+    assert link_providers.routes() >= {"media-text", "link-only"}
+    for link in ("https://youtu.be/A1b2C3d4E5f?t=9", "https://www.youtube.com/watch?v=A1b2C3d4E5f&list=x",
+                 "https://youtube.com/shorts/A1b2C3d4E5f", "https://m.youtube.com/live/A1b2C3d4E5f?si=x",
+                 "https://www.youtube.com/embed/A1b2C3d4E5f"):
+        assert link_providers.canonical_address(row, link).address == "https://www.youtube.com/watch?v=A1b2C3d4E5f"
+    for no_video in ("https://www.youtube.com/embed/videoseries?list=PLinvented", "https://www.youtube.com/embed/live_stream?channel=x"):
+        assert link_providers.canonical_address(row, no_video) is None
+
+
+def test_a_host_row_carries_canonical_url_id_from_and_id_shape_together_or_none() -> None:
+    """Only part of the triple, so an id could never be checked and every link would look uncanonical."""
+    for missing in ("canonical_url", "id_from", "id_shape"):
+        attributes = {name: value for name, value in _canonical_attributes().items() if name != missing}
+        with pytest.raises(registry.RegistryError, match="together, or none"):
+            link_providers.parse([_media_text_row(without=tuple(_canonical_attributes()), **attributes), _fallback()])
+
+
+@pytest.mark.parametrize(("attributes", "detail"), [
+    (_canonical_attributes(canonical_url="https://example.com/watch"), "a single {id}"),
+    (_canonical_attributes(canonical_url="not-https://x/{id}"), "a single {id}"),
+    (_canonical_attributes(id_shape="(unclosed"), "id_shape is a regular expression"),
+    (_canonical_attributes(id_from=[{"path": "/watch"}]), "exactly one of"),
+    (_canonical_attributes(id_from=[{"query": "has&bad", "path": "/watch"}]), "a query name"),
+])
+def test_a_canonical_row_the_service_cannot_serve_is_refused(attributes: dict, detail: str) -> None:
+    with pytest.raises(registry.RegistryError, match=detail):
+        link_providers.parse([_media_text_row(**attributes), _fallback()])
+
+
+def test_canonical_address_tries_each_id_from_entry_until_one_yields_a_shaped_id() -> None:
+    (row,) = [row for row in link_providers.parse([_media_text_row(), _fallback()]) if row.hosts]
+
+    from_short = link_providers.canonical_address(row, "https://youtu.be/A1b2C3d4E5f")
+    assert (from_short.address, from_short.item_id) == ("https://example.com/watch?v=A1b2C3d4E5f", "A1b2C3d4E5f")
+    assert link_providers.canonical_address(row, "https://example.com/watch?v=A1b2C3d4E5f&t=9").address == \
+        "https://example.com/watch?v=A1b2C3d4E5f"
+    assert link_providers.canonical_address(row, "https://example.com/watch?v=too-short") is None
+    assert link_providers.canonical_address(row, "https://example.com/channel/x") is None
+    assert link_providers.canonical_address(row, "https://youtu.be/") is None

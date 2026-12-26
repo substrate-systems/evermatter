@@ -393,7 +393,7 @@ def test_an_excluded_recording_refuses_a_declaration_the_same_way_whether_or_not
             commands.op_process_media(vault, path=relative, operation="reprocess", tracks=HOST_AND_GUEST)
         codes.append(refused.value.code)
 
-    assert codes == ["MEDIA_PATH_ACCESS_DENIED"] * 2
+    assert codes == ["MEDIA_NOT_FOUND"] * 2
     assert (labelled_page.read_bytes(), plain_page.read_bytes()) == pages
     assert media_jobs.MediaJobStore(vault).next_pending() is None
 

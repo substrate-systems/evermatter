@@ -68,12 +68,18 @@ def create_directory(
     except VaultPathError as e:
         raise CreateDirectoryError(code=e.code, reason=e.reason) from e
     rel_path = respell_new_path(vault_root, rel_path, leaf_is_folder=True)
+    from .governance import connector_boundary
+
+    try:
+        connector_boundary.require_create(vault_root, rel_path, directory=True)
+    except ValueError as error:
+        raise CreateDirectoryError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
     # Read-only protection: a subtree marked `readonly`/`excluded` in
     # _access.yaml is a hard refusal (no override). create_directory does a
-    # raw mkdir (no batch_atomic_write), so this is its only access guard —
+    # raw mkdir (no batch_atomic_write), so no later check repeats this one;
     # it replaces the old hardcoded curated-tree list (now empty).
-    access_reason = access.writable_reason(vault_root, rel_path)
+    access_reason = access.writable_reason_among(vault_root, (rel_path,))
     if access_reason is not None:
         raise CreateDirectoryError(code="READONLY_PROTECTED", reason=access_reason)
     # Reads open such a name as written, so a folder created under one would hold pages no writer reaches. It

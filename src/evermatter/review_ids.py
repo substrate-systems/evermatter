@@ -5,6 +5,10 @@ pack item keeps both for direct lookup across pages. The usual id is `<head of r
 still holds the ref and the fingerprint supplies the guards the decision needs, and a stale id is
 refused with the current one. A stored due entry binds its own id (`bind_decision`); the review
 queues are read for any other id (`bind`).
+
+A reply hands out the `ref` beside the id, so a decision takes either. A ref names no version. The
+ref of a page's item (`is_item_ref`) is not bound here: the decision takes the item that the review
+surface lists, with every signal of its page. Any other ref binds to its item as it is now (`bind`).
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import sys
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import attention, context_refs, page_ids, relation_queue
+from . import attention, context_refs, page_ids, relation_queue, review_state
 from .cli_ops import OpError
 from .public_tools import REVIEW_QUEUES
 
@@ -33,6 +37,21 @@ def item_id(item: Mapping[str, Any]) -> str | None:
             return f"{ref}#{fingerprint}"
         return page_ids.part_id(ref, fingerprint)
     return None
+
+
+def head_of(item: str) -> str:
+    """The part of an item's id that names the item, from its id or its ref."""
+    return page_ids.part_head(item) if _is_ref(item) else item.partition(".")[0]
+
+
+def _is_ref(item: str) -> bool:
+    return context_refs.parse_ref(item) is not None
+
+
+def is_item_ref(item: str) -> bool:
+    """Whether `item` is the ref of a page's review item, which several signals of the page can share."""
+    rest = context_refs.parse_ref(item, review_state.REVIEW_NAMESPACE)
+    return rest is not None and "/" not in rest  # a further path segment names another kind of item
 
 
 def mark_items(result: Any) -> Any:
@@ -78,15 +97,19 @@ def bind(
 
     `read(mode=..., limit=..., [state=...])` is the review reader. It reads each queue whole, so
     an item ranked anywhere binds, and records no surfacing. The first queue of `modes` that holds
-    the id's head decides; a held head with another version is stale.
+    the id's head decides; a held head with another version is stale. After every queue, the
+    families that no listing shows are read by name: a save's own question hands out their ids.
     """
-    head = item.partition(".")[0]
-    for mode in modes:
+    head = head_of(item)
+    queues: list[dict[str, Any]] = [{"mode": mode} for mode in modes]
+    if modes == QUEUE_MODES:
+        queues.append({"mode": REVIEW_QUEUES["due"], "categories": list(attention.UNLISTED_CATEGORIES)})
+    for queue in queues:
         try:
             # `state="all"` lets a dismissed or snoozed item be found to reopen; a queue without
             # states ignores it.
             with attention.lookup():
-                reply = read(mode=mode, limit=_WHOLE, state="all")
+                reply = read(**queue, limit=_WHOLE, state="all")
         except (ValueError, OpError):
             # A queue this principal or vault cannot read holds no item to bind; the next one may.
             continue
@@ -102,7 +125,8 @@ def bind(
         if not held:
             continue
         current = held[0]
-        if item_id(current) != item:
+        same_ref = _is_ref(item) and context_refs.stored(item) == context_refs.stored(str(current["ref"]))
+        if item_id(current) != item and not same_ref:
             raise OpError(
                 "STALE_ITEM",
                 f"review item {item} is stale; it now has id {item_id(current)}. "
@@ -124,7 +148,7 @@ def bind_decision(
 ) -> dict[str, str]:
     """What a triage decision's `item` stands for: its stored due entry, else what `bind` finds.
 
-    `stored` holds the `(ref, fingerprint)` of each stored due entry with the id's head
+    `stored` holds the `(ref, fingerprint)` of each stored due entry with the item's head
     (`due_state.stored_by_head`). A due entry's id is given out by responses that are not review
     listings, for families that no listing holds, so only the stored entry can bind it.
 

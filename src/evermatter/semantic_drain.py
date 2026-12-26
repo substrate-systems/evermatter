@@ -27,6 +27,10 @@ IDLE_POLL_SECONDS = 30.0
 RETRY_POLL_SECONDS = 1.0
 MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
+# On an overloaded machine three parts rest to one part work leave most of the time to the person's own programs;
+# the limit keeps a very long turn from putting off the next one for hours.
+OVERLOAD_REST_FACTOR = 3.0
+OVERLOAD_REST_MAX_SECONDS = 15 * 60.0
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
 _STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
@@ -234,6 +238,22 @@ def _recovery_turns(root: Path, stop: threading.Event) -> Iterator[bool]:
             yield False
 
 
+def _load_average() -> float | None:
+    """The one-minute load average, or None where the system reports none (Windows)."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+
+
+def _overload_rest(took: float) -> float:
+    """The seconds to rest after a turn of `took` seconds: none unless the machine is overloaded."""
+    load = _load_average()
+    if load is None or load <= runtime_resources.effective_online_cpus():
+        return 0.0
+    return min(OVERLOAD_REST_FACTOR * took, OVERLOAD_REST_MAX_SECONDS)
+
+
 class StoreVectorDrain:
     """Bring a store-mode vault's vector sidecar level with the store under the workstation policy.
 
@@ -278,12 +298,18 @@ class StoreVectorDrain:
             self._wake.clear()
             if self._stop.is_set():
                 break
-            interval = self._turn()
+            began = time.monotonic()
+            progressed, interval = self._turn()
+            rest = _overload_rest(time.monotonic() - began) if progressed else 0.0
+            if rest:
+                # Not on `_wake`: a commit must not end the rest. It stays set, so the commit is seen right after.
+                self._stop.wait(timeout=rest)
+                interval = max(0.0, interval - rest)
 
-    def _turn(self) -> float:
-        """One bounded drain turn; the seconds until the next one."""
+    def _turn(self) -> tuple[bool, float]:
+        """One bounded drain turn: (progressed, seconds until the next one)."""
         if mode.defer_expensive_indexes():
-            return IDLE_POLL_SECONDS  # quiet mode defers encoding, as the file watcher defers its embeds
+            return False, IDLE_POLL_SECONDS  # quiet mode defers encoding, as the file watcher defers its embeds
         try:
             progressed, more, interval = _store_vector_turn(self.root, self._stop, self._recoveries)
         except Exception as error:  # noqa: BLE001 - the audit trail keeps the work; the next turn resumes it
@@ -291,7 +317,7 @@ class StoreVectorDrain:
             if reason != self._failure:  # a poll every 30 s must not log the same failure each time
                 self._failure = reason
                 log.warning("store-mode vector turn failed: %s", reason, exc_info=True)
-            return IDLE_POLL_SECONDS
+            return False, IDLE_POLL_SECONDS
         self._failure = None
         if progressed:
             process_memory.trim_allocator()
@@ -300,7 +326,7 @@ class StoreVectorDrain:
         elif self._catching_up:
             self._catching_up = False
             log.info("store-mode vectors caught up with the store")
-        return interval
+        return progressed, interval
 
     def stop(self, *, timeout: float = 5.0) -> None:
         self._stop.set()

@@ -29,7 +29,7 @@ from . import (
     vault,
 )
 from . import structured_collections as collections
-from .collection_profiles import profile_for
+from .collection_profiles import PROFILES, profile_for
 from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
@@ -78,6 +78,8 @@ _VAULT_RELATION_KINDS = frozenset(
 #: The record format fixes both; other modules read them from here.
 COLLECTION_ID_FIELD = "collection_id"
 VIEW_STAMP_FIELD = "exomem_view"
+#: The `type` of the page that keeps a candidate row which its collection refused.
+HELD_TYPE = "held-record"
 _SYSTEM_FIELDS = frozenset(
     {COLLECTION_ID_FIELD, "record_id", "item_version", "inferred", "ambiguous", "parent_record_id"}
 )
@@ -426,6 +428,44 @@ class MarkdownLogAdapter(_BaseAdapter):
         )
 
 
+def _file_row(
+    manifest: collections.CollectionManifest, frontmatter: Mapping[str, Any], marker: str | None
+) -> collections.ItemIdentity | None:
+    """The row that a Markdown file below the source of a markdown-items collection holds, None for a file that is no
+    row. A row of another collection, or of another schema version, is an error."""
+    profile = profile_for(manifest.semantic_profile)
+    if marker is None or frontmatter.get("type") != profile.item_type:
+        return None
+    collection_id = memory_refs.normalize_id(str(frontmatter.get("collection_id", "")))
+    item_id = memory_refs.normalize_id(str(frontmatter.get(profile.item_id_property, "")))
+    if collection_id != manifest.collection_id or item_id is None:
+        raise collections.CollectionError(
+            "INVALID_RECORD_ITEM" if profile.name == "records" else "INVALID_PLAN",
+            "record item identity is invalid" if profile.name == "records" else "plan item identity is invalid",
+        )
+    if frontmatter.get("schema_version") != manifest.schema.version:
+        raise collections.CollectionError("UNSUPPORTED_ITEM_SCHEMA_VERSION", "item schema version differs")
+    return collections.ItemIdentity(collection_id, item_id)
+
+
+def lists_file(vault_root: Path, manifest: collections.CollectionManifest, relative: str, digest: str) -> bool:
+    """Whether a collection that keeps its rows in files names the file at `relative` as its own, with the text
+    `digest`: its manifest, the one file that holds its rows, or a file that `MarkdownItemsAdapter` reads as a row.
+
+    It reads that file alone, because the adapter reads every file of the collection for each answer."""
+    if manifest.storage.strategy == collections.SQLITE_STORAGE:
+        return False
+    if relative == manifest.path:
+        return True
+    if manifest.storage.strategy != collections.MARKDOWN_ITEMS_STORAGE:
+        return relative == manifest.storage.source
+    if not relative.startswith(manifest.storage.source + "/") or not relative.endswith(".md"):
+        return False
+    data, found, _guard = record_item_cache.read_item(Path(vault_root), relative, limit=_MAX_ITEM_BYTES)
+    frontmatter, _body, marker = record_item_cache.parsed_frontmatter(found, _decode_item_bytes(data))
+    return found == digest and _file_row(manifest, frontmatter, marker) is not None
+
+
 class MarkdownItemsAdapter(_BaseAdapter):
     def read(self) -> AdapterSnapshot:
         manifest_version = self._manifest_version()
@@ -537,22 +577,10 @@ class MarkdownItemsAdapter(_BaseAdapter):
                 frontmatter, body, marker = record_item_cache.parsed_frontmatter(digest, text)
             except vault.FrontmatterError as error:
                 raise collections.CollectionError(error.code, error.reason) from error
-            profile = profile_for(self.manifest.semantic_profile)
-            if marker is None or frontmatter.get("type") != profile.item_type:
+            identity = _file_row(self.manifest, frontmatter, marker)
+            if identity is None:
                 continue
-            collection_id = memory_refs.normalize_id(str(frontmatter.get("collection_id", "")))
-            item_id = memory_refs.normalize_id(str(frontmatter.get(profile.item_id_property, "")))
-            if collection_id != self.manifest.collection_id or item_id is None:
-                raise collections.CollectionError(
-                    "INVALID_RECORD_ITEM" if profile.name == "records" else "INVALID_PLAN",
-                    "record item identity is invalid"
-                    if profile.name == "records"
-                    else "plan item identity is invalid",
-                )
-            if frontmatter.get("schema_version") != self.manifest.schema.version:
-                raise collections.CollectionError(
-                    "UNSUPPORTED_ITEM_SCHEMA_VERSION", "item schema version differs"
-                )
+            profile = profile_for(self.manifest.semantic_profile)
             compatibility_envelope = _profile_compatibility_envelope_fields(self.manifest)
             # A record item is a vault note, so ID backfill may stamp the note's own identity on it.
             # That key belongs to the vault, not to the item schema, unless the schema declares it.
@@ -575,7 +603,6 @@ class MarkdownItemsAdapter(_BaseAdapter):
             if note_identity & frontmatter.keys():
                 stamped.append(rel)
             self._validate_values(values)
-            identity = collections.ItemIdentity(collection_id, item_id)
             values = self._project_values(values)
             records.append(
                 Record(
@@ -841,6 +868,59 @@ def read_log_block_stamp(data: bytes) -> dict[str, str | int] | None:
             return None
         found.append({"s": identities[0], "i": identities[1], "v": int(match.group(3)), "h": match.group(4).decode()})
     return found[0] if len(found) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
+class RecordText:
+    """What the text of a page says about the rows that a Records or Planning writer put in it (`record_text`)."""
+
+    #: Whether the collection store wrote it: the page or one of its log blocks carries the view stamp.
+    stamped: bool
+    #: The collection that a page of one row names, or the page of a row that the collection refused.
+    collection: str | None
+    #: The row that each block of a log names, in the order of the text.
+    rows: tuple[str, ...]
+
+
+#: Bytes that a page with a `record_text` holds at least one of, for a first look at many pages.
+RECORD_TEXT_SIGNS = (b"exomem-record-id:", VIEW_STAMP_FIELD.encode(), COLLECTION_ID_FIELD.encode())
+
+
+def record_text(frontmatter: Mapping[str, Any] | None, data: bytes) -> RecordText | None:
+    """The mark that a writer of record pages left in a page, or None for a page that no such writer wrote.
+
+    A copy of the page under any path keeps the mark: the view stamp of the collection store, the frontmatter of a page
+    of one row (`render_markdown_item`) or of a refused one (`HELD_TYPE`), or the marker of a log's block
+    (`render_markdown_log_item`) on a line of its own. A marker in a fenced code block is an example, as in
+    `read_log_block_stamp`.
+    """
+    fields = frontmatter or {}
+    collection = memory_refs.normalize_id(fields.get(COLLECTION_ID_FIELD))
+    of_row = collection is not None and any(
+        fields.get("type") == profile.item_type and memory_refs.normalize_id(fields.get(profile.item_id_property))
+        for profile in PROFILES.values()
+    ) or collection is not None and fields.get("type") == HELD_TYPE and memory_refs.normalize_id(fields.get("held_id"))
+    stamped, rows = VIEW_STAMP_FIELD in fields, []
+    fence: tuple[bytes, int] | None = None
+    lines = data.splitlines(keepends=True) if _MARKER.search(data) else []
+    # Text in the frontmatter can look like a fence. It opens none that the body is in.
+    headed = bool(lines) and lines[0].strip(b"\xef\xbb\xbf \t\r\n") == b"---"
+    body = next((number for number, raw in enumerate(lines) if number and raw.rstrip() == b"---"), None) if headed else None
+    for number, raw in enumerate(lines):
+        if number == body:
+            fence = None
+        if fence is not None:
+            if _closes_fence(raw, fence):
+                fence = None
+        elif (opened := _opens_fence(raw)) is not None:
+            fence = opened
+        elif (match := _MARKER.fullmatch(raw.strip())) is not None:
+            rows.append(match.group(1).decode("ascii").lower())
+        elif _LOG_STAMP.fullmatch(raw.strip()) is not None:
+            stamped = True
+    if not (stamped or of_row or rows):
+        return None
+    return RecordText(stamped, collection if of_row else None, tuple(rows))
 
 
 def render_markdown_log_item(
@@ -2089,6 +2169,10 @@ class RecordQueryResult:
     # The saved link values that the reply shows as text because they name no page the reader can open,
     # sorted; only a reader that nothing could be withheld from gets such a value back.
     links_without_page: tuple[str, ...] = ()
+    # What the reply's returned names (a column, or an aggregate's output) measure, from the declaring fields:
+    # `units` maps a name to its unit's symbol, `unresolved_units` to a declared unit key the vocabulary lost.
+    units: Mapping[str, str] = field(default_factory=dict)
+    unresolved_units: Mapping[str, str] = field(default_factory=dict)
     # Set only on a flat structured MCP page: its query fingerprint, projection and fragment progress.
     page: record_page.PageInfo | None = None
 
@@ -2116,13 +2200,15 @@ def inspect_collection(
     authorize_path: Callable[[str], bool] | None = None,
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
     snapshot: AdapterSnapshot | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> CollectionInspection:
     """Inspect one authorized canonical representation without repairing it.
 
     The adapter is deliberately read once.  On parse failure the manifest version
     remains reportable, while the typed diagnostic preserves the canonical error.
     A caller that already holds a snapshot read through the same authorizer passes it
-    as `snapshot`, so one inspection never reads the collection twice.
+    as `snapshot`, so one inspection never reads the collection twice. `by_view` is the
+    reading of a restricted caller (`egress.stored_values_by_view`) for the values it counts.
     """
     adapter = load_adapter(
         vault_root, manifest, authorize_path=authorize_path, project_values=project_values
@@ -2158,7 +2244,7 @@ def inspect_collection(
         diagnostics=diagnostics,
         record_count=len(parsed.records),
         presentation=presentation,
-        observed_values=_observed_field_values(manifest, contributions),
+        observed_values=observed_field_values(manifest, contributions, by_view),
     )
 
 
@@ -2230,9 +2316,10 @@ def inspection_contribution(
     )
 
 
-def _observed_field_values(
+def observed_field_values(
     manifest: collections.CollectionManifest,
     contributions: Sequence[InspectionContribution],
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Summarize the vocabulary free-string fields already carry.
 
@@ -2248,11 +2335,12 @@ def _observed_field_values(
                 continue
             observed = counts[name]
             observed[value] = observed.get(value, 0) + 1
-    return observed_values_from_counts(counts)
+    return observed_values_from_counts(counts, by_view)
 
 
 def observed_values_from_counts(
     counts: Mapping[str, Mapping[str, int]],
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Finalize full-value frequencies into bounded inspection vocabulary.
 
@@ -2266,12 +2354,19 @@ def observed_values_from_counts(
     * Selection is by frequency, decided AFTER the whole pass, because the payload
       presents the values in frequency order and a first-seen cap would silently
       drop the collection's most common term.
+
+    `by_view` reads each listed value whole, as a restricted caller reads the row, before
+    the cut: the start of a long path would no longer show that it is one.
     """
     summary: dict[str, dict[str, Any]] = {}
     for name, observed in counts.items():
         ranked = heapq.nsmallest(
             _MAX_OBSERVED_VALUES, observed.items(), key=lambda entry: (-entry[1], entry[0])
         )
+        if by_view is not None:
+            shown = by_view([value for value, _count in ranked])
+            ranked = sorted(zip(shown, (count for _value, count in ranked), strict=True),
+                            key=lambda entry: (-entry[1], entry[0]))
         summary[name] = {
             "values": [
                 {
@@ -4460,6 +4555,16 @@ def mint_flat_continuation(
     if fragment is not None:
         payload["frag"] = {"at": fragment[0], "sha256": fragment[1]}
     return _encode_continuation(payload)
+
+
+def resume_point(continuation: str, *, collection_id: str, fingerprint: str) -> tuple[int, str]:
+    """The offset and snapshot of a continuation that `mint_flat_continuation` issued for this query of this
+    collection; any other is refused."""
+    token = _decode_continuation(continuation)
+    if (token.get("collection_id") != collection_id or not isinstance(token.get("snapshot"), str)
+            or not _continuation_query_matches(token.get("query"), flat_cursor_query(fingerprint))):
+        raise collections.CollectionError("INVALID_RECORD_CONTINUATION", "continuation does not match query")
+    return token["offset"], token["snapshot"]
 
 
 def flat_resume(continuation: str | None) -> record_page.FragmentRequest | None:

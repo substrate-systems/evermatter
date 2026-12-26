@@ -21,6 +21,7 @@ from typing import Any
 
 from . import (
     capabilities,
+    epistemic_graph,
     kind_move,
     memory_refs,
     page_fields,
@@ -30,6 +31,7 @@ from . import (
     project_keys,
     semantic_writes,
     sensitivity_classes,
+    source_closure,
     source_taxonomy,
     temporal,
     vocabulary_resolution,
@@ -42,6 +44,7 @@ from .vault import (
     VaultPathError,
     _format_yaml_line,
     canonical_outcome,
+    content_hash,
     document_newline,
     excluded_frontmatter_reason,
     governed_frontmatter_reason,
@@ -142,7 +145,7 @@ def set_frontmatter_field(
 
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
     except VaultPathError as e:
         raise SetFrontmatterError(code=e.code, reason=e.reason) from e
@@ -178,6 +181,10 @@ def set_frontmatter_field(
         raise SetFrontmatterError(
             code="UNREADABLE", reason=f"could not safely read {rel_path}"
         ) from error
+    if not validate_only:
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(vault_root, rel_path, content_hash(text))
     # Match the public read/edit contract: parse and render logical Markdown
     # with LF newlines while semantic_writes retains the raw-byte PathGuard for
     # the commit. Windows-authored CRLF must not make valid frontmatter unreadable.
@@ -444,7 +451,7 @@ def set_pointer_field(
     _require_settable(field, why)
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
     except VaultPathError as e:
         raise SetFrontmatterError(code=e.code, reason=e.reason) from e
@@ -540,7 +547,7 @@ def revert_pointer_field(
     _require_settable(next(iter(fields), ""), why)
     try:
         abs_path, rel_path = resolve_under_vault(
-            vault_root, path, must_exist=True, must_be_file=True
+            vault_root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
         text, guard = read_guarded_text(vault_root, abs_path)
     except VaultPathError as e:
@@ -807,6 +814,11 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     except (kind_move.KindMoveError, sensitivity_classes.SensitivityError) as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
+    from .query_engine import sql_views
+
+    value = sql_views.kept_field(root, path, front, field, value)
+    if field == epistemic_graph.declared_sources_binding()[0]:
+        value = source_closure.governed_citations(root, value)
     if field == TOPICS_FIELD:
         try:
             value, plan, warnings = vocabulary_resolution.plan_topic_registrations(root, value)

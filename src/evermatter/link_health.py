@@ -53,8 +53,8 @@ STATE_MEANINGS = {
 }
 #: Forward-reference spellings listed in `keys` detail. A bound for a reader to scan; the total sits beside it.
 FORWARD_REFERENCE_TOP = 25
-#: Edge origins whose target a wikilink resolution chose, so the dependency table names their spelling.
-#: Frontmatter and collection-link edges name their target outright.
+#: Edge origins whose target a wikilink resolution always chose, so the dependency table names their spelling.
+#: A frontmatter edge keeps the spelling of a wikilink and none of a plain path; a collection link has none.
 _SPELLED_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
 _FILE_PREFIX = "file:"
 _NO_ROLE = "no_role"
@@ -110,18 +110,20 @@ class _Tally:
         reached: dict[str, set[str]] = {}
         # spellings the graph kept for an edge to a page in view
         kept_raw: set[str] = set()
-        # targets of frontmatter or collection-link edges that the view does not reach
+        # targets of plain frontmatter paths or collection-link edges that the view does not reach
         edge_named: set[str] = set()
         for _source, dst_page_key, origin, raw_target in edge_rows:
             if not dst_page_key.startswith(_FILE_PREFIX):
                 continue
             target = dst_page_key[len(_FILE_PREFIX) :]
             if target in admitted:
-                if raw_target and origin in _SPELLED_ORIGINS:
+                if raw_target:
                     kept_raw.add(raw_target)
                 if target != source:
                     reached.setdefault(target, set()).add(origin)
-            elif origin in relation_registry.WRITTEN_ORIGINS and origin not in _SPELLED_ORIGINS:
+            elif (
+                origin in relation_registry.WRITTEN_ORIGINS and origin not in _SPELLED_ORIGINS and not raw_target
+            ):
                 # A derived edge names nothing the page wrote, and its withheld target stays unnamed.
                 edge_named.add(vault.wikilink_page_key(target))
         kept_spellings = {_page_part(raw) for raw in kept_raw}

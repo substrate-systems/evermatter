@@ -30,6 +30,7 @@ RECORD_ACTIONS = (
     "retract",
     "revise",
     "rebaseline",
+    "save_view",
     "discard",
     "import",
     "history",
@@ -152,7 +153,7 @@ def test_the_hook_cadence_block_does_not_push_record_past_the_proxy(monkeypatch)
     payload = commands.op_bootstrap(root, profile="compact", section="all")
     serialized = json.dumps(payload, ensure_ascii=False).encode()
 
-    assert "saved level" in payload["engagement"]["hook_cadence"]["reads"]
+    assert "saved level" in payload["engagement"]["hook_cadence"]["local_install"]
     assert serialized.find(b'"record"') < 12_288
     assert serialized.find(b'"record"') < serialized.find(b'"semantic_authoring"')
 

@@ -14,6 +14,7 @@ key is refused after one bounded wait, with one refusal-journal row.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import multiprocessing
 import os
@@ -133,16 +134,32 @@ ACQUIRE_ATTEMPT_SECONDS = 1.0
 KEYED_WAIT_SECONDS = 15
 
 
-def _foreign_holder(vault_root: str, started, hold_seconds: float) -> None:
+def _foreign_holder(vault_root: str, started, ended, hold_seconds: float) -> None:
     """A long command in its own process: it takes the boundary and keeps it for its whole turn."""
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig.from_env())
     with manager.mutation_guard(Path(vault_root), request_id="foreign-holder", operation="semantic edit"):
         started.set()
-        time.sleep(hold_seconds)
+        ended.wait(hold_seconds)
 
 
 @pytest.fixture
 def held_elsewhere(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """`_held_by_a_second_process` for a turn that ends by itself, so a write can wait it out."""
+    with _held_by_a_second_process(vault, tmp_path, monkeypatch, HOLD_SECONDS) as logs:
+        yield logs
+
+
+@pytest.fixture
+def held_through_the_test(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """`_held_by_a_second_process` until the test ends, however long the test takes to send its write."""
+    with _held_by_a_second_process(vault, tmp_path, monkeypatch, 300.0) as logs:
+        yield logs
+
+
+@contextlib.contextmanager
+def _held_by_a_second_process(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold_seconds: float
+) -> Iterator[Path]:
     """The vault with its own state root and journal, its boundary held by a second process; yields the journal directory.
 
     Everything the clients read from the environment is set before the holder starts, because it inherits it.
@@ -156,13 +173,14 @@ def held_elsewhere(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     writer_lease.reset_managers_for_tests()
     context = multiprocessing.get_context("spawn")
-    started = context.Event()
-    holder = context.Process(target=_foreign_holder, args=(str(vault), started, HOLD_SECONDS))
+    started, ended = context.Event(), context.Event()
+    holder = context.Process(target=_foreign_holder, args=(str(vault), started, ended, hold_seconds))
     holder.start()
     try:
         assert started.wait(60), "the second process never took the boundary"
         yield logs
     finally:
+        ended.set()
         holder.join(timeout=60)
         if holder.is_alive():
             holder.kill()
@@ -283,7 +301,7 @@ def test_a_write_waits_out_a_holder_in_another_process_and_commits_once(
 
 
 def test_a_rest_write_with_no_key_is_refused_retryable_after_one_acquire_wait_with_one_journal_row(
-    vault: Path, held_elsewhere: Path, monkeypatch: pytest.MonkeyPatch
+    vault: Path, held_through_the_test: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Catches an unkeyed write that waits out the holder, which no retry identity could make safe, or that leaves no journal row."""
     client = _client(vault, monkeypatch)
@@ -300,7 +318,7 @@ def test_a_rest_write_with_no_key_is_refused_retryable_after_one_acquire_wait_wi
     assert response.status_code == 409, response.text
     error = response.json()["error"]
     assert (error["code"], error["status"], error["committed"]) == ("MUTATION_BUSY", "retryable", False), error
-    # One acquire attempt, not the holder's whole turn.
-    assert ACQUIRE_ATTEMPT_SECONDS <= elapsed < HOLD_SECONDS - 1, elapsed
-    assert [row["error_code"] for row in _journal(held_elsewhere)] == ["MUTATION_BUSY"]
+    # One acquire attempt, not the wait of a write with a retry identity.
+    assert ACQUIRE_ATTEMPT_SECONDS <= elapsed < KEYED_WAIT_SECONDS, elapsed
+    assert [row["error_code"] for row in _journal(held_through_the_test)] == ["MUTATION_BUSY"]
     assert not (vault / "Knowledge Base" / "Handbooks" / "rest-without-a-key.md").exists()

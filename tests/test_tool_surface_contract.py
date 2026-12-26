@@ -420,7 +420,7 @@ def test_mcp_only_empty_environment_is_sufficient_to_author(
     # The compact refusal names the finding; its remediation prose rides under `full`.
     refusal = _call_tool(mcp, "remember", {**invalid, "response_detail": "full"})["diagnostics"]
     assert refusal["success"] is False
-    assert refusal["error"]["code"] == "missing_semantic_unit"
+    assert refusal["error"]["code"] == "MISSING_SEMANTIC_UNIT"
     assert refusal["mutated"] is False
     assert refusal["validation_state"] == "rejected"
     assert (
@@ -630,7 +630,7 @@ def test_missing_unit_failure_envelope_matches_mcp_rest_and_cli_json(
     assert mcp_payload["mutated"] is False
     error = mcp_payload["error"]
     finding = semantic_authoring.AUTHORING_CONTRACT.findings["missing_semantic_unit"]
-    assert error["code"] == "missing_semantic_unit"
+    assert error["code"] == "MISSING_SEMANTIC_UNIT"
     assert error["compact_remediation"] == finding["compact_remediation"]
     assert error["rich_remediation"] == finding["rich_remediation"]
     assert {item["code"] for item in error["findings"]} >= {
@@ -721,7 +721,7 @@ def test_observe_final_unit_removal_envelope_matches_all_facades_without_mutatio
     assert mcp_payload["mutated"] is False
     error = mcp_payload["error"]
     finding = semantic_authoring.AUTHORING_CONTRACT.findings["missing_semantic_unit"]
-    assert error["code"] == "missing_semantic_unit"
+    assert error["code"] == "MISSING_SEMANTIC_UNIT"
     assert error["compact_remediation"] == finding["compact_remediation"]
     assert error["rich_remediation"] == finding["rich_remediation"]
     assert {item["code"] for item in error["findings"]} >= {

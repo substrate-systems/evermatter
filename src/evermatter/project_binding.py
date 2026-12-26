@@ -121,7 +121,8 @@ def recall_folder(text: str) -> tuple[str, str | None] | None:
     root = _absolute_folder(str(text).strip())
     if not root:
         return None
-    if root.startswith(("//", "\\\\")) or not os.path.isdir(root):
+    # Windows reads any two leading separators as a share, mixed ones too.
+    if root[:2].replace("\\", "/") == "//" or not os.path.isdir(root):
         return repository_identity.workspace_key(root, probe=False), None
     return folder_target(root).value, repository_identity.repository_key_for(root)
 

@@ -743,16 +743,29 @@ shows. If the restart comes close to the deadline, raise it (the chart accepts
 catalogue at the deadline keeps waiting, up to
 `cellctl.upgradeRebuildDeadlineMinutes` (240 by default), while its readiness
 answer shows the rebuild under way; cellctl's log has one line for each step.
-No alert fires while a cell waits out this deadline: `cell-unavailable` skips a
-cell under a hold, so a broken image stays down until the restore with only the
-rollout pause to show it.
+One restart of the target does not end that wait, a second one does.
+`cell-unavailable` skips a cell under a hold. Two other alerts can fire during
+this wait: `cloud-catalogue-build-missed`, once the target shows a catalogue
+rebuild that its upgrade had no finished build for, and `cloud-rollout-held`,
+once the hold is older than 60 minutes (`alerts.rollout_held_warn_seconds`). A
+broken image shows no rebuild, and with the default deadline it is restored
+before the 60 minutes, so only the rollout pause and `cloud-rollout-paused`
+show it.
 
 If the move fails:
 
 - `MOVE_BACKUP_FAILED`: the stopped backup failed, and the claim and its
   volume are untouched. The cell stays stopped on its volume until you remove
   the mark (step 6), then starts there as before. If you cordoned its node,
-  uncordon it first. cellctl's log names the backup Job's own reason.
+  uncordon it first. cellctl's log names the backup Job's own reason. For
+  `BACKUP_STORE_DAMAGED` or `BACKUP_STORE_INCOMPLETE`, repair the store before
+  you mark the cell again, as
+  [cloud operator restore](cloud-operator-restore.md) says.
+- `RESTORE_STORE_INCOMPLETE` in the restore Job: the copy lost a file or a page
+  on its way, because its backup had passed the same check. cellctl does not
+  restore that copy again. The claim is retired and its old volume is retained.
+  Follow "Repair a restore that reports `RESTORE_STORE_INCOMPLETE`" in
+  [cloud operator restore](cloud-operator-restore.md).
 - `RESTORE_FAILED` or `RELOCATION_REFUSED`: the move had already retired the
   claim, and its old volume is retained. Follow those codes in
   [cloud-node-loss.md](cloud-node-loss.md#relocate-the-cells-of-a-lost-agent).

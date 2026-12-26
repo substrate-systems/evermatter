@@ -2996,12 +2996,19 @@ class GraphRebuildCoordinator:
         availability check. Without one, it defers incremental repair, so nothing
         would build the graph until an unrelated write. The marker states the debt
         and the drain's full convergence owns the retry.
+
+        The drain raises the same marker for the same debt (`graph_drain._sidecar_missing_debt`).
+        Both stay: this one raises it at once, and the drain covers a first build that was
+        cancelled at shutdown or killed, which no coordinator in a later process can reach.
         """
         from . import deferred_index
         from .epistemic_graph import sidecar_path
 
         if shutdown is not None and shutdown.is_set():
-            return  # The service is stopping; its next start registers its own rebuild.
+            # The service is stopping. Nothing durable is queued here, so the next
+            # start's drain finds the checkpoint with no sidecar and queues the rebuild
+            # itself (`graph_drain._sidecar_missing_debt`).
+            return
         with self._condition:
             assert self._required is not None
             generation = int(self._required.generation)
@@ -3339,6 +3346,21 @@ def await_active_rebuild(
     if required is None or (idle and coordinator._outcome is None):
         return None
     return coordinator._wait(required, timeout)
+
+
+def rebuild_in_flight(vault_root: Path, *, state_root: Path | None = None) -> bool:
+    """Whether this process has a graph rebuild flight running for the vault. Never blocks.
+
+    A pure probe for the drain: a vault with no sidecar is the normal state of
+    a first build, so "no sidecar" alone does not say that nobody is building it.
+    """
+    key = _registration_key(vault_root, state_root)
+    with _COORDINATORS_LOCK:
+        coordinator = _COORDINATORS.get(key)
+    if coordinator is None:
+        return False
+    with coordinator._condition:
+        return coordinator._running or bool(coordinator._workers)
 
 
 def join_registered_if_settled(

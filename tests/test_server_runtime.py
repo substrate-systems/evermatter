@@ -29,7 +29,7 @@ def test_managed_start_keeps_launch_placement_and_reads_other_dotenv_settings(tm
     dotenv.write_text(f"EVERMATTER_VAULT_PATH={elsewhere}\nOTHER_SETTING=loaded\n")
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(intended))
     monkeypatch.setattr(server_runtime, "resolve_vault", lambda: Path(os.environ["EVERMATTER_VAULT_PATH"]))
-    monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda: dotenv)
+    monkeypatch.setattr(server_runtime, "working_directory_dotenv", lambda **_: dotenv)
 
     class Registered(Exception):
         pass
@@ -1274,7 +1274,7 @@ def test_media_worker_startup_reconciles_media_missed_while_service_was_stopped(
         def stop(self) -> None:
             calls.append(("stop", None))
 
-        def scan_pending(self) -> int:
+        def scan_pending(self, stop=None) -> int:
             calls.append(("scan_pending", None))
             return 0
 
@@ -1340,7 +1340,7 @@ def test_media_startup_reconciles_after_worker_start_failure(
         def stop(self) -> None:
             events.append("stop")
 
-        def scan_pending(self) -> int:
+        def scan_pending(self, stop=None) -> int:
             pytest.fail("failed worker must not scan pending sidecars")
 
     monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _vault: Worker())
@@ -1479,7 +1479,7 @@ def test_media_startup_hashing_yields_foreground_guard_then_commits_guarded(
             pass
     finally:
         continue_hash.set()
-        startup.join(timeout=3.0)
+        startup.join(timeout=60.0)  # a hang detector: the start writes and indexes a sidecar on the runner's disk
 
     assert not startup.is_alive()
     assert errors == []

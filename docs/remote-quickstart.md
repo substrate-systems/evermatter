@@ -28,7 +28,7 @@ internal hostname doesn't work). Pick one:
 | Profile | Best for | Setup |
 | --- | --- | --- |
 | **Cloudflare Tunnel** (recommended) | You own a domain | Scripted: [`scripts/setup-cloudflared.ps1`](../scripts/setup-cloudflared.ps1) + [`deploy/cloudflared/RUNBOOK.md`](../deploy/cloudflared/RUNBOOK.md) |
-| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on macOS/Linux |
+| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on Linux |
 | **SSH reverse tunnel** | Fallback — bring your own VPS | One `ssh -R` command against a VPS you already control |
 
 > **Why not Tailscale Funnel?** It used to be the default no-domain
@@ -126,7 +126,17 @@ example behind background indexing in the same process. Set
 warning and the service uses the 5000 ms default. A store read holds its reader
 slot for up to this bound, so a high value can make other reads wait longer.
 
-Validate:
+Validate from the folder that holds this `.env`. An `evermatter` that you installed,
+for example with `uv tool install`, reads the file only when you name that folder
+first. Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
 
 ```bash
 evermatter doctor --profile remote
@@ -136,7 +146,7 @@ evermatter doctor --profile remote
 
 For always-on service install (auto-start on boot), pick your OS — see
 [deployment.md § 6](deployment.md#6-install-as-a-service-auto-start-on-boot)
-for the full commands. The blessed paths are macOS/Linux
+for the full commands. The blessed paths are Linux
 (`bash scripts/install-service.sh --release`) and Windows
 (`pwsh -File scripts/install-service.ps1 -Release`). Each path defaults to the
 standard multimodal profile and
@@ -185,8 +195,8 @@ or install it as an auto-starting Windows service:
 pwsh -File scripts/setup-ngrok.ps1 -Domain <you>.ngrok-free.dev
 ```
 
-macOS/Linux: `brew install ngrok`, then the same foreground command above —
-no script needed for two commands.
+Linux: install `ngrok` from its own package source, then run the same foreground
+command above. Two commands need no script.
 
 **SSH reverse tunnel** — bring your own VPS with a TLS-terminating reverse
 proxy already pointed at `127.0.0.1:8765` (Caddy's automatic HTTPS is the
@@ -205,7 +215,17 @@ curl -I https://<host>/mcp
 ### 5. Verify the triple
 
 This is the primary check — run it once the tunnel is up, so a broken
-connector path shows up now instead of when claude.ai's connector add fails:
+connector path shows up now instead of when claude.ai's connector add fails.
+Run it in the folder that holds `.env`. In a new shell, name that folder again first;
+every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
+```
 
 ```bash
 evermatter doctor --profile remote --probe
@@ -251,11 +271,15 @@ and processes without depending on the temporary GitHub token.
 Then add Evermatter behavior to the hosted client:
 
 1. Paste this skills instruction into the account-level or project-level custom instructions.
-2. Paste this learning instruction after it.
+2. Paste this decision instruction after it where the field has room (ChatGPT's has none), then this learning instruction.
 3. Paste the instruction block from [ai-assistant-guide.md](ai-assistant-guide.md) after that.
 
 ```text
 My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
+
+```text
+I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that decision. When one of my decisions settles a routine choice that can be undone, and I have not said I am reconsidering it, apply it and tell me which decision you applied and its date. When what you plan goes against one, tell me before you act. Always ask me about spending money, changing production systems, steps that cannot be undone and anything made public.
 ```
 
 ```text
@@ -296,20 +320,42 @@ session opened locally cannot be resumed remotely, or the reverse.
   `governance.remote_owner_former_audience`: rules or grants that name your
   remote connector's former `principal:` audience stop applying to it once
   bound. Nothing is migrated; removing the line restores them.
-- `evermatter auth sessions` marks the sessions that act as the owner.
+- `evermatter auth sessions` marks the sessions that act as the owner. Run it in the
+  folder that holds `.env`. In a new shell, name that folder first, only if it is your own:
+
+  ```bash
+  export EVERMATTER_FOLDER_ENV="$PWD"
+  ```
+
+  ```powershell
+  $env:EVERMATTER_FOLDER_ENV = $PWD.Path
+  ```
+
 - On an HA pair, set the line on every replica, or the audience flips between
   replicas.
 
 ### Reuse this service from Claude Code and Codex
 
 Do not leave desktop clients on separate full stdio processes after installing
-the service. From the directory containing `.env`, rerun local setup; it reads
-`EVERMATTER_BASE_URL` automatically. Or name the endpoint explicitly:
+the service. Rerun local setup and name the endpoint, which works in any folder:
 
 ```bash
 evermatter setup --vault "/path/to/vault" \
   --mcp-url https://<host>/mcp \
   --replace-client-registration
+```
+
+Without `--mcp-url`, setup takes `EVERMATTER_BASE_URL` from the `.env` in the folder it
+runs in, when that folder counts. After `install-service.sh --release` the service runs
+in its own folder, not in the checkout that holds `.env`, so name the checkout first.
+Every line of the file then counts, so name only a folder of your own:
+
+```bash
+export EVERMATTER_FOLDER_ENV="$PWD"
+```
+
+```powershell
+$env:EVERMATTER_FOLDER_ENV = $PWD.Path
 ```
 
 In Claude Code, use `/mcp` to sign in. In Codex, run the `codex mcp login`

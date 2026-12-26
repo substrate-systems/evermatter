@@ -462,7 +462,7 @@ def test_the_obsidian_config_location_is_reported_for_each_place_it_can_be(tmp_p
 # --------------------------------------------------------------------------- #
 
 
-def test_each_link_to_a_moved_page_gets_the_shortest_text_that_stays_unique(vault, capsys):
+def test_each_link_to_a_moved_page_gets_its_file_name_or_its_full_path(vault, capsys):
     report = full_report(capsys, vault)
 
     edits = [
@@ -475,11 +475,11 @@ def test_each_link_to_a_moved_page_gets_the_shortest_text_that_stays_unique(vaul
         (LINK_LAB, LIVE_PAGE, "Insights/Why churn rose", True),
         # The anchor and the alias stay as the author wrote them.
         (LINK_LAB, "Why churn rose#Findings|churn", "Insights/Why churn rose#Findings|churn", True),
-        # Today's resolver reads the trailing path (O7), and the move leaves a shorter unique one.
-        (LINK_LAB, "Pricing/a/Scan", "a/Scan", False),
+        # `Scan` names two pages. The trailing path `a/Scan` is unique today, but a later page can share it.
+        (LINK_LAB, "Pricing/a/Scan", "Evidence/Pricing/a/Scan", True),
         (LINK_LAB, f"{KB}/Scratch", "Scratch", True),
     ]
-    assert report["counts"]["links_with_full_path_text"] == 4
+    assert report["counts"]["links_with_full_path_text"] == 5
 
 
 def test_planned_link_spans_repoint_live_links_and_keep_literal_occurrences(vault):
@@ -752,7 +752,7 @@ def test_a_link_that_only_its_trailing_path_resolves_is_resolved_today_and_not_n
     trailing = [edit for edit in items(report["link_edits"]) if edit["old"] == "Pricing/a/Scan"]
 
     assert "Pricing/a/Scan" not in json.dumps(report["alternatives"])
-    assert [(edit["page"], edit["new"]) for edit in trailing] == [(LINK_LAB, "a/Scan")]
+    assert [(edit["page"], edit["new"]) for edit in trailing] == [(LINK_LAB, "Evidence/Pricing/a/Scan")]
 
 
 def test_edits_in_an_append_only_area_are_counted_apart(vault, capsys):
@@ -810,7 +810,7 @@ def test_pointer_fields_follow_their_files_and_ingested_into_follows_its_page(va
             SCAN_A,
             "ingested_into",
             f"[[{KB}/Notes/Research/Pricing/pricing-experiments]]",
-            "[[Pricing experiments]]",
+            "[[Research/Pricing experiments]]",
         ),
         (PART_PAGE, "part_of", "../2026-05-02-long-article.md", "../2026-05-02-Long article.md"),
         (

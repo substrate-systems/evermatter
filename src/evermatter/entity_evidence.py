@@ -51,6 +51,7 @@ from . import (
     find_corpus,
     freshness,
     request_budget,
+    source_corrections,
     state_paths,
     vault,
 )
@@ -652,7 +653,11 @@ def _aggregate(
         vault_root, lambda: vault.kb_folder_pages(head.path for head in heads)
     )
 
+    replaced = source_corrections.silence(vault_root)
+
     def indexable(path: str) -> bool:
+        if replaced.covers(path):
+            return False
         # The walk answered for each walked path; a page that names another path asks here.
         answer = walked_indexable.get(path)
         return access.is_indexable(vault_root, path) if answer is None else answer

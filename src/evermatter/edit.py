@@ -79,6 +79,7 @@ from .vault import (
     admit_write_target,
     content_hash,
     escape_wikilinks_for_log,
+    excluded_path,
     in_append_only_tree,
     is_casing_only_rewrite,
     kb_root,
@@ -147,6 +148,10 @@ class EditValidation:
         return value
 
 
+#: The refusal for an edit sent without its reason, shared by every edit writer that audits one.
+WHY_REQUIRED = "`why` must be one sentence on what the edit changes and why; edits without a rationale aren't auditable"
+
+
 @dataclass
 class EditError(Exception):
     code: str
@@ -199,6 +204,7 @@ def edit(
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
     accepted_relation: tuple[str, str] | None = None,
+    stored_old_string: bool = False,
 ) -> EditResult | EditValidation:
     """Edit an existing page in place. Frontmatter pages bump `updated:`.
 
@@ -276,7 +282,7 @@ def edit(
         )
     if not why or not why.strip():
         missing.append("why")
-        reasons.append("why is required — edits without rationale aren't auditable")
+        reasons.append(WHY_REQUIRED)
     if missing:
         raise EditError(
             code="INVALID_EDIT", missing=missing, reason="; ".join(reasons)
@@ -333,7 +339,10 @@ def edit(
     if surgical:
         # old_string/new_string are not None here (validated above).
         # One snapshot serves the preview count and the replace, built when first needed.
-        snapshot = functools.cache(lambda: find_module.writer_resolver_snapshot(vault_root))
+        # A preview counts without the corpus; a save has it brought forward first.
+        snapshot = functools.cache(lambda: (
+            find_module.writer_resolver_snapshot if validate_only else semantic_contract.save_resolver
+        )(vault_root))
         if validate_only:
             # Preview only — report the count (don't raise on 0 or >1; seeing
             # the count is the whole point) and write nothing.
@@ -342,6 +351,7 @@ def edit(
                 old_string,  # type: ignore[arg-type]
                 vault_root,
                 snapshot,
+                stored=stored_old_string,
             )
             match_count = found.count
             matches = (
@@ -349,6 +359,9 @@ def edit(
                 if found.shown_ranges is None
                 else _lines_of(found.shown, found.shown_ranges)
             )
+            from .governance import egress
+
+            matches = egress.page_lines_by_view(vault_root, rel_path, matches)
             refusal = match_refusal(found, replace_all, rel_path=rel_path)  # type: ignore[arg-type]
             if refusal is not None:
                 return EditValidation(
@@ -366,12 +379,12 @@ def edit(
             replace_all,
             vault_root,
             rel_path=rel_path,
-            resolver=snapshot(),
+            resolver_of=snapshot,
+            stored_old_string=stored_old_string,
         )
         body_changed = True
     elif heading_mode:
         # new_string is not None here (validated above).
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = apply_section_edit(
             body,
             heading,  # type: ignore[arg-type]
@@ -379,16 +392,15 @@ def edit(
             new_string,  # type: ignore[arg-type]
             vault_root,
             rel_path=rel_path,
-            resolver=resolver,
+            resolver_of=lambda: semantic_contract.save_resolver(vault_root),
             create_missing=create_missing_section,
         )
         body_changed = True
     elif new_body is not None:
         # Normalize wikilinks to canonical full form. Existing body is left
         # alone to preserve user-intended legacy forms in untouched files.
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = normalize_body_wikilinks(
-            new_body, vault_root, resolver=resolver
+            new_body, vault_root, resolver=semantic_contract.save_resolver(vault_root)
         )
         body_changed = True
     else:
@@ -491,7 +503,7 @@ def revert(
     write records its own revision, so a revert can itself be reverted.
     """
     if not why or not why.strip():
-        raise EditError(code="INVALID_EDIT", missing=["why"], reason="why is required — edits without rationale aren't auditable")
+        raise EditError(code="INVALID_EDIT", missing=["why"], reason=WHY_REQUIRED)
     from . import compiled_history
 
     date_iso = _resolve_date_iso(semantic_transition_token, today or temporal.now())
@@ -593,7 +605,8 @@ def _existing_page_outside_kb(vault_root: Path, given: str) -> str | None:
         inside_vault = real.is_relative_to(vault)
         under_root = real.is_relative_to(kb_root(vault_root).resolve())
         # `real` is the link target, so a symlink is judged by what it points at.
-        return page if inside_vault and not under_root and real.is_file() else None
+        found = inside_vault and not under_root and real.is_file() and not excluded_path(vault_root, page)
+        return page if found else None
     except (ValueError, OSError):
         return None
 
@@ -670,6 +683,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
     found_on_disk = physical is not None
+    named = rel  # A refusal names this one: the spelling on disk would tell that the page exists.
     if physical is not None:
         candidate, rel = Path(vault_root) / physical, physical
     try:
@@ -685,11 +699,11 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
         ) from None
     # A page the caller may not see is answered exactly as a missing one, and
     # never loaded (see `egress.write_target_withheld`).
-    if not candidate.exists() or _write_target_withheld(vault_root, rel):
+    if not candidate.exists() or excluded_path(vault_root, rel) or _write_target_withheld(vault_root, rel):
         # Re-rooting the caller's path can miss a page that really exists elsewhere
         # in the vault (#599). `_missing_page_error` picks the refusal; nothing is
         # ever written outside the managed root.
-        raise _missing_page_error(vault_root, path, rel)
+        raise _missing_page_error(vault_root, path, named)
     # Return the rel-form re-spelled to the real on-disk casing, reusing the
     # `resolved` already computed for the escape check above (no extra
     # syscalls). On a case-insensitive filesystem a caller addressing
@@ -782,7 +796,7 @@ def load_editable(
         # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
     except OpError as error:
-        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
+        if reserved_paths.is_identity_warming(error):
             # The edit has only read its inputs. Intake can retain the original request safely.
             error.details.update(status="retryable", committed=False)
         raise
@@ -941,11 +955,33 @@ class OldStringMatch:
     shown_ranges: tuple[tuple[int, int], ...] | None = None
 
 
+def _readable_body(body: str, old_string: str, vault_root: Path) -> tuple[str, str]:
+    """`body` as a restricted caller may search it, and the character that fills each passage it may not read.
+
+    Every offset stays the stored one. The character is not in `old_string`, so no part of a hidden name can be
+    found, and a count tells the caller nothing about it. It is "" for a caller that reads the stored text.
+    """
+    from .governance import egress
+
+    hidden_in = egress.hidden_spans_by_view(vault_root)
+    hidden = hidden_in(body) if hidden_in is not None else ()
+    if not hidden:
+        return body, ""
+    fill = next(char for char in map(chr, range(0xE000, 0xF900)) if char not in old_string and char not in body)
+    pieces, at = [], 0
+    for start, end in hidden:
+        pieces += [body[at:start], fill * (end - start)]
+        at = end
+    return "".join([*pieces, body[at:]]), fill
+
+
 def match_old_string(
     body: str,
     old_string: str,
     vault_root: Path,
     resolver: Callable[[], WikilinkResolver],
+    *,
+    stored: bool = False,
 ) -> OldStringMatch:
     """Count `old_string` as its caller reads the page.
 
@@ -954,8 +990,40 @@ def match_old_string(
     the stored text, and each occurrence maps back to the stored bytes it stands for. Failing that, a
     snippet in the stored form is counted in the stored bytes, minus any occurrence that only part
     covers a link the agent cannot see. Any other caller counts the stored bytes only. `resolver` is
-    called only when a link may be shown by title.
+    called only when a link may be shown by title. A restricted caller matches only the text that it can read.
+    `stored` says that the server took `old_string` from the page, so it is no guess of the caller's.
     """
+    body, fill = (body, "") if stored else _readable_body(body, old_string, vault_root)
+    if not fill:
+        return _match_readable(body, old_string, vault_root, resolver)
+    found = _match_readable(body, old_string, vault_root, resolver)
+    if found.ranges is None:
+        # The edit replaces these ranges alone: the stored text may hold more matches inside a hidden name.
+        ranges = tuple((match.start(), match.end()) for match in re.finditer(re.escape(old_string), body))
+        found = OldStringMatch(len(ranges), ranges, ((),) * len(ranges), 0, body, ranges)
+    from .governance import egress
+
+    shown, moved, at = [], [], 0
+    for piece in re.finditer(f"{fill}+", found.shown):
+        shown += [found.shown[at:piece.start()], egress.UNAVAILABLE_REFERENCE]
+        moved.append((piece.end(), len(egress.UNAVAILABLE_REFERENCE) - len(piece.group())))
+        at = piece.end()
+
+    def place(offset: int) -> int:
+        return offset + sum(change for end, change in moved if end <= offset)
+
+    return replace(
+        found, shown="".join([*shown, found.shown[at:]]),
+        shown_ranges=tuple((place(start), place(end)) for start, end in found.shown_ranges or ()),
+    )
+
+
+def _match_readable(
+    body: str,
+    old_string: str,
+    vault_root: Path,
+    resolver: Callable[[], WikilinkResolver],
+) -> OldStringMatch:
     stored = OldStringMatch(body.count(old_string))
     if not old_string or not capabilities.shows_links_by_title() or "[[" not in body:
         return stored
@@ -1148,23 +1216,22 @@ def apply_surgical_replace(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     pair_index: int | None = None,
+    stored_old_string: bool = False,
 ) -> tuple[str, list[str]]:
     """Count, validate, and apply one surgical replace → (new_body, warnings).
 
     Raises EditError (STRING_NOT_FOUND / AMBIGUOUS_MATCH) exactly as `edit`'s
     inline surgical mode did. `pair_index` is woven into messages when called
-    from `multi_edit` so a failing pair is identifiable. Pass a shared
-    `resolver` to avoid rebuilding the wikilink index per pair.
+    from `multi_edit` so a failing pair is identifiable. Pass a cached
+    `resolver_of` to avoid rebuilding the wikilink index per pair; it is called only when a link needs it.
 
     `old_string` may also be copied from the page as a reader sees it, with links shown by
     title (`match_old_string`); the stored bytes it stands for are replaced.
     """
-    resolver_of = functools.cache(
-        lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
-    )
-    found = match_old_string(body, old_string, vault_root, resolver_of)
+    resolver_of = resolver_of or functools.cache(lambda: find_module.shared_resolver(vault_root))
+    found = match_old_string(body, old_string, vault_root, resolver_of, stored=stored_old_string)
     if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
         raise refusal
     # Normalize wikilinks only in the inserted snippet — the rest of the body
@@ -1188,7 +1255,7 @@ def apply_section_edit(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     create_missing: bool = False,
 ) -> tuple[str, list[str]]:
     """Replace/prepend/append `content` within the section under `heading`.
@@ -1215,10 +1282,16 @@ def apply_section_edit(
     want = markdown_relations.heading_key(want_title)
     lines = body.split("\n")
     headings = list(markdown_relations.iter_headings(lines))
+    from .governance import egress
+
+    # A restricted caller names a heading as it reads it, so no answer here confirms a hidden name.
+    by_view = egress.stored_values_by_view(vault_root)
+    titles = [title for _, _, title in headings]
+    readable = titles if by_view is None else by_view(titles)
 
     h_idx = -1
     h_level = 0
-    for i, level, title in headings:
+    for (i, level, _), title in zip(headings, readable, strict=True):
         if markdown_relations.heading_key(title) == want:
             h_idx = i
             h_level = level
@@ -1244,10 +1317,8 @@ def apply_section_edit(
                 reason="`heading` must be one non-empty line to create a section.",
             )
         # Append a new level-2 section (the scaffold's convention) with `content`.
-        if resolver is None:
-            resolver = find_module.shared_resolver(vault_root)
         content_norm, warnings = normalize_body_wikilinks(
-            content, vault_root, resolver=resolver
+            content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
         )
         prefix = body.rstrip("\n")
         joiner = "\n\n" if prefix else ""
@@ -1258,10 +1329,8 @@ def apply_section_edit(
         (j for j, level, _ in headings if j > h_idx and level <= h_level), len(lines),
     )
 
-    if resolver is None:
-        resolver = find_module.shared_resolver(vault_root)
     content_norm, warnings = normalize_body_wikilinks(
-        content, vault_root, resolver=resolver
+        content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
     )
     content_lines = content_norm.split("\n")
 

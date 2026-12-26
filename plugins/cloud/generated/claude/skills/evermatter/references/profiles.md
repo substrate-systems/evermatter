@@ -41,9 +41,8 @@ A goal is a profile line. Put what the subject must do under `requirement` and a
 `constraint`. Curation reads those categories already, so goal lines are kept fresh like any other line. A
 goal line needs the owner's confirmation like any other.
 
-When the owner states or defends a lasting goal missing from a served profile, the served profiles block says
-how to offer the line and when to save it; follow that text, which is kept in one place.
-Follow an explicit request to save without asking again. Never save a declined line.
+When the owner states or defends a lasting goal missing from a served profile, offer it as a line and ask them to confirm its exact words unless they explicitly request a save. Save nothing in the turn you offer it, even under silent capture, and never save a declined line. When their next message moves on without answering, save the goal they stated in that turn as the domain's capture setting says (under silent, without asking).
+Follow an explicit request to save without asking again.
 For curation to find the goal, use a compiled note with the subject's domain in `topics`.
 Tags alone do not add a note to a domain. Choose a category from "Categories that count as preferences" below.
 Entity, project, plan, record, source and recap pages do not qualify.
@@ -63,8 +62,7 @@ A session is served the profiles of its working subject at its start, whatever i
   `project` and `target`, the repository's remote URL, to list the remote on that entry. The same call with
   `inspect_memory` and operation `schema.preview_binding` shows the change first. `schema.unbind_project`
   with the same `target` removes it from every project. A remote that another project already lists is
-  refused, and the refusal names that project. On the owner's own machine, `evermatter project bind <project>`
-  inside the repository does the same.
+  refused, and the refusal names that project.
 - A working folder outside any repository is bound the same way, with `target` the folder's absolute path.
   Send the path as the session sees it, with symlinks resolved. A folder binding holds on that machine
   alone, because its key comes from the path: a folder bound from one machine serves no session on another.

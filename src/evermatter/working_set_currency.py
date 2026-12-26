@@ -113,8 +113,10 @@ def same_page_supersessions(
                     resolved = document.resolve_unit(reference)
                     if resolved.status == "found" and resolved.unit is not None:
                         current[reference] = resolved.unit
-            if source_ref != target_ref and source_ref in current and target_ref in current:
-                pairs.setdefault((source_ref, target_ref), (current[source_ref], current[target_ref]))
+            source, target = current.get(source_ref), current.get(target_ref)
+            # A stored ref may name its unit by an older scheme or name, so the units themselves make the pair.
+            if source is not None and target is not None and source is not target:
+                pairs.setdefault((source.unit_ref, target.unit_ref), (source, target))
     return tuple(pairs.values())
 
 

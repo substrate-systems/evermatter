@@ -734,22 +734,22 @@ def test_cloud_surface_exclusions_keep_live_transfer_and_video_sampling_unavaila
     assert not commands_module.CLOUD_SURFACE_EXCLUSIONS["read_media"].lifted_by_upload_bridge
 
 
-@pytest.mark.parametrize(("asked", "command", "named"), [
-    ("Trips/beach.jpg", "`evermatter cloud download -- Trips/beach.jpg`", False),
-    ("Trip photos/it's here.jpg", "`evermatter cloud download -- <path>`", True),
-])
-def test_the_image_refusal_gives_the_download_command_only_for_a_shell_safe_path(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, asked: str, command: str, named: bool
+@pytest.mark.parametrize("asked", ["Trips/beach.jpg", "Trip photos/it's here.jpg"])
+def test_the_image_refusal_names_the_path_as_data_and_no_command(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, asked: str
 ) -> None:
-    """Failure caught: a quoted path that a POSIX shell parses and PowerShell does not, in a command run as written."""
+    """Failure caught: a refusal that serves a command line, which a POSIX shell and PowerShell parse differently."""
+    from evermatter.cli_ops import OpError
+
     monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
     monkeypatch.delenv("EVERMATTER_MEDIA_ENGINES", raising=False)
 
-    with pytest.raises(ValueError, match="IMAGE_VIEW_UNAVAILABLE") as refused:
+    with pytest.raises(OpError) as refused:
         commands_module.op_read_media(vault, media="image", path=asked)
 
-    assert command in str(refused.value)
-    assert (f"`{asked}`" in str(refused.value)) is named
+    assert refused.value.code == "IMAGE_VIEW_UNAVAILABLE"
+    assert refused.value.details == {"path": asked}
+    assert "`" not in str(refused.value)
 
 
 def test_cloud_tool_list_allows_staged_adoption(
@@ -1176,6 +1176,7 @@ def _cwd_with_dotenv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     # setenv first so monkeypatch restores (deletes) them even if a red run
     # lets `.env` write them into the process environment.
     for name in (_DOTENV_SENTINEL, "EVERMATTER_BASE_URL"):

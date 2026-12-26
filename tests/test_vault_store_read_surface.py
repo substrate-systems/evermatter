@@ -19,6 +19,7 @@ from uuid import UUID
 
 import pytest
 from test_collection_store_writer import manifest_path, manifest_text
+from test_context_catalogue import _built as built_catalogue
 from test_deferred_write_advisory import _prepare_custody as prepare_advisory_custody
 from test_episode_memory_command import KEY as EPISODE
 from test_episode_memory_command import _record as record_episode
@@ -72,6 +73,10 @@ SECRET = "Knowledge Base/Notes/Secret Log.md"
 DATASET = "Knowledge Base/Records/dataset/_collection.md"
 PLANNING = manifest_path("planning")
 LAMP_SURVEY = "Knowledge Base/Notes/Insights/Lamp Survey.md"
+#: A page on one topic, and an earlier standing choice on that topic that a new decision on the page lists as a candidate.
+LANTERN_CARE = "Knowledge Base/Notes/Insights/Lantern Care.md"
+LANTERN_RULE = "Knowledge Base/Notes/Insights/Lantern Rule.md"
+LANTERN_RULE_LINE = "Light the lantern at dusk."
 
 # Each key names one read-only invocation that the registry declares (see `invocation_key`).
 # Each sample reaches that reader, rather than deliberately failing input validation. Media,
@@ -79,6 +84,7 @@ LAMP_SURVEY = "Knowledge Base/Notes/Insights/Lamp Survey.md"
 SAMPLES = {
     "served_context": {},
     "read_agenda": {},
+    "session_profile": {},
     "configure_memory:inspect": {"action": "inspect"},
     "coordination_status": {},
     "inspect_captured_sources": {"system": "archive"},
@@ -101,8 +107,9 @@ SAMPLES = {
     "provenance_report": {"path": CLAIM},
     "propose_compilation": {"sources": [SOURCE]},
     "get": {"path": CLAIM, "links": True},
+    # A standing decision on a page whose subject holds an earlier one, so the preview also reads its candidates.
     "observe_memory:validate": {
-        "operation": "validate", "path": LAMP, "category": "rule",
+        "operation": "validate", "path": LANTERN_CARE, "category": "decision",
         "content": "Keep the lighthouse lantern lit.",
     },
     "observe_memory:supersede": {
@@ -665,6 +672,13 @@ def prepare_sample(root, monkeypatch, request, sample):
         page.write("\nA lantern observation. <!-- survey:beacon -->\n")
     if name == "episode_memory":
         record_episode(root)
+    if sample == "observe_memory:validate":
+        write_pages(root, {
+            LANTERN_CARE: "---\ntitle: Lantern Care\ntype: insight\ntopics: [equipment]\n---\n# Lantern Care\n\n"
+            "Notes on the lighthouse lantern.\n",
+            LANTERN_RULE: "---\ntitle: Lantern Rule\ntype: insight\ntopics: [equipment]\n---\n# Lantern Rule\n\n"
+            f"## Observations\n\n- [decision] {LANTERN_RULE_LINE} ^dusk\n",
+        })
     if sample == "maintain_memory:tag-variants":
         write_pages(root, {
             f"Knowledge Base/Notes/Tag-{number}.md":
@@ -672,6 +686,9 @@ def prepare_sample(root, monkeypatch, request, sample):
             for number, tag in enumerate(("harbors", "harbor", "harbor"))
         })
     build_indexes(root)
+    if sample == "observe_memory:validate":
+        # The candidates come from the catalogue's indexes, which a service's first fold leaves built.
+        built_catalogue(root).close()
     source_schema = schema.load_source_schema(root)
     arguments = copy.deepcopy(sample_arguments)
     if arguments.get("ref") == "$review":
@@ -802,6 +819,9 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
     assert ("refusal" in before["owner"]) is (sample in OWNER_REFUSALS), f"file-mode sample: {before['owner']}"
     if sample in OWNER_REFUSALS:
         assert before["owner"]["reason"].startswith(OWNER_REFUSALS[sample])
+    if sample == "observe_memory:validate":
+        # The store answer must then list it too, read from the request's one snapshot.
+        assert [item["line"] for item in before["owner"]["possible_supersedes"]] == [LANTERN_RULE_LINE]
 
     owned = {
         item.rel: (vault / item.rel).read_bytes()

@@ -2001,14 +2001,15 @@ def _load_verifier_predictor(pin: VerifierPin):
         try:
             from sentence_transformers import CrossEncoder
 
-            from . import accel
+            from . import accel, model_cache
 
             digest, snapshot_detail = _resolve_weights(pin)
             if digest is None:
                 return None
+            snapshot = model_cache.require_library_classes(Path(snapshot_detail))
             device = accel.select_device()
             model = CrossEncoder(
-                str(Path(snapshot_detail)),
+                str(snapshot),
                 device=device,
                 local_files_only=True,
             )

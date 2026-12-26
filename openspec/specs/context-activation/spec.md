@@ -743,7 +743,7 @@ The arms SHALL include a pull-instructions arm with no map. The cases SHALL incl
 - **THEN** activation still serves the `maps` packet by default
 
 ### Requirement: Activation carries the live capture policy
-When the request carries no continuity token, or its token names no capture-policy digest or a digest that differs from the current one, `activate_context` SHALL attach one `capture_policy` block. The block SHALL state the effective `proactive_capture` disposition in plain words and, unless that disposition is `off`, the vault's effective `link_acceptance` disposition, the durable-capture classes with their routing and quiet negatives, the check of the relation queue before an affiliation facet, the correction rule (stored advice the user says failed, or a claim the user corrects, is durable and is corrected under `proactive_capture`), the hand-over rule under `proactive_capture` (keep the exact bytes of every generated file handed to the user), and the route for a reported delivery (search for the artifact's Evidence receipt, then append one delivery Record that links it). Unless the disposition is `off`, the block SHALL carry the full capture rule under the key `rules`, and its `say` text SHALL carry a one-sentence form of that rule, because a hook installed before `rules` existed renders `say` alone. The server SHALL build the block from the constants that bootstrap serves, attach it outside the packet cache, reserve its characters inside `limit_chars` from the map's room and not from the turn slice's share, and compute it independently of the turn's content and free of vault content. The `rules` text SHALL have its own bound and SHALL NOT take map room: the server SHALL NOT reserve it, SHALL NOT count it in `budget.used_chars`, and SHALL NOT use it to decide whether the block fits. `budget.serialized_chars` SHALL still count it, because that field names what is sent. The server SHALL name the current digest in the continuity token that the response returns when the caller then holds the current policy, because the response carries the block or the request's token already named the digest, and SHALL keep no delivery state of its own. A token that is not valid or a digest field that is absent SHALL read as no digest. The `say` text SHALL NOT exceed 1,600 characters rendered, header included, at every disposition and link-acceptance value. The `rules` text SHALL NOT exceed 1,000 characters.
+When the request carries no continuity token, or its token names no capture-policy digest or a digest that differs from the current one, `activate_context` SHALL attach one `capture_policy` block. The block SHALL state the effective `proactive_capture` disposition in plain words and, unless that disposition is `off`, the vault's effective `link_acceptance` disposition, the durable-capture classes with their routing and quiet negatives, the check of the relation queue before an affiliation facet, the correction rule (stored advice the user says failed, or a claim the user corrects, is durable and is corrected under `proactive_capture`), the hand-over rule under `proactive_capture` (keep the exact bytes of every generated file handed to the user), and the route for a reported delivery (search for the artifact's Evidence receipt, then append one delivery Record that links it). Unless the disposition is `off`, the block SHALL carry the full capture rule under the key `rules`, and its `say` text SHALL carry a one-sentence form of that rule, because a hook installed before `rules` existed renders `say` alone. The server SHALL build the block from the constants that bootstrap serves, attach it outside the packet cache, reserve its characters inside `limit_chars` from the map's room and not from the turn slice's share, and compute it independently of the turn's content and free of vault content. The `rules` text SHALL have its own bound and SHALL NOT take map room: the server SHALL NOT reserve it, SHALL NOT count it in `budget.used_chars`, and SHALL NOT use it to decide whether the block fits. `budget.serialized_chars` SHALL still count it, because that field names what is sent. The server SHALL name the current digest in the continuity token that the response returns when the caller then holds the current policy, because the response carries the whole block or the request's token already named the digest, and SHALL keep no delivery state of its own. The default connector reply is fitted to `max_chars` after the packet, and there an owed block MAY take a shorter form, down to one sentence each for the dispositions that it states; a shorter form SHALL NOT count as the block. A token that is not valid or a digest field that is absent SHALL read as no digest. The `say` text SHALL NOT exceed 1,600 characters rendered, header included, at every disposition and link-acceptance value. The `rules` text SHALL NOT exceed 1,000 characters.
 
 #### Scenario: The block agrees with the bootstrap envelope
 - **WHEN** the effective disposition is `off`, `advisory` or `silent`, set by prominence, by an envelope override or by the unreadable-preference floor
@@ -764,8 +764,8 @@ When the request carries no continuity token, or its token names no capture-poli
 - **AND** a request without a continuity token carries the block again
 
 #### Scenario: The block is sent once over the stateless transport
-- **WHEN** a client calls `recall_context` through the stateless HTTP transport, where every request is a fresh session, and echoes the returned continuity token on each call
-- **THEN** only the first packet carries the block
+- **WHEN** a client calls `recall_context` through the stateless HTTP transport, where every request is a fresh session, and echoes the returned continuity token on each call, and the first reply has room for the whole block
+- **THEN** only the first reply carries the block
 
 #### Scenario: A policy change reaches the next turn
 - **WHEN** a caller saves a new preference after receiving the block
@@ -783,6 +783,7 @@ When the request carries no continuity token, or its token names no capture-poli
 #### Scenario: A request too small for the block leaves it owed
 - **WHEN** a request's budget would leave the map under the smallest budget that a request may ask for
 - **THEN** the packet carries no block and the returned token names no digest
+- **AND** the default connector reply carries a shorter form of it
 - **AND** the next request that echoes that token and has the room carries the block
 
 #### Scenario: A packet with no token carries the block every time
@@ -794,8 +795,8 @@ When the request carries no continuity token, or its token names no capture-poli
 - **THEN** the block states that writes need an explicit request and carries no capture classes, no `rules` and no `link_acceptance` value
 
 #### Scenario: A client with no hook receives the full rule
-- **WHEN** a client that has no hook calls `recall_context` at any disposition except `off`
-- **THEN** the packet's block carries the full capture rule under `rules`
+- **WHEN** a client that has no hook calls `recall_context` at any disposition except `off`, and the reply has room for the whole block
+- **THEN** the reply's block carries the full capture rule under `rules`
 - **AND** the block's `say` text carries the one-sentence form of the rule
 
 #### Scenario: The full rule takes no map room
@@ -1623,3 +1624,440 @@ When a caller's view admits the domain registry and the registry cannot be read,
 #### Scenario: An unreadable registry is not a cleared list
 - **WHEN** a caller holds a list of lowered domains and the domain overlay then cannot be read
 - **THEN** the next activation serves the block that says the settings could not be read, and never the cleared marker
+
+### Requirement: A strong Records reach gives the records block its own bound
+
+When the turn strongly reaches at least one readable Records collection, the `records` block SHALL be bounded by `records_max_chars`, counted in charged characters as `used_chars` is, and charged outside the packet's `used_chars`, as the skills catalogue is. No other lane SHALL give up room for it. A block that holds weak routes only SHALL stay inside `max_chars`.
+
+#### Scenario: Full lanes still leave a strong reach its rows
+
+- **WHEN** a turn routes to a Records collection through its claims, the map and the turn slice spend all the room they are given, and the agenda and capture policy are owed
+- **THEN** the packet carries the collection's entry with rows
+
+#### Scenario: A strong reach leaves the other lanes unchanged
+
+- **WHEN** a turn strongly reaches a Records collection
+- **THEN** the map, the turn slice and the leads equal those served for the same turn without the block, and the packet's charged characters grow by at most `records_max_chars`
+
+#### Scenario: Weak routes stay inside the packet's room
+
+- **WHEN** every Records collection reaches the turn only through weak routes
+- **THEN** the block's headers are charged inside `max_chars`
+
+### Requirement: A turn-resolved Entity's link to a collection is a strong route
+
+A Records collection SHALL be strongly reached when the turn reaches it by exact title or alias, a claims match, a resolved anchor or a method fit, or when the page of an Entity that the turn resolves links to it. A link from any other served lead SHALL stay weak, and its entry SHALL be a header with the call.
+
+#### Scenario: A resolved Entity links the collection
+
+- **WHEN** the turn resolves an Entity page, and that page links to a Records collection
+- **THEN** the collection is strongly reached, and its entry carries rows
+
+#### Scenario: A link from another lead stays weak
+
+- **WHEN** a served lead that is not a turn-resolved Entity page links to a Records collection
+- **THEN** the collection's entry is a header with the call
+
+### Requirement: A link to a withheld collection names nothing
+
+A link to a collection that the caller may not read, or whose release cannot be decided in time, SHALL be as if absent: no entry, title, path or next step names the collection, and it does not make another collection's name ambiguous.
+
+#### Scenario: A link to a collection the caller may not read
+
+- **WHEN** a served page links to a collection that a rule withholds from the caller, whether the link is strong or weak
+- **THEN** the reply is the one the caller would get if the collection did not exist
+
+### Requirement: Served Records rows say what was left out and carry an edit id only for the unrestricted owner
+
+The `records` block SHALL give a row an edit id, the id that `query_records` returns and `edit_record` accepts, only when the unrestricted owner reads it: the owner with RAW authority, on a connection that no connector boundary limits. The row SHALL be a store row that carries its age or a versioned file row; every other row SHALL carry none. An entry that leaves out rows SHALL lead with the count shown, the total or its absence, and the call to read by page.
+
+#### Scenario: A truncated entry names its counts
+
+- **WHEN** the block shows the unrestricted owner 5 of 9 rows of a store collection
+- **THEN** the entry's lead says it shows 5 of 9 and names the call to read by page. Each shown row carries an id that `edit_record` accepts.
+
+#### Scenario: Only the unrestricted owner gets an id
+
+- **WHEN** another audience, or the owner through a connector that limits it, reads a store collection's rows
+- **THEN** no served row carries an id, even a row that carries its age
+
+#### Scenario: An edit to a hidden link leaves the preview unchanged
+
+- **WHEN** only a link hidden from the reader changes
+- **THEN** the reader's preview shows the same entry as before, and the owner's edit with the id from its own read is accepted
+
+#### Scenario: A file row carries an id for the unrestricted owner alone
+
+- **WHEN** the unrestricted owner and another audience read the rows of a versioned file collection
+- **THEN** only the owner's rows carry ids, and the owner's edit by one of them is accepted
+
+#### Scenario: A derived or dataset row carries no id
+
+- **WHEN** the block serves the unrestricted owner rows of a derived collection or of a dataset collection
+- **THEN** no served row carries an id
+
+### Requirement: A cut Records read gives the records_query next step
+
+When a strongly reached collection's entry carries no rows, or fewer rows than exist, `next_action.state` SHALL be `records_query`, unless `index_warming`, `ambiguous`, `method_reset`, `task_refresh`, `refresh_cut` or `review_due` applies. `records_query` SHALL take precedence over `method_selected`, `skill_check` and every later state. A surface that cannot call the Records query SHALL get no records move.
+
+#### Scenario: A budget cut of task context still comes first
+
+- **WHEN** a strongly reached collection's rows are cut and the budget also cut task context
+- **THEN** `next_action.state` is `task_refresh`
+
+#### Scenario: A surface without the Records query
+
+- **WHEN** a strongly reached collection's rows are cut on a surface that cannot call the Records query
+- **THEN** `next_action` carries no records move
+
+### Requirement: The records_query move carries the full call
+
+The `records_query` move's `tool` and `args` SHALL hold the surface's full Records query call: the collection and, when the read reached the rows, the read's columns and order. It SHALL leave the page size to the query. Its `say` SHALL tell the agent to run the call before it says what the collection records. While a strong reach exists, the activation SHALL keep the next action's full room until the `records` block is charged.
+
+#### Scenario: Rows cut by the block's bound give the query
+
+- **WHEN** a strongly reached collection's rows exceed the block's bound and the catalogue is listed on the same turn
+- **THEN** `next_action.state` is `records_query`, and its `args`, run as given, return the rows the entry would have shown, then the rows it left out, with the same columns, subject to the query’s row size limit
+
+#### Scenario: A selected row exceeds the query limit
+
+- **WHEN** the first selected store row exceeds the page limit before recall shortens its values
+- **THEN** recall reports the read as unavailable and says to request fewer columns
+- **AND** a query that reaches an oversized row at the start of any page reports the size limit
+
+#### Scenario: An oversized row follows the preview
+
+- **WHEN** a selected row beyond the preview exceeds the query limit
+- **THEN** the lead describes paging without promising every row will fit
+- **AND** the query returns the preceding rows and a continuation before reporting the size limit on the next page
+
+### Requirement: A collection served whole is not called partly read
+
+When the `records` block serves every row and value of every collection that the turn reached, and the recall was incomplete, `limits` SHALL say that the reply holds every row of those collections. It SHALL still point at `query_records` for what the person has beyond those rows. It SHALL NOT say that recall served only their newest rows.
+
+#### Scenario: Every row is in an incomplete recall
+
+- **WHEN** the block serves all five rows of the only reached collection and other leads did not fit the reply
+- **THEN** `limits` says that the reply holds every row of that collection, and points at `query_records` for anything beyond those rows
+
+### Requirement: Served Records rows say how current they are
+
+A row that the `records` block serves SHALL carry `changed` under the row-age rules of the `records` capability, or state that its age is unknown. The entry sentence SHALL name at most the three most recently changed served rows whose date-passed note fires, under the same rules, and SHALL count the rest. A date that the row shows in its key SHALL fire the note as a date value does.
+
+#### Scenario: Many passed dates are capped
+- **WHEN** five served rows carry a date-passed note
+- **THEN** the entry sentence names the three most recently changed and says two more carry the note
+
+#### Scenario: A derived collection's ages are unknown
+
+- **WHEN** the block serves rows of a derived collection, whose rows keep no write time in the store
+- **THEN** the entry states once that their ages are unknown, and no row carries `changed`
+
+#### Scenario: A held-back link is named as the reason
+
+- **WHEN** a reader who reads every field, but from whom egress may hold back a link, reads a collection with a link field
+- **THEN** no row carries `changed`, and the entry says that a link that may be held back is the reason
+
+#### Scenario: A date passed since the row last changed
+
+- **WHEN** a served row's `date` field holds a value that passed yesterday, and the row last changed last month
+- **THEN** the entry sentence names the row, the field, its value and the row's last change, and does not say that it renewed or ended
+
+### Requirement: A thread leads once, by its newest revision
+
+Before the lanes are fused, each task-discovery lane SHALL count a hit on a thread revision as a hit on the newest revision of that thread that the caller may be served, by thread order and then entry id as the map orders a thread. It SHALL count it once, at the best rank any revision of the thread reached in that lane. Older revisions SHALL stay searchable, so their words still reach the thread.
+
+#### Scenario: Replaced revisions do not crowd out the current one
+
+- **WHEN** a thread holds twenty revisions of one session's work, each replaced by the next, and only the newest says the work is delivered
+- **AND** the turn names the work and asks for its state
+- **THEN** the leads hold the newest revision
+- **AND** no other revision of that thread
+
+#### Scenario: The dense reading is unavailable
+
+- **WHEN** the same turn runs with only the keyword reading
+- **THEN** the leads still hold the newest revision and no other revision of that thread
+
+### Requirement: A lead whose page is no longer current says so
+
+A task lead whose page is no longer current, by the rule that decides a page's currency for its methods, SHALL carry `current: false` and the reason "Retrieval lead that is no longer current; read it only for its history." A current lead SHALL carry neither `current` nor `successor_ref`, and its bytes SHALL NOT change. The compact reply SHALL keep both fields on a lead.
+
+#### Scenario: A replaced note still leads
+
+- **WHEN** the turn reaches a compiled note that a later note replaced
+- **THEN** its lead carries `current: false` and a reason that says it is no longer current
+- **AND** the compact reply keeps the mark
+
+### Requirement: A replaced lead names its successor only to a caller who may see it
+
+For a caller from whom no source is withheld, a lead that is no longer current SHALL carry `successor_ref` when its page's `superseded_by` chain, followed through the first link of each page for at most 16 links, ends at a current page that the caller may be served, as may every page on the way. Its reason SHALL then name that ref, quoted. A caller from whom a source is withheld SHALL get the marks only when the page's own status retires it, and never `successor_ref`.
+
+#### Scenario: The successor is named
+
+- **WHEN** the turn reaches a compiled note whose `superseded_by` names a current note
+- **THEN** its lead carries that note's ref as `successor_ref` and a reason that names it
+- **AND** the compact reply keeps `successor_ref`
+
+#### Scenario: A restricted caller learns of no page it may not see
+
+- **WHEN** a caller from whom sources are withheld is served a lead whose `superseded_by` names a page withheld from it
+- **THEN** the lead carries no `successor_ref`
+- **AND** it carries no `current` field unless the page's own status retires it
+
+### Requirement: The default connector reply fits the size asked for
+
+The JSON text that the connector returns for a default `activate_context` call SHALL be at most the clamped `max_chars` long. Keys, escapes, the store block and every notice count, also one that the transport adds after the tool returns. This bound comes after each block's own bound. A reply that already fits SHALL be unchanged, byte for byte, unless it owes the saving policy. REST, the CLI and `response_detail="full"` SHALL NOT be cut.
+
+#### Scenario: A short reply from a memory with many skills
+
+- **WHEN** a caller asks for 2,500 characters and the skills list alone is longer
+- **THEN** the whole returned text is at most 2,500 characters long
+
+#### Scenario: Escaped and non-Latin text
+
+- **WHEN** the leads hold quotes, tabs, newlines and non-Latin text
+- **THEN** the returned text, with its escapes, is at most `max_chars` long
+
+#### Scenario: A notice arrives after the packet
+
+- **WHEN** a service notice, a disk warning or a save notice joins the reply
+- **THEN** the reply with that notice is at most `max_chars` long
+
+#### Scenario: A small memory
+
+- **WHEN** the whole reply is shorter than `max_chars` and the caller holds the saving policy
+- **THEN** the caller gets the same text as before this bound existed
+
+#### Scenario: Full detail
+
+- **WHEN** a caller asks for `response_detail="full"` with `max_chars` 500
+- **THEN** the reply holds the whole released packet
+
+### Requirement: The fit reads only the released packet
+
+The connector SHALL fit the packet that the serving engine released, after the terminal filter and before the transport. It SHALL use the packet's wire fields and SHALL need no other state of the engine.
+
+#### Scenario: Two engines release the same packet
+
+- **WHEN** two engines release equal packets for one call
+- **THEN** the fitted replies are equal
+
+### Requirement: What the turn reached outlives what rides on every call
+
+A reply that is too long SHALL drop the skills, the map and the standing preferences, and shorten the saving policy, before the rows, positions and later leads, and those before the rules in force, the choices of an ambiguous message and the pages that it names. A list SHALL shorten from its end, never inside an item, and rows by whole collections. Freed room SHALL go back to dropped blocks, the most wanted first.
+
+#### Scenario: A short reply holds the turn's material
+
+- **WHEN** a reply of 2,500 characters cannot hold everything
+- **THEN** the skills list, the map and the preferences are cut and the policy is shortened, and the named pages and the rules in force stay
+
+#### Scenario: A large block leaves room
+
+- **WHEN** the reply shortens the saving policy and the preferences that were dropped before it now fit
+- **THEN** the reply holds the preferences
+
+#### Scenario: No rule is in force
+
+- **WHEN** the rules block holds no rule and the reply is too long
+- **THEN** the text that explains the block goes before any other block, and every other field stays, an empty list too
+
+#### Scenario: The rules could not be read
+
+- **WHEN** the rules block says that the rules could not be read and the reply is too long
+- **THEN** the text that says that rules may exist goes only after the skills list, the map and the preferences
+
+#### Scenario: A block with rules does not fit whole
+
+- **WHEN** the text that explains the rules block takes the room of a rule
+- **THEN** one sentence on how to use a rule replaces that text before any rule is cut
+- **AND** where later changes to the rules were not checked, the short text tells the agent to say that one may not be shown
+
+#### Scenario: A block without a rule costs the only lead
+
+- **WHEN** a rules block that holds no rule and the first lead do not both fit, also without the block's text
+- **THEN** the whole block goes and `omitted` names it
+
+### Requirement: A reply with leads holds the first one before the owner's approaches
+
+A cut reply SHALL place the first lead before the owner's approaches for the task, and those before the other leads. An approach SHALL NOT count as a lead. Whenever the packet holds leads and the first one fits beside the shortest status, the reply SHALL hold it. For one packet, a larger reply SHALL NOT lose the first lead that a smaller one holds.
+
+#### Scenario: A selected approach with a long contract
+
+- **WHEN** the packet holds a selected approach and leads, and the approach leaves no room for a lead beside the whole status
+- **THEN** the status takes a shorter form and the reply holds the first lead
+
+#### Scenario: The next step names an approach that was cut
+
+- **WHEN** `next_action` says to follow the contract of a returned method, and the reply holds the first lead but no approach
+- **THEN** `next_action` names a step for what the reply holds
+
+### Requirement: A reply never hides that a rule may exist
+
+A cut reply that lacks a rule in force of its packet SHALL say in `limits` that rules may exist that it does not show, and how to look for them. So SHALL a reply that cut the block, or its text, of rules that were not read in full. Every form of the status SHALL carry that limit, and no step SHALL cut it. A block that was checked and holds no rule SHALL NOT cause it. A held rule SHALL count for the choice of the status form as the first lead does, and the lead SHALL win a tie.
+
+#### Scenario: A rule was cut
+
+- **WHEN** the packet holds two rules and the reply holds one or none, at any size
+- **THEN** `limits` says that rules in force may exist that this reply does not show
+
+#### Scenario: The rules could not be read and the text went
+
+- **WHEN** the rules block is unavailable and the reply holds it without its text, or not at all
+- **THEN** `limits` says the same
+
+#### Scenario: Checked and none
+
+- **WHEN** the rules block was checked, holds no rule, and is cut
+- **THEN** `limits` says nothing of rules
+
+#### Scenario: Only the short status leaves room for a rule
+
+- **WHEN** a lead fits beside the whole status, and a lead and a rule fit beside a shorter one
+- **THEN** the status takes the shorter form
+
+### Requirement: Every reply says what may be saved unasked
+
+A default reply to a caller without the current saving policy SHALL carry `capture_policy`, in the longest form that has room: whole, without `rules`, or one sentence each for `disposition` and, except under `off`, `link_acceptance`. A shorter form SHALL name full detail only when that holds the whole. The subjects that the owner quieted SHALL come whole. The continuity token SHALL name only a policy that was sent whole. A refusal SHALL carry none.
+
+#### Scenario: An engine left the policy out
+
+- **WHEN** an agenda takes the room that a packet of 2,500 characters would reserve for the policy
+- **THEN** the reply still holds the disposition with its lead sentence, and the `link_acceptance` disposition with its own
+
+#### Scenario: The rest comes when there is room
+
+- **WHEN** a caller echoes the token of a reply that shortened the policy, and the next reply has room for the whole block
+- **THEN** that reply holds the whole block, its token names the policy, and the reply after it carries none
+
+#### Scenario: Full detail has no policy either
+
+- **WHEN** the packet at the requested size is too small for the policy, so that full detail returns none
+- **THEN** the short form does not name full detail, and `omitted` names `capture_policy`
+
+#### Scenario: Only the policy was shortened
+
+- **WHEN** a reply holds everything but the longer text of the policy
+- **THEN** `omitted` names `capture_policy`, and `user_summary`, `limits` and `next_action` stay as they were
+
+#### Scenario: A lowered setting
+
+- **WHEN** the disposition is `off` or `advisory`
+- **THEN** also the shortest form says that the setting outranks every keep-unasked rule
+
+### Requirement: A fitted reply keeps its status
+
+A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the caller's unsettled saves and an order to discard held skills. It MAY shorten them only when a lead, a rule or any other find would otherwise get no room: first the agenda to its counts, cut rows and unchecked coverage, then `user_summary`, `limits` and `next_action` to a short sentence each. An update notice then waits for a later reply.
+
+#### Scenario: The agenda gives up its rows
+
+- **WHEN** the agenda's rows leave no room for anything that the turn reached
+- **THEN** the agenda keeps its counts, the number of rows not shown and its unchecked coverage
+
+#### Scenario: The first recall of a conversation on a chat surface
+
+- **WHEN** a packet carries `later_turns` and the reply is cut at any size
+- **THEN** the reply holds `later_turns`, because the engine does not offer it to a call with a token
+
+#### Scenario: A limit names query_records and the status is short
+
+- **WHEN** a released limit says that rows were not searched or may be missing, and `limits` takes its short form
+- **THEN** `limits` still sends the agent to `query_records`, with the names of collections that were not searched
+
+#### Scenario: Agreed follow-ups without their rule
+
+- **WHEN** the agenda is reduced to its counts
+- **THEN** neither its counts nor `user_summary` counts the agreed follow-ups, whose rule on when to raise them left with their part
+
+### Requirement: A recall without room for what it found is a refusal
+
+The reply SHALL be the refusal `RECALL_NEEDS_ROOM`, with the store block and a retry, when its status does not fit, or when it would hold nothing that the turn reached although the packet held some or the engine reported that it had room for no lead. The retry SHALL be the default size, or from that size on the largest size in full detail. At the largest size an engine report alone SHALL be told in `limits`, not refused.
+
+#### Scenario: The status does not fit
+
+- **WHEN** a request for 500 characters owes an agenda, the policy and the store block
+- **THEN** the reply is the refusal with a retry at the default size
+
+#### Scenario: The engine had room for no lead
+
+- **WHEN** the packet holds no lead and its limits say that more matched than the reply could hold
+- **THEN** the reply is the refusal, also when it would have fitted
+
+#### Scenario: Memory holds nothing for the turn
+
+- **WHEN** nothing matched and nothing was cut from what the turn reached
+- **THEN** the reply says that nothing matched, and is no refusal
+
+### Requirement: A cut reply says what it left out
+
+`omitted` SHALL name each block that the reply holds in part or not at all. When memory was cut, `user_summary` SHALL say so, and `limits` SHALL say that it may still be in memory and how to get it. For cut rows, `limits` SHALL name `query_records` and say that a page search finds none. No sentence SHALL claim content that was cut. `next_action` SHALL NOT point at a block that the reply lacks, nor say that the skills are listed when only a part is.
+
+#### Scenario: The rows were cut
+
+- **WHEN** a reply leaves out rows of any collection, in part or whole
+- **THEN** `limits` says to query the records before saying what the person has, whatever the recall itself lacked
+
+#### Scenario: A cut reply to an ambiguous message
+
+- **WHEN** the released summary says that `next_action` lists the choices, and the reply is cut
+- **THEN** `user_summary` says that this reply lists them when it holds all, that it lists some when any was cut, and says nothing of them when it holds none
+
+#### Scenario: A cut reply without a lead
+
+- **WHEN** the released summary says to open a lead, and the reply holds no lead that can be opened
+- **THEN** `user_summary` does not say to open one
+
+#### Scenario: The list that the next step names was cut
+
+- **WHEN** `next_action` points at a block that the reply no longer holds
+- **THEN** it names a step for what the reply still holds, or a new recall with more room
+
+### Requirement: Only what a reply holds counts as delivered
+
+The continuity token SHALL NOT attest a block that the reply cut, and the served-context row SHALL NOT name what the fit cut. A notice that comes once and that the fit leaves out SHALL still be owed. A refusal delivers nothing and SHALL leave no served-context row.
+
+#### Scenario: The next call sends the cut block
+
+- **WHEN** a reply cut the map and the caller returns its token
+- **THEN** the token does not name the map's generation, so the next recall does not call the map unchanged
+
+#### Scenario: A vocabulary notice did not fit
+
+- **WHEN** a reply has no room for a new vocabulary notice
+- **THEN** the notice is still owed to that conversation
+
+### Requirement: A routed collection serves its declared capture method
+
+When a `task_context` lead is a collection manifest that declares `capture.method`, the system SHALL project the declared page as a method of the same packet, under that page's own release decision for the caller, exactly as it releases a lead. The system SHALL omit a switched-off skill even if the caller may read it. It SHALL use the existing method kinds: a live skill page as a skill item, a page that lists methods as those methods, and any other page as one page-level item with applicability `read_required` whose `read_ref` is the page's vault path, as for any served method until its approval verdict is `approved`, which replaces the path with the stable reference. The item SHALL carry the declared page's own source version, so that a revision, a retirement or a withholding of that page resets the method a client holds at the next activation through the existing generic reset, whether or not the collection still leads. The declaration SHALL be read from the manifest as released to the caller, so a caller who cannot read the manifest receives no declared method. A declared page the caller may not read SHALL be omitted exactly as a declaration naming no page, and the guarded release of the packet SHALL recheck it. Each declaring lead SHALL cost at most one source projection, and a lead that declares nothing SHALL cost nothing. A path or an Exomem reference SHALL need no link resolver. A wiki-link title, stem or short page id SHALL resolve only through the broad resolver when it is already resident and SHALL NOT build it on the turn: on a cold resolver the method is omitted for that turn, the block reports the missing reason `lane_failed`, and the build is scheduled in the background when a watcher owner can keep it current. A failure on the declared page SHALL cost the method and never the task context, and the deadline SHALL be checked before each lookup. A page that is both a lead and a declared method SHALL be served once. The page's approval verdict SHALL apply as it does to any method. Reading the method SHALL NOT grant authority to act on it.
+
+#### Scenario: A declared plain page is served as a method to read
+- **WHEN** a turn routes to a collection whose manifest declares a page with no method units
+- **THEN** the packet carries one method item for that page with applicability `read_required` and the page's vault path as its `read_ref`
+
+#### Scenario: A declared skill page is served as a skill
+- **WHEN** the declared page is a live skill page the caller may read
+- **THEN** the item has the skill kind, the page's name and its description
+
+#### Scenario: A revised method page resets the held method
+- **WHEN** a client holds the served method and the declared page is then edited
+- **THEN** the next activation resets the held methods and serves the current page
+
+#### Scenario: A withheld method page reaches no one who may not read it
+- **WHEN** the declared page is withheld from the caller, and when it simply does not exist
+- **THEN** the packet carries no method item for it and the two packets are identical
+
+#### Scenario: A lead and its declared page are served once
+- **WHEN** the declared page is also a lead of the same turn
+- **THEN** the packet carries its method item once
+
+#### Scenario: A turn never builds the link resolver
+- **WHEN** a turn routes to a collection that declares its method by title or by short page id while the broad resolver is cold, and a collection that declares none
+- **THEN** the turn builds no resolver, omits the declared method, serves the rest with the block `partial` and the missing reason `lane_failed`, and serves the method on a later turn once the resolver is resident
+
+#### Scenario: A path or reference declaration needs no resolver
+- **WHEN** the declaration is a vault path or an Exomem reference and the resolver is cold
+- **THEN** the packet carries the method and the turn builds no resolver
+
+#### Scenario: A failure on the method page costs only the method
+- **WHEN** projecting the declared page fails transiently
+- **THEN** the packet is served with its leads and without the method

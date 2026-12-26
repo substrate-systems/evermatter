@@ -11,6 +11,7 @@ second pass over the whole item set.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -41,7 +42,7 @@ from . import (
     source_taxonomy,
     title_occupancy,
 )
-from .governance import raw_protection
+from .governance import egress, raw_protection
 from .held_fs import vault_name_key
 from .vault import (
     GENERATION_RACY_WINDOW_NS,
@@ -599,6 +600,13 @@ class Destinations:
         self._note_names: set[str] = set()
         # A single page index serves the whole plan, so a file-mode `root` vault builds it once, not per note.
         self.page_index = title_occupancy.page_index_source(root)
+        self._hides_part_of: Callable[[str | None], bool] | None = None
+
+    def hides_part_of(self, title: str | None) -> bool:
+        """Whether the caller does not read this title in full, so no path is made from it (`egress.title_hider`)."""
+        if self._hides_part_of is None:
+            self._hides_part_of = egress.title_hider(self.root)
+        return self._hides_part_of(title)
 
     def _names(self, folder: Path) -> set[str]:
         if folder not in self._taken:
@@ -785,8 +793,19 @@ def link_references(body: str) -> list[dict[str, Any]]:
     return refs
 
 
+def _out_of_open_files(error: BaseException | None) -> bool:
+    """Whether a refusal began with the process or the machine having no room for another open file."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {errno.EMFILE, errno.ENFILE}:
+            return True
+        error = error.__cause__ or getattr(error, "cause", None)
+    return False
+
+
 def source_failure(error: Exception) -> dict[str, str]:
     """Map the held-filesystem error protocol without exposing host paths."""
+    if _out_of_open_files(error):
+        return {"code": "TOO_MANY_OPEN_FILES", "reason": "Too many files are open. Retry with a smaller batch."}
     code = getattr(error, "code", "IO_REFUSED")
     if isinstance(error, FileNotFoundError):
         code = "MISSING"
@@ -814,7 +833,11 @@ def read_facts(
     artifact is only sized and its ``original_sha256`` is None, for a caller whose copy hashes it.
     An artifact whose identity equals ``vouched`` (a stage manifest's identity and SHA-256) takes that
     SHA-256, is not bound by the ceiling and is not read: adoption files it by rename, not by copy.
+    An original that this caller may not see is refused as a missing one: a folder can close, or a rule can come, after
+    the scan.
     """
+    if access.refuse_if_excluded(root, original_path) or egress.write_target_withheld(root, original_path):
+        return source_failure(FileNotFoundError())
     from .add import AddError, artifact_identity
 
     text: str | None = None
@@ -1187,6 +1210,10 @@ def plan_item(
             title=Path(original_path).stem or original_path,
             tags=[], rejected_tags=[], aliases=[], rejected_aliases=[], _refs=[],
         )
+    if destinations.hides_part_of(item["title"]) or (
+        text is not None and destinations.hides_part_of(note_title(text, item["title"]))
+    ):
+        return {"path": original_path, "code": "WRITE_REFUSED", "reason": egress.TITLE_NOT_READABLE}
 
     # Only a Markdown original that read as text becomes a note: an image, a PDF or a
     # non-UTF-8 file under a note rule stays a Source. A note needs a collection label

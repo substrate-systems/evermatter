@@ -393,6 +393,7 @@ def _launch_child(vault_root: Path, cpu_allotment: float, judgement_allotment: i
     env = child_env(os.environ)
     args = [
         sys.executable,
+        "-P",
         "-m",
         "evermatter.sensor_worker_child",
         "--vault",

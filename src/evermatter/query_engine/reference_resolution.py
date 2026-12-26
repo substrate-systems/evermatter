@@ -198,9 +198,13 @@ def label_fields(lookup) -> tuple[str, ...]:
 
 
 def key_label_fields(manifest, plan) -> tuple[str, ...]:
-    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`."""
+    """The natural-key fields of `manifest` that may name a row to a caller under field plan `plan`.
+
+    A label is the stored value, and a link names its page by a bare word too, so only an owner's label has one.
+    """
     return () if plan.natural_key_withheld else tuple(
-        name for name in manifest.schema.natural_key if name in plan.whole_fields)
+        name for name in manifest.schema.natural_key if name in plan.whole_fields
+        and (plan.owner or manifest.schema.fields[name].type != "link"))
 
 
 def label_of(values: Mapping[str, Any], fields: Sequence[str], item_key: str) -> str:
@@ -213,7 +217,7 @@ def row_label(session, row: ResolvedRow) -> str:
     """What names a resolved row to the caller: its natural-key values they may read, else its item key."""
     fields = label_fields(row.lookup)
     values = session.lookup_values(row.lookup.collection_id, row.row_id, fields) if fields else {}
-    return label_of(values, fields, row.item_key)
+    return label_of(session.read_by_view(values), fields, session.read_by_view(row.item_key))
 
 
 def row_labeller(session):
@@ -348,7 +352,7 @@ class BoundReference:
                                                     row_label=row_labeller(self.session),
                                                     link_text=self.session.link_text)
             values = self._links(values)
-        return values
+        return self.session.read_by_view(values)
 
     def _lookup(self, values: list[str | collections.ReferenceValue]) -> dict[
             str | collections.ReferenceValue, Target | None]:
@@ -475,4 +479,4 @@ class BoundInverse:
                                                     row_label=row_labeller(self.session),
                                                     link_text=self.session.link_text)
             values = self._links(values)
-        return values
+        return self.session.read_by_view(values)

@@ -221,6 +221,76 @@ def test_catchup_emits_a_distinct_reason_tag(tmp_path, caplog):
     assert re.search(rf"\bgen={warm_gen + 1}\b", line), line
 
 
+def _count_whole_table_reads(monkeypatch: pytest.MonkeyPatch, idx) -> list[str]:
+    """Statements `idx` runs on `chunks` with no WHERE and no LIMIT, from a real sqlite trace on its connections."""
+    statements: list[str] = []
+    connect = idx._connect
+
+    def traced(*args, **kwargs):
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(idx, "_connect", traced)
+    return statements
+
+
+def test_a_one_path_catch_up_matches_a_full_reload_without_reading_the_whole_table(tmp_path, monkeypatch):
+    """The catch-up counted and summed every chunk row each time the store drain committed one page, so a
+    background thread paid for the whole vault to carry one path."""
+    vault = _fresh_vault(tmp_path)
+    idx = embeddings.get_embedding_index(vault)
+    for page in range(150):
+        idx.upsert_file(
+            f"page-{page:03d}.md", [f"c{n}" for n in range(6)],
+            _mat(*[[float(page), float(n)] for n in range(6)]), float(page),
+        )
+    idx.all_vectors()  # warm: 900 rows
+    warm_gen = idx._cache.generation
+    loads = _count_loads(monkeypatch, idx)
+    statements = _count_whole_table_reads(monkeypatch, idx)
+
+    # One page in the middle of the order shrinks from six rows to two.
+    external = embeddings.EmbeddingIndex(vault)
+    external.upsert_file("page-075.md", ["x", "y"], _mat([7.0, 7.0], [8.0, 8.0]), 99.0)
+    metadata, matrix = idx.all_vectors()
+
+    assert idx._cache.generation == warm_gen + 1
+    assert loads["n"] == 0, "the change took a full reload"
+    assert len(metadata) == 150 * 6 - 4
+    truth_meta, truth_matrix = _ground_truth(vault)
+    assert metadata == truth_meta
+    assert np.array_equal(matrix, truth_matrix)
+    unbounded = [q for q in statements if "FROM chunks" in q and not re.search(r"WHERE|LIMIT", q)]
+    assert unbounded == []
+
+
+def test_finding_a_path_block_does_not_walk_every_row():
+    """A walk over all rows to find one path held the interpreter lock for each changed path of a catch-up."""
+    comparisons = 0
+
+    class Path(str):
+        def __lt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return str.__lt__(self, other)
+
+        def __gt__(self, other):
+            nonlocal comparisons
+            comparisons += 1
+            return str.__gt__(self, other)
+
+    rows = [(Path(f"p{page:05d}.md"), chunk) for page in range(5000) for chunk in range(4)]
+    block = sidecar_store.file_block(rows, "p02500.md", key=lambda row: row[0])
+    assert block == (10000, 10004)
+    assert comparisons < 100, comparisons  # 20,000 rows: a walk compares thousands
+    # The answer is what a walk gives, also for a path with no rows: its insertion point.
+    keys = [str(path) for path, _chunk in rows]
+    for absent in ("", "a", "p02500.m", "p02500.me", "p99999.md"):
+        index = next((i for i, k in enumerate(keys) if k > absent), len(keys))
+        assert sidecar_store.file_block(keys, absent) == (index, index)
+
+
 # --------------------------------------------------------------------------- #
 # The bounds: everything the catch-up must still refuse
 # --------------------------------------------------------------------------- #

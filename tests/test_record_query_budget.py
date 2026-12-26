@@ -432,8 +432,8 @@ def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_fu
         admitted.session.connection.set_trace_callback(statements.append)
 
     @contextmanager
-    def count_rows(name, fields=None):
-        with original_span(name, fields) as measured:
+    def count_rows(name, fields=None, **options):
+        with original_span(name, fields, **options) as measured:
             yield measured
         if name == "store.materialize":
             hydrated.append(measured["items"])

@@ -10,7 +10,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 from . import freshness, memory_refs, note_types, recall_policy
-from .entity_types import EntityTypeRegistry, load_entity_types
+from .entity_types import (
+    EntityTypeDefinition,
+    EntityTypeRegistry,
+    load_entity_types,
+)
 from .find_corpus import CACHE
 from .referent_resolution import EntityRecord
 from .vault import kb_root
@@ -58,18 +62,29 @@ def _attribute_strings(value: object) -> tuple[str, ...]:
     )
 
 
+def attribute_fields(definition: EntityTypeDefinition) -> list[str]:
+    """The fields of a type whose values are a record's ``attributes``. The other two have a place
+    of their own in it."""
+    return [
+        field
+        for field in definition.optional_frontmatter
+        if field not in {"relationship", "affiliation"}
+    ]
+
+
 def _build_registry(
     vault_root: Path,
     type_registry: EntityTypeRegistry | None = None,
 ) -> Mapping[str, EntityRecord]:
     records: dict[str, EntityRecord] = {}
+    from .vault_store import directory as store_directory
+
     entities_root = kb_root(vault_root) / "Entities"
     registry = type_registry or load_entity_types(vault_root)
     for definition in registry.active_definitions:
-        folder = entities_root / definition.folder
-        if not folder.is_dir():
-            continue
-        for path in sorted(folder.glob("*.md"), key=lambda item: item.name.casefold()):
+        folder = (entities_root / definition.folder).relative_to(vault_root).as_posix()
+        pages = [vault_root / rel for rel in store_directory.page_paths(vault_root, folder)]
+        for path in sorted(pages, key=lambda item: item.name.casefold()):
             if path.name.casefold() == "index.md" or not recall_policy.is_recall_candidate(
                 vault_root, path
             ):
@@ -97,8 +112,7 @@ def _build_registry(
                 affiliation=str(frontmatter.get("affiliation") or "").strip(),
                 attributes=tuple(
                     item
-                    for field in registered.optional_frontmatter
-                    if field not in {"relationship", "affiliation"}
+                    for field in attribute_fields(registered)
                     for item in _attribute_strings(frontmatter.get(field))
                 ),
                 ref=memory_refs.memory_ref(identity) if identity else None,

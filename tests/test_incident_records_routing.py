@@ -21,7 +21,7 @@ from evermatter import (
     due_state,
     memory_refs,
     prominence,
-    records_disposition,
+    record_governance,
     semantic_units,
     semantic_writes,
     vocabulary_fold,
@@ -29,7 +29,7 @@ from evermatter import (
 from evermatter import (
     structured_collections as collections,
 )
-from evermatter.collection_claims import RoutingTarget, route
+from evermatter.collection_claims import RoutingTarget, route_page, route_turn
 
 INCIDENTS = "Knowledge Base/Records/Incidents/_collection.md"
 LEDGER = "Knowledge Base/Records/Ledger/_collection.md"
@@ -159,11 +159,13 @@ def _target(
     claims: set[str],
     *,
     match: dict[str, frozenset[str]] | None = None,
+    row_values: frozenset[str] = frozenset(),
 ) -> RoutingTarget:
     return RoutingTarget(
         collection=collection,
         title=collection.rsplit("/", 2)[-2],
-        claims=collection_claims.normalize_terms(claims),
+        claims=collection_claims.normalize_terms(claims | row_values),
+        declared=collection_claims.normalize_terms(claims),
         natural_key=("incident",),
         natural_key_types=("string",),
         match=match or {},
@@ -199,7 +201,7 @@ def test_function_words_never_become_claim_or_observation_terms() -> None:
 def test_prose_claims_no_longer_capture_a_page_sharing_only_function_words() -> None:
     ledger = _target(LEDGER, {"not because after first use", "release windows"})
 
-    assert route(["It did not open because the cache was stale after boot"], [ledger]) is None
+    assert route_turn(["It did not open because the cache was stale after boot"], [ledger]) is None
 
 
 def test_inflected_tags_meet_their_claims() -> None:
@@ -209,10 +211,10 @@ def test_inflected_tags_meet_their_claims() -> None:
     # the deliberate cost of dropping -ing/-ed folding, which merged different
     # words (training/trains, recording/records): a collection that wants both
     # spellings declares both.
-    assert route(["Panel froze", "failure", "dogfooding"], [incidents]) is None
+    assert route_turn(["Panel froze", "failure", "dogfooding"], [incidents]) is None
     both = _target(INCIDENTS, {"dogfood", "dogfooding", "failures", "widget-app"})
 
-    advisory = route(["Panel froze", "failure", "dogfooding"], [both])
+    advisory = route_turn(["Panel froze", "failure", "dogfooding"], [both])
 
     assert advisory is not None
     assert advisory["collection"] == INCIDENTS
@@ -310,25 +312,6 @@ def test_malformed_capture_refuses_naming_the_key(
     assert fragment in str(refused.value)
 
 
-def test_predicate_route_is_strong_without_any_word_overlap() -> None:
-    incidents = _target(
-        INCIDENTS,
-        {"dogfood", "failures", "widget-app"},
-        match={"type": frozenset({"failure"}), "project": frozenset({"widget-app"})},
-    )
-
-    advisory = route(
-        ["Panel froze on load"],
-        [incidents],
-        facets={"type": ["failure"], "project": ["widget-app"]},
-    )
-
-    assert advisory is not None
-    assert advisory["collection"] == INCIDENTS
-    assert advisory["strength"] == "strong"
-    assert advisory["matched_predicates"] == ["project:widget-app", "type:failure"]
-
-
 def test_predicates_require_every_key_and_accept_any_listed_value() -> None:
     incidents = _target(
         INCIDENTS,
@@ -336,24 +319,8 @@ def test_predicates_require_every_key_and_accept_any_listed_value() -> None:
         match={"type": frozenset({"failure", "incident"}), "project": frozenset({"widget-app"})},
     )
 
-    assert route(["Panel froze"], [incidents], facets={"type": ["incident"], "project": ["widget-app"]})
-    assert route(["Panel froze"], [incidents], facets={"type": ["failure"]}) is None
-    assert route(["Panel froze"], [incidents], facets={"type": ["decision"], "project": ["widget-app"]}) is None
-
-
-def test_predicates_only_widen_and_declared_ties_stay_silent() -> None:
-    incidents = _target(
-        INCIDENTS,
-        {"dogfood", "failures", "widget-app"},
-        match={"type": frozenset({"failure"})},
-    )
-    twin = _target(LEDGER, {"ledger", "release"}, match={"type": frozenset({"failure"})})
-
-    # A page with no value for the declared key still routes by claims coverage.
-    by_terms = route(["dogfood", "failures"], [incidents], facets={"project": ["widget-app"]})
-    assert by_terms is not None and by_terms["collection"] == INCIDENTS
-    # Two collections declaring the same membership tie: silence.
-    assert route(["Panel froze"], [incidents, twin], facets={"type": ["failure"]}) is None
+    assert route_page(["Panel froze"], {"type": ["incident"], "project": ["widget-app"]}, [incidents])
+    assert route_page(["Panel froze"], {"type": ["failure"]}, [incidents]) is None
 
 
 def test_write_path_routing_sees_type_category_and_project(
@@ -477,6 +444,53 @@ def test_backfill_is_not_re_raised_after_a_decision(tmp_path: Path) -> None:
     _write_failure_note(tmp_path, 4)
     due_state.reconcile(tmp_path, now=NOW)
 
+    assert due_state.served_entries(tmp_path, now=NOW) == []
+
+
+def test_entries_that_shared_words_made_leave_at_the_next_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No recompute is scheduled, so a wrong suggestion of the earlier rule stayed on the review list."""
+    from evermatter import review_state
+
+    monkeypatch.setattr(audit, "BACKFILL_MAX_PAGES", 3)
+    for index in range(1, 6):
+        _write_failure_note(tmp_path, index)
+    manifest = collections.load_manifest(tmp_path, _write_incidents(tmp_path))
+    entry = _backfill_entry(due_state.reconcile(tmp_path, now=NOW))
+
+    # What the earlier rule stored: a group without the mark, and one page by its words.
+    path, ref = _write_failure_note(tmp_path, 9, note_type="decision", created="2026-09-20")
+    due_state.apply_observation_write_delta(
+        tmp_path,
+        path=path,
+        observation_ref=ref,
+        terms=["widget-app", "dogfood", "regressions"],
+        facets={"type": ["decision"]},
+        routing={"collection": INCIDENTS, "matched_terms": ["app", "dogfood", "regression", "widget"]},
+        observed_at=NOW - dt.timedelta(days=5),
+    )
+    projection = due_state.load(tmp_path)
+    del _backfill_entry(projection)["component"]["rule"]
+    due_state.save(tmp_path, projection)
+
+    def unreflected() -> int:
+        return record_governance.inspect_collection(tmp_path, manifest)["coverage"]["unreflected"]
+
+    assert set(projection["categories"]["unreflected_observations"]) == {INCIDENTS, path}
+    assert due_state.served_entries(tmp_path, now=NOW) == []
+    assert unreflected() == 0
+
+    # The next recompute scans again from the first page, and an earlier decision still answers it.
+    review_state.ReviewStateStore(tmp_path).apply(
+        entry["item_id"], entry["fingerprint"], action="dismiss", why="not now"
+    )
+    (tmp_path / path).unlink()
+    again = _backfill_entry(due_state.reconcile(tmp_path, now=NOW))
+    assert [page["path"] for page in again["component"]["pages"]] == [
+        page["path"] for page in entry["component"]["pages"]
+    ]
+    assert unreflected() == 3
     assert due_state.served_entries(tmp_path, now=NOW) == []
 
 
@@ -660,39 +674,29 @@ def test_a_recurrence_appends_an_occurrence_to_the_existing_item(
     assert call["expected_container_hash"] and call["expected_item_version"]
 
 
-def test_moderate_routes_keep_the_plain_advisory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("level", ["maximal", "balanced", "light", "off"])
+def test_a_part_of_a_declaration_never_acts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
 ) -> None:
-    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS)
+    """A failure note with a date tag, and no project, filed itself: the date looked like a row's key."""
+    manifest = _write_incidents(tmp_path)
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            "natural_key: [incident]", "natural_key: [incident, observed_on]"
+        ),
+        encoding="utf-8",
+    )
     due_state.reconcile(tmp_path, now=NOW)
     state = _routed_state(tmp_path)
-    state.frontmatter = {"type": "decision", "tags": ["dogfood", "regressions"]}
-    state.document = SimpleNamespace(units=())
+    state.frontmatter = {
+        "type": "failure", "tags": ["dogfood", "regressions", "2026-09-27"], "created": "2026-09-27"
+    }
 
-    delivered = _deliver(tmp_path, monkeypatch, "maximal", state=state)
+    delivered = _deliver(tmp_path, monkeypatch, level, state=state)
 
-    assert delivered is not None and delivered["strength"] == "moderate"
+    assert delivered is not None and delivered["collection"] == INCIDENTS
+    assert delivered["strength"] == "moderate"
     assert "disposition" not in delivered
-
-
-@pytest.mark.parametrize(
-    ("note_type", "acts"), [("failure", True), ("decision", False)], ids=["failure-shaped", "not-failure-shaped"]
-)
-def test_a_strong_route_no_declaration_produced_still_needs_a_failure_shaped_note(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, note_type: str, acts: bool
-) -> None:
-    """Only a full `claims.match` lifts the gate: a natural-key route has no declaration behind it."""
-    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS)
-    due_state.reconcile(tmp_path, now=NOW)
-    monkeypatch.setattr(prominence, "effective_capture_level", lambda *_a, **_k: "maximal")
-    state = _routed_state(tmp_path)
-    state.frontmatter = {**state.frontmatter, "type": note_type}
-    state.document = SimpleNamespace(units=())  # no unit category speaks for the note either
-    natural_key_route = {"collection": INCIDENTS, "title": "Incidents", "strength": "strong"}
-
-    delivered = records_disposition.disposition(tmp_path, natural_key_route, state, level="maximal")
-
-    assert (delivered is not None and delivered["disposition"] == "file") is acts
 
 
 # --- Part 5: collection_candidate noise budget -----------------------------
@@ -962,11 +966,12 @@ def _remember_failure(
     tags: list[str] | None = None,
     unit_tag: str | None = None,
     note_type: str = "failure",
+    unit_category: str | None = None,
 ) -> dict:
     from evermatter import commands
 
     arguments = {
-        "content": f"## Observations\n\n- [{note_type}] {body} #{unit_tag or project} ^{slug}\n",
+        "content": f"## Observations\n\n- [{unit_category or note_type}] {body} #{unit_tag or project} ^{slug}\n",
         "title": title,
         "slug": slug,
         "note_type": note_type,
@@ -1097,36 +1102,6 @@ def test_a_singular_project_on_a_failure_note_still_routes_and_is_reported(
     assert routing is not None and routing["disposition"] == "file"
 
 
-def test_a_partly_declared_collection_wins_the_write_over_a_wider_undeclared_one(
-    vault: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The failure note names no project, so the declaration is only partly held."""
-    from evermatter import commands
-
-    evidence = _incident_vault(vault, monkeypatch, "maximal")
-    commands.op_record_memory(
-        vault,
-        action="create",
-        manifest_path=LEDGER,
-        manifest_text=_incident_manifest(claims="claims:\n  tags: [panel, stall, render, queue]\n")
-        .replace("21111111-1111-4111-8111-111111111111", "31111111-1111-4111-8111-111111111111")
-        .replace("Widget incidents", "Panel ledger"),
-        why="track panel stalls",
-    )
-    due_state.reconcile(vault)
-
-    written = _remember_failure(
-        vault, evidence, "The panel stalled while rendering", "panel-stall-render",
-        project=None, title="Panel stall render", tags=["dogfood", "regressions"],
-        unit_tag="dogfood",
-    )
-
-    routing = _terminal_routing(written["creation"]["records_routing"])
-    assert routing is not None
-    assert routing["collection"] == INCIDENTS
-    assert routing["strength"] == "moderate" and "disposition" not in routing
-
-
 def test_a_declared_route_files_whatever_type_it_declares(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1206,8 +1181,9 @@ def test_a_routed_failure_note_stays_coverage_visible_under_a_partial_census(
     )["coverage"]
 
     assert ref in [*coverage["unreflected_refs"], *coverage["pending_refs"]]
-    assert coverage["unreflected"] + coverage["pending"] == 1
-    assert coverage["state"] == "unknown"
+    # The page that is known to wait stays readable; how many wait is not known.
+    assert coverage["unreflected"] is None and coverage["pending"] is None
+    assert (coverage["state"], coverage["reason"]) == ("unknown", "incomplete")
 
 
 def test_editing_a_filed_note_at_maximal_neither_files_nor_recurs(
@@ -1289,31 +1265,6 @@ def test_bootstrap_teaches_dispositions_command_free(tmp_path: Path) -> None:
 # --- Review fixes ------------------------------------------------------------
 
 
-def test_a_contradicting_project_never_routes_by_coverage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    widget = _target(
-        INCIDENTS, {"login", "sync", "widget"}, match={"project": frozenset({"widget"})}
-    )
-
-    # The page names another product: shared words must not carry it across.
-    assert (
-        route(["Login sync broke"], [widget], facets={"type": ["failure"], "project": ["gadget"]})
-        is None
-    )
-    # Silence about the declared key is not a contradiction.
-    unnamed = route(["Login sync broke"], [widget], facets={"type": ["failure"]})
-    assert unnamed is not None and unnamed["collection"] == INCIDENTS
-
-    state = SimpleNamespace(
-        title="Login sync broke",
-        frontmatter={"type": "failure", "project": "gadget", "tags": []},
-        document=SimpleNamespace(units=()),
-    )
-    monkeypatch.setattr(due_state, "routing_targets", lambda *_a, **_k: [widget])
-    assert semantic_writes._records_routing(tmp_path, state) is None
-
-
 def test_facet_values_are_predicates_not_coverage_terms() -> None:
     state = SimpleNamespace(
         title="Panel froze",
@@ -1333,7 +1284,7 @@ def test_declared_winners_rank_by_predicates_held_then_coverage() -> None:
     broad = _target(LEDGER, {"panel", "froze", "load"}, match={"type": frozenset({"failure"})})
     facets = {"type": ["failure"], "project": ["widget-app"]}
 
-    advisory = route(["Panel froze on load"], [narrow, broad], facets=facets)
+    advisory = route_page(["Panel froze on load"], facets, [narrow, broad])
 
     assert advisory is not None and advisory["collection"] == INCIDENTS
     twin = _target(
@@ -1341,69 +1292,11 @@ def test_declared_winners_rank_by_predicates_held_then_coverage() -> None:
         {"gamma-three", "delta-four"},
         match={"type": frozenset({"failure"}), "project": frozenset({"widget-app"})},
     )
-    assert route(["Panel froze on load"], [narrow, twin], facets=facets) is None
-
-
-def _declared_and_undeclared() -> tuple[RoutingTarget, RoutingTarget]:
-    """One collection that declares membership and shares 2 words, one that declares none and shares 3."""
-    declaring = _target(
-        INCIDENTS,
-        {"panel", "render"},
-        match={"type": frozenset({"failure"}), "project": frozenset({"widget-app"})},
-    )
-    undeclared = _target(LEDGER, {"cache", "login", "sync"})
-    return declaring, undeclared
+    assert route_page(["Panel froze on load"], facets, [narrow, twin]) is None
 
 
 _PAGE = ["Panel render cache login sync"]
 _TYPE_AND_PROJECT = {"type": frozenset({"failure"}), "project": frozenset({"widget-app"})}
-
-
-def test_a_partly_held_declaration_outranks_a_wider_undeclared_word_route() -> None:
-    declaring, undeclared = _declared_and_undeclared()
-
-    # The page states its type but no project: the declaration is only partly held.
-    advisory = route(_PAGE, [undeclared, declaring], facets={"type": ["failure"]})
-
-    assert advisory is not None
-    assert advisory["collection"] == INCIDENTS
-    # A partial declaration ranks; only a full one is `strong`.
-    assert advisory["strength"] == "moderate"
-    assert "matched_predicates" not in advisory
-
-
-def test_a_partly_held_declaration_still_needs_its_own_word_route() -> None:
-    """Held predicates outrank words only for a collection that is itself a valid word route."""
-    below_floor = _target(
-        INCIDENTS,
-        {"panel"},
-        match={"type": frozenset({"failure"}), "project": frozenset({"widget-app"})},
-    )
-    no_words = _target(
-        LEDGER,
-        {"unrelated", "terms"},
-        match={"type": frozenset({"failure"}), "project": frozenset({"widget-app"})},
-    )
-    undeclared = _target("Knowledge Base/Records/Other/_collection.md", {"cache", "login", "sync"})
-
-    advisory = route(_PAGE, [below_floor, no_words, undeclared], facets={"type": ["failure"]})
-
-    # Sharing one word is under the coverage floor and none is under it too: today's winner stays.
-    assert advisory is not None
-    assert advisory["collection"] == undeclared.collection
-    assert advisory["strength"] == "moderate"
-
-
-def test_a_partly_held_declaration_needs_a_subject_signal_too() -> None:
-    # `panel` and `render` are claimed by every collection, so they say nothing about this one.
-    declaring = _target(INCIDENTS, {"panel", "render"}, match=_TYPE_AND_PROJECT)
-    twin = _target("Knowledge Base/Records/Twin/_collection.md", {"panel", "render"})
-    undeclared = _target(LEDGER, {"panel", "render", "cache", "login", "sync"})
-
-    advisory = route(_PAGE, [declaring, twin, undeclared], facets={"type": ["failure"]})
-
-    assert advisory is not None
-    assert advisory["collection"] == LEDGER
 
 
 def test_partly_held_declarations_rank_by_predicates_held_then_coverage_and_tie_silent() -> None:
@@ -1417,7 +1310,7 @@ def test_partly_held_declarations_rank_by_predicates_held_then_coverage_and_tie_
     facets = {"type": ["failure"], "category": ["ux"]}
 
     # Two predicates held beat one held with more words.
-    ranked = route(_PAGE, [one_held, two_held], facets=facets)
+    ranked = route_page(_PAGE, facets, [one_held, two_held])
     assert ranked is not None and ranked["collection"] == INCIDENTS
     assert ranked["strength"] == "moderate"
 
@@ -1425,28 +1318,31 @@ def test_partly_held_declarations_rank_by_predicates_held_then_coverage_and_tie_
     wider = _target(
         "Knowledge Base/Records/Wider/_collection.md", {"cache", "login", "sync"}, match=three
     )
-    by_coverage = route(_PAGE, [two_held, wider], facets=facets)
+    by_coverage = route_page(_PAGE, facets, [two_held, wider])
     assert by_coverage is not None and by_coverage["collection"] == wider.collection
 
     # Equal held count and equal coverage stay silent.
     twin = _target("Knowledge Base/Records/Twin/_collection.md", {"cache", "login", "sync"}, match=three)
-    assert route(_PAGE, [wider, twin], facets=facets) is None
+    assert route_page(_PAGE, facets, [wider, twin]) is None
 
 
-def test_a_contradicted_declaration_never_outranks_words() -> None:
-    declaring, undeclared = _declared_and_undeclared()
+def test_a_rows_values_rank_a_part_and_never_support_it() -> None:
+    """The words of earlier rows made a collection claim pages that its owner's words do not reach."""
+    from_rows = _target(
+        INCIDENTS, {"panel"}, match=_TYPE_AND_PROJECT, row_values=frozenset({"render", "cache", "login"})
+    )
+    owned = _target(LEDGER, {"panel", "render"}, match=_TYPE_AND_PROJECT)
+    facets = {"type": ["failure"]}
 
-    advisory = route(_PAGE, [declaring, undeclared], facets={"type": ["failure"], "project": ["gadget"]})
-
+    advisory = route_page(_PAGE, facets, [from_rows, owned])
     assert advisory is not None and advisory["collection"] == LEDGER
 
-
-def test_turn_routing_without_facets_ignores_declarations() -> None:
-    declaring, undeclared = _declared_and_undeclared()
-
-    advisory = route(_PAGE, [declaring, undeclared])
-
-    assert advisory is not None and advisory["collection"] == LEDGER
+    grown = _target(
+        INCIDENTS, {"panel", "render"}, match=_TYPE_AND_PROJECT, row_values=frozenset({"cache"})
+    )
+    ranked = route_page(_PAGE, facets, [grown, owned])
+    assert ranked is not None and ranked["collection"] == INCIDENTS
+    assert ranked["matched_terms"] == ["cache", "panel", "render"]
 
 
 def _write_record(
@@ -1555,22 +1451,11 @@ def test_backfill_budget_is_per_collection_and_a_cursor_reaches_later_pages(
     assert third["signal_version"] == widget["signal_version"]
 
 
-def test_backfill_prefilter_needs_two_cheap_claim_terms() -> None:
-    target = _target(LEDGER, {"sync", "login", "outage"})
-    claims = collection_claims.normalize_terms(target.claims)
-
-    def page(title: str) -> SimpleNamespace:
-        return SimpleNamespace(frontmatter={"type": "insight"}, title=title, tags=[])
-
-    assert audit._backfill_prefilter(page("Sync broke"), [(target, claims)]) == []
-    assert audit._backfill_prefilter(page("Login sync broke"), [(target, claims)]) == [target]
-
-
-def test_only_strong_or_predicate_routes_join_the_backfill(tmp_path: Path) -> None:
+def test_only_a_whole_declaration_joins_the_backfill(tmp_path: Path) -> None:
+    """A part of a declaration is a hint about one new page, never a claim about old ones."""
     for index in range(1, 4):
-        _write_failure_note(tmp_path, index)
-    # Claims without predicates: the old notes route only as moderate.
-    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS)
+        _write_failure_note(tmp_path, index, project="")
+    _write_incidents(tmp_path)
 
     projection = due_state.reconcile(tmp_path, now=NOW)
 
@@ -1584,6 +1469,7 @@ def test_backfill_is_asked_once_at_every_prominence(tmp_path: Path) -> None:
         {
             "collection": INCIDENTS,
             "collection_id": "21111111-1111-4111-8111-111111111111",
+            "rule": audit.BACKFILL_RULE,
             "claims_signal": "0123456789abcdef",
             "pages": [{"path": "Knowledge Base/Notes/a.md", "ref": "exomem://memory/a"}],
         }
@@ -1723,124 +1609,6 @@ def test_editing_a_dismissed_note_at_maximal_does_not_file(
 
     routing = _raw_routing(edited)
     assert routing is None or "disposition" not in routing
-
-
-def _write_keyed_collection(
-    tmp_path: Path, relative: str, collection_id: str, title: str, key: str, symptom: str
-) -> None:
-    """A collection with the shared declared claims whose items derive its own words."""
-    path = tmp_path / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        _incident_manifest(
-            claims="claims:\n  tags: [incidents, regressions]\n  terms: [triage, postmortem]\n"
-        )
-        .replace("21111111-1111-4111-8111-111111111111", collection_id)
-        .replace("Widget incidents", title),
-        encoding="utf-8",
-    )
-    entries = path.parent / "Entries"
-    entries.mkdir(exist_ok=True)
-    for suffix in ("1", "2"):
-        (entries / f"{key}-{suffix}.md").write_text(
-            "---\n"
-            "type: record\n"
-            f"collection_id: {collection_id}\n"
-            f"record_id: {collection_id[:-1]}{suffix}\n"
-            "schema_version: 1\n"
-            f"incident: {key if suffix == '1' else f'{key}-{suffix}'}\n"
-            "observed_on: 2026-09-01\n"
-            f"symptom: {symptom}\n"
-            "sources: []\n"
-            "---\n",
-            encoding="utf-8",
-        )
-
-
-def test_backfill_cursors_belong_to_their_collection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(audit, "BACKFILL_MAX_PAGES", 4)
-    _write_keyed_collection(
-        tmp_path, INCIDENTS, "21111111-1111-4111-8111-111111111111",
-        "Widget incidents", "widget-app", "frozen panel",
-    )
-    _write_keyed_collection(
-        tmp_path, _GADGET, "41111111-1111-4111-8111-111111111111",
-        "Gadget incidents", "gadget-app", "sync outage",
-    )
-    for index in range(1, 4):
-        _write_failure_note(
-            tmp_path, index, title=f"Sync outage {index}", tags="[gadget-app]"
-        )
-    for index in range(101, 107):
-        _write_failure_note(
-            tmp_path, index, title=f"Frozen panel {index}", tags="[widget-app]"
-        )
-    manifests = [
-        collections.load_manifest(tmp_path, tmp_path / relative) for relative in (INCIDENTS, _GADGET)
-    ]
-    # Identical declared claims: one claims signal for both collections.
-    assert audit._claims_signal(manifests[0]) == audit._claims_signal(manifests[1])
-
-    def grouped(projection: dict, collection: str) -> dict:
-        (entry,) = projection["categories"]["unreflected_observations"][collection]["open"]
-        return entry["component"]
-
-    first = due_state.reconcile(tmp_path, now=NOW)
-    assert grouped(first, _GADGET)["count"] == 3
-    assert grouped(first, INCIDENTS)["truncated"] is True
-    # A new gadget note sorts before the widget collection's cursor.
-    _write_failure_note(tmp_path, 4, title="Sync outage 4", tags="[gadget-app]")
-
-    second = due_state.reconcile(tmp_path, now=NOW)
-
-    assert grouped(second, _GADGET)["count"] == 4
-    assert grouped(second, INCIDENTS)["count"] == 6
-
-
-def test_open_keys_never_contradict() -> None:
-    incidents = _target(
-        INCIDENTS, {"outage", "sync", "login"}, match={"tags": frozenset({"incident"})}
-    )
-
-    advisory = route(["Sync outage", "sync", "outage"], [incidents], facets={"tags": ["sync", "outage"]})
-
-    assert advisory is not None and advisory["collection"] == INCIDENTS
-    # Identity keys still contradict.
-    typed = _target(INCIDENTS, {"outage", "sync", "login"}, match={"type": frozenset({"failure"})})
-    assert route(["Sync outage"], [typed], facets={"type": ["decision"]}) is None
-
-
-def test_evidence_layer_type_is_silence_for_typed_collections(vault: Path) -> None:
-    from evermatter import commands
-
-    commands.op_record_memory(
-        vault,
-        action="create",
-        manifest_path=INCIDENTS,
-        manifest_text=_incident_manifest(
-            claims=(
-                "claims:\n  terms: [panel crash, log rotation]\n"
-                "  match:\n    type: [failure]\n    project: [widget]\n"
-            )
-        ),
-        why="track widget incidents",
-    )
-    due_state.reconcile(vault)
-
-    preserved = commands.op_preserve_evidence(
-        vault,
-        scope="Widget app",
-        category="Crash logs",
-        filename="panel.log",
-        content="panel froze on load",
-        description="panel crash log",
-    )
-
-    routing = preserved.get("records_routing")
-    assert routing is not None and routing["collection"] == INCIDENTS
-    assert "matched_predicates" not in routing
 
 
 # --- Part 5: the collection's capture method --------------------------------
@@ -2006,12 +1774,14 @@ def test_warm_routing_tracks_the_capture_skill_switch_without_losing_the_collect
     size = max(contract.references[bar.reference]["page_counts"])
     _write_skill_method(tmp_path)
     declaration = f'capture:\n  method: "[[{SKILL_METHOD.removesuffix(".md")}]]"\n'
-    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS + declaration)
+    _write_incidents(tmp_path, claims=_INCIDENT_CLAIMS + _INCIDENT_MATCH + declaration)
     due_state.reconcile(tmp_path, now=NOW)
     gen_dense_vault(tmp_path, size, links_per_note=3)
 
     def advise():
-        return semantic_writes._records_routing_from_terms(tmp_path, ["activation", "capture"])
+        return semantic_writes._records_routing_from_terms(
+            tmp_path, ["activation", "capture"], {"type": ["failure"], "project": ["widget-app"]}
+        )
 
     active = advise()
     assert active and active["method"]["read_ref"] == SKILL_METHOD_REF

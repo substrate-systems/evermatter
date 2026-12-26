@@ -11,10 +11,13 @@ refusal on both the warm and the rebuilt-after-mismatch path.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import threading
 import time
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -23,12 +26,14 @@ from evermatter import (
     call_spans,
     commands,
     foreground_priority,
+    held_fs,
     readiness,
     request_budget,
     reserved_paths,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
+from evermatter.governance import policy
 
 CALLERS = 8
 
@@ -535,9 +540,10 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
     """The locked fail-safe proves its inventory too, not only the seqlock path.
 
     Both optimistic attempts are made to lose their seqlock by bumping the
-    shared token across each walk, so the build falls through to the fail-safe
-    branch that holds the gate for the whole scan.  That branch reads a token as
-    well, and the inventory it returns must carry it.
+    shared token across each walk, as an owner that then ends without saying what
+    it changed. So the build falls through to the fail-safe branch that holds the
+    gate for the whole scan.  That branch reads a token as well, and the
+    inventory it returns must carry it.
     """
 
     vault_root = _vault(tmp_path)
@@ -554,7 +560,7 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
         # Only the two optimistic walks run outside the gate; bumping inside the
         # fail-safe's own scope would wait on the gate that scope is holding.
         if walks <= 2:
-            _bump_generation(vault_root)
+            writer_lease._bump_reserved_identity_generation(manager.config.state_dir, vault_root)
         return original_from_vault(cls, root)
 
     monkeypatch.setattr(
@@ -569,6 +575,214 @@ def test_every_non_nested_build_path_stamps_the_token_its_scan_validated(
     assert catalogue.generation is not None
     assert catalogue.generation == _current_token(manager, vault_root)
     assert reserved_paths.revalidate_identity_catalogue_generation(vault_root) is True
+
+
+@pytest.mark.parametrize("background", [False, True], ids=["foreground", "background"])
+@pytest.mark.parametrize("changed_first", [True, False], ids=["before the names are read", "after"])
+def test_a_private_name_that_changes_during_the_walk_is_read_again_without_another_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed_first: bool, background: bool,
+) -> None:
+    """Catches a start that keeps every save waiting for a whole walk because one save crossed the free ones, and a list
+    that then misses what the save changed."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    owner = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    rewritten, retired, new = names = [
+        f"Knowledge Base/Notes/{note}.md{reserved_paths.RELATIONS_FILE_SUFFIX}" for note in ("one", "two", "three")]
+    for name in (rewritten, retired):
+        (vault_root / name).write_bytes(b"{}\n")
+
+    def save() -> None:
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            with reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=(owner,)):
+                (vault_root / rewritten).rename(vault_root / new)
+                (vault_root / rewritten).write_bytes(b"{}\n")
+                (vault_root / retired).unlink()
+                reserved_paths._note_identity_changes(vault_root, owner, names)
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        assert not reserved_paths._identity_coordination_active(vault_root), "no save waits for this walk"
+        walks += 1
+        if changed_first:
+            save()
+        found = original_from_vault(cls, root, **how)
+        if not changed_first:
+            save()
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+
+    catalogue = reserved_paths._baseline_identity_catalogue(vault_root, background=background)
+
+    assert walks == 1
+    assert catalogue.generation == _current_token(manager, vault_root)
+    for name in (rewritten, new):
+        assert catalogue.descriptor_for(reserved_paths._lstat_identity(vault_root / name)) == owner
+    assert {name for entries in catalogue.published_paths.values() for _owner, name in entries} == {rewritten, new}
+
+
+def _a_private_write(vault_root: Path, writer: str) -> tuple[object, str, str, str, Callable[[], object]]:
+    """The native call that makes the name, as object and attribute, then the owner, the name and the write."""
+    knowledge = vault_root / "Knowledge Base"
+    relations = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    first, second = (f"Knowledge Base/Notes/{note}.md{reserved_paths.RELATIONS_FILE_SUFFIX}" for note in ("one", "two"))
+
+    def install() -> None:
+        content = b"an original"
+        with reserved_paths._subsystem_authority_scope("original_pool"), reserved_paths._stage_owner_chunks(
+            vault_root, vault_root / original, "original-pool", held_fs.Chunks(lambda: [content]),
+            expected_sha256=hashlib.sha256(content).hexdigest(), expected_size=len(content),
+        ) as staged:
+            reserved_paths._install_staged_owner(staged)
+
+    def publish() -> None:
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            reserved_paths._publish_owner_bytes(vault_root, vault_root / first, relations, b"{}\n")
+
+    def move() -> None:
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            reserved_paths._move_owner_file(
+                vault_root, vault_root / first, relations, vault_root / second, relations, replace=False)
+
+    def mirror() -> None:
+        reviewed = policy.observe_authoring_snapshot(vault_root)
+        with reserved_paths._owner_authority_scope("govern_memory"):
+            assert policy.mirror_authoring_workspace(vault_root, reviewed=reviewed, target_documents=(
+                ("scopes/a.yaml", b"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths:\n  - Notes/**\n"),
+            )) == "pending"
+
+    original = f"Knowledge Base/{reserved_paths.ORIGINAL_POOL_DIRNAME}/original.blob"
+    if writer == "install":
+        return held_fs, "install_temporary", "original-pool", original, install
+    if writer == "publish":
+        return held_fs, "publish_bytes", relations, first, publish
+    if writer == "move":
+        (vault_root / first).write_bytes(b"{}\n")
+        with held_fs.acquire(vault_root).require() as filesystem:
+            return type(filesystem), "rename", relations, second, move
+    (knowledge / "_Governance" / "scopes").mkdir(parents=True)
+    return held_fs, "publish_bytes", "governance-tree", "Knowledge Base/_Governance/scopes/a.yaml", mirror
+
+
+@pytest.mark.parametrize("fails", ["during the walk", "after the walk", "before its effect"])
+@pytest.mark.parametrize("writer", ["install", "publish", "move", "mirror"])
+def test_a_private_file_whose_owner_fails_right_after_making_it_is_in_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str, fails: str,
+) -> None:
+    """Catches a list that counts as proved and lacks a private file, because the owner failed before it registered the
+    name, and a whole walk for each try of a write that is refused."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    place, native, owner, name, write = _a_private_write(vault_root, writer)
+    call = getattr(place, native)
+
+    def failing(*arguments, **named):
+        if fails != "before its effect":
+            call(*arguments, **named).require()
+        return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk went away"))
+
+    def save() -> None:
+        with monkeypatch.context() as broken, suppress(RuntimeError, OSError, held_fs.HeldFsError):
+            broken.setattr(place, native, failing)
+            write()
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        walks += 1
+        found = original_from_vault(cls, root, **how)
+        if walks == 1 and fails == "during the walk":
+            save()
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+    catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+    if fails != "during the walk":
+        save()
+        catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+
+    made = fails != "before its effect"
+    assert (vault_root / name).exists() == made
+    assert walks == (2 if made else 1)
+    assert ((owner, name) in {entry for entries in catalogue.published_paths.values() for entry in entries}) == made
+    if made:
+        assert catalogue.generation == _current_token(manager, vault_root)
+        assert catalogue.descriptor_for(reserved_paths._lstat_identity(vault_root / name)) == owner
+
+
+@pytest.mark.parametrize("writer", ["publish", "move", "mirror", "refused stage"])
+def test_a_private_folder_that_a_write_makes_during_the_walk_is_in_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, writer: str,
+) -> None:
+    """Catches a list that counts as proved and lacks a private folder, because the owner registers only the file in it."""
+    vault_root = _vault(tmp_path)
+    manager = _manager(tmp_path, monkeypatch)
+    text = b"governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\npaths:\n  - Notes/**\n"
+    governance = vault_root / "Knowledge Base" / "_Governance"
+    owner, folder = "governance-tree", governance / "scopes"
+    if writer == "move":
+        (governance / "aside").mkdir(parents=True)
+        (governance / "aside" / "a.yaml").write_bytes(text)
+    elif writer == "refused stage":
+        owner, folder = "original-pool", vault_root / "Knowledge Base" / reserved_paths.ORIGINAL_POOL_DIRNAME / "sha256"
+    with held_fs.acquire(vault_root).require() as filesystem:
+        native = type(filesystem)
+    opened = native.file
+
+    def refuses(self, parent, leaf, **how):
+        if how.get("create"):
+            return held_fs.HeldResult(error=held_fs.HeldFsError("IO_REFUSED", "the disk is full"))
+        return opened(self, parent, leaf, **how)
+
+    def save() -> None:
+        if writer == "refused stage":
+            with monkeypatch.context() as broken, reserved_paths._subsystem_authority_scope("original_pool"):
+                broken.setattr(native, "file", refuses)
+                with pytest.raises(held_fs.HeldFsError, match="the disk is full"), reserved_paths._stage_owner_chunks(
+                    vault_root, folder / "original.blob", owner, held_fs.Chunks(lambda: [b"x"]),
+                    expected_sha256=hashlib.sha256(b"x").hexdigest(), expected_size=1,
+                ):
+                    pytest.fail("the stage was refused")
+            return
+        reviewed = policy.observe_authoring_snapshot(vault_root)
+        with reserved_paths._owner_authority_scope("govern_memory"):
+            if writer == "publish":
+                reserved_paths._publish_owner_bytes(vault_root, folder / "a.yaml", owner, text)
+            elif writer == "move":
+                reserved_paths._move_owner_file(
+                    vault_root, governance / "aside" / "a.yaml", owner, folder / "a.yaml", owner, replace=False)
+            else:
+                with monkeypatch.context() as broken:
+                    broken.setattr(held_fs, "publish_bytes", lambda *_arguments, **_named: held_fs.HeldResult(
+                        error=held_fs.HeldFsError("IO_REFUSED", "the disk is full")))
+                    assert policy.mirror_authoring_workspace(
+                        vault_root, reviewed=reviewed, target_documents=(("scopes/a.yaml", text),)) == "pending"
+
+    walks = 0
+    original_from_vault = reserved_paths.IdentityCatalogue.from_vault.__func__
+
+    def crossed_from_vault(cls, root, **how):
+        nonlocal walks
+        walks += 1
+        found = original_from_vault(cls, root, **how)
+        if walks == 1:
+            save()
+        return found
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(crossed_from_vault))
+    catalogue = reserved_paths._baseline_identity_catalogue(vault_root)
+
+    assert folder.is_dir() and walks == 1
+    assert catalogue.generation == _current_token(manager, vault_root)
+    names = {entry for entries in catalogue.published_paths.values() for entry in entries}
+    for made in (folder, folder.parent):
+        assert (owner, made.relative_to(vault_root).as_posix()) in names
 
 
 def test_c6_a_follower_that_outwaits_its_budget_gets_the_typed_unavailable_outcome(

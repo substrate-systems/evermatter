@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
+from test_write_no_loss import _mcp, _mcp_call
 
 from evermatter import (
     capabilities,
@@ -15,6 +16,7 @@ from evermatter import (
     write_intake,
     write_intake_kept,
 )
+from evermatter import vault as vault_module
 from evermatter.__main__ import main as cli_main
 from evermatter.governance import principal as principal_module
 
@@ -222,3 +224,62 @@ def test_human_cli_renders_source_closure_code_message_and_remediation(
     assert "UNRESOLVED_SOURCE_CITATION" in rendered
     assert "do not resolve to captured material" in rendered
     assert "cite_as" in rendered
+
+
+@pytest.mark.parametrize("named_by", ["reply-path", "heading", "page-title"])
+@pytest.mark.parametrize("door", ["create", "set-field", "observation"])
+def test_evidence_kept_as_markdown_is_cited_by_every_name_it_is_served_under(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, door: str, named_by: str,
+) -> None:
+    """Defect: a Markdown original has no identity of its own, so a save that cited it by the path of its own reply, or
+    by a title that a read serves, was refused as uncaptured material."""
+    mcp = _mcp(monkeypatch)
+
+    def call(tool: str, arguments: dict) -> dict:
+        reply = _mcp_call(mcp, tool, arguments)
+        assert not reply.get("error"), reply["error"]
+        return reply
+
+    kept = call("save_evidence", {
+        "scope": "harbour", "category": "plans", "name": "quay.md", "text": "# Quay plan\n\nThe quay opens in spring.",
+    })
+    name = {"reply-path": kept["path"], "heading": "Quay plan", "page-title": "Evidence: quay.md"}[named_by]
+    text = "# Quay opening\n\n## Observations\n\n- [finding] The quay opens in spring. #quay\n"
+    cites = {"sources": [name]} if door == "create" else {}
+    call("create_note", {"title": "Quay opening", "content": text, "unlinked_reason": "It stands alone.", **cites})
+    if door == "set-field":
+        call("edit_note", {
+            "note": "Quay opening", "action": "set_fields", "fields": {"sources": [name]}, "why": "Name the source.",
+        })
+    elif door == "observation":
+        call("add_observation", {
+            "note": "Quay opening", "category": "finding", "text": "The plan names the season.",
+            "links": [{"relation": "derived_from", "page": name}],
+        })
+
+    note, page = next(vault.rglob("Quay opening.md")), next(vault.rglob("quay-notes.md"))
+    cited = vault_module.parse_frontmatter(note.read_text(encoding="utf-8"))[0]["sources"]
+    assert [vault_module.split_wikilink_target(value)[0].endswith("/plans/quay-notes") for value in cited] == [True]
+    assert "Quay opening" in str(vault_module.parse_frontmatter(page.read_text(encoding="utf-8"))[0]["ingested_into"])
+
+
+def test_a_field_cites_a_page_whose_title_starts_like_an_external_locator(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a title such as `Evidence: ferry.txt` was read as an external locator, so no page could be cited by it."""
+    mcp = _mcp(monkeypatch)
+    _mcp_call(mcp, "save_evidence", {
+        "scope": "harbour", "category": "plans", "name": "ferry.txt", "text": "The ferry leaves at noon.",
+    })
+    text = "# Ferry times\n\n## Observations\n\n- [finding] The ferry leaves at noon. #ferry\n"
+    _mcp_call(mcp, "create_note", {"title": "Ferry times", "content": text, "unlinked_reason": "It stands alone."})
+
+    def cite(value: str) -> dict:
+        return _mcp_call(mcp, "edit_note", {
+            "note": "Ferry times", "action": "set_fields", "fields": {"sources": [value]}, "why": "Name the source.",
+        })
+
+    assert cite("message: 4411")["error"]["code"] == source_closure.UNRESOLVED_CODE
+    reply = cite("Evidence: ferry.txt")
+
+    assert not reply.get("error"), reply["error"]

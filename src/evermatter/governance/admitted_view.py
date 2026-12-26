@@ -12,16 +12,22 @@ The view hands SQL three things, and SQL decides every common row from them with
 - `over`, the level of each page that the caller's standing decides outright, and that replaces whatever its row
   says: a tombstone (none, for every caller, the unfiltered owner included) and a named exception, which the
   per-path chain decides before the first governed statement (D4): a page with no simple facts, a failed
-  intent, or a page that an active session grant of the caller names.
+  intent, a page that an active session grant of the caller names, or, for a caller that something can be
+  withheld from, a captured Markdown file that the page beside it withholds.
 
 A page with a current row takes its set's level. A simple page whose row fails only the epoch check takes the
 stale route (D4): Python evaluates its stored subject under the current policy, once for each distinct
 subject, and `stale_level` decides the resulting scope set once for each distinct set. Any other page has no
 answering row and no named exception: it is absent, at level 0.
 
+For a caller that something can be withheld from (`egress.caller_restricted`), a page that
+`_access.yaml` excludes is at level 0 whatever its row or an override says (`excludes`,
+`recall_excluded`). So every governed view and page cut reads it as absent, like a page that a rule
+withholds.
+
 A page cut (D9) outlives its request only in `_KEPT_CUTS`, whose key holds every input that the cut's statement
-reads: the store file and its rows at one stamp, the levels that the view decided from them, and what the stale
-route decides a stored subject from.
+reads: the store file and its rows at one stamp, the levels that the view decided from them, what
+the stale route decides a stored subject from, and the access file that the exclusion comes from.
 """
 
 from __future__ import annotations
@@ -36,7 +42,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
-from . import egress, lifecycle, page_admission, scope_sets, trusted_views
+from ..preserve import MARKDOWN_NOTES_SUFFIX, markdown_originals
+from . import egress, lifecycle, membership, page_admission, scope_sets, trusted_views
 from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
@@ -70,8 +77,10 @@ class PageCut:
 
 #: Page cuts kept across requests: (vault, store file, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
 #: the cut of each floor. The cuts' statement reads the store's rows, the view's four values and, on the stale route,
-#: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. So a caller whose levels
-#: change, a commit and a scope-set pass batch each read cuts of their own. Each entry holds path sets the size of the
+#: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. Where it
+#: leaves out what the access file excludes, the key ends with that file's fingerprint. So a caller
+#: whose levels change, a commit, a scope-set pass batch and an edited exclusion each read cuts of
+#: their own. Each entry holds path sets the size of the
 #: vault (the floors share their path strings), so the memo keeps the few that the callers of one process take.
 _KEPT_CUTS: OrderedDict[tuple, dict[str, PageCut]] = OrderedDict()
 _KEPT_CUTS_MAX = 8
@@ -88,6 +97,20 @@ def forget_cuts(vault_root: Path | None = None) -> None:
         root = Path(vault_root).resolve()
         for key in [key for key in _KEPT_CUTS if Path(key[0]).resolve() == root]:
             del _KEPT_CUTS[key]
+
+
+def described_captures(conn: sqlite3.Connection) -> frozenset[str]:
+    """The stored captured Markdown files that have a page beside them, at `conn`'s snapshot."""
+    pages = trusted_views.source(conn, "store_pages")
+    beside = conn.execute(
+        f"SELECT path FROM {pages} WHERE path LIKE '%.md.md' OR path LIKE ?1", ("%" + MARKDOWN_NOTES_SUFFIX,),  # noqa: S608
+    )
+    files = {path for (page,) in beside for path in markdown_originals(page) if membership.is_captured_text(path)}
+    if not files:
+        return frozenset()
+    return frozenset(path for (path,) in conn.execute(
+        f"SELECT path FROM {pages} WHERE path IN (SELECT value FROM json_each(?1))", (json.dumps(sorted(files)),)  # noqa: S608
+    ))
 
 
 class AdmittedViewUnbuilt(RuntimeError):
@@ -114,6 +137,8 @@ class AdmittedView:
         self._header: tuple | None = None
         self._stale_levels: dict[frozenset[str], int] = {}
         self._indexable = None
+        #: The fingerprint of the access file when it excludes something from this caller, or None.
+        self._access: str | None = None
         self._excluded: dict[str, bool] = {}
         self._lookups: dict = {}
         #: The page cut of each floor read so far, kept until the request ends (`cut`).
@@ -200,7 +225,10 @@ class AdmittedView:
             self._sets = json.dumps(levels, sort_keys=True)
             self._over = json.dumps(over, sort_keys=True)
             # The access file read once for the request; a fail-closed file excludes every path (`access`).
-            self._indexable = access.indexable_filter(self._root)[1]
+            fingerprint, self._indexable = access.request_indexable_filter(self._root)
+            withholds = (self._indexable is not None and basis.filtering
+                         and egress.caller_restricted(self._root, principal=basis.who))
+            self._access = fingerprint if withholds else None
             self._built = True
 
     def _exceptions(
@@ -214,7 +242,13 @@ class AdmittedView:
         # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store
         # (`_active_grants_for_snapshot`): each page keeps its scope set's level and no grant raises it.
         granted = egress.session_grant_paths(self._root, basis) or frozenset()
-        return egress.path_levels(self._root, basis, wanted | granted)
+        levels = egress.path_levels(self._root, basis, wanted | granted)
+        if egress.caller_restricted(self._root, principal=basis.who):
+            files = described_captures(conn) - levels.keys()
+            with egress.release_decision_context(self._root):
+                shown = egress.release_among(self._root, files, level=egress.DISCLOSURE_MIN + 1)
+            levels.update(dict.fromkeys(files - shown, egress.DISCLOSURE_MIN))
+        return levels
 
     def close(self) -> None:
         """End the request's view and drop what it holds. A later `ensure_built` (a worker that kept the request's
@@ -231,6 +265,7 @@ class AdmittedView:
             self._lookups = {}
             self._cuts = {}
             self._indexable = None
+            self._access = None
 
     def require_built(self) -> None:
         if not self._built:
@@ -259,6 +294,11 @@ class AdmittedView:
         """The JSON object of each overridden page's level, which the views join."""
         self.require_built()
         return self._over
+
+    def excludes(self) -> bool:
+        """Whether the pages that the access file excludes are at level 0 for this caller."""
+        self.require_built()
+        return self._access is not None
 
     def include_sensitivity(self) -> bool:
         """Whether the bound request's compiled policy uses effective sensitivity."""
@@ -313,14 +353,25 @@ class AdmittedView:
             excluded = self._excluded[path] = not self._indexable(path)
         return excluded
 
+    def parent_excluded(self, parent: str | None) -> bool:
+        """Whether a page takes its scopes from `parent`, a page that the access file excludes.
+
+        An excluded parent counts as a missing one, whose child has no level (`membership.parents_withheld_by`).
+        The stored scope set holds the parent's scopes, so the view asks at read time. A policy without scopes
+        reads no parent, and there the child stands on its own.
+        """
+        return (parent is not None and self._basis is not None and bool(self._basis.policy.scopes)
+                and self.recall_excluded(parent))
+
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut:
         """The page cut at `floor` for this request, kept with the other floors' cuts until the view closes.
 
         `read` reads the cut of every floor in one statement (`governed_views.page_cut`): each statement decides the
         level of every stored page, so a request that takes a second floor reads nothing more. A worker of the request
         reads at the request's revision, so the first reader's cuts answer for every thread. `store` names the stamp
-        of the rows that `read` reads. With it, cuts kept for the same stamp, the same levels and the same stale route
-        answer without the read, and the cuts read are kept for the next request. A cut's digest names its content, so
+        of the rows that `read` reads. With it, cuts kept for the same stamp, levels, stale route
+        and exclusion answer without the read, and the cuts read are kept for the next request.
+        A cut's digest names its content, so
         a kept cut also keeps what its readers keyed on the digest.
         """
         self.require_built()
@@ -335,6 +386,7 @@ class AdmittedView:
             )
             key = None if store is None else (
                 str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,
+                *(() if self._access is None else (self._access,)),
             )
             cuts = None
             if key is not None:

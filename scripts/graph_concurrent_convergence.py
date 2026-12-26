@@ -41,6 +41,7 @@ BLOCKING_WRITE_SECONDS = 5.0
 def _imports(repo_root: Path) -> dict[str, Any]:
     for name in (
         "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_QUERY_LOG",
         "EVERMATTER_DISABLE_CLIP",
         "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
         "EVERMATTER_DISABLE_RANKING",

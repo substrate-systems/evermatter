@@ -19,7 +19,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from evermatter import call_ledger, cloud_cell, command_surface, guards
+from evermatter import call_ledger, cloud_cell, command_surface, guards, read_door
 from evermatter import server as server_module
 
 
@@ -690,6 +690,80 @@ def test_rotation_bounds_the_live_file_without_breaking_the_chain(
     assert live[0]["prev_hash"] == archived[-1]["row_hash"]
 
 
+def test_rotation_leaves_room_so_the_next_calls_do_not_rotate_again(
+    ledger_dir: Path, monkeypatch
+) -> None:
+    """Rows can grow until the kept count alone is over the size limit. Rotation then ran
+    on every call, and each run rewrote the whole live file."""
+    _drive("browse_memory", {}, _ok)
+    row_bytes = (ledger_dir / "ledger.jsonl").stat().st_size
+    limit = row_bytes * 10
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_ROTATE_BYTES", str(limit))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_KEEP_ROWS", "12")
+
+    for _ in range(40):
+        _drive("browse_memory", {}, _ok)
+
+    archives = list((ledger_dir / "ledger-archive").glob("ledger-*.jsonl"))
+    assert 1 <= len(archives) <= 10
+    # The size is checked before the append, so one call can pass the limit by its own row.
+    assert (ledger_dir / "ledger.jsonl").stat().st_size <= limit + 2 * row_bytes
+
+
+def _kept_sequences(directory: Path) -> list[int]:
+    """Every sequence a reader can still parse from the archive and the live file."""
+    files = [*(directory / "ledger-archive").glob("ledger-*.jsonl"), directory / "ledger.jsonl"]
+    found: list[int] = []
+    for file in files:
+        for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                found.append(json.loads(line)["sequence"])
+            except (ValueError, KeyError):
+                continue
+    return sorted(found)
+
+
+def test_a_rotation_that_stops_halfway_loses_no_row(ledger_dir: Path) -> None:
+    """A full disk stops the archive write partway. The next rotation, after a restart,
+    must not take that part for the whole and drop the rows it never held."""
+    resource = pytest.importorskip("resource")
+    for _ in range(20):
+        _drive("browse_memory", {}, _ok)
+    path = ledger_dir / "ledger.jsonl"
+    limits = dict(rotate_bytes=path.stat().st_size // 2, keep_rows=100)
+
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    # The kernel cuts any write at this size, so the archive write fails partway.
+    resource.setrlimit(resource.RLIMIT_FSIZE, (path.stat().st_size // 3, hard))
+    try:
+        call_ledger._rotate_if_needed(path, **limits)
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+    call_ledger.reset_chain_cache()
+    call_ledger._rotate_if_needed(path, **limits)
+
+    assert len(_rows(ledger_dir)) < 20, "the second rotation must have run"
+    assert _kept_sequences(ledger_dir) == list(range(1, 21))
+
+
+def test_a_truncated_archive_left_behind_is_written_again(ledger_dir: Path) -> None:
+    """A kill under an older release left half an archive under its final name and the
+    live file as it was. Rotating again must write that archive again, not trust it."""
+    for _ in range(20):
+        _drive("browse_memory", {}, _ok)
+    path = ledger_dir / "ledger.jsonl"
+    before = path.read_bytes()
+    limits = dict(rotate_bytes=len(before) // 2, keep_rows=100)
+    call_ledger._rotate_if_needed(path, **limits)
+    (archive,) = (ledger_dir / "ledger-archive").glob("ledger-*.jsonl")
+    archive.write_bytes(archive.read_bytes()[: archive.stat().st_size // 2])
+    path.write_bytes(before)
+
+    call_ledger._rotate_if_needed(path, **limits)
+
+    assert _kept_sequences(ledger_dir) == list(range(1, 21))
+
+
 # ---------------------------------------------------------------- containment
 
 
@@ -1219,6 +1293,62 @@ def test_activation_wrapper_thread_stores_strict_final_flags(
     assert row["error_code"] is None
     assert row.get("activation_result") == observation
     assert ("activation_result" in row) == (observation is not None)
+
+
+@pytest.mark.parametrize("implementation", ["python", "fallback"])
+def test_a_wrapped_call_records_what_served_it_and_the_leafs_own_cpu(
+    vault, ledger_dir, activation_owner, implementation
+):
+    """The judge splits a slow call into work and waiting from these two fields.
+
+    Failure: the leaf span carries no CPU, so every slow call reads as waiting; or the door states
+    `fallback` and the row still says `python`."""
+    from dataclasses import replace
+
+    from evermatter import commands, release_notes
+
+    def leaf(_vault, **_kwargs):
+        if implementation != "python":
+            call_ledger.note_implementation(implementation)
+        until = time.thread_time_ns() + 30_000_000
+        while time.thread_time_ns() < until:
+            pass
+        time.sleep(0.1)
+        return {"abstained": False}
+
+    command = next(item for item in commands.COMMANDS if item.name == "activate_context")
+    command = replace(command, leaf=leaf)
+    wrapper = command_surface.bind_vault(command.leaf, vault, command=command)
+
+    async def dispatch(_context):
+        return await asyncio.to_thread(wrapper, turn="fixture")
+
+    _drive("activate_context", {"turn": "fixture"}, dispatch)
+
+    row = _rows(ledger_dir)[0]
+    running = release_notes.running_version()
+    assert (row["implementation"], row["release"]) == (implementation, running)
+    [span] = [span for span in row["spans"] if span["name"] == "command.leaf"]
+    assert 30_000 <= span["fields"]["thread_cpu_us"] <= (span["ms"] - 90) * 1000
+
+
+@pytest.mark.parametrize(
+    ("reason", "implementation"), [("vault_layout", "fallback"), ("not_a_read", "python")]
+)
+def test_only_a_read_that_the_core_handed_back_counts_as_a_fallback(
+    ledger_dir, reason, implementation
+):
+    """Catches a slow save that the judge books on the core's account, because the door had
+    passed the save on."""
+    async def app(*_asgi):
+        await asyncio.to_thread(_drive, "remember", {"title": "x"}, _ok)
+
+    scope = {"headers": [read_door.pass_header(reason, 2.0)]}
+    asyncio.run(read_door.DoorNoted(app)(scope, None, None))
+
+    [row] = _rows(ledger_dir)
+    assert row["implementation"] == implementation
+    assert f"door.pass.{reason}" in [span["name"] for span in row["spans"]]
 
 
 def test_activation_observation_uses_the_final_postfilter(

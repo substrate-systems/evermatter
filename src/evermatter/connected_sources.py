@@ -30,7 +30,16 @@ STATES = ("on", "off")
 _OWNER_ONLY_COLUMNS = ("personal",)
 _COMMON = {"role", "credential", "url", "deployments", "reason", "max_bytes", "wait_header"}
 #: Only a source paces its requests: it sends several in one call, and a delivery sends one.
-_SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import"}
+_SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import",
+                     "count", "export", "duplicate_window_seconds", "duplicate_fields"}
+#: The source attributes a row may leave out.
+# nosemgrep: ep-word-set -- closed attribute names of the pack's row schema
+_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields"})
+#: The importer formats whose rows are JSON objects, which the row's own import mapping reads (`export`).
+# nosemgrep: ep-word-set -- a closed subset of the importer's own formats
+_EXPORT_FORMATS = ("ndjson", "json-array")
+#: The longest duplicate window a row may name: a day.
+MAX_DUPLICATE_WINDOW_SECONDS = 86_400
 _DESTINATION = _COMMON | {"request", "item_keys", "max_items", "answer"}
 #: The largest answer a row may allow the service to read in memory.
 MAX_ROW_BYTES = 16 * 1024 * 1024
@@ -43,6 +52,23 @@ class Cursor:
     field: str
     #: How many cursor units make one second (`UNITS`).
     per_second: int
+
+
+@dataclass(frozen=True, slots=True)
+class Duplicates:
+    """How two rows of one play reported by two submission paths are found and marked (`source_duplicates`)."""
+
+    window_seconds: int
+    #: The field naming the submission path; a row without it is never matched.
+    client: str
+    #: The field naming the recording, compared when both rows carry it.
+    recording: str
+    #: The fields compared, normalised and case-blind, when either row lacks `recording`.
+    text: tuple[str, ...]
+    #: The boolean field that a marked row gets false in; a row without it counts.
+    counted: str
+    #: The field that a marked row gets its counted partner's item key in.
+    of: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,11 +91,23 @@ class Provider:
     page_param: str = ""
     page_size: int = 0
     items: str = ""
+    #: The path, inside one answer, of the account's oldest item's cursor value; "" when the provider names none.
+    oldest: str = ""
+    #: The URL template that answers the account's item total, on the row's own host; "" for none.
+    count_url: str = ""
+    #: The path of that total inside the count answer.
+    count_value: str = ""
     overlap_seconds: int = 0
     max_pages: int = 0
     collection_title: str = ""
     item_schema: Mapping[str, Any] | None = None
     import_spec: Mapping[str, Any] | None = None
+    #: The export import preset `{name, format, members}`, saved beside the refresh's import; None for none.
+    export_spec: Mapping[str, str] | None = None
+    #: The collection's declared indexes and rollups, as a manifest declares them (`collection.indexes`, `.rollups`).
+    indexes: Mapping[str, Any] | None = None
+    rollups: Mapping[str, Any] | None = None
+    duplicates: Duplicates | None = None
     # A destination row's attributes.
     request: Mapping[str, str] | None = None
     item_keys: tuple[str, ...] = ()
@@ -80,10 +118,14 @@ class Provider:
     def state(self, column: str) -> str:
         return dict(self.deployments)[column]
 
-    def address(self, account: str) -> str:
-        """The source row's URL for `account`, encoded into one path segment, or ValueError when it would leave the row."""
-        built = self.url.replace("{account}", quote(account, safe=""))
-        parts, template = urlsplit(built), urlsplit(self.url)
+    def address(self, account: str, template_url: str | None = None) -> str:
+        """The row's URL for `account`, encoded into one path segment, or ValueError when it would leave the row.
+
+        `template_url` is another of the row's templates, such as its count URL; the same host and prefix rule applies.
+        """
+        template_url = template_url or self.url
+        built = template_url.replace("{account}", quote(account, safe=""))
+        parts, template = urlsplit(built), urlsplit(template_url)
         prefix = template.path.split("{account}", 1)[0]
         # "." and ".." are the URI dot segments (RFC 3986 5.2.4): a server that normalises the path drops or climbs them.
         if account in {".", ".."} or (parts.hostname, parts.port) != (template.hostname, template.port) \
@@ -123,7 +165,7 @@ def _row(entry: registry.Entry) -> Provider:
     allowed = _SOURCE if role == "source" else _DESTINATION
     if unknown := set(attributes) - allowed:
         raise _invalid(key, f"remove the attribute {sorted(unknown)[0]}")
-    if missing := (allowed - {"reason", "wait_header"}) - set(attributes):
+    if missing := (allowed - {"reason", "wait_header"} - _SOURCE_OPTIONAL) - set(attributes):
         raise _invalid(key, f"a {role} row names {sorted(missing)[0]}")
     if attributes["credential"] not in CREDENTIALS:
         raise _invalid(key, f"credential must be one of {', '.join(CREDENTIALS)}")
@@ -167,12 +209,17 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
     raw_page = attributes["page"]
     size = raw_page.get("size") if isinstance(raw_page, Mapping) else None
     if type(size) is not int or not 1 <= size <= 10_000:
-        raise _invalid(key, "page is {param, size, items} with size a whole number from 1 to 10000")
-    page = _names(key, {name: value for name, value in raw_page.items() if name != "size"}, "page", ("param", "items"))
+        raise _invalid(key, "page is {param, size, items, oldest?} with size a whole number from 1 to 10000")
+    oldest = _text(key, raw_page["oldest"], "page.oldest") if "oldest" in raw_page else ""
+    named = dict(raw_page)
+    named.pop("size")
+    named.pop("oldest", None)
+    page = _names(key, named, "page", ("param", "items"))
+    count_url, count_value = _count(key, attributes.get("count"), common["url"])
     collection = attributes["collection"]
-    if not isinstance(collection, Mapping) or set(collection) != {"title", "item_schema"} or not isinstance(
-            collection["item_schema"], Mapping):
-        raise _invalid(key, "collection is {title, item_schema}")
+    if not isinstance(collection, Mapping) or {"title", "item_schema"} - set(collection) or set(collection) - {
+            "title", "item_schema", "indexes", "rollups"} or not isinstance(collection["item_schema"], Mapping):
+        raise _invalid(key, "collection is {title, item_schema, indexes?, rollups?}")
     schema = collection["item_schema"]
     natural_key, fields = schema.get("natural_key"), schema.get("fields")
     if not isinstance(fields, Mapping) or not isinstance(natural_key, list) or not natural_key or any(
@@ -183,17 +230,92 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
             or spec["mapping"].get("rows") != "items[]":
         # The refresh keeps {"items": [...]}, oldest first (source_refresh._document).
         raise _invalid(key, "import is {format, mapping} whose mapping.rows is items[]")
+    _query_shape(key, schema, collection.get("indexes"), collection.get("rollups"))
+    export = _export(key, attributes.get("export"))
+    if export is not None and export["name"] == key:
+        raise _invalid(key, "export.name differs from the row's key, which names the refresh's own import")
     return Provider(
         **common, interval_ms=_whole(key, attributes, "interval_ms", 0, 60_000),
         account=_text(key, attributes["account"], "account"),
         cursor=Cursor(_text(key, cursor["param"], "cursor.param"), _text(key, cursor["item"], "cursor.item"),
                       _text(key, cursor["field"], "cursor.field"), UNITS[cursor["unit"]]),
-        page_param=page["param"], page_size=size, items=page["items"],
+        page_param=page["param"], page_size=size, items=page["items"], oldest=oldest,
+        count_url=count_url, count_value=count_value,
         overlap_seconds=_whole(key, attributes, "overlap_seconds", 0, 30 * 86_400),
         max_pages=_whole(key, attributes, "max_pages", 1, 100),
         collection_title=_text(key, collection["title"], "collection.title"),
-        item_schema=schema, import_spec=spec,
+        item_schema=schema, import_spec=spec, export_spec=export,
+        indexes=collection.get("indexes"), rollups=collection.get("rollups"),
+        duplicates=_duplicates(key, attributes, fields),
     )
+
+
+def _query_shape(key: str, schema: Mapping[str, Any], indexes: Any, rollups: Any) -> None:
+    """Refuse indexes or rollups that the store would refuse on the collection the row declares.
+
+    The store's own validators run here, so a shipped row that a revise would refuse fails the pack load instead of
+    every refresh.
+    """
+    from . import structured_collections
+    from .collection_store import rollups as store_rollups
+    from .query_engine.indexes import IndexDeclarationError, normalize_indexes
+
+    try:
+        normalize_indexes(schema["fields"], indexes)
+        # The private parser is the one a manifest's item_schema goes through; a rollup reads its parsed fields.
+        parsed = structured_collections._parse_schema(1, schema)  # noqa: SLF001
+        store_rollups.normalize(parsed.fields, rollups)
+    except IndexDeclarationError as error:
+        raise _invalid(key, f"collection.indexes: {error.reason} at {error.at}") from error
+    except structured_collections.CollectionError as error:
+        raise _invalid(key, f"collection: {error}") from error
+
+
+def _export(key: str, raw: Any) -> dict[str, str] | None:
+    """A source row's optional export preset: its saved import's name, a JSON-rows format and the members' glob."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping) or set(raw) != {"name", "format", "members"} or raw["format"] not in _EXPORT_FORMATS:
+        raise _invalid(key, f"export is {{name, format, members}} with format one of {', '.join(_EXPORT_FORMATS)}")
+    return {"name": _text(key, raw["name"], "export.name"), "format": raw["format"],
+            "members": _text(key, raw["members"], "export.members")}
+
+
+def _duplicates(key: str, attributes: Mapping[str, Any], fields: Mapping[str, Any]) -> Duplicates | None:
+    """A source row's optional duplicate window and the declared fields it reads and writes."""
+    raw = attributes.get("duplicate_fields")
+    if "duplicate_window_seconds" not in attributes and raw is None:
+        return None
+    window = _whole(key, attributes, "duplicate_window_seconds", 1, MAX_DUPLICATE_WINDOW_SECONDS)
+    names = ("client", "recording", "text", "counted", "of")  # nosemgrep: ep-word-set -- the attribute's own keys
+    if not isinstance(raw, Mapping) or set(raw) != set(names):
+        raise _invalid(key, f"duplicate_fields names exactly {', '.join(names)}, beside duplicate_window_seconds")
+    text = raw["text"]
+    if not isinstance(text, list) or not text:
+        raise _invalid(key, "duplicate_fields.text lists the fields compared when a recording is missing")
+    named = [raw[name] for name in names if name != "text"] + list(text)
+    if any(type(name) is not str or not isinstance(fields.get(name), Mapping) for name in named):
+        raise _invalid(key, "duplicate_fields names fields that collection.item_schema declares")
+    if fields[raw["counted"]].get("type") != "boolean" or fields[raw["of"]].get("type") != "string":
+        raise _invalid(key, "duplicate_fields.counted is a boolean field and duplicate_fields.of a string field")
+    return Duplicates(window, raw["client"], raw["recording"], tuple(text), raw["counted"], raw["of"])
+
+
+def _count(key: str, raw: Any, url: str) -> tuple[str, str]:
+    """A source row's optional count: its URL template, HTTPS on the host of the row's own URL, and its value path."""
+    if raw is None:
+        return "", ""
+    if not isinstance(raw, Mapping) or set(raw) != {"url", "value"} or type(raw["url"]) is not str:
+        raise _invalid(key, "count is {url, value}")
+    template, own = urlsplit(raw["url"]), urlsplit(url)
+    if (
+        template.scheme != "https" or (template.hostname, template.port) != (own.hostname, own.port)
+        or template.username or template.password or template.query or template.fragment
+        or any(ch in raw["url"] for ch in " \n") or raw["url"].count("{account}") != 1
+        or "{account}" not in template.path
+    ):
+        raise _invalid(key, "count.url is one https address on the host of url, with {account} once in its path")
+    return raw["url"], _text(key, raw["value"], "count.value")
 
 
 def _destination(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> Provider:
@@ -233,7 +355,8 @@ def keys(role: str) -> list[str]:
     return [row.key for row in rows() if row.role == role]
 
 
-def _on_here(row: Provider) -> bool:
+def on_here(row: Provider) -> bool:
+    """Whether the row is on in this deployment's column and the deployment setting leaves its host on."""
     from . import acquisition_policy
 
     setting = acquisition_policy.load_setting()
@@ -244,7 +367,7 @@ def available(row: Provider) -> None:
     """Refuse a row that is off in this deployment's column, or whose host the deployment setting turns off."""
     from .cli_ops import OpError
 
-    if not _on_here(row):
+    if not on_here(row):
         raise OpError("CONNECTED_SOURCE_OFF", f"{row.label} is not available on this service.",
                       row.reason or f"{row.label} is turned off here; nothing was sent.",
                       details={"committed": False, "provider": row.key})
@@ -267,9 +390,13 @@ def contract(role: str) -> dict[str, Any]:
     for row in rows():
         if row.role != role:
             continue
-        entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": _on_here(row)}
+        entry: dict[str, Any] = {"provider": row.key, "name": row.label, "available_here": on_here(row)}
         if role == "source":
             entry.update({"account": row.account, "collection": row.collection_title})
+            if row.export_spec is not None:
+                entry["export_mapping"] = row.export_spec["name"]
+            if row.duplicates is not None:
+                entry["duplicate_fields"] = {"counted": row.duplicates.counted, "of": row.duplicates.of}
         else:
             entry.update({"item_keys": list(row.item_keys), "max_items": row.max_items})
         listed.append(entry)

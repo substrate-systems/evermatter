@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -350,6 +351,78 @@ def test_an_unlinked_reason_on_a_page_that_takes_no_link_review_is_ignored_and_t
     assert "Opens at nine" in text and "Sells seeds and bulbs." in text
 
 
+_NOT_RECORDED = "No link review applies to this page, so the unlinked reason was not recorded."
+
+
+@pytest.mark.parametrize("previewed", [False, True])
+def test_the_reason_of_the_first_note_is_recorded_and_carries_later_edits(build, vault, previewed) -> None:
+    shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
+    shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
+    first = {
+        "title": "Kiln schedule", "type": "insight", "unlinked_reason": "No existing pages yet.",
+        "content": "# Kiln schedule\n\n## Observations\n\n- [finding] Bisque firing takes nine hours\n",
+    }
+
+    async def scenario(client):
+        preview = await _call(client, "create_note", {**first, "preview": True}) if previewed else {}
+        bound = {"review": preview["review_token"]} if "review_token" in preview else {}
+        created = await _call(client, "create_note", {**first, **bound})
+        second = await _new_note(client, "Glaze recipe")
+        added = await _call(client, "add_observation", {
+            "note": "Kiln schedule", "category": "finding", "text": "Glaze firing takes twelve hours",
+        })
+        return preview, created, second, added
+
+    preview, created, second, added = _session(build(), scenario)
+
+    assert "'ignored'" not in str(preview), preview
+    assert "error" not in created and _NOT_RECORDED not in str(created), created
+    assert "error" not in second, second
+    assert "error" not in added, added
+    assert "Glaze firing takes twelve hours" in _vault_text(vault, "Kiln schedule")
+    reviews = (vault / "Knowledge Base" / "_Schema" / "relation-reviews").glob("*.json")
+    stored = {(record["kind"], record["reason"]) for record in map(json.loads, (p.read_text("utf-8") for p in reviews))}
+    assert ("reviewed_none", "No existing pages yet.") in stored, stored
+
+
+def test_a_dated_line_whose_kind_repeats_its_category_lands_and_a_contradiction_does_not(build, vault) -> None:
+    """Defect: a new fact with its date was refused, because the caller sent the label `fact` in `kind` as well."""
+    async def scenario(client):
+        await _new_note(client, "Kiln schedule")
+        line = {"note": "Kiln schedule", "text": "Glaze firing takes twelve hours", "as_of": "2026-05-04"}
+        contradicting = await _call(client, "add_observation", {**line, "category": "routine", "kind": "fact"})
+        added = await _call(client, "add_observation", {**line, "category": "fact", "kind": "fact"})
+        return contradicting, added
+
+    contradicting, added = _session(build(), scenario)
+
+    assert contradicting.get("error", {}).get("code") == "UNSUPPORTED_SEMANTIC_KIND", contradicting
+    assert "error" not in added, added
+    stored = _vault_text(vault, "Kiln schedule")
+    assert stored.count("Glaze firing takes twelve hours") == 1 and "2026-05-04" in stored
+
+
+def test_a_first_note_without_a_reason_goes_stale_when_a_second_page_exists(build, vault) -> None:
+    shutil.rmtree(vault / "Knowledge Base" / "Notes", ignore_errors=True)
+    shutil.rmtree(vault / "Knowledge Base" / "Entities", ignore_errors=True)
+
+    async def scenario(client):
+        created = await _call(client, "create_note", {
+            "title": "Kiln schedule", "type": "insight",
+            "content": "# Kiln schedule\n\n## Observations\n\n- [finding] Bisque firing takes nine hours\n",
+        })
+        await _new_note(client, "Glaze recipe")
+        added = await _call(client, "add_observation", {
+            "note": "Kiln schedule", "category": "finding", "text": "Glaze firing takes twelve hours",
+        })
+        return created, added
+
+    created, added = _session(build(), scenario)
+
+    assert "error" not in created, created
+    assert added.get("error", {}).get("code") == "RELATION_DISPOSITION_STALE", added
+
+
 def test_a_stale_unit_id_is_refused_and_leaves_the_page_unchanged(build, vault) -> None:
     async def scenario(client):
         await _new_note(client, "Jitter policy")
@@ -627,9 +700,23 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
 
     refused = _session(build(), scenario)
 
-    assert refused["error"]["code"] == "missing_semantic_unit"
+    assert refused["error"]["code"] == "MISSING_SEMANTIC_UNIT"
     assert "## Observations" in refused["error"]["message"] and "- [" in refused["error"]["message"]
     assert _vault_text(vault, "Plain prose") == ""
+
+
+def test_a_note_without_a_unit_or_a_link_is_refused_with_an_upper_case_code_and_both_fixes(build, vault) -> None:
+    """Defect: a new note with neither a unit nor a link was refused with the lower-case code `missing_semantic_unit`,
+    and its remediation named the unit only, so the corrected call was refused again for the link."""
+    async def scenario(client):
+        return await _call(client, "create_note", {
+            "title": "Bare prose", "type": "insight", "content": "# Bare prose\n\nJust prose.\n"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["code"] == "MISSING_SEMANTIC_UNIT"
+    assert "## Observations" in error["message"] and "unlinked_reason" in error["message"]
+    assert _vault_text(vault, "Bare prose") == ""
 
 
 def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:

@@ -101,13 +101,13 @@ def test_withheld_collection_claims_do_not_change_visible_claim_routing(
     from evermatter.governance.principal import owner_principal, request_scope
 
     populations: list[tuple[str, ...]] = []
-    real_route = collection_claims.route
+    real_route = collection_claims.route_turn
 
     def route(terms, targets):
         populations.append(tuple(target.collection for target in targets))
         return real_route(terms, targets)
 
-    monkeypatch.setattr(collection_claims, "route", route)
+    monkeypatch.setattr(collection_claims, "route_turn", route)
 
     vault = tmp_path / "vault"
     vault.mkdir()
@@ -2281,6 +2281,10 @@ def test_the_recent_edits_are_identical_to_the_full_sort(
     monkeypatch.setattr(working_set, "_is_current_page", lambda *_a, **_k: True)
     monkeypatch.setattr(working_set, "_recent_planning", lambda *a, **k: ())
     monkeypatch.setattr(working_set, "_recent_frontmatter_statement", lambda *a, **k: "")
+    # The registry's pages have no files here, and a captured session that is gone is left out.
+    monkeypatch.setattr(
+        working_set.working_set_index, "page_signatures", lambda _root, paths: {path: "here" for path in paths}
+    )
     collections = frozenset({"Knowledge Base/Records/Depot Stock"})
     for seed in range(400):
         mtimes = _random_registry(seed)

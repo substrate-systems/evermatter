@@ -431,8 +431,8 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     link_keys = {
         _link_key(raw)
         for key, raw in graph.execute(
-            f"SELECT lookup_key, raw_target FROM {epistemic_graph.trusted_source(graph, 'graph_dependencies')} "
-            "WHERE source_path=?", (rel_path,)
+            f"SELECT lookup_key, raw_target FROM {epistemic_graph.trusted_source(graph, 'graph_dependencies')} d "
+            f"WHERE source_path=? AND {epistemic_graph.outside_frontmatter_sql(graph, 'd')}", (rel_path,)
         )
         if not epistemic_graph.is_name_mention_dependency(str(key), str(raw))
     }

@@ -5,7 +5,7 @@ last change. It reads types and times only: never a field name, a value's words 
 the date passed while the row stayed as it was; it never says that anything renewed, ended or is overdue, and no
 write is needed to clear it. A value that was already past when the row was written never fires.
 
-`mark` puts the age and the notes on a `query_records` row. Who may see an age is the caller's decision.
+`mark` puts the age and the notes on a row that a reply shows. Who may see an age is the caller's decision.
 """
 
 from __future__ import annotations
@@ -126,32 +126,40 @@ def summary(noted: Iterable[tuple[str, str, tuple[str, ...]]]) -> str | None:
 
 
 def mark(rows: Sequence[Any], ages: Sequence[Any], fields: Mapping[str, Any], day: Day,
-         links: Mapping[str, bool] | None = None) -> None:
+         links: Mapping[str, bool] | None = None, *, values: Sequence[Mapping[str, Any]] | None = None) -> list[bool]:
     """Put on each row its last change, that change's basis when it is only a bound, and its date-passed notes.
 
     ``ages`` holds, for each row in order, an object with ``changed`` and ``basis`` (`collection_store.row_ages.Age`),
     or None for a row with no known age, which is left as it is. ``links`` is None for a caller from whom no link
     can be held back; otherwise it maps each field that can hold a link to whether a served row shows all of it.
     A row shows its age only when it shows a value for each of them; any other row's `changed` reads `WITHHELD`,
-    with no basis and no note.
+    with no basis and no note. ``values`` holds each row's shown fields where the reply nests them in an object of
+    their own, such as an exact-title match; None when the row itself holds them.
+
+    Returns, for each row, whether its age reaches the caller, so that another signal which moves with each write
+    to the row, such as its id, goes to the same rows.
     """
     dates = date_fields(fields)
-    for row, age in zip(rows, ages, strict=True):
+    told = []
+    for row, age, shown in zip(rows, ages, rows if values is None else values, strict=True):
         if not isinstance(row, dict) or age is None:
+            told.append(False)
             continue
         taken = set(fields) | set(row)
         slot = _slot(CHANGED, taken)
         # The test reads the served row alone: a held-back link reads like one never saved, so both rows lose
         # their age alike, and an array or object of links can drop a member unseen, so it never passes.
-        if links is not None and not all(whole and row.get(name) is not None for name, whole in links.items()):
+        told.append(links is None or all(whole and shown.get(name) is not None for name, whole in links.items()))
+        if not told[-1]:
             row[slot] = WITHHELD
             continue
-        found = notes(list(row.items()), dates, age.changed, day)
+        found = notes(list(shown.items()), dates, age.changed, day)
         row[slot] = age.changed
         if age.basis is not None:
             row[_slot(BASIS, taken)] = age.basis
         if found:
             row[_slot(DATE_PASSED, taken)] = list(found)
+    return told
 
 
 def widest(fields: Mapping[str, Any]) -> dict[str, Any]:

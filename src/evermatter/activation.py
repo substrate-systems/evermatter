@@ -27,7 +27,7 @@ from . import (
 from . import find as find_module
 from .audit import AuditFinding
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
-from .vault import content_hash, find_body_wikilinks, kb_root
+from .vault import content_hash, find_body_wikilinks, iter_wikilinks, kb_root
 
 ACTIVATION_CATEGORIES: tuple[str, ...] = (
     "unregistered_relation",
@@ -82,8 +82,7 @@ def scan(vault_root: Path) -> ActivationScan:
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
         keep=lambda rel, content: egress.content_permits(vault_root, rel, who, snapshot=content),
     )
-    # One unit per page, as in the audit's page walk. A store-mode walk holds a pooled read snapshot here,
-    # which no request waits on.
+    # One unit per page, as in the audit's page walk. A bulk pass holds no snapshot of the store here.
     for page in foreground_priority.yielding_in_bulk(corpus):
         if not is_eligible_governed_page(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
@@ -427,7 +426,7 @@ def _frontmatter_links(value: Any) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        matches = _WIKILINK_RE.findall(value)
+        matches = [match.group(1) for match in iter_wikilinks(_WIKILINK_RE, value)]
         return (
             [item.strip() for item in matches]
             if matches

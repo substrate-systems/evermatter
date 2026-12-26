@@ -198,6 +198,7 @@ def test_server_bootstrap_applies_dotenv_resource_budget_before_numpy_import(
     env = os.environ | {
         "EVERMATTER_HOSTED_CELL": "0",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)
@@ -233,6 +234,7 @@ def test_server_bootstrap_keeps_hosted_dotenv_resource_budget_isolated(tmp_path:
     env = os.environ | {
         "EVERMATTER_HOSTED_CELL": "1",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)
@@ -274,6 +276,7 @@ def test_server_bootstrap_keeps_cloud_dotenv_resource_budget_isolated(tmp_path: 
     env = os.environ | {
         "EVERMATTER_CLOUD_CELL": "1",
         "EVERMATTER_RUNTIME_PROBE": str(probe),
+        "EVERMATTER_FOLDER_ENV": str(tmp_path),
         "PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parents[1] / 'src'}",
     }
     env.pop("EVERMATTER_CPU_THREADS", None)
@@ -464,7 +467,7 @@ def test_a_default_thread_count_applies_only_while_the_budget_is_unset(monkeypat
     EVERMATTER_CPU_THREADS still wins, and a one-CPU host is never oversubscribed."""
 
     def configured(**kwargs) -> tuple[int, int]:
-        options = types.SimpleNamespace()
+        options = types.SimpleNamespace(add_session_config_entry=lambda _key, _value: None)
         runtime_resources.configure_onnx_session_options(options, **kwargs)
         return options.intra_op_num_threads, options.inter_op_num_threads
 
@@ -636,7 +639,7 @@ def test_framework_adapters_receive_explicit_thread_budget(monkeypatch: pytest.M
     monkeypatch.setattr(embedding_backend, "_resolve", lambda *_args: "model-file")
     embedding_backend._TorchEncoder("model", "cpu", False)
 
-    options = types.SimpleNamespace()
+    options = types.SimpleNamespace(add_session_config_entry=lambda _key, _value: None)
     session = types.SimpleNamespace(get_inputs=lambda: [])
     ort = types.SimpleNamespace(
         SessionOptions=lambda: options,
@@ -973,7 +976,7 @@ def test_service_onnx_session_obeys_reported_default_budget(monkeypatch):
     monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
     monkeypatch.delenv("EVERMATTER_CPU_THREADS", raising=False)
     monkeypatch.setattr(runtime_resources, "effective_online_cpus", lambda: 2)
-    options = types.SimpleNamespace()
+    options = types.SimpleNamespace(add_session_config_entry=lambda _key, _value: None)
     runtime_resources.configure_onnx_session_options(options, default_threads=2)
     assert options.intra_op_num_threads == runtime_resources.resolve_policy().cpu_threads == 1
 
@@ -993,6 +996,24 @@ def test_media_session_disables_prepacking_only_when_weights_are_shared(monkeypa
 
     assert options.get_session_config_entry("session.disable_prepacking") == prepacking
     assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+
+
+@pytest.mark.parametrize(
+    "configure",
+    [runtime_resources.configure_onnx_session_options, runtime_resources.configure_onnx_media_session_options],
+    ids=["text", "media"],
+)
+def test_a_session_does_not_spin_while_it_waits(monkeypatch, configure):
+    monkeypatch.setenv("EVERMATTER_ONNX_SHARE_WEIGHTS", "0")
+    entries: list[tuple[str, str]] = []
+    options = types.SimpleNamespace(add_session_config_entry=lambda key, value: entries.append((key, value)))
+
+    configure(options, default_threads=2)
+
+    assert sorted(entries) == [
+        ("session.inter_op.allow_spinning", "0"),
+        ("session.intra_op.allow_spinning", "0"),
+    ]
 
 
 def test_service_bulk_cannot_reacquire_ahead_of_an_admitted_small_caller(monkeypatch):

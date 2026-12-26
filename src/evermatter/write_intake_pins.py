@@ -49,6 +49,7 @@ _ID = re.compile(r"[0-9a-f]{32}")
 #: `client_artifacts`), so a stored call's handles are found in either argument form.
 _REFERENCE = "download_url"
 _FILE_ID = "file_id"
+_SELECTED = "selected_file_id"
 _FILE_PARAMETERS = "openai/fileParams"
 _CHUNK = 1024 * 1024
 
@@ -211,6 +212,25 @@ def _file_lists(arguments: Mapping[str, Any], declared: FileParameters) -> Itera
             yield name, files
 
 
+def files_sent(arguments: Mapping[str, Any], declared: FileParameters) -> list[Any]:
+    """The handle of every file that the leaf call `arguments` stores: an adoption stores only the one that it selects."""
+    files = [item for _, items in _file_lists(arguments, declared) for item in items]
+    if not isinstance(adoption := arguments.get("adoption"), Mapping):
+        return files
+    selected = str(adoption.get(_SELECTED)).strip()
+    return [item for item in files if isinstance(item, Mapping) and str(item.get(_FILE_ID)).strip() == selected]
+
+
+def sends_every_pin(arguments: Mapping[str, Any], vault_root: Path, file_states: str | None, stored: frozenset[str],
+                    declared: FileParameters) -> bool:
+    """Whether `arguments` send every pinned file of a kept row, by its handle or by its bytes, which are in `stored`."""
+    sent = {item.get(_REFERENCE) for item in files_sent(arguments, declared) if isinstance(item, Mapping)}
+    if not (left := {SCHEME + pin_id for pin_id in pinned_ids(file_states)} - sent):
+        return True
+    kept = kept_contents(vault_root, file_states)
+    return kept is not None and all(stored.issuperset(kept[handle]) for handle in left)
+
+
 def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str, Any] | None:
     """`arguments` with each staged file named by its bytes; None when they name no staged file.
 
@@ -219,11 +239,66 @@ def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str
     held = _DEFERRAL.get()
     if held is None:
         return None
-    contents: dict[str, list[str]] = {}
-    for file in (*held.files(), *held.stored()):
-        contents.setdefault(file.reference, []).append("sha256:" + file.sha256)
-    named, used = _replaced(arguments, contents, declared)
+    named, used = _replaced(arguments, _contents((*held.files(), *held.stored())), declared)
     return named if used else None
+
+
+#: The bytes of a save's files as `sha256:<digest>`, by the reference under which the call names each file.
+Contents = Mapping[str, list[str]]
+
+
+def stored_contents() -> Contents:
+    """The bytes of the files that the save whose exit runs now stored, or found stored already."""
+    return _contents(stored())
+
+
+def all_bytes(contents: Contents) -> frozenset[str]:
+    """The bytes of every file of `contents`, whatever its reference."""
+    return frozenset(data for named in contents.values() for data in named)
+
+
+def _contents(files: Iterable[Waiting | Stored]) -> Contents:
+    contents: dict[str, list[str]] = {}
+    for file in files:
+        contents.setdefault(file.reference, []).append("sha256:" + file.sha256)
+    return contents
+
+
+def kept_contents(vault_root: Path, file_states: str | None) -> Contents | None:
+    """The bytes of a kept row's pinned files; None where the record of one cannot be read."""
+    contents: dict[str, list[str]] = {}
+    for pin_id in pinned_ids(file_states):
+        try:
+            record = json.loads((_store(vault_root) / f"{pin_id}.json").read_text(encoding="utf-8"))
+            contents[SCHEME + pin_id] = ["sha256:" + record["sha256"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+    return contents
+
+
+def by_contents(arguments: Mapping[str, Any], contents: Contents, declared: FileParameters) -> dict[str, Any]:
+    """The leaf call `arguments` with each file of `contents` named by its bytes: no link, no name, and no file id.
+
+    A transcription and an adoption name their file by that id, so they name the bytes here too. Both lists are
+    sorted: the order in which a call sends its files saves nothing.
+    """
+    written, used = _replaced(arguments, contents, declared)
+    named: dict[str, str] = {}
+    for name, items in _file_lists(written, declared):
+        by_bytes = []
+        for item in items:
+            if isinstance(item, Mapping) and item.get(_REFERENCE) in used:
+                named[str(item.get(_FILE_ID)).strip()] = item = item[_REFERENCE]
+            by_bytes.append(item)
+        written[name] = sorted(by_bytes, key=str)
+    for name in declared.transcriptions:
+        if isinstance(items := written.get(name), list):
+            written[name] = sorted((
+                {**item, _FILE_ID: named.get(str(item[_FILE_ID]).strip(), item[_FILE_ID])}
+                if isinstance(item, Mapping) and _FILE_ID in item else item for item in items), key=str)
+    if isinstance(adoption := written.get("adoption"), Mapping) and _SELECTED in adoption:
+        written["adoption"] = {**adoption, _SELECTED: named.get(str(adoption[_SELECTED]).strip(), adoption[_SELECTED])}
+    return written
 
 
 def _release(file: Waiting) -> None:
@@ -286,7 +361,7 @@ def holding(pinning: Pinning) -> Iterator[bool]:
                 _release(file)
 
 
-def _replaced(arguments: Mapping[str, Any], references: Mapping[str, list[str]],
+def _replaced(arguments: Mapping[str, Any], references: Contents,
               declared: FileParameters) -> tuple[dict[str, Any], set[str]]:
     """Rename only declared handles, in their original order."""
     written = dict(arguments)

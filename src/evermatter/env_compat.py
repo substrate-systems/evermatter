@@ -22,7 +22,8 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from typing import NamedTuple, TypeVar
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,13 @@ IMPORT_NAMES = ("evermatter", "exomem", "kb_mcp")
 # Closed set of setting names (without prefix) that this code itself defines, never a customer's.
 # nosemgrep: ep-word-set -- the closed set is stated in the comment above
 PLACEMENT_SETTINGS = frozenset({"VAULT_PATH", "STATE_ROOT", "HOSTED_STATE_ROOT"})
+
+#: The setting that asks for the `.env` of one folder; `folder_settings` reads it from the process environment alone.
+FOLDER_SETTING = "EVERMATTER_FOLDER_ENV"
+
+#: The names that a comparison of a file's paths takes from the environment: the user's own folders.
+# nosemgrep: ep-word-set -- closed by the operating systems' own variables, not a customer's vocabulary
+_HOME_NAMES = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA")
 
 
 class Conflict(NamedTuple):
@@ -350,18 +358,80 @@ def refuse_placement_conflicts_across(sources: Iterable[Mapping[str, str]], *, s
         )
 
 
+def compared_settings(dotenv_path: str | os.PathLike[str]) -> dict[str, str | None]:
+    """The values a `.env` file sets, under the names it uses, to compare and never to apply.
+
+    A `${NAME}` takes its value from the lines above it, or from `_HOME_NAMES`. A line that needs any other name of
+    the environment has the value None: the file does not count, or that is not decided yet.
+    """
+    from dotenv.main import DotEnv
+    from dotenv.variables import Variable, parse_variables
+
+    values: dict[str, str | None] = {}
+    known = {name: value for name in _HOME_NAMES if (value := os.environ.get(name))}
+    for name, value in DotEnv(dotenv_path, interpolate=False, encoding="utf-8").parse():
+        parts = list(parse_variables(value or ""))
+        if any(isinstance(part, Variable) and part.name not in known
+               and (part.default is None or part.name in os.environ) for part in parts):
+            values[name] = None
+            known.pop(name, None)
+        else:
+            values[name] = known[name] = "".join(part.resolve(known) for part in parts)
+    return values
+
+
+def settings_in(text: str) -> dict[str, str | None]:
+    """The settings of this product, of fastmcp and of its GitHub sign-in that `.env` text holds, under upper-case
+    names: Windows knows a name in any case. python-dotenv reads the text, as it does for the server that loads it."""
+    from io import StringIO
+
+    from dotenv.main import DotEnv
+
+    ours = (*SETTING_PREFIXES, "FASTMCP_", "GITHUB_CLIENT_")
+    bindings = DotEnv(None, stream=StringIO(text), interpolate=False).parse()
+    return {name.upper(): value for name, value in bindings if name.upper().startswith(ours)}
+
+
 def dotenv_settings(
     dotenv_path: str | os.PathLike[str] | None = None,
 ) -> tuple[dict[str, str], list[Conflict]]:
     """The values a `.env` file sets, renamed into `EVERMATTER_X`, with the file's own conflicts.
 
     The caller passes a trusted path: one that `dotenv_guard` checked, or the installer's `service.env`, which
-    `agenda_session` reads.
+    `agenda_session` reads. Two names have no effect in any `.env`: `EVERMATTER_FOLDER_ENV`, which only the process
+    environment may set, and `FASTMCP_ENV_FILE`, which would send fastmcp to a file that no guard has checked.
     """
     import dotenv
 
     renamed, conflicts = rename_settings(dotenv.dotenv_values(dotenv_path))
-    return {name: value for name, value in renamed.items() if value is not None}, conflicts
+    return {
+        name: value for name, value in renamed.items()
+        # On Windows the environment knows a name in any case.
+        if value is not None and emitted_name(name.upper()) not in (FOLDER_SETTING, "FASTMCP_ENV_FILE")
+    }, conflicts
+
+
+@contextmanager
+def no_dotenv_autoload() -> Iterator[None]:
+    """Keep a library from loading a `.env` that it looks for by itself while it is imported.
+
+    `magika`, which markitdown imports, loads one from its own checkout. python-dotenv does nothing under this name.
+    """
+    name = "PYTHON_DOTENV_DISABLED"
+    before = os.environ.get(name)
+    os.environ[name] = "1"
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = before
+
+
+def is_fastmcp_setting(name: str) -> bool:
+    """Whether fastmcp reads this setting, in any case: its `home` holds the local session store."""
+    return name.upper().startswith("FASTMCP_")
 
 
 def apply_settings(settings: Mapping[str, str], *, override: bool) -> bool:
@@ -376,6 +446,7 @@ def apply_settings(settings: Mapping[str, str], *, override: bool) -> bool:
 
 def load_dotenv(
     dotenv_path: str | os.PathLike[str] | None = None, *, override: bool = False, use_placement: bool = True,
+    use_fastmcp: bool = True,
 ) -> bool:
     """Load a `.env` file after renaming its alias names, so only `EVERMATTER_X` reaches the environment.
 
@@ -384,8 +455,11 @@ def load_dotenv(
     `EVERMATTER_X` would; without it, an exported value stays. A placement conflict
     inside the file raises `SettingsConflict`. A managed worker already has
     its placement from the supervisor, so it only applies other settings here.
+    A command, unlike a server, leaves out fastmcp's own settings.
     """
     settings, conflicts = dotenv_settings(dotenv_path)
+    if not use_fastmcp:
+        settings = {name: value for name, value in settings.items() if not is_fastmcp_setting(name)}
     if not use_placement:
         settings = {name: value for name, value in settings.items()
                     if not name.startswith(CANONICAL_PREFIX) or name[len(CANONICAL_PREFIX):] not in PLACEMENT_SETTINGS}

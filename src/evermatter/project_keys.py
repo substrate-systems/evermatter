@@ -17,11 +17,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -124,6 +123,9 @@ class ProjectRegistry:
     # `binding_findings` read that.
     project_to_repositories: dict[str, tuple[str, ...]] = field(default_factory=dict)
     project_to_workspaces: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # False when a registry is there and could not be read, so these are the built-in keys. A vault with no registry
+    # reads as True: it declares no project.
+    readable: bool = field(default=True, compare=False)
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -241,14 +243,15 @@ def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> Pr
         log.warning(
             "project-keys.yaml unreadable (%s); using built-in fallback set", e
         )
-        return _fallback_registry()
+        # A guarded read reports a missing file as its own error, whose cause says so.
+        return replace(_fallback_registry(), readable=isinstance(e.__cause__, FileNotFoundError))
 
     registry = _registry_from_data(data)
     if registry is None:
         log.warning(
             "project-keys.yaml has no `projects:` mapping; using fallback"
         )
-        return _fallback_registry()
+        return replace(_fallback_registry(), readable=False)
     for finding in registry.binding_findings():
         # The owner sees the same findings in the audit (`project_binding`); a log line is for the operator.
         log.warning("project-keys.yaml: %s", finding)
@@ -272,6 +275,8 @@ class ProjectBindings:
     #: Each registered key's display name: the last segment of its registered folder. No default: a mappingproxy
     #: default is refused by dataclasses before Python 3.12, and `of` always passes it.
     labels: Mapping[str, str]
+    #: `ProjectRegistry.readable`: False when these are the built-in keys because the vault's registry could not be read.
+    readable: bool = True
 
     @classmethod
     def of(cls, registry: ProjectRegistry) -> ProjectBindings:
@@ -287,6 +292,7 @@ class ProjectBindings:
                 key: str(registry.folder_for(key) or key).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] or key
                 for key in registry.keys
             }),
+            readable=registry.readable,
         )
 
     def working_subjects(
@@ -576,13 +582,12 @@ def project_parent_rel(vault_root: Path) -> str | None:
     return None if parent is None else parent.relative_to(vault_root).as_posix()
 
 
-def child_folder_names(directory: Path) -> list[str]:
-    """Names of the folders already on disk directly under `directory`."""
-    try:
-        with os.scandir(directory) as entries:
-            return sorted(entry.name for entry in entries if entry.is_dir())
-    except OSError:
-        return []
+def child_folder_names(vault_root: Path, directory: Path) -> list[str]:
+    """Names of the folders directly under `directory`; stored folders come from the store."""
+    from .vault_store import directory as store_directory
+
+    root = Path(vault_root).resolve()
+    return store_directory.folder_names(root, directory.resolve().relative_to(root).as_posix())
 
 
 def _title_case_slug(key: str, existing: Iterable[str] = ()) -> str:
@@ -620,7 +625,11 @@ def require_portable_folder(folder: object) -> str:
     return folder
 
 
-class ProjectKeyTypoError(ValueError):
+class InvalidProjectKeyError(ValueError):
+    """A project key that the registry cannot take. Its text says what to change."""
+
+
+class ProjectKeyTypoError(InvalidProjectKeyError):
     """Raised when a new key looks like a typo of an existing registered key.
 
     The caller's natural response is to re-call with the suggested key
@@ -738,13 +747,15 @@ def plan_project_keys(
     seen: set[str] = set()
     parent = project_folder_parent(root)
     known_folders = sorted(
-        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(parent)))
+        set(proposed_folders.values()) | (set() if parent is None else set(child_folder_names(root, parent)))
     )
     for raw in keys:
         if type(raw) is not str or not _SLUG_RE.fullmatch(raw):
-            raise ValueError(
+            spelled = "-".join(raw.lower().split()) if type(raw) is str else ""
+            hint = f". Use {spelled!r}" if _SLUG_RE.fullmatch(spelled) else ""
+            raise InvalidProjectKeyError(
                 f"project key {raw!r} is not a valid slug "
-                f"(must match {_SLUG_RE.pattern}; lowercase + dashes)"
+                f"(must match {_SLUG_RE.pattern}; lowercase + dashes){hint}"
             )
         if raw in seen:
             continue

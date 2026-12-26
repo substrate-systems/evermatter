@@ -25,6 +25,7 @@ from hook_requests import answer_requests
 from evermatter import episode_capture, prominence
 from evermatter._hooks import evermatter_capture_nudge as hook
 from evermatter._hooks import evermatter_retrieve_nudge as retrieve_hook
+from evermatter._hooks import evermatter_tool_result as tool_result_hook
 
 SESSION = "session-episode-under-test"
 SUBSTANTIVE = "We compared the two lamps and settled the finish. " + "x" * 400
@@ -98,10 +99,13 @@ def _stop(
     *,
     session: str = SESSION,
     active: bool = False,
+    message: str | None = None,
 ) -> dict | None:
     event: dict = {"session_id": session}
     if transcript is not None:
         event["transcript_path"] = str(transcript)
+    if message is not None:  # Codex hands the Stop hook its final reply directly
+        event["last_assistant_message"] = message
     if active:
         event["stop_hook_active"] = True
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
@@ -130,7 +134,7 @@ def _stops(monkeypatch, capsys, tmp_path, count: int, *, landed: bool = True) ->
 def test_the_ask_comes_after_k_substantive_turns_with_the_session_key(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
 
     # Substantial turns with no landing are silent: the ask is what covers them.
@@ -152,7 +156,7 @@ def test_the_key_survives_a_simulated_compaction(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """After compaction the transcript is different; the session is not."""
-    k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     first = _stops(monkeypatch, capsys, tmp_path, k)[-1]
     monkeypatch.setattr(hook.time, "time", lambda: 10**12)
     compacted = _claude_turn(
@@ -184,7 +188,7 @@ def test_only_a_successful_record_resets_coverage(
     text: str,
     failed: bool,
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     other = _transcript(tmp_path, text, tool=tool, tool_input=tool_input, failed=failed, name="o.jsonl")
 
@@ -195,7 +199,7 @@ def test_a_record_refused_with_the_error_envelope_leaves_the_episode_pending(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """MCP answers a coded refusal as normal content, so the result has no `is_error` and no `success`."""
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     refusal = {"error": {"code": "EPISODE_INVALID", "message": "Subject is required. Nothing was saved."}}
     record = {"subject": "Harbor Lamp purchase"}
@@ -228,7 +232,7 @@ def test_a_record_refused_with_the_error_envelope_leaves_the_episode_pending(
 def test_a_successful_record_resets_coverage(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     recorded = _transcript(
         tmp_path,
@@ -246,7 +250,7 @@ def test_a_successful_record_resets_coverage(
 def test_an_ignored_ask_repeats_only_after_its_cooldown(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     assert _is_episode_ask(_stops(monkeypatch, capsys, tmp_path, k)[-1])
@@ -258,7 +262,7 @@ def test_an_ignored_ask_repeats_only_after_its_cooldown(
 def test_stop_hook_active_stays_silent(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     transcript = _transcript(tmp_path, SUBSTANTIVE)
     assert _stop(monkeypatch, capsys, transcript, active=True) is None
@@ -276,7 +280,7 @@ def test_a_record_made_in_answer_to_the_ask_is_counted(
     Stops again with `stop_hook_active`. That record is the coverage the ask
     asked for, so the next turn after the cooldown stays silent. The
     continuation itself never asks, and without a record nothing is reset."""
-    k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     assert _is_episode_ask(_stops(monkeypatch, capsys, tmp_path, k)[-1])
@@ -305,7 +309,7 @@ def test_the_threshold_follows_prominence(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["maximal"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
     assert _is_episode_ask(results[-1])
     assert not any(_is_episode_ask(result) for result in results[:-1])
@@ -315,9 +319,9 @@ def test_the_hook_table_matches_the_canonical_one() -> None:
     assert hook._EPISODE_ASK_PRESETS == prominence.EPISODE_ASK_PRESETS
     assert prominence.EPISODE_ASK_PRESETS == {
         "off": None,
-        "light": (12, 3600),
-        "balanced": (6, 1200),
-        "maximal": (3, 600),
+        "light": (12, 3600, None),
+        "balanced": (6, 1200, None),
+        "maximal": (3, 600, 24),
     }
 
 
@@ -509,7 +513,7 @@ def test_a_revision_recorded_through_the_rest_door_suppresses_the_next_ask(
 
     answer_requests(monkeypatch, fake_urlopen)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
 
     assert not any(_is_episode_ask(result) for result in results)
@@ -541,7 +545,7 @@ def test_an_unconfigured_door_falls_back_to_todays_behavior(
 
     answer_requests(monkeypatch, fail_urlopen)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
     assert not any(_is_episode_ask(result) for result in results[:-1])
     assert _is_episode_ask(results[-1])
@@ -571,7 +575,7 @@ def test_a_door_error_falls_back_to_todays_behavior(
 
     answer_requests(monkeypatch, flaky_urlopen)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
     assert not any(_is_episode_ask(result) for result in results[:-1])
     assert _is_episode_ask(results[-1])
@@ -592,7 +596,7 @@ def test_the_door_check_stays_within_its_bounded_timeout(
 
     answer_requests(monkeypatch, slow_urlopen)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     transcript = _transcript(tmp_path, SUBSTANTIVE, name="slow.jsonl")
     started = time.monotonic()
@@ -616,7 +620,7 @@ def test_a_transcript_record_still_counts_without_consulting_the_door(
 
     answer_requests(monkeypatch, fail_urlopen)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     recorded = _transcript(
         tmp_path,
@@ -640,7 +644,7 @@ def test_a_blocking_service_env_stays_within_the_door_timeout(
     monkeypatch.setenv("EVERMATTER_SERVICE_ENV", str(fifo))
     monkeypatch.setattr(hook, "_EPISODE_DOOR_TIMEOUT_SECONDS", 0.05)
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)
     transcript = _transcript(tmp_path, SUBSTANTIVE, name="fifo.jsonl")
     outcome: list = []
@@ -695,7 +699,7 @@ def test_a_record_the_hook_saw_does_not_swallow_the_next_due_ask(
     _stop(monkeypatch, capsys, _recorded_transcript(tmp_path, "rec.jsonl"), active=continuation)
     count["n"] = 1  # that record is now in the ledger
 
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     results = _stops(monkeypatch, capsys, tmp_path, k)
     assert not any(_is_episode_ask(result) for result in results[:-1])
     assert _is_episode_ask(results[-1])
@@ -709,7 +713,7 @@ def test_a_revision_after_the_ledger_count_drops_still_suppresses_the_ask(
     until it passes the old high-water mark."""
     monkeypatch.setenv("EVERMATTER_EPISODE_ASK_COOLDOWN_SEC", "0")
     count = _counting_door(monkeypatch)
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
 
     count["n"] = 2
     assert not any(_is_episode_ask(result) for result in _stops(monkeypatch, capsys, tmp_path, k))
@@ -972,7 +976,7 @@ def test_disabled_execution_asks_only_for_decisions(
 def test_the_coverage_ask_is_bounded_by_its_cooldown(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    _k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    _k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     ledger = _ledger_door(monkeypatch, step="decide")
@@ -1382,7 +1386,7 @@ def _landing_turn(tmp_path: Path, shape: str) -> Path:
 def test_a_session_that_never_lands_work_is_never_asked(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     for _ in range(4):
@@ -1394,7 +1398,7 @@ def test_a_session_that_never_lands_work_is_never_asked(
 def test_a_landing_makes_the_due_ask_fire(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, shape: str
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     assert not any(_is_episode_ask(r) for r in _stops(monkeypatch, capsys, tmp_path, k, landed=False))
 
     assert _is_episode_ask(_stop(monkeypatch, capsys, _landing_turn(tmp_path, shape)))
@@ -1403,7 +1407,7 @@ def test_a_landing_makes_the_due_ask_fire(
 def test_a_landing_before_the_cadence_is_due_waits_for_it(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     assert _stop(monkeypatch, capsys, _claude_turn(tmp_path, "Pushed.", PUSH, name="early.jsonl")) is not None
     results = _stops(monkeypatch, capsys, tmp_path, k, landed=False)
     assert not any(_is_episode_ask(r) for r in results[:-1])
@@ -1413,7 +1417,7 @@ def test_a_landing_before_the_cadence_is_due_waits_for_it(
 def test_an_ask_answered_without_a_record_waits_for_a_new_landing(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     assert _is_episode_ask(_stops(monkeypatch, capsys, tmp_path, k)[-1])
@@ -1429,7 +1433,7 @@ def test_a_landing_on_the_asking_turn_does_not_count_twice(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     """The continuation that answers the ask re-reads the same turn, landing included."""
-    k, cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     clock = {"now": 1_000_000.0}
     monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
     landed = _claude_turn(tmp_path, SUBSTANTIVE, PUSH, ("mcp__exomem__create_note", {"text": "n"}, False))
@@ -1444,7 +1448,7 @@ def test_a_landing_on_the_asking_turn_does_not_count_twice(
 def test_a_record_covers_the_landings_before_it(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     _stops(monkeypatch, capsys, tmp_path, k - 1)  # landed, not yet due
     assert not _is_episode_ask(_stop(monkeypatch, capsys, _recorded_transcript(tmp_path, "rec.jsonl")))
 
@@ -1456,7 +1460,7 @@ def test_a_record_covers_the_landings_before_it(
 def test_a_record_made_in_the_continuation_covers_the_landings_before_it(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     assert _stop(monkeypatch, capsys, _claude_turn(tmp_path, "Pushed.", PUSH, name="early.jsonl")) is not None
     _stop(monkeypatch, capsys, _recorded_transcript(tmp_path, "rec.jsonl"), active=True)
 
@@ -1467,8 +1471,188 @@ def test_a_revision_recorded_through_the_rest_door_covers_the_landings_before_it
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     count = _counting_door(monkeypatch)
-    k, _cooldown = hook._EPISODE_ASK_PRESETS["balanced"]
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["balanced"]
     count["n"] = 1  # another door recorded; the hook has not seen it yet
     assert not any(_is_episode_ask(r) for r in _stops(monkeypatch, capsys, tmp_path, k))  # re-base on the due check
 
     assert not any(_is_episode_ask(r) for r in _stops(monkeypatch, capsys, tmp_path, k + 2, landed=False))
+
+
+# At `maximal` the ask also fires on typed turns without a landing (OpenSpec change
+# bring-automatic-memory-to-cloud-clients, task 2): the retrieve hook marks a typed turn, the tool-result
+# hook marks a save that a Codex code-mode cell made, and the Stop hook reads both.
+
+TYPED = "Please check how the depot ledger reconciles against the supplier statement."
+SAVE_NOTE = ("mcp__exomem__create_note", {"text": "n"}, False)
+SAVED = [{"type": "text", "text": json.dumps({"success": True, "data": {"saved_to_vault": True}})}]
+
+
+@pytest.fixture
+def maximal(home: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """The `maximal` level and a clock the test moves; each typed turn below moves it past the ask cooldown."""
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
+    return clock
+
+
+@pytest.fixture
+def codex(maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
+    return maximal
+
+
+def _typed_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    clock: dict[str, float],
+    transcript: Path,
+    count: int,
+    *,
+    prompt: str = TYPED,
+    message: str | None = None,
+) -> list[dict | None]:
+    """`count` turns that the prompt hook marks as typed, each ended by a Stop on `transcript`."""
+    results = []
+    for _ in range(count):
+        retrieve_hook._mark_typed_turn({"session_id": SESSION}, prompt)
+        results.append(_stop(monkeypatch, capsys, transcript, message=message))
+        clock["now"] += 1000
+    return results
+
+
+def _tool_result(monkeypatch: pytest.MonkeyPatch, tool: str, tool_input: dict) -> None:
+    """The PostToolUse hook, as Codex runs it after an Evermatter call that a code-mode cell made."""
+    event = {
+        "session_id": SESSION,
+        "tool_name": f"mcp__evermatter__{tool}",
+        "tool_input": tool_input,
+        "tool_response": SAVED,
+    }
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+    assert tool_result_hook.main([]) == 0
+
+
+def test_at_maximal_typed_turns_ask_without_a_landing(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    turn = _claude_turn(tmp_path, SUBSTANTIVE, SAVE_NOTE)
+
+    results = _typed_stops(monkeypatch, capsys, maximal, turn, k)
+
+    assert results[:-1] == [None] * (k - 1)
+    assert _is_episode_ask(results[-1])
+    assert episode_capture.hook_key("claude-code", SESSION) in results[-1]["reason"]
+
+
+def test_unanswered_asks_double_the_wait_and_a_record_returns_it_to_the_preset(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    k, _cooldown, cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    turn = _claude_turn(tmp_path, SUBSTANTIVE, SAVE_NOTE)
+
+    def asked_after(turns: int) -> None:
+        results = _typed_stops(monkeypatch, capsys, maximal, turn, turns)
+        assert not any(_is_episode_ask(result) for result in results[:-1])
+        assert _is_episode_ask(results[-1])
+
+    asked_after(k)
+    asked_after(2 * k)
+    asked_after(4 * k)  # two asks went unanswered: the next one waits 12 typed turns
+    # The wait stops growing at the cap.
+    for _ in range(3):
+        asked_after(cap)
+
+    _typed_stops(monkeypatch, capsys, maximal, _recorded_transcript(tmp_path, "rec.jsonl"), 1)
+    asked_after(k)
+
+
+def test_harness_messages_and_continuations_are_not_typed_turns(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    turn = _claude_turn(tmp_path, SUBSTANTIVE, SAVE_NOTE)
+    for harness in (
+        "<task-notification>The background task finished.</task-notification>",
+        "<system-reminder>Another instruction.</system-reminder>",
+    ):
+        assert not any(_typed_stops(monkeypatch, capsys, maximal, turn, k + 2, prompt=harness))
+    for _ in range(k + 2):  # a Stop-hook continuation re-reads the turn it follows
+        retrieve_hook._mark_typed_turn({"session_id": SESSION}, TYPED)
+        assert _stop(monkeypatch, capsys, turn, active=True) is None
+
+    results = _typed_stops(monkeypatch, capsys, maximal, turn, k)
+
+    assert results[:-1] == [None] * (k - 1)
+    assert _is_episode_ask(results[-1])
+
+
+def test_a_short_reply_is_not_a_substantive_typed_turn(
+    maximal: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    short = _transcript(tmp_path, "Done.", tool=SAVE_NOTE[0], tool_input=SAVE_NOTE[1])
+
+    assert not any(_is_episode_ask(r) for r in _typed_stops(monkeypatch, capsys, maximal, short, k + 3))
+
+
+@pytest.mark.parametrize("level", ["light", "balanced"])
+def test_below_maximal_typed_turns_alone_never_ask(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    level: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", level)
+    clock = {"now": 1_000_000.0}
+    monkeypatch.setattr(hook.time, "time", lambda: clock["now"])
+    turn = _claude_turn(tmp_path, SUBSTANTIVE, SAVE_NOTE)
+
+    assert not any(_is_episode_ask(r) for r in _typed_stops(monkeypatch, capsys, clock, turn, 40))
+
+
+def test_a_codex_code_mode_transcript_asks_on_typed_turns(
+    codex: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """Codex shows a code-mode cell as one `exec` call and hands the Stop hook its reply directly."""
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    cell = _codex_turn(tmp_path, "exec-cell", "ls -la")
+    first = _typed_stops(monkeypatch, capsys, codex, cell, 1, message=SUBSTANTIVE)
+    _tool_result(monkeypatch, "create_note", {"title": "a"})  # the cell saved a note the transcript hides
+    rest = _typed_stops(monkeypatch, capsys, codex, cell, k - 1, message=SUBSTANTIVE)
+    results = first + rest
+
+    assert not any(_is_episode_ask(r) for r in results[:-1])
+    assert _is_episode_ask(results[-1])
+    assert episode_capture.hook_key("codex", SESSION) in results[-1]["reason"]
+
+
+def test_a_code_mode_save_quiets_the_capture_reminder(
+    codex: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    cell = _codex_turn(tmp_path, "exec-cell", "ls -la")
+    assert "[Evermatter capture check]" in _stop(monkeypatch, capsys, cell, message=SUBSTANTIVE)["reason"]
+
+    _tool_result(monkeypatch, "create_note", {"title": "a"})
+
+    assert _stop(monkeypatch, capsys, cell, message=SUBSTANTIVE) is None
+    # The mark answers one Stop only.
+    assert _stop(monkeypatch, capsys, cell, message=SUBSTANTIVE) is not None
+
+
+def test_a_code_mode_record_resets_the_episode_count(
+    codex: dict[str, float], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    k, _cooldown, _cap = hook._EPISODE_ASK_PRESETS["maximal"]
+    cell = _codex_turn(tmp_path, "exec-cell", "ls -la")
+    _typed_stops(monkeypatch, capsys, codex, cell, k - 1, message=SUBSTANTIVE)
+    _tool_result(monkeypatch, "save_episode", {"subject": "Harbor lamp purchase"})
+
+    # The record turn would have been the k-th: it asks for nothing, and the count starts over.
+    assert not _is_episode_ask(_typed_stops(monkeypatch, capsys, codex, cell, 1, message=SUBSTANTIVE)[-1])
+    results = _typed_stops(monkeypatch, capsys, codex, cell, k, message=SUBSTANTIVE)
+
+    assert not any(_is_episode_ask(r) for r in results[:-1])
+    assert _is_episode_ask(results[-1])

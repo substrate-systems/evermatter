@@ -18,6 +18,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import types
 from pathlib import PurePosixPath
 
@@ -46,6 +47,7 @@ from evermatter import (
     memory_refs,
     move_file,
     original_pool,
+    originals,
     preserve,
     recover_from_trash,
     reserved_paths,
@@ -676,6 +678,46 @@ def test_a_crop_keeps_its_citation_and_private_receipt_before_projection(stored,
     assert receipt["derivative"]["verdict"] == "verified"
 
 
+@pytest.mark.frame_codecs
+def test_a_crop_keeps_its_citation_when_each_check_of_its_parent_is_slow(stored, store_thread, tmp_path, monkeypatch):
+    """The first check in a new process on a busy machine is slow, and the parent is readable and unchanged all along."""
+    from test_image_view import _flat_png, _panel, _save_panel
+
+    from evermatter import image_lineage, schema, transcript_links
+    from evermatter import vault as pages
+
+    parents, saves = [], []
+
+    def file_original(_writer):
+        with library_scope():
+            parents.append(preserve.preserve(
+                stored, scope="Test", category="photo", filename="panels.png",
+                content_stream=io.BytesIO(_flat_png(80, 40)), text="A pair of panels.",
+            ))
+
+    store_thread.run(file_original)
+    [parent] = parents
+    with library_scope():
+        data, claim = _panel(stored, parent.path, 0)
+    for name in ("_read_parent", "_parent_is_current"):
+        check = getattr(image_lineage.LineageCheck, name)
+
+        def slow(self, check=check):
+            time.sleep(0.3)
+            return check(self)
+
+        monkeypatch.setattr(image_lineage.LineageCheck, name, slow)
+
+    def save_crop(_writer):
+        with library_scope():
+            saves.append(_save_panel(stored, schema.load_source_schema(stored), tmp_path, monkeypatch, data, claim))
+
+    store_thread.run(save_crop)
+    [item] = saves
+    fields = pages.parse_frontmatter(read.owned_bytes(stored, item["page"]).decode())[0]
+    assert fields.get("sources") == [transcript_links.link_to(parent.sidecar_path)]
+
+
 def test_a_new_original_that_a_store_mode_vault_offloads_can_then_be_evicted_and_restored(
     stored, selected_store, store_thread
 ):
@@ -842,6 +884,81 @@ def test_a_media_result_that_lands_while_the_store_is_busy_commits_on_the_store_
     assert threads and set(threads) == {store_thread.ident}
 
 
+@pytest.mark.frame_codecs
+def test_a_heic_photo_waits_in_the_store_and_is_read_with_a_newer_library(stored, store_thread, monkeypatch, libheif):
+    """Failure caught: a photo that waits for a newer libheif has no waiting page in store mode, or never returns."""
+    from pathlib import Path
+
+    from evermatter.ocr_models import OcrReading
+
+    photo = PICTURE.replace(".png", ".heic")
+    original = (Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.heic").read_bytes()
+    monkeypatch.setattr(extract, "_ocr_png", lambda *_args, **_kwargs: OcrReading("Words in the photo.", ()))
+    monkeypatch.setattr(media_worker.media_engines, "stage_available", lambda _kind: True)
+    libheif("1.23.6")
+    (stored / photo).write_bytes(original)
+    importer.Importer(stored, run=store_thread.run).import_paths([photo])
+    jobs = media_jobs.MediaJobStore(stored)
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+
+    def read_once():
+        job = jobs.claim_next()
+        assert job is not None and job.binary_path == stored / photo
+        worker._process(job)
+        worker._drain_parent_results()
+
+    read_once()
+    page = stored_sidecar(stored, photo)
+    assert b"processing_state: pending" in page and b"the photo is saved" in page
+    worker._converge_engines(jobs.engine_waits())
+    assert jobs.claim_next() is None
+
+    libheif("1.23.7")
+    worker._converge_engines(jobs.engine_waits())
+    read_once()
+    page = stored_sidecar(stored, photo)
+    assert b"processing_state: completed" in page and b"Words in the photo." in page
+    assert (stored / photo).read_bytes() == original
+
+
+def test_a_picture_read_before_its_offload_commits_still_gets_its_text(
+    stored, selected_store, store_thread, monkeypatch
+):
+    """The media child reads the page, then the parent's offload commits where the original is kept, and the
+    picture's text waits for the next publication. A result compared with the whole page failed for good there and
+    left the page pending, so the picture never got its text."""
+    settling = importer.Importer(stored, run=store_thread.run)
+    (stored / PICTURE).write_bytes(PICTURE_BYTES)
+    settling.import_paths([PICTURE])
+    assert media_bindings.recover(stored)
+    jobs = media_jobs.MediaJobStore(stored)
+    media_store.enqueue_offload(stored, stored / PICTURE)
+    assert jobs.get_by_binary(stored / PICTURE, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is not None
+    monkeypatch.setattr(
+        extract,
+        "extract_text",
+        lambda *_args, **_kwargs: extract.ExtractResult(
+            text="Words read from the picture.", media_type="image", engine="test"
+        ),
+    )
+    with monkeypatch.context() as child:
+        child.setattr(runtime, "_server", lambda _root: None)  # the media child serves no store
+        assert media_worker.run_child(stored, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    assert b"stored_object" not in stored_sidecar(stored, PICTURE)
+
+    worker = media_worker.MediaWorker(stored, execution_mode="process")
+    worker._start_handoff()
+    assert worker._handoff_thread is not None
+    worker._handoff_thread.join(60)
+    assert b"stored_object" in stored_sidecar(stored, PICTURE)
+    worker._drain_parent_results()
+
+    page = stored_sidecar(stored, PICTURE)
+    assert b"Words read from the picture." in page and b"stored_object" in page
+    assert b"processing_state: completed" in page
+    assert jobs.pending_result_count() == 0
+
+
 def test_a_running_watcher_derives_the_rows_of_a_media_file_that_a_person_adds(
     stored, store_thread, caplog
 ):
@@ -951,6 +1068,40 @@ def test_a_media_store_that_cannot_be_inspected_keeps_the_record_of_a_missing_or
 
     assert report.removed == [] and rel in report.unjudged
     assert media_state(vault, rel) == before
+
+
+@pytest.mark.parametrize("selection", ["no store", "another store"])
+def test_a_vault_served_without_its_media_store_keeps_the_records_of_its_evicted_originals(
+    vault, stored_original, original_thread, monkeypatch, selection
+):
+    """A sweep that reads every evicted original as an outside delete, because a restored vault runs
+    before its media store is selected or with another one, and so drops their records."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    before = media_state(vault, rel)
+    assert media_store.evict(vault, vault / rel)
+    other = None if selection == "no store" else originals.StoreBinding("another-store")
+    monkeypatch.setattr(originals, "binding_for", lambda _vault: other)
+
+    swept = importer.Importer(vault, run=original_thread.run).sweep()
+    named = settling.import_paths([rel])
+
+    assert swept.removed == [] and named.removed == []
+    assert media_state(vault, rel) == before
+
+
+def test_an_original_that_was_never_stored_is_still_an_outside_delete_without_a_media_store(
+    vault, stored, store_thread
+):
+    """An importer that keeps the record of every missing binary once no media store is selected."""
+    (vault / PICTURE).parent.mkdir(parents=True, exist_ok=True)
+    (vault / PICTURE).write_bytes(PICTURE_BYTES)
+    settling = importer.Importer(vault, run=store_thread.run)
+    settling.sweep()
+    (vault / PICTURE).unlink()
+
+    assert settling.sweep().removed == [PICTURE]
 
 
 def test_a_copy_that_took_an_evicted_originals_record_leaves_the_restored_original_its_own(

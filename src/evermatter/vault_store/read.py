@@ -11,6 +11,7 @@ every other path.
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sqlite3
 import threading
@@ -492,6 +493,28 @@ class StoreSnapshot:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
 
+    def pages_declaring(self, field: str, value: str) -> frozenset[str]:
+        """The path of every page whose frontmatter holds the text ``value`` in ``field``, from the metadata index."""
+        name = json.dumps(field, ensure_ascii=False)
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) = ?",
+            (name, f"$.{name}", value),
+        ))
+
+    def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
+        """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
+
+        Only pages that have the field ``beside`` as well.
+        """
+        name, other = (json.dumps(key, ensure_ascii=False) for key in (field, beside))
+        return self.connection.execute(
+            f"SELECT path, json_extract(frontmatter_json, ?) FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND instr(json_extract(frontmatter_json, ?), ?) "
+            "AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
+            (f"$.{name}", part, f"$.{name}", part, f"$.{other}"),
+        ).fetchall()
+
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
@@ -844,15 +867,26 @@ def request_held_back(vault_root: Path) -> bool:
     return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
 
 
-def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
+    """Whether the derived rows of any of these pages may lag a write that this request's view holds; False in file mode."""
+    from . import derivation
+
+    if not mode.store_mode_for_reads(vault_root):
+        return False
+    with snapshot(vault_root) as view:
+        return bool(derivation.pending_paths(view.connection, list(paths)))
+
+
+def request_held_back_file(vault_root: Path, file_name: str, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
-    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    left behind (``request_held_back``), so that page's rows may not show it yet. With ``seen``, only a page that it
+    admits counts."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
         return False
-    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name, seen)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -874,6 +908,11 @@ def snapshot_for_connection(conn: Connection) -> StoreSnapshot | None:
 def snapshot_active(view: StoreSnapshot | None) -> bool:
     """Whether the current reader still holds this exact snapshot."""
     return view is not None and any(active is view for active in _SNAPSHOTS.get())
+
+
+def snapshot_open() -> bool:
+    """Whether the current reader holds any snapshot of a store open."""
+    return bool(_SNAPSHOTS.get())
 
 
 def derived_registry(conn: Connection):
@@ -1099,8 +1138,6 @@ UNOWNED_SWEEP = "vault_store_unowned_sweep"
 
 def unowned_sweep(conn: Connection) -> dict:
     """The importer's record of its last full sweep of the unowned files, or {} when none is kept."""
-    import json
-
     row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (UNOWNED_SWEEP,)).fetchone()
     try:
         found = json.loads(row[0]) if row is not None else {}
@@ -1267,6 +1304,58 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 
 def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
+
+
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
+def pages_changed_after(vault_root: Path, key: str, entry: str | None = None) -> frozenset[str] | None:
+    """The pages that commits changed since the state that a freshness key names, both paths of a move.
+
+    `entry` is the log's entry that a build recorded beside its key (`log_entry_at`); None is for a key that this
+    request read itself. None when the log cannot name the pages, or when the store went another way since. A build
+    can land while a request reads its own snapshot. The log is then read from the older of the two states on, as it
+    is now.
+    """
+    revision = recorded_revision(key)
+    if revision is None:
+        return None
+    newest = f"SELECT seq, {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1"
+    with snapshot(vault_root) as asked, snapshot(vault_root, join_request=False) as now:
+        found = now.connection.execute(newest, (revision,)).fetchone()
+        if found is None or revision > now.revision or entry not in (None, found[1]):
+            return None
+        if asked.revision < revision:
+            found = now.connection.execute(newest, (asked.revision,)).fetchone()
+        named = None if found is None else now.pages_changed_since(found[0])
+    return None if named is None else named[1]
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
@@ -1475,7 +1564,8 @@ def request_snapshot(
     for each page, and the pages of one request may then belong to different revisions. Here the
     request reads one revision. A vault that is not in store mode binds only its mode answer
     (``mode.read_mode_scope``), so a file-mode request pays one read of the mode records and no stat
-    at each chokepoint; the scope nests, and an inner one joins the outer.
+    at each chokepoint; the scope nests, and an inner one joins the outer. In both modes the request
+    also reads once which Sources a correction replaced (``source_corrections.one_request``).
 
     A write acknowledges once its page commits, and the store thread derives the page's rows after
     that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
@@ -1486,8 +1576,10 @@ def request_snapshot(
     ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
     the whole request, and a long one keeps every later commit in the WAL.
     """
+    from .. import source_corrections
+
     root = Path(vault_root)
-    with mode.read_mode_scope(root) as stored:
+    with mode.read_mode_scope(root) as stored, source_corrections.one_request():
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
                 if holder is not None:
@@ -2008,11 +2100,22 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
+    try:
+        return file_source(vault_root, rel)
+    except OSError:
+        return None
+
+
+def file_source(vault_root: Path, rel: str) -> tuple[bytes, int] | None:
+    """The bytes and modification time of the file at ``rel``, or None when no file is there.
+
+    It raises the ``OSError`` of a file that is there and cannot be read, which ``page_source`` takes for no page.
+    """
     path = _as_path(vault_root) / rel
     try:
         raw = vault.read_disk_bytes_without_pinning(path)
         return raw, os.stat(path).st_mtime_ns
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
 
 
@@ -2191,8 +2294,6 @@ def cut_admitted(
             owned = view.held_pages(rest)
             unowned = rest - owned
             if unit_parents and unowned:
-                import json
-
                 from ..lexstore import lexical_source
 
                 # File admission may parse the whole page. Only indexed unit parents can supply this lane.

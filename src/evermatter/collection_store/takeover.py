@@ -24,7 +24,7 @@ import uuid
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 
-from .. import held_fs
+from .. import held_fs, read_engine_client
 from . import authority, chain, connection, legacy_originals, replica, schema, snapshot
 
 RECHECK_SECONDS = 10.0
@@ -563,6 +563,7 @@ def replace_live(session, leaf, check, *, subdirectory=None, expected_identity=N
             require_source()
             if session.path.exists():
                 # Fold the superseded store's WAL into its own file; any open connection refuses this.
+                read_engine_client.close_store()
                 try:
                     with closing(sqlite3.connect(session.path, isolation_level=None, timeout=0)) as live:
                         if live.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):

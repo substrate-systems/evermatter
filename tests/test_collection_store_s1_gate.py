@@ -2074,3 +2074,28 @@ def test_a_vault_that_an_earlier_release_published_is_adopted_on_a_fresh_host(ab
     assert _schema(replica.replica_path(vault)) == 10  # the vault keeps the bytes the earlier release published
     assert run_host(tmp_path, tmp_path / "fresh-state", "fresh", _adopt_fresh_copy, root=vault,
                     database=tmp_path / "fresh-coordinator.sqlite") == "committed"
+
+
+def test_adopt_local_previews_and_admits_a_store_that_an_earlier_release_wrote(ab):
+    """Defect: a store restored from a backup that an earlier release wrote awaits its writer's migration, and the
+    owner's adopt-local preview refused it as pending, while only the step it previews opens that writer."""
+    _earlier_c(ab)
+    with pytest.MonkeyPatch.context() as patch:
+        _lease_environment(ab, patch)
+        preview = admission.adopt_local_route(ab.root)
+        assert preview["step"] == "adopt-local" and preview["preview"]["state"] == "in_sync"
+        assert _schema(ab.session.path) == 10  # the preview reads; it never migrates
+        result = admission.adopt_local_route(ab.root, why="restored", preview_id=preview["preview_id"])
+    assert result["status"] == "in_sync"
+    assert _schema(ab.session.path) == schema.SCHEMA_VERSION
+    assert ab.read_c() == ["Canonical"]
+
+
+def test_rollback_disables_a_store_that_an_earlier_release_wrote(ab):
+    """Defect: the owner's rollback read the store's pending intent at the current schema, so it refused a
+    store that an earlier release wrote as pending, before the admission that migrates it could run."""
+    _earlier_c(ab)
+    with pytest.MonkeyPatch.context() as patch:
+        _lease_environment(ab, patch)
+        assert admission.rollback_route(ab.root)["status"] == "disabled"
+    assert _schema(ab.session.path) == schema.SCHEMA_VERSION

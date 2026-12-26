@@ -6,9 +6,12 @@ one read of its row finds (`recorded`). Its redeem resolves the merged call's ro
 
 - On the same row it writes the recorded guard into the leaf call, so the leaf's own guard runs
   inside the commit, and it refuses overrides that state another version of that row.
+- Where the keep could not read the row, the redeem reads its target key then, and holds the
+  edit to the version that the call states: the one the kept call stated, else the row id that
+  the agent filled in. The leaf's guard checks it inside the commit.
 - On another row it is a new edit of that row, and the kept row stays.
-- A row that changed since it was kept, or whose version was never read while the row exists,
-  gets its current values instead of a write (`changed`).
+- A row that changed since it was kept, or whose version neither the keep nor the merged call
+  states, gets its current values instead of a write (`changed`).
 
 Every guard path, its reading and what it replaces come from the operation entry's `guard`
 (`operation_entries.GuardPath`), so no command has a branch of its own here.
@@ -18,7 +21,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import collection_refs, operation_entries, page_ids, structured_collections
@@ -35,6 +38,18 @@ def supports(custody: operation_entries.Custody | None) -> bool:
             guard.reading == "item_ref" for guard in custody.guard
         )
     )
+
+
+def same_edit(original: operation_entries.Custody | None, merged: operation_entries.Custody | None) -> bool:
+    """Whether a redeem's merged call edits what its kept call edited, under the same guard.
+
+    The argument that carries the new values may differ: a status move and a field change of one
+    plan item are both edits of that row, held to the same version. The argument that removes fields
+    may not: a record retraction has none, and it takes back the row that a kept update changes.
+    """
+    if original is None or merged is None:
+        return original is merged
+    return replace(original, values=None) == replace(merged, values=None)
 
 
 def _name(guard: operation_entries.GuardPath) -> str:
@@ -56,6 +71,16 @@ def recorded(vault_root: Any, custody: operation_entries.Custody,
     """
     if custody.profile is None or not supports(custody):
         return None
+    values = _stated(custody, leaf)
+    if values or not custody.names_row_by_key_alone(leaf):
+        return values
+    current = _current(vault_root, custody, leaf, ())
+    item_ref = next(guard for guard in custody.guard if guard.reading == "item_ref")
+    return {_name(item_ref): current.id} if current is not None else None
+
+
+def _stated(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The guard values that a call to a collection row states itself, with no read; None where it states none."""
     values: dict[str, Any] = {}
     for guard in custody.guard:
         value = operation_entries._value_at(leaf, guard.path)  # noqa: SLF001
@@ -66,11 +91,7 @@ def recorded(vault_root: Any, custody: operation_entries.Custody,
                 return {_name(guard): _versioned(value, custody.profile)}
             continue
         values[_name(guard)] = value
-    if values or not custody.names_row_by_key_alone(leaf):
-        return values or None
-    current = _current(vault_root, custody, leaf, ())
-    item_ref = next(guard for guard in custody.guard if guard.reading == "item_ref")
-    return {_name(item_ref): current.id} if current is not None else None
+    return values or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +148,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     with that id states another version, which is refused the same way. The current values ride
     with the kept reference, where every surface's reply carries them.
     """
+    from . import write_intake_carried, write_intake_kept
     from .governance.egress import postfilter_error
 
     values = current.values if current is not None else {}
@@ -152,8 +174,18 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "current_values": visible,
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
+    # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
+    # target, or one already superseded, is replaced by no new edit. Some rows leave by their target alone and
+    # others only with their whole change (`write_intake_carried`), so the sentence names what closes both. A page
+    # edit with a corrected old text or heading counts as another edit, and the first one is refused each time.
+    replaceable = kept.target is not None and None not in kept.target and not kept.superseded
+    corrected = replaceable and write_intake_carried.finds_its_place(kept.original)
+    # A Cloud cell takes no dismissal until its gateway can confirm one.
+    ends = "dismiss this one" if write_intake_kept.person_parts_on() else "this one stays listed"
     error.kept_fate = (  # type: ignore[attr-defined]
-        "This save stays kept; its reference is in `kept`. A new edit of the row replaces it.")
+        "This save stays kept; its reference is in `kept`."
+        + (" A new edit that makes the same change replaces it." if replaceable else "")
+        + (f" If you corrected the old text or heading, {ends}." if corrected else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }
@@ -173,6 +205,8 @@ class Kept:
     guard: Mapping[str, Any] | None
     #: The refused call's leaf fields, before the redeem's overrides.
     original: Mapping[str, Any]
+    #: A later save wrote the row's target after it was kept.
+    superseded: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +224,8 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
     """Hold a redeem's merged leaf call to the version its row was kept on.
 
     Raises the changed reply where the merged call states another version of the same row, or
-    where no version was recorded and the row exists. Reads the row only for those replies.
+    where neither the keep nor the merged call states a version. Reads the row only for those
+    replies.
     """
     from . import write_intake_target
 
@@ -198,21 +233,36 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         return _hold_relation(vault_root, custody, leaf, kept)
     if custody.binding is not None:
         return _hold_bound(vault_root, custody, leaf, kept)
+    unread = kept.target is None or None in kept.target
+    # A key is stable, so the kept call's key read now is the key it was kept on: only a version
+    # read after the reply could hold the redeem to a version that the save never meant.
+    kept_target = write_intake_target.key(vault_root, custody, kept.original) if unread else kept.target
     target = write_intake_target.key(vault_root, custody, leaf)
-    if kept.target is None or None in kept.target or target is None or target[1] is None:
-        # A target the keep could not read gives no version to compare: unverified, not changed.
-        raise changed(vault_root, kept, None, unverified=kept.target is None or None in kept.target)
+    # A kept target that is unreadable now too cannot tell the same row from another one.
+    if kept_target is None or target is None or target[1] is None:
+        raise changed(vault_root, kept, None, unverified=unread)
     # The leaf reads the same collection even if a title or a path is rebound before dispatch.
     leaf = {**leaf, "collection": target[0]}
-    if target != kept.target:
+    # A keep that named no row still recorded its collection: a row of another collection is another row.
+    if target[0] != kept_target[0] or (None not in kept_target and target != kept_target):
         # Another row: a new edit of it, under the version or guards that the merged call states.
         return Held(leaf, False)
-    guards = kept.guard or {}
-    # A missing read cannot give a redeem a version, even if the row is absent on this read. With no
-    # guard recorded, nothing shows that the row changed, so the reply says unverified.
-    if not guards or _states_another_version(custody, leaf, guards):
+    # A version that the kept call stated needs no read, so a keep that could not read its row
+    # still holds the redeem to it.
+    guards = kept.guard or _stated(custody, kept.original) or {}
+    if not guards:
+        # The keep recorded no version, so the merged call's own row id or guards hold the edit,
+        # as they hold a direct one: the leaf refuses a changed row inside the commit. A superseded
+        # row is known to have changed since, and no version shows which values came after the keep.
+        stated = None if kept.superseded else _stated(custody, leaf)
+        if stated is None:
+            raise changed(vault_root, kept, _current(vault_root, custody, leaf, _fields(custody, kept.original)),
+                          unverified=True)
+        holds = next((stated.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
+        return Held(_named_by_id(custody, leaf), True, holds)
+    if _states_another_version(custody, leaf, guards):
         fields = _fields(custody, kept.original)
-        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields), unverified=not guards)
+        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
     holds = next((guards.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
     if custody.names_row_by_key_alone(kept.original):
         # A key states no version, so none is written: a merged call with no row id meets the

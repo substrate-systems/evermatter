@@ -40,6 +40,11 @@ RETRY_AFTER_BOUNDS_MS = (1000, 30000)
 _BUSY_SOURCES = frozenset({"MUTATION_BUSY", "MUTATION_WARMING", BUSY_CODE})  # nosemgrep: ep-word-set -- closed public error codes of the mutation protocol.
 
 
+def is_busy_code(code: str) -> bool:
+    """Whether a refusal says only that the boundary or the store was busy."""
+    return code in _BUSY_SOURCES
+
+
 def enabled() -> bool:
     """Cloud uses the answer budget. Personal installs opt in with the switch."""
     if cloud_cell.cloud_mode_enabled():

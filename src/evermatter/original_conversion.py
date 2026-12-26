@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     held_fs,
     maintenance_jobs,
     media_bindings,
@@ -170,6 +171,8 @@ def _read_inventory(vault: Path) -> _Inventory:
             continue
         if originals.is_note_path(binary.path) or "data_file" in fields:
             continue  # Notes and datasets stay ordinary files (design D1), as new filings do.
+        if access.holds_access_rules(vault, binary.path):
+            continue  # The access file is no page's original (`originals.bound_companion`).
         digest = hashlib.sha256(data).hexdigest()
         # The verdict that reads take once no file holds the original, so the conversion never pools a filing that
         # reads would then take for deleted.
@@ -410,12 +413,12 @@ def _pin_exclusion(vault: Path) -> Iterator[tuple[sqlite3.Connection, Any]]:
 
 
 def _pinned(conn: sqlite3.Connection, ledger: Any, paths: Sequence[str]) -> set[str]:
-    """The paths whose ordinary file a reader or a claimed media job holds now, in two indexed reads.
+    """The paths whose ordinary file a reader or a media job holds now (`media_store._job_pin`), in indexed reads.
 
     An ordinary file's physical key is its own path, so a pin on another path never holds it. A dead
     process's pin is cleared first, as eviction clears it.
     """
-    from .media_store import _JOB_PINS, _clear_dead_access
+    from .media_store import _clear_dead_access, _pinning_jobs
 
     if not paths:
         return set()
@@ -423,11 +426,12 @@ def _pinned(conn: sqlite3.Connection, ledger: Any, paths: Sequence[str]) -> set[
     _clear_dead_access(conn, ledger, conn.execute(
         f"SELECT * FROM media_access WHERE binary_rel IN ({marks}) OR object_key IN ({marks})",
         (*paths, *paths)).fetchall())
+    held = ",".join(f":p{index}" for index in range(len(paths)))
     return {row[0] for row in conn.execute(
-        f"SELECT binary_rel FROM media_access WHERE binary_rel IN ({marks}) "
-        f"UNION SELECT object_key FROM media_access WHERE object_key IN ({marks}) "
-        f"UNION SELECT binary_rel FROM jobs WHERE {_JOB_PINS} AND binary_rel IN ({marks})",
-        (*paths, *paths, *paths))}
+        f"SELECT binary_rel FROM media_access WHERE binary_rel IN ({held}) "
+        f"UNION SELECT object_key FROM media_access WHERE object_key IN ({held}) "
+        f"UNION {_pinning_jobs('jobs.binary_rel', match=f'jobs.binary_rel IN ({held})')}",
+        {f"p{index}": path for index, path in enumerate(paths)})}
 
 
 def _retire_store_records(vault: Path, retired: list[_Filing]) -> set[str]:

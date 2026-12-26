@@ -420,7 +420,7 @@ def test_a_real_precompact_rearms_the_retrieval_reminder_under_a_relocated_confi
     assert again == retrieve.REMINDER
 
 
-@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("client", ["claude", "codex", "antigravity", "grok"])
 @pytest.mark.parametrize(
     "environ",
     [

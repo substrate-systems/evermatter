@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from .. import find_corpus, find_types, recall_space, reserved_paths, vault
+from .. import find_corpus, find_types, ocr_facts, recall_space, reserved_paths, vault
 from . import (
     authorization_custody,
     membership,
@@ -361,7 +361,7 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
     from .. import epistemic_graph
 
     fields = {"title": page.title}
-    sources = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+    sources = epistemic_graph.frontmatter_links(page.frontmatter.get("sources"))
     if sources:
         # This field supplies precedence only. It does not add searchable tokens.
         fields["sources"] = "\n".join(sources)
@@ -376,6 +376,10 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
     ):
         if value:
             fields[name] = str(value)
+    if ocr_facts.ocr_text_incomplete(page.frontmatter.get("extracted_by")) and page.picture_label:
+        # A stopped reading labels its hits, as in an ordinary search. The label is no search text. Only such a page
+        # gets it: a page's stored projection never changes while its content is the same.
+        fields[projected_retrieval.LABEL_FIELD] = page.picture_label
     return fields
 
 

@@ -22,7 +22,8 @@ def test_inventory_rechecks_withheld_canonical_reflectors(service):
     path = manifest_path().replace("Work", "Reflections")
     text = sqlite_text(manifest_text().replace(CID, identity)
         .replace("title: Work", "title: Reflections")
-        .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n")
+        .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n"
+                 "  match: {tags: [subscriptions]}\n")
         .replace("    count: {type: integer}\n", "    sources: {type: array, items: {type: link}}\n"))
     call(root, "record_memory", action="create", manifest_path=path,
          manifest_text=text, why="observe reflection")

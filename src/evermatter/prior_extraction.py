@@ -73,14 +73,19 @@ def replacement(content: str, *, media_type: str, replace_labelled: bool = False
     A pending or failed extraction is filled. A finished one with no speaker labels and no
     `speaker_names`, such as the cell's own transcript, is replaced and kept on a prior page. A
     finished one with either is replaced only when the caller says so, since a person's naming
-    or a diarisation costs more than the text it labels.
+    or a diarisation costs more than the text it labels. An older page has its labels on the
+    lines alone and none in its header.
     """
     from . import media_processing
 
     if not media_processing.has_completed_transcript(content, media_type=media_type):
         return FILL
     frontmatter = parse_frontmatter(content)[0]
-    labelled = bool(frontmatter.get("speakers")) or bool(frontmatter.get("speaker_names"))
+    labelled = bool(
+        frontmatter.get("speakers")
+        or frontmatter.get("speaker_names")
+        or speaker_names.labels_in(preserve.extracted_text(content))
+    )
     return REPLACE if replace_labelled or not labelled else REFUSE
 
 
