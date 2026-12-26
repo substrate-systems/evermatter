@@ -168,14 +168,17 @@ def test_a_redeem_that_reached_its_commit_never_says_that_nothing_was_stored(
     assert write_intake.read(vault, ref)["queued_write"]["state"] == "failed"
 
 
-def test_a_failed_redeem_of_the_missing_file_leaves_the_earlier_partial_answer_as_it_was(
-    vault, source_schema, managers, monkeypatch,
+@pytest.mark.parametrize("overrides", [None, {"files": [{
+    "file_id": "expired", "file_name": "expired.txt", "download_url": "https://files.example/again"}]}])
+def test_a_failed_redeem_after_a_part_was_stored_never_stores_that_part_twice(
+    vault, source_schema, managers, monkeypatch, overrides,
 ):
-    """Defect of a first repair: the failure gave the row a new key, so the first redeem sent again stored its
-    protected file a second time."""
+    """Defect of a first repair: the refusal let the whole batch run again and stored its protected file twice."""
     ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired", raw_protection=True)
     _answering(monkeypatch, 200, 403)
-    assert _redeem(vault, ref)["redeemed"]["state"] == "failed"
+    first = {"files": [{
+        "file_id": "fresh", "file_name": "fresh.txt", "download_url": "https://files.example/fresh"}]}
+    assert _redeem(vault, ref, first)["redeemed"]["state"] == "failed"
 
     def originals():
         return sorted(path for path in (vault / "Knowledge Base").rglob("*")
@@ -183,17 +186,11 @@ def test_a_failed_redeem_of_the_missing_file_leaves_the_earlier_partial_answer_a
 
     stored = originals()
     assert len(stored) == 1
-    _answering(monkeypatch, 403)
-    with pytest.raises(OpError) as refused:
-        _redeem(vault, ref, {"files": [{
-            "file_id": "expired", "file_name": "expired.txt", "download_url": "https://files.example/again"}]})
-    assert refused.value.code == write_intake.NO_FILE_STORED
-    row = write_intake.read(vault, ref)["queued_write"]
-    assert (row["state"], row["error"]["code"]) == ("failed", write_intake.INCOMPLETE_SAVE)
-    assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
-
-    _answering(monkeypatch, 200)
-    assert _redeem(vault, ref)["redeemed"]["state"] == "failed"
+    for status in (403, 200, 200):
+        _answering(monkeypatch, status)
+        with pytest.raises(OpError) as refused:
+            _redeem(vault, ref, overrides)
+        assert refused.value.code != write_intake.NO_FILE_STORED
 
     assert originals() == stored
 

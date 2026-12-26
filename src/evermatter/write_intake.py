@@ -2423,11 +2423,11 @@ def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) ->
 def refuse_redeem_without_a_file(files: Any, result: Mapping[str, Any]) -> None:
     """Refuse a redeemed Source whose every file failed, from inside its call and before any commit.
 
-    A refusal leaves no recorded answer under the redeem's key, so the same redeem runs again and fetches the files,
-    and an earlier partial answer under another key stays as it is.
+    A refusal leaves no recorded answer under the redeem's key, so the same redeem runs again and fetches the files.
+    A row that an earlier redeem may have saved in part gets no such second run: it could store a protected file twice.
     """
     redeem = _REDEEM.get()
-    if redeem is None or redeem.commit_reached or not all_source_files_failed(
+    if redeem is None or redeem.commit_reached or redeem.after_a_part or not all_source_files_failed(
         "capture_source", {"files": files}, result,
     ):
         return

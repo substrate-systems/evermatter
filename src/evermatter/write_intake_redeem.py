@@ -99,6 +99,8 @@ class Running:
     answered: bool = False
     #: Whether the merged call reached a commit gate (`write_intake.mark_replay_reached_commit`).
     commit_reached: bool = False
+    #: Whether an earlier redeem of this row may have saved a part: it ended the row as failed, not as kept.
+    after_a_part: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -225,6 +227,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
+    running.after_a_part = taken.state != write_intake_kept.KEPT
     running.finds_copies = all(each.finds_copies for each in (original, custody) if each is not None)
     declared = write_intake_pins.parameters(command.name, "leaf", None)
     if not same_row:
@@ -264,11 +267,6 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            if taken.state == write_intake.FAILED and getattr(error, "code", None) == write_intake.NO_FILE_STORED:
-                # An earlier redeem stored a part. Its answer stays on the row: it names what is left, and the whole
-                # batch sent again would store a protected file twice.
-                _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
-                raise
             _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
                     restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None
