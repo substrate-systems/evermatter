@@ -1571,7 +1571,7 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 - **WHEN** a restricted caller reads the status of a folder whose files other callers filed, while a rule or a closed folder can hide pages
 - **THEN** the reply lists the runs without a count of filed files, and it judges no page of the import for that
 - **AND** the status of one run judges the pages of that run only
-- **AND** the reply of a filing step counts the runs that this caller scanned and the run that it moves on, says that it counts no other, and judges the pages of no other run
+- **AND** the reply of a filing step counts the runs that this caller scanned and the run that it moves on, says that it counts no other, and is made without judging the pages of another run
 
 #### Scenario: The record that an import keeps
 

@@ -475,7 +475,7 @@ def test_a_call_of_a_guest_judges_the_filed_pages_of_the_runs_that_it_shows(tmp_
     for wanted, folder in (("one", "one"), ("two", "two")):
         judged.clear()
         reply = _studio(vault, READER, "file", path=f"{STAGE}/{folder}")
-        assert "Pages that other callers filed are not counted" in reply["summary"], reply
+        assert "Earlier pages that other callers filed are not counted" in reply["summary"], reply
         assert len(judged) == len(set(judged)) <= 2, (wanted, judged)
 
 

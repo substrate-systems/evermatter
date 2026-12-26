@@ -6208,14 +6208,14 @@ def _filing_summary(
 
     It names the skipped duplicates only when there are some, so an import without any reads as before. It names an
     app export that was read in part, so a `done` import never reads as one with every item filed. Without `whole`
-    the counts are of the caller's own pages (`_counted_runs`), and the sentence says so.
+    the counts are of the pages that `_counted_runs` names, and the sentence says so.
     """
     duplicates = f"{skipped} duplicate{'' if skipped == 1 else 's'} skipped, " if skipped else ""
     counts = f"{_files(filed)} filed, {duplicates}{failed} failed, {remaining} left"
     if partial:
         counts += f"; {partial} export{' was' if partial == 1 else 's were'} read in part"
     if not whole:
-        counts += ". Pages that other callers filed are not counted"
+        counts += ". Earlier pages that other callers filed are not counted"
     if filing == _DONE:
         return f"Filing is done: {counts}."
     return f"Filing is {filing}: {counts}."
