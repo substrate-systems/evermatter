@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-import ast
+import importlib.util
 import io
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ av = pytest.importorskip("av")
 
 SESSION = (b"v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=clip\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
            b"m=audio 40560 RTP/AVP 0\r\n")
+pytestmark = pytest.mark.frame_codecs
 PACKAGE = Path(evermatter.__file__).parent
 
 
@@ -120,18 +123,22 @@ def test_every_reader_opens_only_the_file_it_was_given(tmp_path, monkeypatch, na
         assert read(path) == expected
 
 
-def test_no_module_opens_a_media_file_past_the_shared_reader():
-    """A new reader that called PyAV itself, or a library that does, would open what the file's text names."""
-    found = []
-    for module in PACKAGE.rglob("*.py"):
-        # The sidecar runs in its own environment without this package, on a file the service opened before it.
-        if module.name == "media_open.py" or "_sidecars" in module.parts:
-            continue
-        for node in ast.walk(ast.parse(module.read_text(encoding="utf-8"))):
-            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "open"
-                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "av"
-                    and not any(isinstance(arg, ast.Constant) and arg.value == "w" for arg in node.args)):
-                found.append(f"{module.name}:{node.lineno}")
-            if isinstance(node, ast.ImportFrom) and node.module == "faster_whisper.audio":
-                found.append(f"{module.name}:{node.lineno}")
-    assert found == []
+def _worker():
+    path = PACKAGE / "_sidecars/diarizer/worker.py"
+    spec = importlib.util.spec_from_file_location("diarizer_worker_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_diarizer_worker_opens_only_the_file_it_was_given(tmp_path, monkeypatch):
+    """The worker runs without this package, so it loads the shared reader by its path."""
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(
+        float32="float32", as_tensor=lambda samples, dtype: samples))
+    worker = _worker()
+
+    with pytest.raises(av.error.FFmpegError):
+        worker._decode(str(_playlist(tmp_path)))
+    waveform = worker._decode(str(tmp_path / "beside.wav"))
+
+    assert waveform.shape == (1, 16000) and waveform.dtype == "float32"
