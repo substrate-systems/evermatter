@@ -252,6 +252,7 @@ class StoreMove:
     pages: dict[str, dict[str, str]] = field(default_factory=lambda: {"A": {}, "B": {}, "C": {}})
     # The marker of every record and plan item each cell acknowledged.
     items: dict[str, list[str]] = field(default_factory=lambda: {"A": [], "B": [], "C": []})
+    late_reads: list[dict[str, Any]] = field(default_factory=list)
     closed_hour: int = 0
     retry_after: str = ""
 
@@ -319,12 +320,23 @@ class StoreMove:
     async def read_all(self, tenant: Tenant) -> int:
         """Read back every page the cell ever acknowledged, by title and marker, and every record and plan item."""
 
-        lost = []
+        lost = {}
         async with self.session(tenant) as session:
             for title, marker in self.pages[tenant.label].items():
-                reply = await session.call("read_page", {"page": title})
-                if reply.is_error or reply.error_code or marker not in json.dumps(reply.structured):
-                    lost.append(title)
+                # Just after a start a look-up by title can be refused while the page is there. Only a page that stays
+                # away is lost; a late one is kept in the report.
+                began = time.monotonic()
+                while True:
+                    reply = await session.call("read_page", {"page": title})
+                    code = reply.error_code or ("tool error" if reply.is_error else "")
+                    found = not code and marker in json.dumps(reply.structured)
+                    waited = time.monotonic() - began
+                    if found or waited > SETTLE_SECONDS:
+                        break
+                    self.late_reads.append({"cell": tenant.label, "page": title, "answer": code or "other text", "after_seconds": round(waited, 1)})
+                    await asyncio.sleep(3)
+                if not found:
+                    lost[title] = code or "other text"
                 await asyncio.sleep(PAGE_PACE_SECONDS)
             for tool, collection, column in (("query_records", ROWS, "marker"), ("query_plan_items", PLAN, "title")):
                 # A row can be accepted before a query shows it.
@@ -338,7 +350,7 @@ class StoreMove:
                 if missing:
                     raise StepFailure(f"cell {tenant.label}: {tool} lacks {len(missing)} of {len(self.items[tenant.label])} item(s)")
         if lost:
-            raise StepFailure(f"cell {tenant.label} lost {len(lost)} of {len(self.pages[tenant.label])} page(s): {lost[:3]}")
+            raise StepFailure(f"cell {tenant.label} lost {len(lost)} of {len(self.pages[tenant.label])} page(s): {dict(list(lost.items())[:3])}")
         return len(self.pages[tenant.label])
 
     async def run_in(self, tenant: Tenant, script: str, *arguments: str) -> str:
@@ -626,6 +638,7 @@ async def run_store_move(ctx: Context) -> None:
     finally:
         await watch.stop()
         out["holds"] = [hold.summary() for hold in watch.holds]
+        out["late_reads"] = {"count": len(subject.late_reads), "samples": subject.late_reads[:10]}
         out["watch_errors"] = {"count": len(watch.errors), "samples": watch.errors[:5]}
         done = len(subject.outcome) == len(PROOFS) and all(status == PASSED for status in subject.outcome.values())
         out["status"] = "passed" if done else "failed"
