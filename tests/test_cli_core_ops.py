@@ -10,6 +10,7 @@ import importlib
 import json
 import logging
 import os
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -737,6 +738,53 @@ def test_a_refusal_is_plain_text_for_a_person_and_whole_in_json(as_json, monkeyp
         assert json.loads(out)["error"]["message"] == _CODED
     else:
         assert err == f"Error [EXAMPLE]: {_SHOWN}\n{_SHOWN}\n"
+
+
+def test_a_folder_name_is_plain_text_in_every_line_of_a_command(tmp_path: Path, capsys) -> None:
+    root = tmp_path / _CODED
+    (root / "Knowledge Base").mkdir(parents=True)
+    (root / f"Reference {_CODED}").mkdir()
+    (root / f"Reference {_CODED}" / "note.md").write_text("# Note\n", encoding="utf-8")
+    code, out, _err = _run(["personalize", "--vault", str(root), "--dry-run"], capsys)
+
+    assert (code, out.count(_SHOWN)) == (0, 2), out
+    assert [char for char in out if char != "\n" and unicodedata.category(char) == "Cc"] == []
+
+
+@pytest.mark.parametrize(
+    ("argv", "shown"),
+    [
+        (["doctor"], _SHOWN),
+        (["doctor", "--json"], _CODED),
+        (["intake", "status"], _CODED),
+        (["maintain"], _SHOWN),
+        (["maintain", "--json"], _CODED),
+    ],
+)
+def test_a_command_prints_plain_text_unless_it_prints_json(argv, shown, monkeypatch, capsys) -> None:
+    from evermatter import __main__ as cli
+
+    def told(_argv) -> int:
+        print(_CODED)
+        print(_CODED, file=sys.stderr)
+        return 0
+
+    monkeypatch.setattr(cli, "_COMMANDS", {"doctor": told, "intake": told})
+    monkeypatch.setattr(cli, "_simple_maintain_main", told)
+
+    assert cli._dispatch_main(argv) == 0
+    said = capsys.readouterr()
+    # What a command says on stderr is for a person each time.
+    assert (said.out, said.err) == (f"{shown}\n", f"{_SHOWN}\n")
+
+
+def test_a_command_that_draws_a_screen_writes_to_the_terminal_itself(monkeypatch, capsys) -> None:
+    from evermatter import __main__ as cli
+
+    streams = sys.stdout, sys.stderr
+    monkeypatch.setitem(cli._COMMANDS, "tui", lambda _argv: int((sys.stdout, sys.stderr) != streams))
+
+    assert cli._dispatch_main(["tui"]) == 0
 
 
 def test_edit_memory_value_plain_string(vault: Path, capsys) -> None:

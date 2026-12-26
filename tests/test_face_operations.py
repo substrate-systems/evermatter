@@ -116,6 +116,18 @@ def test_the_cli_turns_faces_on_only_with_the_typed_confirmation_and_records_the
     assert setting.enabled and setting.consent_surface == "cli" and setting.consent_at
 
 
+def test_the_count_of_a_running_scan_stays_on_its_own_line(vault, monkeypatch, capsys) -> None:
+    running = iter([True, False])
+    monkeypatch.setattr("sys.stdin", Terminal("turn faces on\n"))
+    monkeypatch.setattr(face_operations, "turn_on", lambda _root: True)
+    monkeypatch.setattr(face_scan, "backfill_running", lambda _root: next(running))
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+
+    cli.main(["faces", "on", "--vault", str(vault)])
+
+    assert "\rScanned " in capsys.readouterr().out
+
+
 def test_every_faces_command_takes_the_vault_option_that_on_takes(vault, tmp_path, monkeypatch, capsys) -> None:
     """Catches `evermatter faces off --vault` failing, which leaves faces on for an owner who asked to stop them."""
     turn_on(vault)

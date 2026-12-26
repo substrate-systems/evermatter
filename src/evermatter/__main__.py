@@ -285,7 +285,8 @@ def _dispatch_main(raw: list[str]) -> int:
     if raw and not raw[0].startswith("-") and raw[0] in _core_op_names():
         return _core_op_main(raw)
     if raw and not raw[0].startswith("-") and raw[0] in _simple_cli_action_names():
-        return _simple_action_main(raw)
+        with _plain_command(raw[0], raw):
+            return _simple_action_main(raw)
     # A real tier-2 op invoked while EVERMATTER_DISABLE_TIER2 is set would otherwise fall
     # through to the serve parser and emit a confusing argparse error — name it instead.
     if (
@@ -4856,7 +4857,9 @@ def _faces_on_main(argv: list[str]) -> int:
         while face_scan.backfill_running(root):
             progress = face_scan.progress(root)
             total = "unknown" if progress.total is None else progress.total
-            print(f"\rScanned {progress.processed} of {total} pictures.", end="", flush=True)
+            # The return to the start of the line is the product's own, so it goes past `_PlainStream`.
+            print(end="\r", file=getattr(sys.stdout, "_stream", sys.stdout))
+            print(f"Scanned {progress.processed} of {total} pictures.", end="", flush=True)
             time.sleep(2)
     except KeyboardInterrupt:
         face_scan.stop_backfill(root, timeout=30)
@@ -5952,10 +5955,23 @@ class _PlainStream:
 
 
 @contextlib.contextmanager
-def _plain_output() -> Iterator[None]:
-    """What a command prints here for a person to read is plain text, whatever a saved title or path holds."""
-    with contextlib.redirect_stdout(_PlainStream(sys.stdout)), contextlib.redirect_stderr(_PlainStream(sys.stderr)):
+def _plain_output(*, as_written: tuple[str, ...] = ()) -> Iterator[None]:
+    """What a command prints here for a person to read is plain text, whatever a saved title or path holds.
+
+    `as_written` names the streams that keep every character.
+    """
+    with contextlib.ExitStack() as streams:
+        if "stdout" not in as_written:
+            streams.enter_context(contextlib.redirect_stdout(_PlainStream(sys.stdout)))
+        if "stderr" not in as_written:
+            streams.enter_context(contextlib.redirect_stderr(_PlainStream(sys.stderr)))
         yield
+
+
+def _plain_command(name: str, argv: list[str]) -> contextlib.AbstractContextManager[None]:
+    """`_plain_output` for a whole command, but for its JSON and for the streams that `_AS_WRITTEN` names."""
+    as_written = _AS_WRITTEN.get(name, ())
+    return _plain_output(as_written=(*as_written, "stdout") if "--json" in argv else as_written)
 
 
 def _print_adopt_human(result: dict) -> None:
@@ -6676,6 +6692,15 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "move-state",
     }
 )
+#: The streams that a table entry writes to a program or moves the cursor on, so `_plain_output` leaves them alone:
+#: JSON that needs no `--json`, the progress bars of a download, and a screen. A stream of bytes has no text to change.
+# nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
+_AS_WRITTEN: dict[str, tuple[str, ...]] = {
+    "attach": ("stdout",),
+    "intake": ("stdout",),
+    "warm": ("stderr",),
+    "tui": ("stdout", "stderr"),
+}
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`
 # but those. `_is_cli_only_invocation` reads it at call time.
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
@@ -6689,13 +6714,14 @@ def _run_command(name: str, argv: list[str], *, unread_layout: Exception | None 
     """
     from .vault_store import cli_fence
 
-    try:
-        if unread_layout is not None:
-            cli_fence.refuse_unread_layout([name, *argv], unread_layout)
-        return _COMMANDS[name](argv)
-    except cli_fence.StoreFenceRefusal as refused:
-        print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
-        return 1
+    with _plain_command(name, argv):
+        try:
+            if unread_layout is not None:
+                cli_fence.refuse_unread_layout([name, *argv], unread_layout)
+            return _COMMANDS[name](argv)
+        except cli_fence.StoreFenceRefusal as refused:
+            print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
+            return 1
 
 
 if __name__ == "__main__":
