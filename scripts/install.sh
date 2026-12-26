@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-line bootstrap for Evermatter — macOS-first, also works on Linux.
+# One-line bootstrap for Evermatter on Linux. On a Mac it says that Evermatter does not run there yet and stops.
 #
 # Usage (paste into Terminal):
 #   curl -fsSL https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/install.sh | sh
@@ -16,8 +16,8 @@
 # Safe to run more than once: every step below only acts when it's not
 # already done, matching `evermatter setup`'s own idempotent design.
 #
-# POSIX sh only (no bashisms) so it runs under macOS's default /bin/sh as
-# well as dash-based Linux shells.
+# POSIX sh only (no bashisms) so it runs under dash-based shells, and so a Mac's
+# /bin/sh can still read the refusal.
 
 set -eu
 
@@ -68,7 +68,7 @@ install_uv() {
     info "Installing uv (the Python tool manager Evermatter needs)..."
     if ! command -v curl >/dev/null 2>&1; then
         die "curl is required but wasn't found." \
-            "Install curl (on a fresh Mac: run 'xcode-select --install' in Terminal), then re-run this script."
+            "Install curl with your distribution's package manager, then re-run this script."
     fi
 
     installer_script=$(curl -LsSf https://astral.sh/uv/install.sh) || die \
@@ -91,6 +91,16 @@ install_uv() {
     have_uv || die "uv still isn't on PATH after installing it." \
         "Open a new terminal window and re-run this script, or run: source \"\$HOME/.local/bin/env\""
 }
+
+# ---------------------------------------------------------------------------
+# 0. A host that Evermatter can serve
+# ---------------------------------------------------------------------------
+# Every command that needs a vault refuses on a Mac (held_fs.platform_support), so an install there would only end in
+# that refusal. Stop before anything is downloaded or changed.
+if [ "$(uname -s)" = "Darwin" ]; then
+    die "Evermatter does not run on a Mac yet." \
+        "It runs on Linux and Windows today. Nothing was installed or changed."
+fi
 
 # ---------------------------------------------------------------------------
 # 1. uv

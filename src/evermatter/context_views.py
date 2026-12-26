@@ -414,6 +414,8 @@ class Row:
     collection_profile: str = ""
     #: The page's signature when the catalogue read this row; empty for a row with no page of its own.
     signature: str = ""
+    #: The projects that the entry belongs to.
+    projects: tuple[str, ...] = ()
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -493,6 +495,16 @@ def _newest(left: str, right: str) -> str:
     return right if _recency(right) > _recency(left) else left
 
 
+#: An activity, and the path of the page that it is from.
+_Date = tuple[str, str]
+_NO_DATE: _Date = ("", "")
+
+
+def _later(held: _Date, other: _Date) -> _Date:
+    """The date with the newer activity, and the held one when neither is newer."""
+    return other if _recency(other[0]) > _recency(held[0]) else held
+
+
 def _ordered(rows: Iterable[Row]) -> list[Row]:
     """Newest activity first; ties by ref, then entry id. Two stable sorts: the second keeps the first's tie order."""
     out = sorted(rows, key=lambda row: (row.ref, row.entry_id))
@@ -539,12 +551,17 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         activity=activity,
         collection_profile=entry.collection_profile,
         signature=entry.source_signature if entry.entry_id == entry.path else "",
+        projects=entry.projects,
     )
 
 
 def _unlinked(text: str) -> str:
     """Registry text as a view serves it: without its wikilinks, as the catalogue stores an entry's."""
     return " ".join(egress.without_wikilinks(text).split())
+
+
+def _topic_id(key: str) -> str:
+    return f"{KIND_TOPIC}:{key}"
 
 
 def _topic_row(key: str, registries: _Registries, activity: str) -> Row:
@@ -556,7 +573,7 @@ def _topic_row(key: str, registries: _Registries, activity: str) -> Row:
     )
     label = _unlinked(definition.label) if definition is not None and definition.label else ""
     return Row(
-        entry_id=f"{KIND_TOPIC}:{key}",
+        entry_id=_topic_id(key),
         kind=KIND_TOPIC,
         anchor_kind="",
         title=label or key,
@@ -578,8 +595,41 @@ class _World:
     rows: tuple[Row, ...]
     #: Newest activity among the rows of each topic the caller can see. A topic with no visible row is absent.
     topic_activity: dict[str, str]
+    #: The page that a date is from, for each topic and each row that has its date from another page, by entry id.
+    lenders: Mapping[str, str]
     #: The replaced Sources that `rows` was built without.
     replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED
+
+    def without(self, gone: Collection[str]) -> _World:
+        """This world without the pages `gone`. A date that was from one of them is now the newest of the rows left.
+
+        A project row takes it from the pages of its project, and a topic from its members. A topic with no member left
+        is absent, as in a build.
+        """
+        rows = [row for row in self.rows if row.path not in gone]
+        dated = [row for row in rows if row.entry_id not in self.lenders]
+        lenders = {entry_id: path for entry_id, path in self.lenders.items() if path not in gone}
+
+        def newest(bearers: Iterable[Row]) -> _Date:
+            date = _NO_DATE
+            for row in bearers:
+                date = _later(date, (row.activity, lenders.get(row.entry_id, row.path)))
+            return date
+
+        for at, row in enumerate(rows):
+            if self.lenders.get(row.entry_id) in gone:
+                activity, lender = newest(other for other in dated if not set(other.projects).isdisjoint(row.projects))
+                rows[at] = replace(row, activity=activity)
+                lenders[row.entry_id] = lender
+        topic_activity = {}
+        for key, activity in self.topic_activity.items():
+            if self.lenders.get(_topic_id(key)) in gone:
+                members = [row for row in rows if key in row.topics]
+                if not members:
+                    continue
+                activity, lenders[_topic_id(key)] = newest(members)
+            topic_activity[key] = activity
+        return replace(self, rows=tuple(rows), topic_activity=topic_activity, lenders=lenders)
 
 
 def _world(
@@ -651,11 +701,11 @@ def _world_rows(
             foreground_priority.yield_in_bulk()
 
     # An entry with no activity of its own (a project anchor) takes its project's newest visible page.
-    project_activity: dict[str, str] = {}
+    project_dates: dict[str, _Date] = {}
     for position, entry in enumerate(entries):
         pause(position)
         for key in entry.projects:
-            project_activity[key] = _newest(project_activity.get(key, ""), entry.activity)
+            project_dates[key] = _later(project_dates.get(key, _NO_DATE), (entry.activity, entry.path))
     heads: dict[str, context_catalogue.Entry] = {}
     served = []
     for position, entry in enumerate(entries):
@@ -668,18 +718,22 @@ def _world_rows(
             heads[entry.thread_key] = entry
     served.extend(heads.values())
     rows: list[Row] = []
-    topic_activity: dict[str, str] = {}
+    topic_dates: dict[str, _Date] = {}
+    lenders: dict[str, str] = {}
     for position, entry in enumerate(served):
         pause(position)
-        activity = entry.activity
-        if not activity:
+        date = (entry.activity, entry.path)
+        if not entry.activity:
+            date = _NO_DATE
             for key in entry.projects:
-                activity = _newest(activity, project_activity.get(key, ""))
+                date = _later(date, project_dates.get(key, _NO_DATE))
+            lenders[entry.entry_id] = date[1]
         topics = joined.get(entry.entry_id, ())
         for key in topics:
-            topic_activity[key] = _newest(topic_activity.get(key, ""), activity)
-        rows.append(_row(entry, topics, activity))
-    return _World(tuple(rows), topic_activity)
+            topic_dates[key] = _later(topic_dates.get(key, _NO_DATE), date)
+        rows.append(_row(entry, topics, date[0]))
+    lenders |= {_topic_id(key): lender for key, (_, lender) in topic_dates.items()}
+    return _World(tuple(rows), {key: activity for key, (activity, _) in topic_dates.items()}, lenders)
 
 
 #: Changed pages that one request reads again for their current text. The next request reads the next ones.
@@ -696,6 +750,7 @@ def _rows_now(
     whether it lists one. `unread` holds the entry ids of the changed pages that this call did not read, past `limit`
     or for a passing fault: nothing is known of them, so no view lists them. A changed page keeps the topics it had,
     as the background pass joins them again. A Planning item has no page here, and is compared with its row in the store.
+    A project has none either, and is compared with the project registry.
     """
     rows = tuple(rows)
     signed = {row.path: row for row in rows if row.signature}
@@ -718,7 +773,34 @@ def _rows_now(
     except Exception:  # noqa: BLE001 - nothing is known of them, as of a page that a passing fault kept from this call
         log.warning("the Planning items could not be compared with the vault, so none is listed", exc_info=True)
         unread.update(row.entry_id for row in plans)
+    projects = [row for row in rows if row.anchor_kind == working_set_index.PROJECT_ANCHOR_KIND]
+    registered = working_set_index.projects_now(prepared.root) if projects else {}
+    for row in projects:
+        project = registered.get(row.entry_id)
+        if project is None:
+            moved[row.entry_id] = None
+        elif (title := _unlinked(project.title)) != row.title:
+            moved[row.entry_id] = replace(row, title=title)
     return moved, frozenset(unread)
+
+
+def _lenders_gone(prepared: _Prepared, world: _World, rows: Iterable[Row]) -> frozenset[str]:
+    """The pages that the vault has no more, among those that the dates of these rows are from.
+
+    Where one is gone, the page with the next newest date can be gone too. So then every page is asked about that could
+    lend a date to the same topic or project, and `_World.without` finds the newest of those that are left.
+    """
+    borrowed = {row.entry_id: row for row in rows if world.lenders.get(row.entry_id)}
+    gone = context_catalogue.pages_gone(prepared.root, {world.lenders[entry_id] for entry_id in borrowed})
+    if not gone:
+        return gone
+    undated = {entry_id for entry_id in borrowed if world.lenders[entry_id] in gone}
+    projects = {key for entry_id in undated for key in borrowed[entry_id].projects}
+    others = {
+        world.lenders.get(row.entry_id, row.path) for row in world.rows
+        if not projects.isdisjoint(row.projects) or any(_topic_id(key) in undated for key in row.topics)
+    }
+    return gone | context_catalogue.pages_gone(prepared.root, others - gone - {""})
 
 
 def _plans_now(prepared: _Prepared, rows: Iterable[Row]) -> dict[str, Row | None]:
@@ -1195,7 +1277,7 @@ class _OwnerMap:
     states: Mapping[str, dict[str, Any] | None]
     #: How far the membership graph was built when this was made. A stale serve reports it as it was.
     graph: str | None
-    #: What the build was made from: the activation index generation and the freshness key of its request.
+    #: What the build was made from: the activation index generation and the vault's freshness key (`_built_at`).
     index_generation: Any
     freshness_key: str
     #: What each held state quotes, by entry id: its page, whether a Records row said it, and the signature read before it.
@@ -1208,14 +1290,23 @@ class _OwnerMap:
         """
         if replaced == self.world.replaced:
             return self
-        rows, world = (
-            tuple(row for row in held if not replaced.covers(row.path)) for held in (self.rows, self.world.rows)
-        )
+        paths = {row.path for row in self.world.rows} | set(self.world.lenders.values())
+        left = self.without({path for path in paths if replaced.covers(path)})
         states = {
             entry_id: state for entry_id, state in self.states.items()
             if state is None or not replaced.covers(str(state["path"]))
         }
-        return replace(self, rows=rows, states=states, world=replace(self.world, rows=world, replaced=replaced))
+        return replace(left, states=states, world=replace(left.world, replaced=replaced))
+
+    def without(self, gone: Collection[str]) -> _OwnerMap:
+        """This build without the pages `gone`, and without the dates that were from them (`_World.without`)."""
+        world = self.world.without(gone)
+        now = {row.entry_id: row for row in world.rows}
+        topics = {_topic_id(key): activity for key, activity in world.topic_activity.items()}
+        return replace(self, world=world, rows=(
+            *_ordered(replace(row, activity=topics[row.entry_id]) for row in self.rows if row.entry_id in topics),
+            *_ordered(now[row.entry_id] for row in self.rows if row.entry_id in now),
+        ))
 
     def with_states(
         self, states: Mapping[str, dict[str, Any] | None], quoted: Mapping[str, tuple[str, bool, str]],
@@ -1359,9 +1450,13 @@ def _select_standing(
                        and row.anchor_kind == working_set_index.PLAN_ANCHOR_KIND]
         fresh = [row for row in served if row.entry_id not in checked]
         checked.update(row.entry_id for row in fresh)
+        if gone := _lenders_gone(prepared, owner.world, fresh):
+            owner = owner.without(gone)
+            now = {row.entry_id: row for row in owner.world.rows}
+            fresh = [now[row.entry_id] for row in fresh if row.entry_id in now]
         moved, passed_over = _rows_now(prepared, fresh, left)
         lost = owner.lost_states(prepared.root, fresh)
-        if not (moved or passed_over or lost):
+        if not (gone or moved or passed_over or lost):
             break
         # A Planning item's row, which has no signature, came from no page.
         left -= sum(row is not None and bool(row.signature) for row in moved.values())
@@ -1416,6 +1511,30 @@ def _exact_key(prepared: _Prepared, freshness_key: str, index_generation: Any, c
     )
 
 
+def _built_at(prepared: _Prepared, freshness_key: str, index_generation: Any) -> tuple[Any, str]:
+    """The index generation and the vault's state that a map built from the sidecars now is made of.
+
+    They are the request's own, unless the sidecars trail the vault. Then the older state that one of them recorded
+    counts, because a fold can stamp the catalogue with a newer state than the index had that it mirrors.
+    """
+    if not prepared.unlisted:
+        return index_generation, freshness_key
+    from .vault_store import read as store_read
+
+    catalogue = prepared.catalogue
+    assert catalogue is not None
+    mirrored, folded = catalogue.mirrored_activation_token(), catalogue.freshness_stamp()
+    index = working_set_index.WorkingSetIndex(prepared.root)
+    try:
+        indexed = index.freshness_stamp()
+    finally:
+        index.close()
+    index_at, fold_at = store_read.recorded_revision(indexed), store_read.recorded_revision(folded)
+    # The states of a vault in files have no order. There the index counts when the catalogue has the request's state.
+    index_older = folded == freshness_key or (index_at is not None and fold_at is not None and index_at < fold_at)
+    return json.loads(mirrored)[1] if mirrored else 0, indexed if index_older else folded
+
+
 def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) -> None:
     with _OWNER_MAPS_LOCK:
         _OWNER_MAPS[family] = (exact, owner)
@@ -1427,8 +1546,8 @@ def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) 
 def _served_map(
     prepared: _Prepared, family: tuple[Any, ...] | None, deferring: bool, freshness_key: str,
     metadata: Mapping[str, Any], map_chars: int, purpose: str | None, timings: find_types.FindTimings | None,
-) -> tuple[_ActivationMap, _OwnerMap | None]:
-    """The map this request is served, and the earlier build it came from when that build is stale.
+) -> tuple[_ActivationMap, tuple[Any, str] | None]:
+    """The map this request is served, and what it was built from (`_built_at`) when that is behind the vault.
 
     An owner's request serves the map built for its exact key. When the key differs and a background pass is
     to rebuild it (`deferring`), the earlier build is served `stale` and that pass is scheduled.
@@ -1454,6 +1573,8 @@ def _served_map(
                     _ASKERS.popitem(last=False)
     hit = held is not None and held[0] == exact
     stale = held is not None and not hit and deferring and not anew
+    # Read before the rows, so that a fold in between makes the map newer than it says, and never older.
+    built_at = (index_generation, freshness_key) if stale else _built_at(prepared, freshness_key, index_generation)
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
         if held is not None and (hit or stale):
             owner = held[1].speaking(source_corrections.silence(prepared.root))
@@ -1472,9 +1593,7 @@ def _served_map(
                 stale = True
                 owner = held[1].speaking(source_corrections.silence(prepared.root))
             else:
-                owner = _owner_map(
-                    prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
-                )
+                owner = _owner_map(prepared, world, timings, index_generation=built_at[0], freshness_key=built_at[1])
         select = _select_standing if stale or _lagging(prepared) else functools.partial(_select, stale=False)
         graph = owner.graph if stale else (None if caller.restricted else catalogue.graph_state())
         with find_types.timing_span(timings, "working_set.map_stale" if stale else "working_set.map_select"):
@@ -1492,9 +1611,13 @@ def _served_map(
                         _OWNER_MAPS[family] = (held[0], owner)
         elif compiled.view.state_available and catalogue.token() == exact[0]:
             _publish(family, exact, owner)
-    if deferring and not hit and not anew:
+    # A map of older rows can be the one for this key: a request or a pass built it while no fold had come through.
+    if deferring and (not hit or prepared.unlisted) and not anew:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
-    return compiled, owner if stale else None
+    if stale:
+        read_door.left_behind()
+        return compiled, (owner.index_generation, owner.freshness_key)
+    return compiled, built_at if prepared.unlisted else None
 
 
 def _schedule_refresh(
@@ -1650,10 +1773,11 @@ def _refresh_owner_map(
             held = _OWNER_MAPS.get(family)
         if held is not None and held[0] == exact:
             return False  # an earlier pass already built the map for this key
+        built_at = _built_at(prepared, freshness_key, index_generation)
         world = _world(catalogue, caller, yielding=True)
         foreground_priority.yield_in_bulk()  # the build holds no lock a request waits on; `_owner_map` sorts every row next
         foreground_priority.check_cancelled()
-        owner = _owner_map(prepared, world, None, index_generation=index_generation, freshness_key=freshness_key)
+        owner = _owner_map(prepared, world, None, index_generation=built_at[0], freshness_key=built_at[1])
         # Selecting at the budget that asked reads its states here, so the request that follows reads none.
         compiled, owner = _select(
             owner, prepared, map_chars, stale=False, graph=owner.graph, timings=None, source="computed"
@@ -1934,8 +2058,10 @@ def activation_packet(
         )
 
 
-def _skill_rows_behind(root: Path) -> bool:
+def _skill_rows_behind(root: Path, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether the catalogue's skill rows may not show a skill write that committed before this request.
+
+    `seen` is a restricted caller's release: a write of a skill that the caller may not see is no lag for it.
 
     A skill page whose fold failed or waits marks the vault (`context_catalogue.skill_rows_unconfirmed`); in store mode,
     the request may also have stopped waiting for the derivation of an earlier skill write (`read.request_held_back_file`).
@@ -1943,8 +2069,8 @@ def _skill_rows_behind(root: Path) -> bool:
     """
     from .vault_store import read as store_read
 
-    return context_catalogue.skill_rows_unconfirmed(root) or store_read.request_held_back_file(
-        root, vault_skills.SKILL_FILE
+    return context_catalogue.skill_rows_unconfirmed(root, seen) or store_read.request_held_back_file(
+        root, vault_skills.SKILL_FILE, seen
     )
 
 
@@ -2019,12 +2145,8 @@ def _activation_packet(
                 prepared, family, deferring, freshness_key, metadata, map_chars, purpose, timings
             )
             if built_from is not None:
-                # A stale serve says what it was built from, and that the index has moved since.
-                metadata.update(
-                    index_generation=built_from.index_generation, freshness_key=built_from.freshness_key,
-                    index_stale=True,
-                )
-                read_door.left_behind()
+                # A map from older rows says which state they are of, and that the vault has moved since.
+                metadata.update(index_generation=built_from[0], freshness_key=built_from[1], index_stale=True)
             view = compiled.view
         metadata["map_generation"] = view.generation
         # Bind terminal restoration to the public limit; material space already excludes reserved prose.
@@ -2074,7 +2196,7 @@ def _activation_packet(
                     try:
                         skills_listing = skills_context.compile_listing(
                             root, caller, native=native_skills, known_generation=known_skills, catalogue=catalogue,
-                            behind=_skill_rows_behind(root),
+                            behind=_skill_rows_behind(root, caller.sees if caller.restricted else None),
                         )
                     except Exception:  # noqa: BLE001 - optional skills must leave the map, stance and turn context available
                         log.warning("skills unavailable", exc_info=True)
@@ -2505,6 +2627,9 @@ def _slice_rows(
             if lead.origin != working_set_conversation.ORIGIN_TURN:
                 # A cue the user did not speak says so, as an anchors packet's `origin` does.
                 extras[row.entry_id]["origin"] = lead.origin
+    if stale and (gone := _lenders_gone(prepared, world, rows)):
+        now = {row.entry_id: row for row in world.without(gone).rows}
+        rows = [now[row.entry_id] for row in rows if row.entry_id in now]
     moved, unread = _rows_now(prepared, rows, READ_AGAIN_MAX) if stale else ({}, frozenset())
     return _with_moved(rows, moved, unread), extras, len(unread)
 

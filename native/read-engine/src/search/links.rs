@@ -4,11 +4,12 @@
 //! that same page. The lookups read the catalogue's `wikilink_keys`, the rows the worker's resolver holds.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::OptionalExtension;
 
 use crate::fold;
+use crate::loose::{self, key_of, stem_of, Files};
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::shown::without_suffix;
@@ -31,6 +32,41 @@ pub struct Links<'a> {
     /// The pages whose title a link shows. The reply names them, so the door decides their release too.
     pub named: BTreeSet<String>,
     wide: OnceCell<Vec<(String, Option<String>)>>,
+    /// Whether a link can name a file that the store does not own (`with_files`).
+    beyond_the_store: bool,
+    loose: OnceCell<Loose>,
+}
+
+/// The Markdown files that the store does not own, which Python's resolver holds beside the pages of the store.
+struct Loose {
+    files: Files,
+    /// The pages of the store. A vault without a managed root lists their files too.
+    stored: HashSet<String>,
+    /// Each file whose title this port cannot read, with its text.
+    untitled: Vec<(String, Option<String>)>,
+}
+
+impl Loose {
+    /// The files that a step of the lookup finds by `key`, or may find.
+    fn at(&self, column: &str, key: &str) -> Vec<String> {
+        let mut found: Vec<&str> = match column {
+            "path_key" => self.files.paths().filter(|path| key_of(path) == key).collect(),
+            "stem_key" => self.files.paths().filter(|path| stem_of(path) == key).collect(),
+            _ => {
+                let may = |path: &str, text: &Option<String>| text.as_ref().is_none_or(|text| loose::may_hold(key, path, text));
+                let untitled = self.untitled.iter().filter(|(path, text)| may(path, text)).map(|(path, _)| path.as_str());
+                self.files.titles().filter(|(title, _)| *title == key).map(|(_, path)| path).chain(untitled).collect()
+            }
+        };
+        found.retain(|path| !self.stored.contains(*path));
+        found.into_iter().map(str::to_owned).collect()
+    }
+
+    /// The files whose folded name is `leaf`, or may be.
+    fn alike(&self, leaf: &str) -> Vec<String> {
+        let named = |path: &&str| name_of(path).map_or(!leaf.is_ascii(), |name| name == leaf);
+        self.files.paths().filter(named).filter(|path| !self.stored.contains(*path)).map(str::to_owned).collect()
+    }
 }
 
 pub struct Page {
@@ -42,7 +78,7 @@ pub struct Page {
 pub enum Found {
     One(Page),
     Nothing,
-    /// Python may name one of these pages, by a step that is not ported.
+    /// Python may name one of these pages, by a step that is not ported, or one of these files.
     Unsure(Vec<String>),
 }
 
@@ -53,8 +89,26 @@ impl<'a> Links<'a> {
         behind: &'a Behind,
         passages: &'a Passages,
     ) -> Links<'a> {
-        let (shown, named, wide) = (HashMap::new(), BTreeSet::new(), OnceCell::new());
-        Links { reader, silence, behind, passages, shown, named, wide }
+        let (shown, named, wide, loose) = (HashMap::new(), BTreeSet::new(), OnceCell::new(), OnceCell::new());
+        Links { reader, silence, behind, passages, shown, named, wide, beyond_the_store: false, loose }
+    }
+
+    /// The same lookup as the worker's resolver of the whole vault: a name that a file outside of the store has, or
+    /// may have, is `Unsure`, for only Python reads such a file.
+    pub fn with_files(self) -> Links<'a> {
+        Links { beyond_the_store: true, ..self }
+    }
+
+    /// The files outside of the store, where this lookup counts them.
+    fn loose(&self) -> Result<Option<&Loose>, Reason> {
+        if !self.beyond_the_store || self.loose.get().is_some() {
+            return Ok(self.loose.get());
+        }
+        let control = self.reader.control;
+        let files = Files::list(&self.reader.state.loose_rule(), control.deadline())?;
+        let untitled = files.unread(&|| !control.late())?.into_iter().map(|(path, text)| (path.to_owned(), text)).collect();
+        let stored = self.paths("SELECT path FROM wikilink_keys", &[])?.into_iter().collect();
+        Ok(Some(self.loose.get_or_init(|| Loose { files, stored, untitled })))
     }
 
     pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
@@ -169,14 +223,19 @@ impl<'a> Links<'a> {
             stages.push(("stem_key", key.to_owned()));
         }
         stages.push(("title_key", fold::title_key(key).ok_or(Reason::PageUnported)?));
+        let loose = self.loose()?;
         for (column, key) in stages {
             let mut found = self.pages(column, &key)?;
+            let files = loose.map_or_else(Vec::new, |loose| loose.at(column, &key));
             if moved {
-                claimed.extend(found.into_iter().map(|page| page.path));
+                claimed.extend(found.into_iter().map(|page| page.path).chain(files));
                 continue;
             }
             if found.len() > 1 {
                 return Ok(Found::Nothing);
+            }
+            if !files.is_empty() {
+                return Ok(Found::Unsure(found.into_iter().map(|page| page.path).chain(files).collect()));
             }
             if let Some(page) = found.pop() {
                 // Python asks before the title whether a collection had this path.
@@ -189,7 +248,10 @@ impl<'a> Links<'a> {
         }
         // Obsidian's own rule comes last, however the case of a name is written. It takes one more `.md` for the ending.
         let name = without_suffix(key.trim_matches(space));
-        let near = self.alike(name.rsplit('/').next().unwrap_or(name))?;
+        let leaf = fold::name_key(name.rsplit('/').next().unwrap_or(name)).ok_or(Reason::PageUnported)?;
+        let mut near = self.alike(&leaf)?;
+        let stored = near.len();
+        near.extend(loose.map_or_else(Vec::new, |loose| loose.alike(&leaf)));
         if near.is_empty() {
             return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
         }
@@ -197,12 +259,13 @@ impl<'a> Links<'a> {
         if slashed && self.retired(key)? {
             return Ok(Found::Unsure(near));
         }
-        Ok(match ending(&near, name) {
-            None => Found::Unsure(near),
-            Some(named) => match named.as_slice() {
-                [path] => Found::One(self.titled((*path).clone())?),
+        let named = ending(&near, name).map(|named| named.into_iter().cloned().collect::<Vec<_>>());
+        Ok(match named.as_deref() {
+            Some(named) if !named.iter().any(|path| near[stored..].contains(path)) => match named {
+                [path] => Found::One(self.titled(path.clone())?),
                 _ => Found::Nothing,
             },
+            _ => Found::Unsure(near),
         })
     }
 
@@ -216,19 +279,18 @@ impl<'a> Links<'a> {
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
-    /// The pages whose name is `leaf` but for its case (`held_fs.vault_name_key`), and those whose name this build cannot
-    /// fold, which only a leaf that is not ASCII may name. The key of a file that ends in `.MD` still holds its ending.
+    /// The pages whose folded name is `leaf` (`held_fs.vault_name_key`), and those whose name this build cannot fold, which
+    /// only a leaf that is not ASCII may name. The key of a file that ends in `.MD` still holds its ending.
     fn alike(&self, leaf: &str) -> Result<Vec<String>, Reason> {
-        let leaf = fold::name_key(leaf).ok_or(Reason::PageUnported)?;
         let mut near = match leaf.is_ascii() {
             true => self.paths(
                 "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
                  WHERE lower(k.stem_key) IN (?1, ?1 || '.md') AND p.in_vault = 1",
-                &[&leaf],
+                &[leaf],
             )?,
             false => Vec::new(),
         };
-        near.retain(|path| name_of(path).as_ref() == Some(&leaf));
+        near.retain(|path| name_of(path).as_deref() == Some(leaf));
         let named = |name: &Option<String>| name.as_ref().map_or(!leaf.is_ascii(), |name| *name == leaf);
         near.extend(self.wide()?.iter().filter(|(_, name)| named(name)).map(|(path, _)| path.clone()));
         Ok(near)
