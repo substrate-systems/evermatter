@@ -784,13 +784,13 @@ def parts_for(vault_root: Path, canonical: str, pages: Sequence[tuple[Mapping[st
     long page releases one window of the text without the heading that marks it in the whole page.
     """
     from . import document_forms, originals
-    from .governance import raw_protection
-    from .governance.principal import effective_principal
+    from .governance import egress
 
     item = policy.item_of(canonical)
     if item is None or not names_video(canonical):
         return None
-    owner = raw_protection.is_owner(effective_principal())
+    # The job record speaks of every Source, so a caller that anything could be withheld from does not get it.
+    owner = not egress.caller_restricted(vault_root)
     record = _record(vault_root, canonical) if owner else None
     stored = _captions_part(pages, media_text.caption_filename(item.item_id))
     if stored is not None:

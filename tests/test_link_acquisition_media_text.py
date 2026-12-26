@@ -44,7 +44,7 @@ from evermatter import (
     write_intake,
     writer_lease,
 )
-from evermatter.governance import principal, raw_protection
+from evermatter.governance import connector_boundary, principal, raw_protection
 from evermatter.vault import parse_frontmatter
 
 ID = "abcdefghijk"
@@ -220,6 +220,25 @@ def test_discussion_visibility_comes_from_the_comments_read(saves, video, availa
     assert raw_protection.marked(saves.parts()["comments"]["page"])
     with principal.request_scope(principal.most_restrictive_principal(surface="mcp")):
         assert sources_by_url.lookup(saves.vault, ADDRESS)["parts"]["comments"]["state"] == "not_fetched"
+
+
+def test_a_connector_with_a_ceiling_gets_the_parts_of_the_sources_it_may_read_only(saves, video, monkeypatch):
+    """The job record speaks of every Source, so a limited sign-in of the owner reads none of it."""
+    video.behave(answers={"text": text_answer(), "comments": comments_answer(1)})
+    saves.save()
+    saves.discussion()
+    owner = principal.RequestPrincipal(
+        "owner", surface="mcp", issuer_family="mcp-oauth:fixture", remote_owner=True,
+        client_binding=principal.ClientBinding("urn:fixture:issuer", "a-client"),
+        origin_session=principal.OriginSessionBinding("fixture-session", "fixture-generation", "fixture-audience"))
+    unseen = {"captions": link_comments._UNSEEN, "comments": link_comments._UNSEEN}
+    with principal.request_scope(owner):
+        assert link_comments.parts_for(saves.vault, ADDRESS, []) != unseen
+        denied = connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"01ARZ3NDEKTSV4RRFFQ69G5FAV"}), clients=(), capture_paths=())
+        monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: denied)
+
+        assert link_comments.parts_for(saves.vault, ADDRESS, []) == unseen
 
 
 def test_a_share_link_honours_the_canonical_host_setting(saves, video, monkeypatch):
