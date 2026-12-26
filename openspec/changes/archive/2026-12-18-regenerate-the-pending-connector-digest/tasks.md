@@ -6,4 +6,4 @@
 
 ## 2. Delivery
 
-- [ ] 2.1 Archive this change in the delivery that ships it, after the merge.
+- [x] 2.1 Archive this change in the delivery that ships it, after the merge.

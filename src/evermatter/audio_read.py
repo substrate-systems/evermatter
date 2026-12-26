@@ -17,7 +17,7 @@ from typing import BinaryIO
 
 import numpy as np
 
-from . import access, media_clock, mode, request_budget, reserved_paths
+from . import access, media_clock, media_open, mode, request_budget, reserved_paths
 from .vault import VaultPathError, resolve_under_vault
 
 # Settings, read like `video_frames_tool_cap` and the other media settings (`EVERMATTER_<NAME>`, else the machine's
@@ -194,12 +194,12 @@ def decode_range(source: BinaryIO, start_sec: float, end_sec: float, *, deadline
     AUDIO_TIMEOUT at `deadline`.
     """
     try:
-        import av
+        import av  # noqa: F401 - says what is missing before the reader opens
     except ImportError as error:
         raise AudioReadError("AUDIO_DEPS_MISSING", _missing(error, "decode audio")) from error
     source.seek(0)
     try:
-        with av.open(source) as container:
+        with media_open.open_media(source) as container:
             if not container.streams.audio:
                 raise AudioReadError("NO_AUDIO_TRACK", f"{path or 'the file'} has no audio track")
             stream = container.streams.audio[0]

@@ -221,7 +221,7 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 `EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
 Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
 renders the variable into a Cloud cell, for one cell or as the fleet default.
-HEIC photos are not decoded; see `docs/runbooks/cloud-media.md`.
+HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
 `EVERMATTER_DISABLE_MEDIA_EXTRACTION`; uploads still work, just without server-side

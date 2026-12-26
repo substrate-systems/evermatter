@@ -268,7 +268,18 @@ def _read_link_acquisition_column_reservations() -> dict[str, str]:
 
 _LINK_ACQUISITION_COLUMN_RESERVATIONS = _read_link_acquisition_column_reservations()
 LINK_ACQUISITION_COLUMNS = frozenset(_LINK_ACQUISITION_COLUMN_RESERVATIONS)
-LINK_ACQUISITION_ROUTES = frozenset({"direct-http", "page-capture", "feed-list", "link-only"})
+
+
+def _read_link_acquisition_routes() -> frozenset[str]:
+    """The routes a row may name, read from the pack's `routes` list rather than copied here."""
+    document = yaml.safe_load(_link_providers_pack_path().read_text(encoding="utf-8"))
+    declared = document.get("routes") if isinstance(document, dict) else None
+    if not isinstance(declared, list) or not declared or not all(isinstance(name, str) and name for name in declared):
+        raise ValueError("link-providers.yaml `routes` must list the routes a row may name")
+    return frozenset(declared)
+
+
+LINK_ACQUISITION_ROUTES = _read_link_acquisition_routes()
 #: The states an override maps a route or host to, as `acquisition_policy._OVERRIDE_STATES` closes them.
 _LINK_ACQUISITION_OVERRIDE_STATES = frozenset({"off", "link-only"})
 

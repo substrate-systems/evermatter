@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import urlsplit
 
 import protego
 
@@ -48,6 +49,7 @@ REASON_PAYWALL = "behind a paywall"
 REASON_ROBOTS = "the site asks not to be fetched"
 REASON_TDM = "this site reserves its pages"
 REASON_NO_TEXT = "the page has no main text to keep"
+REASON_UNREAD = "the page could not be read"
 
 
 class SettingError(ValueError):
@@ -105,7 +107,7 @@ def setting_from(document: object, *, cloud: bool = False) -> Setting:
         raise SettingError(
             f"{SETTING_ENV} column records a site's reservation, which a Cloud cell may not do; "
             "set the column to one whose reservation is link-only")
-    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
+    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.routes()),
                    _overrides(document, "hosts", link_providers.is_host_suffix))
 
 
@@ -124,6 +126,15 @@ def _overrides(document: Mapping[str, Any], field: str, known) -> dict[str, str]
 
 def _suffix_matches(host: str, suffix: str) -> bool:
     return host == suffix or host.endswith("." + suffix)
+
+
+def item_of(url: str) -> link_providers.CanonicalAddress | None:
+    """The one item that a link under a host row names, or None: no row, or an address of no item, such as a channel."""
+    try:
+        row = host_row((urlsplit(url).hostname or "").lower())
+    except ValueError:
+        return None
+    return None if row is None else link_providers.canonical_address(row, url)
 
 
 def host_row(host: str) -> link_providers.ProviderRow | None:
@@ -433,12 +444,13 @@ def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
 def main_text(html: bytes) -> str | None:
     """The page's main text by trafilatura, or None when it finds none.
 
-    The raw bytes go to trafilatura, which detects the page's encoding itself: decoding to
-    UTF-8 first would garble a Shift_JIS or cp1252 page before the extractor sees it.
+    trafilatura gets decoded text, never bytes, so a page is read exactly as it was saved.
     """
     import trafilatura
 
-    text = trafilatura.extract(html, include_comments=False, include_tables=True, output_format="txt")
+    from . import page_text
+
+    text = trafilatura.extract(page_text.decode(html), include_comments=False, include_tables=True, output_format="txt")
     return text.strip() if isinstance(text, str) and text.strip() else None
 
 

@@ -50,6 +50,7 @@ from . import authorization_sessions, connector_boundary, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
+    AuthorizationCallerUnknown,
     AuthorizationContextUnavailable,
     AuthorizationContextUnverified,
     AuthorizationRouteUnclassified,
@@ -1110,6 +1111,10 @@ class AuthorizationSessionMiddleware(Middleware):
 
     async def _read_content(self, context, call_next, error_type):
         who = principal_module.resolve_mcp_principal()
+        if not who.resolved:
+            # As for a tool call: a resource or a prompt can hold stored content, whatever its own handler checks.
+            unknown = AuthorizationCallerUnknown()
+            raise error_type(f"{unknown.code}: {unknown}")
         try:
             from .. import artifact_recovery
 

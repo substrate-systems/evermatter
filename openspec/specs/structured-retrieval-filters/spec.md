@@ -195,7 +195,7 @@ The bound SHALL count the proposed rows that fail the filter, and the scan SHALL
 For a restricted caller, whose lexical lane ranks by admitted statistics, a unit with several eligible aliases SHALL be checked before scoring, outside the bound.
 The vector lane's read of a dimension's newest members SHALL count against the same bound, and SHALL stop at the first page boundary after the bound, so its cost stays within the bound plus one page.
 A stop SHALL mark the result as partial coverage, never as a failed search method. The stop SHALL NOT keep the result out of the result cache, a cached result SHALL keep its marker, and the stop SHALL NOT count as a degradation.
-A result marked as partial coverage SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
+Each partial-coverage marker SHALL have its own notice. The marker of this stop SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
 A keyword result, which keeps the scan's recency order, SHALL carry that notice when its scan stopped and the result that release keeps holds fewer units than the caller's limit, not counting units of superseded pages when the request prefers active ones. Release SHALL decide this on its final hits, because an active policy or a tombstoned page makes the search fetch more than the caller's limit.
 A hybrid result SHALL carry it when its lexical scan stopped and its vector lane did not rank every member, or when its vector lane ranked the newest members and that read stopped.
 A vector result SHALL carry it when its vector lane ranked the newest members and that read stopped, or when it fell back to a lexical scan that stopped.
@@ -307,6 +307,10 @@ A vector result SHALL carry it when its vector lane ranked the newest members an
 #### Scenario: A file-mode reader refuses an edge dimension under a logical operator
 - **WHEN** a served file-mode request names a dimension that has a family member under `$or` or `$not`
 - **THEN** the request is refused with `UNSUPPORTED_FILTER_FIELD`, its message says to move the predicate to the top level of the filter, and no corpus scan runs
+
+#### Scenario: Another partial-coverage marker does not bring the notice of the dimension filter
+- **WHEN** a category search without a dimension predicate is marked as partial because one statement has no vector yet
+- **THEN** `search_memory` says that some statements could only be matched by their words, and does not name the dimension filter
 
 ### Requirement: Project filters use page membership
 

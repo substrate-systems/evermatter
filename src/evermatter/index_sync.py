@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final, Literal
 
-from . import call_spans, deferred_index, foreground_priority, semantic_index
+from . import call_spans, deferred_index, foreground_priority, runtime_heap, semantic_index
 from .derived_receipts import UNACKNOWLEDGED_COMPONENTS, DerivedComponent, DerivedComponentStatus
 
 if TYPE_CHECKING:
@@ -1096,7 +1096,7 @@ def recover_full_receipt_graph_epoch(vault_root: Path, *, build: bool = True) ->
             except graph_sync.GraphSidecarReplaceUnavailable:
                 if attempt:
                     raise
-                gc.collect()
+                runtime_heap.collect_all()
                 continue
             break
         return graph_sync.status(root)["state"] == "current"

@@ -78,7 +78,7 @@
     "too-long change/add-cloud-media-store/hosted-vault-portability :: Deletion purges media-derived index residue",
     "too-long change/add-cloud-media-store/hosted-vault-portability :: Export writes evicted originals byte-identical",
     "too-long change/add-cloud-multimodal-processing/automatic-media-processing :: Every Ingress Path Reaches Durable Processing",
-    "too-long change/add-cloud-multimodal-processing/automatic-media-processing :: Open and e-book document formats and HEIC images extract on every install",
+    "too-long change/add-cloud-multimodal-processing/automatic-media-processing :: Open and e-book document formats extract on every install",
     "too-long change/add-cloud-multimodal-processing/automatic-media-processing :: Processing Failure Is Durable And Actionable",
     "too-long change/add-cloud-multimodal-processing/cloud-multimodal-processing :: A Cloud cell extracts media inside the cell",
     "too-long change/add-cloud-multimodal-processing/cloud-multimodal-processing :: A node media-slot lease caps heavy media work across cells",

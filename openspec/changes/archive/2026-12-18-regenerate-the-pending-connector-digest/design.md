@@ -5,8 +5,8 @@
 - `tests/test_connector_guardrails.py` requires, when the registered digest differs from the fingerprint, `refresh_required` true and both pending fields equal to the fingerprint.
 - The generator's docstring kept the attestation out of the script entirely, so the pending copy was manual even when the file already said a refresh was due.
 - The plugin bundles under `plugins/cloud/generated/` and `src/evermatter/_plugins/` are binary and conflict on most merges of `main`. `scripts/cloud-plugin.py build` rebuilds them; `scripts/cloud-plugin.py check` compares them with their sources in the working tree.
-- All ten hand-authored scaffold skill files under `src/evermatter/_scaffold/` carry one shared `skill_contract` stamp on their fifth line. When both sides of a merge changed any skill, all ten files conflict on that line, which a generator overwrites anyway. Taking one side's whole file is then the obvious resolution, and it drops the other side's non-conflicting skill text. The generators copy the scaffold faithfully, so every check and CI test passes on the reduced text.
-- The review rejections on this branch fall into three causes: a stale pending digest, a skill file taken whole from one side (twice, the second time after a written fix), and generated bundles kept from one side without a rebuild.
+- All ten hand-authored `SKILL.md` files under `src/evermatter/_scaffold/` carry one shared `skill_contract` stamp on their fifth line. When both sides of a merge changed any skill, all ten files conflict on that line, which a generator overwrites anyway. Taking one side's whole file is then the obvious resolution, and it drops the other side's non-conflicting skill text. The generators copy the scaffold faithfully, so every check and CI test passes on the reduced text.
+- A merge of `main` into a branch that moves generated artefacts fails in three ways: a stale pending digest, a skill file taken whole from one side, and generated bundles kept from one side without a rebuild.
 
 ## Goals / Non-Goals
 
