@@ -366,13 +366,16 @@ def store_lag_only_withheld(vault_root: Path, key: str, entry: str | None, visib
     names no pages, because each leaves what changed unknown.
 
     It also counts as visible when more than `MAX_DECIDED_STORE_PAGES` pages changed, navigation pages aside. So a burst
-    of that many hidden changes is still told, until the background pass has folded it. Below that a request costs at
+    of that many hidden changes is still told, until the background pass has folded it. Below that a decision costs at
     most the read of the log, one keyed read of the pages that still stand, one of their scopes, and one read of each
-    page that has no stored facts to decide it by.
+    page that has no stored facts to decide it by. A recall takes it for the index, for the map, and once more when the
+    index moved while it read.
 
-    A page that the store has no more does not count. The reader is served no row of it: the anchors are compared with
-    the store (`follow_the_vault`), and a caller's own release refuses a path that is no page. `visible` keeps such a
-    path, so it cannot tell whether this caller ever saw the page.
+    A place that holds no page any more does not count by itself, since `visible` keeps such a path and so cannot tell
+    whether this caller ever saw the page. A page that is moved counts by its new place, and a deleted one by its copy
+    in the trash: a reader who could see it is told. Where neither shows, the reader is served no row of the page
+    either: the anchors are compared with the store (`follow_the_vault`), and a caller's own release refuses a path that
+    is no page.
     """
     from . import working_set_index, working_set_runtime
     from .vault_store import read as store_read
@@ -408,7 +411,7 @@ def catalogue_only_withheld(
     `registry_visible` says whether the caller is served the project anchors.
 
     The release check gives nobody a manifest whose file is not written yet, so there its refusal says nothing about the
-    caller. The store decides such a manifest from the text that it will write.
+    caller. There the store's own decision over the manifest counts (`preview.waiting_manifest_is_released`).
     """
     from . import (
         context_catalogue,

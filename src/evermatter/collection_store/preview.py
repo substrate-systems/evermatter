@@ -751,10 +751,11 @@ def presentation_label(vault_root, path):
 def waiting_manifest_is_released(vault_root, path):
     """Whether the caller may read the manifest at `path` as the store has it now, though its file is not written yet.
 
-    A release decision compares the file with what the store renders, so it refuses an older file to everybody. This one
-    takes the text that the store will write, and decides it by the same rules. None when nothing can decide it now.
+    The release of a file compares it with what the store renders, so it refuses an older file to everybody. This is the
+    same decision without that comparison: the store's own for the manifest, behind the floors of a file with the text
+    that the store will write. None when nothing can decide it now.
     """
-    from ..governance import egress, policy
+    from ..governance import egress
     from . import views
 
     writer = bound_writer(vault_root)
@@ -763,12 +764,12 @@ def waiting_manifest_is_released(vault_root, path):
     found = writer.connection.execute("SELECT collection_id FROM collections WHERE manifest_path=?", (path,)).fetchone()
     if found is None:
         return None
-    who, purpose = writer._operation.who, writer._operation.purpose
+    operation = writer._operation
+    if operation.decision(operation.manifest_subject(found[0])).level < egress.RELEASE_FLOOR:
+        return False
     _version, text = views.render_view(writer.connection, views.store_identity(writer.connection),
                                        {"kind": "manifest", "collection_id": found[0]}, None)
-    level = egress._release_level_for_markdown_snapshot(  # noqa: SLF001 - the one decision over bytes that are no file yet
-        vault_root, path, text.encode("utf-8"), principal=who, purpose=purpose, policy=policy.load(Path(vault_root)))
-    return level >= egress.RELEASE_FLOOR
+    return egress.content_permits(vault_root, path, operation.who, snapshot=text.encode("utf-8"))
 
 
 def presentation_wikilinks(vault_root):

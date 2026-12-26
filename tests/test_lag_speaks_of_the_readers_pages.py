@@ -181,7 +181,7 @@ def test_a_reader_still_hears_of_a_change_that_it_may_see(served, monkeypatch, r
 
 @STORE
 def test_a_page_that_the_reader_saw_and_that_is_gone_is_in_no_reply(served, monkeypatch):  # noqa: F811
-    """Its deletion is not told as a lag, so no row of it may be served from the older index."""
+    """The reader is told of the lag, by the page's copy in the trash, and no row of it is served from the older index."""
     _settled(served, monkeypatch)
     caller = _external()
     assert WHEEL in str(_replies(served, caller, monkeypatch)), "control"
