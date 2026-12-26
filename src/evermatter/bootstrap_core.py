@@ -36,7 +36,7 @@ SECTIONS: dict[str, tuple[tuple[str, ...], str]] = {
             "relation_vocabulary",
             "source_taxonomy",
         ),
-        "the live registries by use and what is new; vocabulary_workflow; entity, relation and source rules",
+        "live registries by use, changes, vocabulary_workflow, life dates, entity, relation and source rules",
     ),
     "records_planning": (
         ("grounding", "records", "planning", "workflow_contracts"),
@@ -269,8 +269,6 @@ def _capture_semantics(reference: dict) -> dict:
             out[key] = compact[key]
     if "rule" in unit:
         out["minimum_unit"] = unit["rule"]
-    if life_dates := reference.get("entity_registry", {}).get("life_dates"):
-        out["life_dates"] = life_dates
     # The entity capture rule stays in section `vocabulary` (`entity_registry`), which `vocabulary`
     # names: the core keeps room for the `store` block that the MCP seam adds.
     if "vocabulary" in reference:

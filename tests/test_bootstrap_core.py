@@ -199,14 +199,6 @@ def _text(value: object) -> str:
 
 #: id -> (levels that must carry it, predicate over the served core).
 CORE_RULES: dict[str, tuple[tuple[str, ...], Callable[[dict], bool]]] = {
-    # An age saved as prose goes stale. A life date lets every page read work it out.
-    "life-dates": (
-        prominence.CANON,
-        lambda core: all(
-            text in core["capture_semantics"]["life_dates"]
-            for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "midpoint")
-        ),
-    ),
     "source-kind-migration": (
         prominence.CANON,
         lambda core: core["capture_semantics"]["kind_rule"] == source_taxonomy.CAPTURE_KIND_RULE
@@ -461,6 +453,16 @@ def test_the_index_lists_every_section_with_its_size(monkeypatch):
     assert {name: item["bytes"] for name, item in index.items()} == bootstrap_core.sections_index(
         reference
     )
+
+
+def test_vocabulary_bootstrap_teaches_life_dates_once(monkeypatch):
+    vocabulary = _bootstrap(monkeypatch, "balanced", None, section="vocabulary")
+    rule = vocabulary["entity_registry"]["life_dates"]
+    assert all(
+        text in rule
+        for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "midpoint")
+    )
+    assert _text(vocabulary).count("birth_date") == _text(vocabulary).count("death_date") == 1
 
 
 # --------------------------------------------------------------------------- #
