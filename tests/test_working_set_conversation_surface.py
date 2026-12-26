@@ -81,7 +81,7 @@ def test_initialize_carries_the_three_grounding_rules() -> None:
     # Without it, a client that defers tool texts looks for a shared video on the web. The condition keeps the capture setting.
     assert "first save_source its url, if allowed" in text
     # Without it, a question about a public maker or product goes to a web search, which reads no video.
-    assert "What others said: memory, then search_public_transcripts if listed" in text
+    assert "What people say online: memory, search_public_transcripts if listed" in text
 
 
 def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:
