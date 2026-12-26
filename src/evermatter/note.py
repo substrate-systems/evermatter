@@ -2356,6 +2356,7 @@ def note(
         for item in key_plan.introductions
     )
     placement_domain = domain_binding.destination if domain_binding is not None else domain
+    semantic_contract.require_store_corpus_for_save(root)
     # The snapshot that a note with links builds for them. A title check borrows it, so it is built
     # once, and only when `unique_path` asks, after the refusals that precede it.
     has_links = bool(sources or bridge_of or find_body_wikilinks(content))

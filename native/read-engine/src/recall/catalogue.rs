@@ -70,7 +70,17 @@ pub struct Row {
     pub class: Option<String>,
     pub activity: String,
     pub collection_profile: String,
+    /// The page that the activity is from, where it is not the row's own.
+    pub lender: String,
     recency: Option<Moment>,
+}
+
+/// An activity, and the page that it is from (`context_views._Date`).
+#[derive(Clone, Default)]
+struct Date {
+    recency: Option<Moment>,
+    activity: String,
+    lender: String,
 }
 
 /// What the owner may see: every entry with its topics, and the newest activity below each topic.
@@ -167,6 +177,8 @@ pub struct Current<'a> {
 pub struct Lag {
     /// The last whole fold read the pages by other rules, so any row can have the kind or the class of before.
     pub rules: bool,
+    /// The activation index was built with other projects, or without a collection (`anchors::misbuilt`).
+    pub misbuilt: bool,
     /// The activation index is behind. A fold can stamp the catalogue with a newer state than its index has.
     pub index: bool,
     /// The pages of the store, or the index, have moved since the last fold.
@@ -176,13 +188,18 @@ pub struct Lag {
 }
 
 impl Lag {
+    /// Whether the rows are only older than the store. `trail` can serve such rows, and no others.
+    pub fn trails(self) -> bool {
+        (self.index || self.pages) && !(self.entries || self.rules || self.misbuilt)
+    }
+
     /// Why a recall is not served now. Entries come first: Python leaves their pages out of parts of the reply, while
     /// it serves the rows of an older index or fold as they are.
     pub fn reason(self) -> Option<Reason> {
         match self {
             Lag { entries: true, .. } => Some(Reason::EntriesBehind),
             Lag { rules: true, .. } => Some(Reason::RegistryBehind),
-            Lag { index: true, .. } => Some(Reason::IndexBehind),
+            Lag { misbuilt: true, .. } | Lag { index: true, .. } => Some(Reason::IndexBehind),
             Lag { pages: true, .. } => Some(Reason::CatalogueBehind),
             _ => None,
         }
@@ -233,12 +250,7 @@ impl Entry {
 }
 
 /// The world that the catalogue's rows describe, whatever `lag` says of them. A replaced Source is left out.
-pub fn world(
-    conn: &Connection,
-    place: &Place,
-    placement: &Placement,
-    silence: &Silence,
-) -> Result<Arc<World>, Reason> {
+pub fn world(conn: &Connection, place: &Place, placement: &Placement, silence: &Silence) -> Result<Arc<World>, Reason> {
     type Known = Option<(Place, Token, Placement, Silence, Arc<World>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;
@@ -286,7 +298,8 @@ pub fn lag(
     let read = |key: &str| meta(conn, key).map_err(lost);
     Ok(Lag {
         rules: !current.rules.hold(read("conventions_hash")?.as_deref(), read("status_dependency")?.as_deref()),
-        index: anchors::behind(activation, current.freshness_key, current.projects)?,
+        misbuilt: anchors::misbuilt(activation, current.projects)?,
+        index: anchors::meta(activation, "freshness_key")?.as_deref() != Some(current.freshness_key),
         pages: !is("freshness_key", current.freshness_key)? || !is("activation_token", current.activation_token)?,
         entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
     })
@@ -346,6 +359,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
                 class: row.get(8).map_err(lost)?,
                 recency: Moment::parse(&activity)?,
                 activity,
+                lender: String::new(),
                 collection_profile: text(12)?,
                 id: id.clone(),
             },
@@ -391,10 +405,10 @@ fn build(
             own.extend(topics);
         }
     }
-    let mut newest: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    let mut newest: HashMap<String, Date> = HashMap::new();
     for (entry, _) in &entries {
         for key in &entry.projects {
-            later(newest.entry(key.clone()).or_default(), entry.row.recency, &entry.row.activity);
+            newest.entry(key.clone()).or_default().take_later(&entry.row.date());
         }
     }
     let mut heads: HashMap<String, usize> = HashMap::new();
@@ -420,19 +434,17 @@ fn build(
     }
     served.extend(threads);
     let empty = served.is_empty();
-    let mut below: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    let mut below: HashMap<String, Date> = HashMap::new();
     let mut rows = Vec::new();
     for Entry { mut row, projects, .. } in served {
         if row.activity.is_empty() {
-            let mut best = (None, String::new());
-            for (recency, activity) in projects.iter().filter_map(|key| newest.get(key)) {
-                later(&mut best, *recency, activity);
-            }
-            (row.recency, row.activity) = best;
+            let mut best = Date::default();
+            projects.iter().filter_map(|key| newest.get(key)).for_each(|date| best.take_later(date));
+            Date { recency: row.recency, activity: row.activity, lender: row.lender } = best;
         }
         row.topics = own.remove(&row.id).unwrap_or_default().into_iter().collect();
         for key in &row.topics {
-            later(below.entry(key.clone()).or_default(), row.recency, &row.activity);
+            below.entry(key.clone()).or_default().take_later(&row.date());
         }
         rows.push(Arc::new(row));
     }
@@ -447,8 +459,8 @@ fn build(
             && row.class.as_ref().is_some_and(|class| placement.carryable.contains(class))
     });
     let mut map = Vec::with_capacity(below.len() + rows.len());
-    for (key, (recency, activity)) in below {
-        map.push(Arc::new(placement.topic_row(&key, recency, activity)?));
+    for (key, date) in below {
+        map.push(Arc::new(placement.topic_row(&key, date)?));
     }
     order(&mut map);
     order(&mut rows);
@@ -476,10 +488,19 @@ fn revisions<'e>(entries: impl Iterator<Item = &'e Entry>) -> HashMap<String, St
     older.map(|(path, head)| (path.to_owned(), head.to_owned())).collect()
 }
 
-/// `_newest`: the later of the two, and the one already held when neither is.
-fn later(held: &mut (Option<Moment>, String), recency: Option<Moment>, activity: &str) {
-    if recency > held.0 {
-        *held = (recency, activity.to_owned());
+impl Date {
+    /// `context_views._later`: the later of the two, and the one already held when neither is.
+    fn take_later(&mut self, other: &Date) {
+        if other.recency > self.recency {
+            self.clone_from(other);
+        }
+    }
+}
+
+impl Row {
+    fn date(&self) -> Date {
+        let lender = if self.lender.is_empty() { &self.path } else { &self.lender };
+        Date { recency: self.recency, activity: self.activity.clone(), lender: lender.clone() }
     }
 }
 
@@ -544,7 +565,7 @@ impl Placement {
         folder.split('/').map(|part| fold::casefold(part).ok_or(Reason::PageUnported)).collect()
     }
 
-    fn topic_row(&self, key: &str, recency: Option<Moment>, activity: String) -> Result<Row, Reason> {
+    fn topic_row(&self, key: &str, Date { recency, activity, lender }: Date) -> Result<Row, Reason> {
         let (title, description, origin) = self.topic_rows.get(key).ok_or(Reason::BadFrame)?;
         Ok(Row {
             id: format!("{TOPIC}:{key}"),
@@ -559,6 +580,7 @@ impl Placement {
             class: None,
             activity,
             collection_profile: String::new(),
+            lender,
             recency,
         })
     }
@@ -641,6 +663,59 @@ mod tests {
         assert_eq!(title(&catalogue("Amber oil", 41), 2), "Amber oil", "another file at the same path");
     }
 
+    /// A project and a topic show the date of another page. Once that page is gone, nothing else tells whose it was.
+    #[test]
+    fn a_borrowed_date_names_the_page_that_it_is_from() {
+        let entry = |id: &str, path: &str, activity: &str, topics: &[&str]| {
+            let row = Row {
+                id: id.into(),
+                kind: ANCHOR.into(),
+                anchor_kind: String::new(),
+                title: id.into(),
+                description: String::new(),
+                origin: String::new(),
+                reference: id.into(),
+                path: path.into(),
+                topics: Vec::new(),
+                class: None,
+                activity: activity.into(),
+                collection_profile: String::new(),
+                lender: String::new(),
+                recency: Moment::parse(activity).unwrap(),
+            };
+            let entry = Entry {
+                row,
+                status: String::new(),
+                skill: String::new(),
+                skill_mode: String::new(),
+                skill_when: String::new(),
+                thread_key: String::new(),
+                thread_order: String::new(),
+                projects: vec!["pier".into()],
+                tags: Vec::new(),
+            };
+            (entry, topics.iter().map(|topic| (*topic).to_owned()).collect())
+        };
+        let tides = || "tides".to_owned();
+        let placement = Placement {
+            topics: HashMap::from([(tides(), tides())]),
+            topic_rows: HashMap::from([(tides(), Default::default())]),
+            ..placement()
+        };
+        let entries = vec![
+            entry("first", "first.md", "2031-05-01", &["tides"]),
+            entry("newest", "newest.md", "2031-05-03", &[]),
+            entry("as new", "as new.md", "2031-05-03", &[]),
+            entry("project:pier", "", "", &["tides"]),
+        ];
+        let world = build(entries, &HashMap::new(), &placement).unwrap();
+        let date = |row: &Row| (row.activity.clone(), row.lender.clone());
+        let lent = ("2031-05-03".to_owned(), "newest.md".to_owned());
+        assert_eq!(date(&world.named["project:pier"]), lent, "of two pages with one date, the first");
+        assert_eq!(date(&world.map[0]), lent, "a topic has it from the project, and the project from the page");
+        assert_eq!(date(&world.named["first"]), ("2031-05-01".to_owned(), String::new()), "its own date");
+    }
+
     /// A recall that misses one of these serves the rows of before a save as the ones of now.
     #[test]
     fn each_thing_that_a_catalogue_has_not_followed_is_a_lag() {
@@ -675,10 +750,13 @@ mod tests {
         assert_eq!(now(), Err(Reason::IndexMissing), "no fold has finished");
         conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
         assert_eq!(now(), Ok((false, false, false)));
-        let behind = |index, pages, entries| Lag { rules: false, index, pages, entries };
+        let behind = |index, pages, entries| Lag { rules: false, misbuilt: false, index, pages, entries };
         assert_eq!(of("pages 2", "index 3", "projects 2").unwrap(), behind(false, true, false));
-        assert_eq!(of("pages 2", "index 2", "projects 3").unwrap(), behind(true, false, false));
-        assert_eq!(of("pages 3", "index 2", "projects 2").unwrap(), behind(true, true, false));
+        let other_projects = of("pages 2", "index 2", "projects 3").unwrap();
+        assert_eq!(other_projects, Lag { misbuilt: true, ..behind(false, false, false) });
+        assert_eq!((other_projects.reason(), other_projects.trails()), (Some(Reason::IndexBehind), false));
+        let older = of("pages 3", "index 2", "projects 2").unwrap();
+        assert_eq!((older, older.trails()), (behind(true, true, false), true));
         let stamped = |key: &str, value: &str| {
             index.execute("INSERT OR REPLACE INTO index_meta VALUES (?, ?)", [key, value]).unwrap();
         };
@@ -686,7 +764,8 @@ mod tests {
         assert_eq!(now(), Ok((true, false, false)), "a fold with the new stamp over an older index");
         stamped("freshness_key", "pages 2");
         stamped("store_unread", "1");
-        assert_eq!(now(), Ok((true, false, false)), "a build that could not read the collections of the store");
+        let unread = of("pages 2", "index 2", "projects 2").unwrap();
+        assert!(unread.misbuilt && !unread.trails(), "a build that could not read the collections of the store");
         index.execute("DELETE FROM index_meta WHERE key = 'store_unread'", []).unwrap();
         let folded_by = |key: &str, value: &str| {
             conn.execute("UPDATE catalogue_meta SET value = ? WHERE key = ?", [value, key]).unwrap();
@@ -712,6 +791,7 @@ mod tests {
         }
         conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
         assert_eq!(now(), Ok((false, false, true)));
-        assert_eq!(of("pages 3", "index 3", "projects 3").unwrap().reason(), Some(Reason::EntriesBehind));
+        let all = of("pages 3", "index 3", "projects 3").unwrap();
+        assert_eq!((all.reason(), all.trails()), (Some(Reason::EntriesBehind), false));
     }
 }

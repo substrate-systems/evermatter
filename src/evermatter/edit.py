@@ -339,7 +339,10 @@ def edit(
     if surgical:
         # old_string/new_string are not None here (validated above).
         # One snapshot serves the preview count and the replace, built when first needed.
-        snapshot = functools.cache(lambda: find_module.writer_resolver_snapshot(vault_root))
+        # A preview counts without the corpus; a save has it brought forward first.
+        snapshot = functools.cache(lambda: (
+            find_module.writer_resolver_snapshot if validate_only else semantic_contract.save_resolver
+        )(vault_root))
         if validate_only:
             # Preview only — report the count (don't raise on 0 or >1; seeing
             # the count is the whole point) and write nothing.
@@ -376,13 +379,12 @@ def edit(
             replace_all,
             vault_root,
             rel_path=rel_path,
-            resolver=snapshot(),
+            resolver_of=snapshot,
             stored_old_string=stored_old_string,
         )
         body_changed = True
     elif heading_mode:
         # new_string is not None here (validated above).
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = apply_section_edit(
             body,
             heading,  # type: ignore[arg-type]
@@ -390,16 +392,15 @@ def edit(
             new_string,  # type: ignore[arg-type]
             vault_root,
             rel_path=rel_path,
-            resolver=resolver,
+            resolver_of=lambda: semantic_contract.save_resolver(vault_root),
             create_missing=create_missing_section,
         )
         body_changed = True
     elif new_body is not None:
         # Normalize wikilinks to canonical full form. Existing body is left
         # alone to preserve user-intended legacy forms in untouched files.
-        resolver = find_module.writer_resolver_snapshot(vault_root)
         new_body_final, body_warnings = normalize_body_wikilinks(
-            new_body, vault_root, resolver=resolver
+            new_body, vault_root, resolver=semantic_contract.save_resolver(vault_root)
         )
         body_changed = True
     else:
@@ -1215,7 +1216,7 @@ def apply_surgical_replace(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     pair_index: int | None = None,
     stored_old_string: bool = False,
 ) -> tuple[str, list[str]]:
@@ -1223,15 +1224,13 @@ def apply_surgical_replace(
 
     Raises EditError (STRING_NOT_FOUND / AMBIGUOUS_MATCH) exactly as `edit`'s
     inline surgical mode did. `pair_index` is woven into messages when called
-    from `multi_edit` so a failing pair is identifiable. Pass a shared
-    `resolver` to avoid rebuilding the wikilink index per pair.
+    from `multi_edit` so a failing pair is identifiable. Pass a cached
+    `resolver_of` to avoid rebuilding the wikilink index per pair; it is called only when a link needs it.
 
     `old_string` may also be copied from the page as a reader sees it, with links shown by
     title (`match_old_string`); the stored bytes it stands for are replaced.
     """
-    resolver_of = functools.cache(
-        lambda: resolver if resolver is not None else find_module.shared_resolver(vault_root)
-    )
+    resolver_of = resolver_of or functools.cache(lambda: find_module.shared_resolver(vault_root))
     found = match_old_string(body, old_string, vault_root, resolver_of, stored=stored_old_string)
     if (refusal := match_refusal(found, replace_all, rel_path=rel_path, pair_index=pair_index)) is not None:
         raise refusal
@@ -1256,7 +1255,7 @@ def apply_section_edit(
     vault_root: Path,
     *,
     rel_path: str = "",
-    resolver: WikilinkResolver | None = None,
+    resolver_of: Callable[[], WikilinkResolver] | None = None,
     create_missing: bool = False,
 ) -> tuple[str, list[str]]:
     """Replace/prepend/append `content` within the section under `heading`.
@@ -1318,10 +1317,8 @@ def apply_section_edit(
                 reason="`heading` must be one non-empty line to create a section.",
             )
         # Append a new level-2 section (the scaffold's convention) with `content`.
-        if resolver is None:
-            resolver = find_module.shared_resolver(vault_root)
         content_norm, warnings = normalize_body_wikilinks(
-            content, vault_root, resolver=resolver
+            content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
         )
         prefix = body.rstrip("\n")
         joiner = "\n\n" if prefix else ""
@@ -1332,10 +1329,8 @@ def apply_section_edit(
         (j for j, level, _ in headings if j > h_idx and level <= h_level), len(lines),
     )
 
-    if resolver is None:
-        resolver = find_module.shared_resolver(vault_root)
     content_norm, warnings = normalize_body_wikilinks(
-        content, vault_root, resolver=resolver
+        content, vault_root, resolver=(resolver_of or (lambda: find_module.shared_resolver(vault_root)))()
     )
     content_lines = content_norm.split("\n")
 

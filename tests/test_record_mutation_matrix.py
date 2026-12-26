@@ -407,6 +407,41 @@ def test_create_rejects_unsafe_paths_before_outside_enumeration(
         records.create_collection(tmp_path, path, "not a manifest", why="reject unsafe path")
 
 
+@pytest.mark.parametrize("path", [
+    "../outside/_collection.md", "Knowledge Base/Records/../../outside/_collection.md",
+    "Knowledge Base//Records/Runs/_collection.md", "Knowledge Base/./Records/Runs/_collection.md",
+    "\\".join(("Knowledge Base", "Records", "Runs", "_collection.md")), "/Knowledge Base/Records/Runs/_collection.md",
+])
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_limited_caller_is_told_how_to_write_the_path_of_a_new_collection(
+    tmp_path: Path, path: str, taken: bool
+) -> None:
+    """The answer depends on the spelling alone, so it is the same when a collection is there."""
+    from evermatter import record_governance
+    from evermatter.governance import principal
+
+    if taken:
+        folder = tmp_path / "Knowledge Base/Records/Runs"
+        folder.mkdir(parents=True)
+        (folder / "_collection.md").write_text("---\ntype: collection\n---\n", encoding="utf-8")
+    with principal.request_scope(principal.RequestPrincipal(audience_id="guest")), pytest.raises(
+        collections.CollectionError, match="INVALID_COLLECTION_PATH: write the collection path"
+    ):
+        record_governance.require_candidate_manifest_visibility(tmp_path, path)
+
+
+def test_the_owner_cannot_create_a_collection_outside_the_vault(tmp_path: Path) -> None:
+    from evermatter import records
+    from evermatter.governance import principal
+
+    _activity_log(tmp_path)
+    with principal.request_scope(principal.owner_principal(surface="library")), pytest.raises(
+        collections.CollectionError, match="INVALID_COLLECTION_PATH"
+    ):
+        records.create_collection(tmp_path, "../outside/_collection.md", "not a manifest", why="reject unsafe path")
+    assert not (tmp_path.parent / "outside").exists()
+
+
 @pytest.mark.parametrize("target_kind", ["item", "manifest", "live", "archive"])
 def test_windows_style_replacement_denials_are_bounded_and_rollback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_kind: str
