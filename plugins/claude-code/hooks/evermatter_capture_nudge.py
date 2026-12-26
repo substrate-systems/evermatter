@@ -1725,14 +1725,21 @@ def _capture_reason(reason: str) -> str:
     return reason
 
 
-def deferred_reminder(reason: str) -> str:
-    """The text the prompt hook adds for a deferred `reason`, logged as delivered.
-
-    Public because `evermatter_retrieve_nudge.py` loads this module for it: the wording and
-    its log row live here, once. A marker that an older hook left holds only a time.
-    """
-    _log("", "delivered")
+def render_deferred_reminder(reason: str) -> str:
+    """The prompt text for a pending reminder. Old markers hold only a time."""
     return _capture_reason(reason if reason.startswith("[Evermatter") else REMINDER_SHORT)
+
+
+def record_deferred_reminder_delivery() -> None:
+    """Mark a pending reminder delivered once the prompt hook consumes it."""
+    _log("", "delivered")
+
+
+def deferred_reminder(reason: str) -> str:
+    """Render and log delivery for retrieve hooks that predate the separate fit check."""
+    text = render_deferred_reminder(reason)
+    record_deferred_reminder_delivery()
+    return text
 
 
 #: The first Claude Code release whose changelog lists `additionalContext` on Stop.

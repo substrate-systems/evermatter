@@ -31,7 +31,7 @@ import warnings
 warnings.filterwarnings("ignore")
 import torch
 from pyannote.audio import Pipeline
-from faster_whisper.audio import decode_audio
+import av
 print("diarizer sidecar OK | torch", torch.__version__, "| cuda", torch.cuda.is_available())
 """
 

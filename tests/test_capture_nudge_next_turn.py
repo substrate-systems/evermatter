@@ -234,6 +234,34 @@ def test_a_marker_from_an_older_hook_still_delivers_the_capture_reminder(tmp_pat
     assert MARKER in context and "1767607200.5" not in context
 
 
+@pytest.mark.parametrize("legacy_marker", [False, True], ids=["text-marker", "legacy-marker"])
+@pytest.mark.parametrize("legacy_sibling", [False, True], ids=["current-capture-hook", "older-capture-hook"])
+def test_fitting_a_deferred_reminder_consumes_and_logs_it_only_at_delivery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_marker: bool, legacy_sibling: bool,
+) -> None:
+    env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn", EVERMATTER_RETRIEVE_INJECT="mcp")
+    assert _stop(tmp_path, env) == ""
+    (marker,) = _pending(tmp_path)
+    if legacy_marker:
+        marker.write_text("1767607200.5", encoding="utf-8")
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    expected = capture_hook.render_deferred_reminder(marker.read_text(encoding="utf-8"))
+    if legacy_sibling:
+        monkeypatch.delattr(retrieve_hook._capture_hook(), "render_deferred_reminder")
+
+    event = {"session_id": SESSION}
+    assert retrieve_hook._deferred_capture_reminder(event, max_chars=len(expected) - 1) == ""
+    assert _pending(tmp_path) == [marker]
+    assert "nudge delivered" not in _log(tmp_path)
+
+    assert retrieve_hook._deferred_capture_reminder(event, max_chars=len(expected)) == expected
+    assert MARKER in expected and "1767607200.5" not in expected
+    assert retrieve_hook._deferred_capture_reminder(event) == ""
+    assert not _pending(tmp_path)
+    assert _log(tmp_path).count("nudge delivered") == 1
+
+
 def test_a_pending_reminder_older_than_six_hours_is_dropped_unread(tmp_path):
     """The failure: an old reminder describes a turn the agent no longer has in mind."""
     env = _env(tmp_path, EVERMATTER_CAPTURE_NUDGE_DELIVERY="next-turn")

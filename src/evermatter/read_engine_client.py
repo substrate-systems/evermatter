@@ -1077,7 +1077,7 @@ def records_frame_state(
         } if args.get("aggregate") else None,
         "ref_prefix": memory_refs.REF_PREFIX,
         "managed_prefix": kbdir.managed_join(""),
-        "units": {key: unit.symbol for key, unit in measurement_units.units(root).items()},
+        "units": measurement_units.symbols(root),
         "limits": {
             "default_rows": query_data.DEFAULT_LIMIT,
             "max_rows": query_data.HARD_ROW_CAP,

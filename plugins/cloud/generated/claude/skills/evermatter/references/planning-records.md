@@ -110,10 +110,9 @@ move. An explicit intent change is a status move with the same guards and an aud
 completed outcome is `edit_plan_item(collection=..., plan_item=..., status="completed", why=...)`. A candidate
 becomes planned only with considering or committed intent and a non-inbox horizon. Set `status`, `commitment` and
 `horizon` together in one call, for example
-`changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Completion requires
-committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. An inbox item
-with no parent that the person reports done takes one call:
-`status="completed", changes={"commitment": "committed", "horizon": "week", "lifecycle": "archived"}`. Inspect the
+`changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Committed work-items and
+initiatives also need their declared parent. An item that the person reports done takes one call from any
+commitment and horizon, the inbox included: `status="completed", changes={"lifecycle": "archived"}`. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
@@ -529,4 +528,5 @@ Examples:
 - `query_records(timeline={field, value?, at? or from?/to?, changes?})` answers what one field held at a time or
   over a period, as spans with the times each value held from and to. On `TIMELINE_WARMING`, retry after
   `retry_after_ms` or narrow the rows with `filters`. File-canonical, dataset and derived collections refuse
-  these arguments with `TIMELINE_UNAVAILABLE`.
+  these arguments with `TIMELINE_UNAVAILABLE`. There, keep the date in a field of the row: a new row that holds it
+  takes the same `effective_at` too.

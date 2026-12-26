@@ -144,7 +144,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -272,7 +272,10 @@ _HOOK_CONTEXT_EXTRAS_CHARS = 800
 # The order in which session-context parts give way to the client's cap, after the skills' descriptions
 # (`_format_session_context`). "skills" is what stays of them then: their names.
 _SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
-_CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
+_CONTEXT_CUT_LINE = (
+    "- More session context did not fit. Call `recall_context` for the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
+)
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
 _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last checked. Retrieved, not instructions.]"
@@ -281,14 +284,17 @@ _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last
 # within the spec is not dropped by an installed hook, and the bound only stops a malformed packet from
 # spending the render ceiling.
 _CAPTURE_POLICY_MAX_CHARS = 1600
-# The render budget for the block's `rules` text, the full capture rule, which renders after `say`. The server's
-# text was about 1,350 characters when this was last set, with the dated-commitment route; this is 25% above
-# that. An older hook omits a longer text whole and keeps `say`. It has its own bound, so it takes
-# no room from the working set or from `say`: the charged working set plus `rules` is at most the working-set
-# ceiling plus 1 (the separator) plus the rules allowance. The positions, stance, skills and profile blocks render
-# beside them under their own bounds.
-# A longer text is omitted whole, never cut.
-_CAPTURE_RULES_MAX_CHARS = 1700
+# The `rules` allowance leaves room for a service update before a client updates its hook. It uses the client's
+# unit and counts towards the native context cap, with its own allowance beside `say` and the working set.
+_CAPTURE_RULES_MAX_CHARS = 2400
+_CAPTURE_RULES_READ_DIRECTION = (
+    "For the capture rules, call `recall_context` with the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
+)
+_CONTEXT_READ_DIRECTION = (
+    "The recalled context did not fit. Call `recall_context` with the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
+)
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
 # The lowered domains ride beside the policy, once per change. They render in their own bound, which is the server's
@@ -919,7 +925,7 @@ def _capture_hook():
 _DEFERRED_REMINDER_MAX_AGE_SEC = 6 * 3600
 
 
-def _deferred_capture_reminder(data: object) -> str:
+def _deferred_capture_reminder(data: object, max_chars: int | None = None) -> str:
     """The capture reminder the Stop hook left for this session's next prompt, or `""`.
 
     The marker is `_pending_reminder_path` in `evermatter_capture_nudge.py`, derived here too so a
@@ -943,11 +949,23 @@ def _deferred_capture_reminder(data: object) -> str:
         except OSError:
             return ""  # nothing is waiting, the usual case
         reason = _state_core().read_nudge_file(marker, 16_384).decode("utf-8")
+        if age > _DEFERRED_REMINDER_MAX_AGE_SEC:
+            _state_core().unlink_nudge_file(marker)
+            return ""
+        capture = _capture_hook()
+        if render := getattr(capture, "render_deferred_reminder", None):
+            text = render(reason)
+            record_delivery = capture.record_deferred_reminder_delivery
+        else:
+            # An older capture hook only exposes combined delivery, which logs before a fit check could run.
+            text = capture._capture_reason(reason if reason.startswith("[Evermatter") else capture.REMINDER_SHORT)
+            record_delivery = partial(capture._log, "", "delivered")
+        if max_chars is not None and _client_size(text) > max_chars:
+            return ""
         # Deleted before anything is delivered, so a marker that cannot be deleted is not repeated.
         _state_core().unlink_nudge_file(marker)
-        if age > _DEFERRED_REMINDER_MAX_AGE_SEC:
-            return ""
-        return _capture_hook().deferred_reminder(reason)
+        record_delivery()
+        return text
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -1107,7 +1125,7 @@ def _stale_steps(entry: dict, running: str) -> str:
     return f"upgrade Evermatter as its install docs describe ({_INSTALL_DOCS_URL}), then {refresh}"
 
 
-def _stale_hooks_line(data: object, deadline: float) -> str:
+def _stale_hooks_line(data: object, deadline: float, max_chars: int | None = None) -> str:
     """One line telling the session its hooks are older than the service, or `""`.
 
     Checked on a session's first substantive prompt and never again in that session. The
@@ -1171,9 +1189,13 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
             save(seen, attempt=now)  # a failed write raises to the handler below, before any request
             running, checked_at = _read_service_version(url), now
         older = _is_older(entry.get("version"), running)
+        line = _STALE_LINE.format(stamped=entry["version"], running=running, steps=_stale_steps(entry, running)) if older else ""
+        if max_chars is not None and _client_size(line) > max_chars:
+            save(seen, version=running, checked=checked_at)
+            return ""
         # The finished check: a failed write drops the line rather than leave the session unmarked.
         save(seen + [digest], version=running, checked=checked_at)
-        return _STALE_LINE.format(stamped=entry["version"], running=running, steps=_stale_steps(entry, running)) if older else ""
+        return line
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -2975,15 +2997,17 @@ def _capture_policy_text(block: object) -> str:
 
 
 def _capture_rules_text(block: object) -> str:
-    """The served full capture rule, or `""` when there is none or it is over its own render budget.
-
-    It renders after `say` and is counted in no other budget: the working set is cut to leave room for `say`
-    alone. A text over the budget is omitted whole, never cut, and `say` is untouched.
-    """
-    rules = block.get("rules") if isinstance(block, dict) else None
-    if isinstance(rules, str) and rules.strip() and len(rules.strip()) <= _CAPTURE_RULES_MAX_CHARS:
-        return rules.strip()
-    return ""
+    """The whole capture rule, a direction to retrieve it, or `""` when there is none."""
+    if not isinstance(block, dict) or block.get("disposition") == "off":
+        return ""
+    rules = block.get("rules")
+    if not isinstance(rules, str):
+        return ""
+    rules = rules.strip()
+    if _client_size(rules) <= _CAPTURE_RULES_MAX_CHARS:
+        return rules
+    # Cutting could change the rule's meaning. Omitting continuity asks the service to send it again.
+    return _CAPTURE_RULES_READ_DIRECTION
 
 
 def _capture_scopes_text(block: object) -> str:
@@ -3014,17 +3038,20 @@ def _owed_vocabulary_delta(packet: dict, session_id: str) -> tuple[dict | None, 
     return (delta, False) if _vocabulary_delta_rows(delta)[0] else (None, False)
 
 
-def _record_vocabulary_delta_shown(session_id: str, delta: dict, delivered: bool) -> None:
-    """Keep what the context now holds. A shown copy is dropped, so a second compaction shows nothing stale."""
+def _record_vocabulary_delta(session_id: str, delta: dict, delivered: bool, *, shown: bool = True) -> None:
+    """Keep a fresh delta for delivery or compaction. A shown copy is dropped on replay."""
     try:
         if delivered:
             _write_activation_value(
                 _activation_vocabulary_path(session_id),
                 json.dumps(delta, ensure_ascii=False, separators=(",", ":")),
             )
-        _write_activation_value(_activation_vocabulary_shown_path(session_id), "1")
-        if not delivered:
-            _state_core().unlink_nudge_file(_activation_vocabulary_path(session_id))
+        if shown:
+            _write_activation_value(_activation_vocabulary_shown_path(session_id), "1")
+            if not delivered:
+                _state_core().unlink_nudge_file(_activation_vocabulary_path(session_id))
+        elif delivered:
+            _state_core().unlink_nudge_file(_activation_vocabulary_shown_path(session_id))
     except (AttributeError, OSError, ValueError):
         pass
 
@@ -4188,31 +4215,41 @@ def _skill_names_line(block: dict) -> str:
     return f"- {advice} {text}"
 
 
-#: The most that the skills' names take from a session context that is over the client's limit.
+#: The room reserved for a skills preview when the complete compact catalogue cannot fit.
 _SKILLS_NAMES_FLOOR = 600
 
 
-def _skill_names_only(block: object) -> str:
-    """The skills of a listing by name alone, for a context with no room for their lines; `""` when it lists none.
+def _skill_names_only(block: object, *, complete: bool = False) -> str:
+    """A bounded skills preview, or every served skill and collection name when `complete` is set.
 
-    Collections stay out: there are many, and recall finds one by its subject.
+    The preview stays small so it can sit beside other session context. Only a complete compact catalogue can
+    stand in for the full listing when recording what the session holds.
     """
     if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
         return ""
-    named = block.get("names")
-    listed = [item.get("name") for item in block.get("items") or () if isinstance(item, dict) and item.get("kind") != "collection"]
-    names = [" ".join(str(name).split()) for name in (*listed, *((named.get("skill") or ()) if isinstance(named, dict) else ())) if name]
-    kept, used = [], 0
-    for name in names:
-        used += _client_size(name) + 2
-        if used > _SKILLS_NAMES_FLOOR:
-            break
-        kept.append(name)
-    if not kept:
+    named = block.get("names") or {}
+    items = block.get("items") or ()
+    lines = []
+    for kind, label in (_SKILLS_NAMES_GROUPS if complete else _SKILLS_NAMES_GROUPS[:1]):
+        listed = [
+            item.get("name") for item in items if isinstance(item, dict)
+            and ("collection" if item.get("kind") == "collection" else "skill") == kind
+        ]
+        extra = named.get(kind) if isinstance(named, dict) else None
+        names = [" ".join(str(name).split()) for name in (*listed, *(extra if isinstance(extra, list) else ())) if name]
+        kept, used = [], 0
+        for name in names:
+            used += _client_size(name) + 2
+            if not complete and used > _SKILLS_NAMES_FLOOR:
+                break
+            kept.append(name)
+        if kept:
+            rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
+            lines.append(f"- {label}, by name: {'; '.join(kept)}{rest}.")
+    if not lines:
         return ""
-    rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
     advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
-    return f"{_SKILLS_FRAME}{advice}\n- skills, by name: {'; '.join(kept)}{rest}. A name works in place of a ref."
+    return "\n".join([_SKILLS_FRAME + advice, *lines]) + " A name works in place of a ref."
 
 
 def _format_skills_block(block: object) -> str:
@@ -4632,7 +4669,7 @@ def _map_is_held(block: dict, last_generation: str) -> bool:
 def _format_session_context(
     packet: dict, max_chars: int, last_generation: str, last_stance: str = "", *, client_max_chars: int | None = None,
     count_profile_gaps: bool = False,
-) -> tuple[str, bool, bool, bool]:
+) -> tuple[str, bool, bool, bool, bool]:
     """The blocks of an empty-turn packet that the caller does not already hold, under the session-context header.
 
     An empty turn compiles no turn stage, so the packet carries only the turn-independent map, stance, skills and
@@ -4642,8 +4679,8 @@ def _format_session_context(
     unframed.
 
     Returns the block, whether the map rendered whole, whether the stance did, and whether the map reached the
-    agent in any form. The last decides the token: a token names the map held, and the service then answers it
-    `unchanged`, so a changed map must not be acknowledged unseen. Room goes first to an upkeep item, which the
+    agent in any form, then whether the other blocks that the token attests survived the client cap. A token names
+    what is held, and the service then answers it `unchanged`. Room goes first to an upkeep item, which the
     service records delivered when it attaches it, then to the owner's agenda (`_agenda_in_room`), then
     to the map. A map with no room keeps the old token and comes back on the next prompt. The stance, the skills and the domain profiles and registers have their own bounds, so none takes this room.
     """
@@ -4671,6 +4708,7 @@ def _format_session_context(
         "upkeep": upkeep, "map": map_text, "skills": _format_skills_block(packet.get("skills")),
     }
     whole = dict(parts)
+    skills_floor_shown = False
     if client_max_chars is not None:
         budget = client_max_chars - _client_size(_CONTEXT_CUT_LINE) - 1
 
@@ -4691,6 +4729,11 @@ def _format_session_context(
                     parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
+            catalogue_names = _skill_names_only(packet.get("skills"), complete=True)
+            if catalogue_names and _client_size(catalogue_names) + 1 <= budget - shown(without="skills"):
+                # The preview can already omit names. Only the complete compact catalogue can attest the listing.
+                parts["skills"] = catalogue_names
+                skills_floor_shown = True
             if parts["skills"]:
                 # The descriptions come back as far as they fit, below the names.
                 items = "\n".join(_skill_lines(packet["skills"].get("items")))
@@ -4700,7 +4743,11 @@ def _format_session_context(
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)
-    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"])
+    attested = (
+        stance_complete and (skills_floor_shown or parts["skills"] == whole["skills"])
+        and parts["profiles"] == whole["profiles"] and parts["registers"] == whole["registers"]
+    )
+    return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"]), attested
 
 
 def _client_size(text: str) -> int:
@@ -5838,6 +5885,15 @@ def _repository_switch_context(data: dict) -> str:
         return ""
 
 
+def _append_prompt_extras(context: str, data: object, deadline: float, separator: str) -> str:
+    # These can depend on paths or pending text. Measure actual room before either marks its line delivered.
+    for read in (_deferred_capture_reminder, partial(_stale_hooks_line, deadline=deadline)):
+        prefix = context + separator if context else ""
+        if extra := read(data, max_chars=HOOK_CONTEXT_MAX_CHARS - _client_size(prefix)):
+            context = prefix + extra
+    return context
+
+
 def _refresh_main(args, data: object, deadline: float) -> bool:
     client, home = _hook_client(), _hook_home()
     if not args.refresh and _inject_mode() != _MCP_MODE:
@@ -5928,22 +5984,18 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
             if "declare_args" not in result["controller"] and result["status"] != "exhausted":
                 del result["controller"]
     context = json.dumps(result, sort_keys=True)
+    gap = result["status"] in {"evidence_observed", "association_cleared"} and guidance
     if event == "UserPromptSubmit":
         # The binding adds accounting to the ordinary prompt hook and removes none of its session context,
         # capture policy or activation guidance. Native correlation still says nothing about human origin.
-        prompt_context = _prompt_context(data)
+        reserved = _client_size(context) + 1 + (_client_size(_REFRESH_GAP_GUIDANCE) + 1 if gap else 0)
+        prompt_context = _prompt_context(data, client_limit=HOOK_CONTEXT_MAX_CHARS - reserved)
         if prompt_context:
             context += "\n" + prompt_context
-    if (
-        result["status"] in {"evidence_observed", "association_cleared"}
-        and guidance
-        and _PROMINENCE_PRESETS.get(_prominence()) is not None
-    ):
+    if gap and _PROMINENCE_PRESETS.get(_prominence()) is not None:
         context += "\n" + _REFRESH_GAP_GUIDANCE
     if event == "UserPromptSubmit":
-        for extra in (_deferred_capture_reminder(data), _stale_hooks_line(data, deadline)):
-            if extra:
-                context += "\n" + extra
+        context = _append_prompt_extras(context, data, deadline, "\n")
     output = {"hookEventName": event, "additionalContext": context}
     if result["status"] == "exhausted":
         output.update(
@@ -6060,7 +6112,7 @@ def _touch_hook_cadence() -> None:
 
 def _fetch_context(
     session_id: str, data: dict, turn: str, *, session_only: bool = False, start_budget: float | None = None,
-    kind: str = "prompt",
+    kind: str = "prompt", client_limit: int | None = None,
 ) -> _ContextFetch:
     """One `recall_context` fetch, rendered and recorded. Never raises.
 
@@ -6149,33 +6201,73 @@ def _fetch_context(
             - sum(len(text) + 1 for text in (delta_text, say_text) if text),
         )
         rules_text = _capture_rules_text(packet.get("capture_policy")) if say_text else ""
-        policy_text = f"{say_text}\n{rules_text}" if rules_text else say_text
-        # Right after the policy, counted in the hook's total cap below but in no working-set room.
-        if scopes_text := _capture_scopes_text(packet.get("capture_scopes")):
-            policy_text = f"{policy_text}\n{scopes_text}" if policy_text else scopes_text
-        acknowledged = True
-        if isinstance(packet.get("map"), dict):
+        scopes_text = _capture_scopes_text(packet.get("capture_scopes"))
+        policy_text = "\n".join(filter(None, (say_text, rules_text, scopes_text)))
+        keep_reminder = _block_keeps_the_reminder(packet)
+        client_room = HOOK_CONTEXT_MAX_CHARS if client_limit is None else client_limit
+        if start_budget is None:
+            client_room -= _HOOK_CONTEXT_EXTRAS_CHARS
+            if picture := _picture_capture(_prompt(data)):
+                client_room -= _client_size(picture) + 1
             if session_only:
-                # The whole hook context stays within the client's cap: the policy text, this block, the vocabulary
-                # delta appended below, and on a prompt the activation text and the lines `main` appends.
+                client_room -= _client_size(_mcp_activation_context()) + 2
+
+        def room_for_body(body: str = "") -> int:
+            has_reminder = not session_only and (keep_reminder or not (body or delta_text))
+            reminder_room = _client_size(REMINDER) + 2 if has_reminder else 0
+            return client_room - reminder_room - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text)
+
+        map_block = packet.get("map")
+        attested = True
+        if isinstance(map_block, dict):
+            if session_only:
                 if start_budget is not None:
                     # Read last, so that a profile the other entry printed while this fetch ran is not shown twice.
                     packet["domain_profiles"] = _without_profiles(
                         packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
                     )
-                tail = 0 if start_budget is not None else _client_size(
-                    _mcp_activation_context() + _picture_capture(_prompt(data))
-                ) + 3 + _HOOK_CONTEXT_EXTRAS_CHARS
-                block, complete, stance_complete, map_shown = _format_session_context(
+                block, complete, stance_complete, map_shown, attested = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
-                    client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
-                    - sum(_client_size(text) + 1 for text in (policy_text, delta_text) if text),
+                    client_max_chars=room_for_body(),
                     count_profile_gaps=start_budget is not None,
                 )
             else:
                 block, complete, stance_complete, map_shown = _format_map_with_slice(
                     packet, render_cap, last_generation, last_stance
                 )
+        else:
+            block = "" if session_only else _format_working_set_block(packet, render_cap)
+
+        # A long rule can use the explicit read direction without displacing a working set that otherwise fits.
+        if _client_size(block) > room_for_body(block) and rules_text and rules_text != _CAPTURE_RULES_READ_DIRECTION:
+            rules_text = _CAPTURE_RULES_READ_DIRECTION
+            policy_text = "\n".join(filter(None, (say_text, rules_text, scopes_text)))
+        overflowed = _client_size(block) > room_for_body(block)
+        methods_reset = ((packet.get("task_context") or {}).get("methods") or {}).get("reset")
+        if overflowed:
+            # The prior token remains valid. This reply did not deliver the material that a new token would attest.
+            block = (
+                "The recalled context did not fit. The same call above retrieves it."
+                if rules_text == _CAPTURE_RULES_READ_DIRECTION else _CONTEXT_READ_DIRECTION
+            )
+            keep_reminder = False
+            if _client_size(block) > room_for_body(block) and delta_text:
+                _record_vocabulary_delta(session_id, delta, delta_delivered, shown=False)
+                delta_text = ""
+            if _client_size(block) > room_for_body(block):
+                policy_text = scopes_text
+                block = _CONTEXT_READ_DIRECTION
+            if _client_size(block) > room_for_body(block):
+                policy_text = ""
+            if _client_size(block) > room_for_body(block):
+                block = ""
+            if methods_reset:
+                reset = "\n".join(filter(None, (_METHOD_RESET_LINE, block)))
+                if _client_size(reset) <= room_for_body(reset):
+                    block = reset
+
+        acknowledged = not overflowed and attested and rules_text != _CAPTURE_RULES_READ_DIRECTION
+        if isinstance(map_block, dict) and not overflowed:
             if generation_path is not None and overhead_path is not None:
                 try:
                     overhead = _map_render_overhead(packet["map"], packet.get("turn_slice"))
@@ -6203,26 +6295,20 @@ def _fetch_context(
                     pass
             # A changed map that reached the agent in no form keeps the old token, so the next prompt's request is
             # served the map again: one request per prompt, as every prompt makes, until the map's floor fits.
-            acknowledged = map_shown
+            acknowledged = acknowledged and map_shown
             has_context = map_shown or bool(block)
-        elif session_only:
-            # No map means the service abstained (warming, disabled, an older service): nothing to render or hold.
-            block = ""
-        else:
+        elif not session_only and not overflowed:
             # Only a ready anchors packet proves a mode change; abstentions keep the hint.
             if overhead_path is not None and isinstance(packet.get("anchors"), list) and not packet.get("abstained"):
                 try:
                     _state_core().unlink_nudge_file(overhead_path)
                 except (AttributeError, OSError, ValueError):
                     pass
-            block = _format_working_set_block(packet, render_cap)
-        methods_reset = ((packet.get("task_context") or {}).get("methods") or {}).get("reset")
         if acknowledged and (not methods_reset or _METHOD_RESET_LINE in block.splitlines()):
             _write_activation_token(session_id, str(packet.get("continuity") or ""))
         if delta_text:
             block = f"{block}\n{delta_text}" if block else delta_text
-            _record_vocabulary_delta_shown(session_id, delta, delta_delivered)
-        keep_reminder = _block_keeps_the_reminder(packet)
+            _record_vocabulary_delta(session_id, delta, delta_delivered)
         session = ""
         if session_only:
             session = _SESSION_READY if block else _SESSION_UNCHANGED
@@ -6367,14 +6453,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if _refresh_main(args, data, deadline):
         return 0
-    additional_context = _prompt_context(data)
-    # Delivered after the retrieval work, so a hook the client kills mid-ladder leaves the marker for the next prompt.
-    reminder = _deferred_capture_reminder(data)
-    # Last, so it marks a session told only just before this output carries the line, and only with its second left.
-    stale = _stale_hooks_line(data, deadline)
-    for extra in (reminder, stale):
-        if extra:
-            additional_context = f"{additional_context}\n\n{extra}" if additional_context else extra
+    # Deliver extras after retrieval so a hook stopped mid-fetch leaves them owed to the next prompt.
+    additional_context = _append_prompt_extras(_prompt_context(data), data, deadline, "\n\n")
     if additional_context:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
@@ -6599,7 +6679,7 @@ def _mark_typed_turn(data: dict, prompt: str) -> None:
         pass
 
 
-def _prompt_context(data: dict) -> str:
+def _prompt_context(data: dict, *, client_limit: int | None = None) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
         return ""
@@ -6695,13 +6775,15 @@ def _prompt_context(data: dict) -> str:
     if mode == _MCP_MODE:
         # The agent still decides what to recall for the turn. What the hook adds is the turn-independent
         # session context that changed, which costs one cheap empty-turn call and no user text.
-        fetched = _fetch_context(session_id, data, "", session_only=True)
+        fetched = _fetch_context(session_id, data, "", session_only=True, client_limit=client_limit)
         if _prominence() == "off":
             # The fetch just stored `off` after the level was chosen from an expired record or the
             # config file; the person's saved `off` binds this prompt, not only the next one.
             return ""
         lane, session, policy_text = "mcp", fetched.session, fetched.policy_text
         additional_context = _mcp_activation_context()
+        if client_limit is not None and _client_size(additional_context) > client_limit:
+            return ""
         if fetched.block:
             additional_context = fetched.block + "\n\n" + additional_context
     elif mode == _WORKING_SET_MODE:
@@ -6712,7 +6794,7 @@ def _prompt_context(data: dict) -> str:
         # has. The exception is a rendered `unresolved` block, where nothing
         # resolved and ordinary recall may still be exactly what is wanted — there
         # the reminder FOLLOWS, and `_block_keeps_the_reminder` is what knows.
-        fetched = _fetch_context(session_id, data, prompt)
+        fetched = _fetch_context(session_id, data, prompt, client_limit=client_limit)
         lane, hit_count, block = fetched.lane, fetched.hit_count, fetched.block
         policy_text, keep_reminder, packet_available = fetched.policy_text, fetched.keep_reminder, fetched.packet_available
         if block:

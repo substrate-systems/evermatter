@@ -1011,6 +1011,33 @@ def test_a_pasted_picture_asks_for_its_bytes_and_its_meaning_once(
     assert context.count(hook._PICTURE_CAPTURE) == int(asked)
 
 
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("mode", ["working_set", "mcp"])
+def test_a_pasted_picture_leaves_room_for_the_lines_that_follow_the_context(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, mode: str,
+) -> None:
+    """Catches a full reply that the picture's line pushes past the client's limit, so that the client cuts it."""
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", mode)
+    monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+    sizes = []
+    for count in range(4, 40, 2):
+        packet = _shaped_packet("map", None)
+        packet["capture_policy"] = prominence.capture_policy("silent", "advisory")
+        packet["skills"] = {"state": "ready", "items": [
+            {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+            for at in range(count)
+        ]}
+        _serve(monkeypatch, packet)
+        context = _context(_run(monkeypatch, capsys, _event("[Image #1]"), tmp_path / str(count)))
+        assert hook._PICTURE_CAPTURE in context
+        sizes.append(len(context.encode()) if client == "codex" else len(context))
+    assert max(sizes) <= hook.HOOK_CONTEXT_MAX_CHARS - hook._HOOK_CONTEXT_EXTRAS_CHARS
+
+
 def test_a_malformed_response_is_not_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert hook._parse_packet({"success": True, "data": [1, 2]}) is None
     assert hook._parse_packet({"success": False, "data": {}}) is None
@@ -3221,6 +3248,48 @@ def every_prompt(monkeypatch: pytest.MonkeyPatch, working_set_mode) -> None:
     monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC", "0")
     monkeypatch.setenv("EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC", "0")
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("skill_count", [17, 24], ids=["rules-give-way", "context-gives-way"])
+def test_crowded_working_set_fits_without_acknowledging_hidden_content(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, skill_count: int,
+) -> None:
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    _serve(monkeypatch, _shaped_packet("map", None))
+    assert "Depot Ledger 0" in _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    packet = _shaped_packet("map", _DELTA)
+    packet["map"]["generation"] = "map-2"
+    packet["continuity"] = "new-token"
+    policy = prominence.capture_policy("silent", "advisory")
+    rule = "é" * (900 if client == "codex" else 1800)
+    packet["capture_policy"] = {**policy, "rules": rule}
+    packet["skills"] = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+        for at in range(skill_count)
+    ]}
+    if skill_count == 24:
+        packet["task_context"] = {"methods": {"reset": True}}
+    seen = _serve(monkeypatch, packet)
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path))
+    _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    size = len(context.encode()) if client == "codex" else len(context)
+    assert size <= 10_000
+    assert policy["say"] in context and "vault.hosts" in context
+    assert rule[:20] not in context and "`response_detail` to full" in context
+    assert "Omit `continuity`" in context
+    if skill_count == 17:
+        assert "Depot Ledger 0" in context and "skill-016" in context
+    else:
+        assert "recalled context" in context and "skill-000" not in context
+        assert "discard the skills, collections and approaches" in context
+    assert [request["continuity"] for request in seen] == ["opaque-token", "opaque-token"]
 
 
 @pytest.mark.parametrize("shape", ["anchors", "map"])

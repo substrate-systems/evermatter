@@ -479,12 +479,26 @@ def before_current(late: list[dict[str, str]]) -> collections.CollectionError:
                                         "earlier than each field's latest effective time."})
 
 
+def carried_by_row(action: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether a new row's own values already say the `effective_at` that the call states, and no more is asked.
+
+    A collection without timelines then loses nothing by the write: the date stands in the row, where a query reads it.
+    An edit is not judged so, because the time of a change is no value of the row.
+    """
+    stated, item = arguments.get("effective_at"), arguments.get("item")
+    return (
+        action == "append" and isinstance(stated, str) and isinstance(item, Mapping) and stated in item.values()
+        and all(arguments.get(name) is None for name in (*ARGUMENTS, QUERY_ARGUMENT, "rows") if name != "effective_at")
+    )
+
+
 def unavailable() -> collections.CollectionError:
     """The refusal of a timeline argument on a collection that keeps no timeline (D9)."""
     return collections.CollectionError(
         "TIMELINE_UNAVAILABLE", "only a store-routed Records collection keeps value timelines",
         {"remediation": "Leave out effective_at, corrects and timeline for this collection; a write then takes "
-                        "effect when it is made, and a query reads current values. A derived collection's rows "
+                        "effect when it is made, and a query reads current values. A new row that holds the same "
+                        "date in one of its fields is accepted with it. A derived collection's rows "
                         "change only through its imports."})
 
 

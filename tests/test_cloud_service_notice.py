@@ -64,6 +64,7 @@ def run_cell(vault, monkeypatch, tmp_path):
         else:
             monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: None)
             monkeypatch.delenv("EVERMATTER_CLOUD_CELL", raising=False)
+            monkeypatch.setenv("EVERMATTER_REST_API_KEY", TOKEN)  # Without sign-in, only the service's key names a caller.
             mcp = server.build_server(require_auth=False)
         started.append(mcp)
         app = mcp.http_app(stateless_http=True, json_response=True)

@@ -313,34 +313,41 @@ def _inbox_item(call, title: str, **fields: str) -> dict:
     return {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is finished"}
 
 
-@pytest.mark.parametrize("word", ["done", "completed"])
-def test_one_refusal_says_all_that_finishing_an_inbox_item_takes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, word: str,
+def _archived(call, title: str) -> dict:
+    return next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH,
+                "lifecycle": "archived"})["rows"] if row["title"] == title)
+
+
+def test_an_inbox_item_that_is_done_closes_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a finished to-do was refused for a commitment, a horizon and a parent that no longer say anything."""
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+
+    finished = call("edit_plan_item", {**_inbox_item(call, "Return the ladder"), "status": "completed"})
+    closed = call("edit_plan_item", {**_inbox_item(call, "Oil the hinge"), "status": "completed",
+                                     "changes": {"lifecycle": "archived"}})
+
+    assert "error" not in finished and "error" not in closed, (finished, closed)
+    row = _archived(call, "Oil the hinge")
+    # What was done says nothing about what had been planned, so both stay as the person left them.
+    assert (row["status"], row["commitment"], row["horizon"]) == ("completed", "uncommitted", "inbox")
+
+
+def test_the_refusal_of_a_status_word_names_the_statuses_and_what_the_live_ones_need(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Defect: finishing an inbox to-do met one refusal for each fault: the status word, the commitment and the
-    horizon, a horizon that no text had listed, and the parent chain. Each had to be sent to learn the next one."""
     vault, call = _served(tmp_path, monkeypatch)
     seed_vault(vault)
     item = _inbox_item(call, "Return the ladder")
 
-    refused = call("edit_plan_item", {**item, "status": word})["error"]
+    refused = call("edit_plan_item", {**item, "status": "done"})["error"]
 
     assert refused["code"] == "INVALID_PLAN"
     message = refused["message"]
-    assert ("status must be one of" in message.lower()) == (word == "done")
-    assert ("completed need committed" if word == "done" else "commitment committed") in message
-    # A kept promise may stay in the inbox; a status that is no status may be one that may not.
-    assert ("horizon week, month, quarter, year, multi-year" in message) == (word == "done")
-    assert "kind work-item takes an active parent of kind: initiative" in message
-    assert "lifecycle archived" in message
-
-    # What the refusal named, in one corrected call.
-    landed = call("edit_plan_item", {**item, "status": "completed", "changes": {
-        "commitment": "committed", "horizon": "week", "lifecycle": "archived"}})
-    assert "error" not in landed, landed
-    row = next(row for row in call("plan_memory", {"action": "query", "collection": PLANNING_PATH,
-               "lifecycle": "archived"})["rows"] if row["title"] == "Return the ladder")
-    assert row["status"] == "completed"
+    assert "status must be one of" in message.lower() and "completed, cancelled" in message
+    assert "active and blocked need committed" in message and "completed need" not in message
+    assert "planned, active and blocked need horizon week, month, quarter, year, multi-year" in message
+    assert "error" not in call("edit_plan_item", {**item, "status": "completed"})
 
 
 def test_a_refused_horizon_does_not_hide_the_missing_parent(
@@ -475,7 +482,7 @@ def test_a_refusal_of_every_value_fits_the_message_and_ends_with_a_whole_rule(tm
     assert len(message.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES, message
     for name in ("status", "priority", "commitment", "horizon", "health"):
         assert f"{name} must be one of: " in message
-    assert message.endswith("each needs horizon outside inbox")
+    assert message.endswith("planned, active and blocked need horizon outside inbox")
 
 
 def test_a_refused_value_that_breaks_no_other_rule_is_named_alone(

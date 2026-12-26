@@ -5618,6 +5618,7 @@ def op_replace(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -5664,6 +5665,8 @@ def op_replace(
     Args:
         old_path: Vault-relative path of the page being superseded.
             Same path conventions as `get` and `find`.
+        topics: Domain key or list of keys. The new page keeps the old page's topics when
+            this is not sent; an empty list clears them.
         reason: Optional one-line explanation of why this replacement is
             happening; lands in the log entry body.
         (all other args): Same as the `note` tool — define the new page's
@@ -5700,6 +5703,7 @@ def op_replace(
         "projects": projects,
         "sources": sources,
         "tags": tags,
+        "topics": topics,
         "status": status,
         "severity": severity,
         "pattern_type": pattern_type,
@@ -10718,6 +10722,7 @@ def op_replace_memory(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -10761,6 +10766,7 @@ def op_replace_memory(
         note_type: New page type.
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
+        topics: Domain key or list of keys; the old page's topics when not sent.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
             requires bridge_scope and bridge_review.
         validate_only: Validate without writing either page.
@@ -10782,6 +10788,7 @@ def op_replace_memory(
         projects=projects,
         sources=sources,
         tags=tags,
+        topics=topics,
         status=status,
         severity=severity,
         pattern_type=pattern_type,

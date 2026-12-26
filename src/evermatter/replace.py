@@ -586,6 +586,7 @@ def replace(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -638,6 +639,12 @@ def replace(
         key for key in map(registry.token, sensitivity_classes.classes_of(old_parsed.frontmatter))
         if key in held
     ))
+    # The new page keeps the topics of the page it replaces, unless the caller sends its own; an empty list clears them.
+    old_topics = old_parsed.frontmatter.get("topics")
+    held_topics = [
+        topic for topic in ([old_topics] if isinstance(old_topics, str) else old_topics if isinstance(old_topics, list) else [])
+        if isinstance(topic, str) and topic.strip()
+    ]
     try:
         semantic_writes.refuse_profile_supersession(root, old_parsed.frontmatter.get("type"), note_type)
     except semantic_writes.SemanticWriteError as error:
@@ -710,6 +717,7 @@ def replace(
             projects=projects,
             sources=sources,
             tags=tags,
+            topics=topics,
             status=status,
             severity=severity,
             pattern_type=pattern_type,
@@ -743,6 +751,7 @@ def replace(
             # registry no longer holds is not carried, and never stops the replacement.
             sensitivity=carried_classes or None,
             _carried_sensitivity=carried_classes,
+            _carried_topics=held_topics,
             _return_prepared=True,
             _supersedes_target=old_link_target,
             _preflight_operation="replacement",
