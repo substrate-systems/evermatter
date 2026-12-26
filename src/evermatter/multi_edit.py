@@ -252,6 +252,9 @@ def multi_edit(
             broken_links=broken_links,
         )
 
+    from .write_intake_bound_target import remember_hash
+
+    remember_hash(vault_root, editable.rel_path, editable.raw_hash)
     # ---- apply sequentially in memory; any failure raises before the write ----
     resolver_of = functools.cache(lambda: semantic_contract.save_resolver(vault_root))
     body = editable.body

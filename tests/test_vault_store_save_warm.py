@@ -165,12 +165,18 @@ def test_a_cold_edit_reads_only_its_page_and_leaves_resolver_only_callers_alone(
     assert requests == [root]
 
 
-def test_a_save_refused_while_the_corpus_is_behind_overwrites_no_later_change(store, monkeypatch):
+@pytest.mark.parametrize("operation", [
+    {"kind": "edit_section", "heading": "Plan", "new_string": "Mine.", "section_position": "replace"},
+    {"kind": "patch_frontmatter", "field": "severity", "value": "mine"},
+    {"kind": "batch_replace", "edits": [{"old_string": "Plan", "new_string": "Mine"}]},
+], ids=lambda operation: operation["kind"])
+def test_a_save_refused_while_the_corpus_is_behind_overwrites_no_later_change(store, monkeypatch, operation):
     root, writer = store
 
     def commit_plan(text):
+        page = f"---\ntype: insight\nseverity: {text}\n---\n\n# Alpha\n\n## Plan\n\n{text}\n"
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Plan", puts=(
-            write.PagePut(ALPHA, f"# Alpha\n\n## Plan\n\n{text}\n".encode()),
+            write.PagePut(ALPHA, page.encode()),
         )))
         project(writer, root)
 
@@ -179,8 +185,7 @@ def test_a_save_refused_while_the_corpus_is_behind_overwrites_no_later_change(st
     commit_policy(writer, root, READ_ONLY_NOTES)
     monkeypatch.setattr(runtime, "request_corpus_warm", lambda path: True)
     command = _command("edit_memory")
-    call = {"path": ALPHA, "why": "Add detail", "operation": {
-        "kind": "edit_section", "heading": "Plan", "new_string": "Mine.", "section_position": "replace"}}
+    call = {"path": ALPHA, "why": "Add detail", "operation": operation}
     with request_scope(local_owner_principal(surface="mcp")):
         with invocation_scope():
             with monkeypatch.context() as serving:
@@ -194,9 +199,9 @@ def test_a_save_refused_while_the_corpus_is_behind_overwrites_no_later_change(st
         with pytest.raises(OpError) as changed:
             write_intake_redeem.redeem(root, kept["ref"], {})
     assert changed.value.code == "KEPT_SAVE_TARGET_CHANGED"
-    assert b"Theirs." in writer.connection.execute(
-        "SELECT body FROM store_pages WHERE path = ?", (ALPHA,),
-    ).fetchone()[0]
+    stored = writer.connection.execute("SELECT body FROM store_pages WHERE path = ?", (ALPHA,)).fetchone()[0]
+    assert stored.count(b"Theirs.") == 2
+    assert b"mine" not in stored.lower()
 
 
 @pytest.mark.parametrize(("call", "code"), [
@@ -212,6 +217,20 @@ def test_an_edit_that_can_never_apply_hears_why_while_the_corpus_is_behind(store
     with pytest.raises(edit.EditError) as refused:
         edit.edit(root, why="Add detail", **call)
     assert refused.value.code == code
+
+
+def test_a_stale_field_change_hears_why_while_the_corpus_is_behind(store, monkeypatch):
+    root, writer = store
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Field", puts=(
+        write.PagePut(ALPHA, b"---\ntype: insight\nseverity: low\n---\n\n# Alpha\n"),
+    )))
+    project(writer, root)
+    monkeypatch.setattr(runtime, "on_store_thread", lambda path: path == root)
+    monkeypatch.setattr(runtime, "request_corpus_warm", lambda path: True)
+    with request_scope(local_owner_principal(surface="mcp")), invocation_scope(), pytest.raises(Exception) as refused:
+        _command("edit_memory").leaf(root, path=ALPHA, why="Add detail", operation={
+            "kind": "patch_frontmatter", "field": "severity", "value": "high", "expected_hash": "0" * 64})
+    assert "STALE" in f"{getattr(refused.value, 'code', '')} {refused.value}"
 
 
 def test_background_publication_enriches_off_the_writer(store, monkeypatch):

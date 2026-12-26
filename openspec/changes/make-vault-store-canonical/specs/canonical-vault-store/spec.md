@@ -679,7 +679,8 @@ With worker writes and caching enabled the structural key SHALL include access r
 #### Scenario: A refused edit keeps the version that it meant
 - **WHEN** an edit without a content hash is refused because the corpus is behind, and another save then changes the page
 - **THEN** the kept edit is refused as changed when it is redeemed, and the later text stays
-- **AND** an edit of a missing page, or of text that the page does not hold, hears that instead of `MUTATION_WARMING`
+- **AND** an edit of a missing page, or with a stale content hash, hears that instead of `MUTATION_WARMING`
+- **AND** so does an edit of text that the page does not hold, unless the page's links must first be read by title
 
 #### Scenario: Another page landed in between
 - **WHEN** an edit finds the corpus a few pages behind and the last advance was declined

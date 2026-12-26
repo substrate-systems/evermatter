@@ -14,9 +14,9 @@ from pathlib import Path
 from .. import (
     automatic_collection,
     edit,
-    find,
     memory_refs,
     record_memory,
+    semantic_contract,
     semantic_writes,
     temporal,
     vault,
@@ -154,7 +154,7 @@ def _edit_skill(root: Path, landed: record_mod.PartRecord, part: Part, bindings:
     fields = splice_frontmatter_fields(editable.fm_text + "\n", {**values, "updated": date_iso}, delete_fields=removed)
     changed = [*changes, *removed]
     if body_changed:
-        body, link_warnings = vault.normalize_body_wikilinks(wanted_body, root, resolver=find.writer_resolver_snapshot(root))
+        body, link_warnings = vault.normalize_body_wikilinks(wanted_body, root, resolver=semantic_contract.save_resolver(root))
         warnings.extend(link_warnings)
         changed.append("body")
     new_text = edit.render_editable(editable, body, fields.removesuffix("\n"))
