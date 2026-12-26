@@ -8,7 +8,8 @@ a KB shorthand keep the meaning they had. Two more spellings now name a page:
   resolves; a call under a request budget never builds one itself, and refuses with
   `PageTitlesWarming` when the background build outlasts its short wait;
 * a short id, `<7 base32 of exomem_id>.<4 base32 of the content hash>`: the head names the page and
-  survives edits and moves, the tail names the version the caller read.
+  survives edits and moves, the tail names the version the caller read. It is found through the
+  identity rows alone and never waits for the title index.
 
 Disclosure comes first. The visibility filter runs before anything is counted or read, so a withheld
 duplicate neither causes an ambiguity nor appears as a candidate, and a title that only withheld
@@ -45,7 +46,7 @@ from . import (
 )
 from .cli_ops import OpError
 from .governance import egress
-from .kbdir import kb_page_target, managed_join, managed_root
+from .kbdir import is_in_managed_root, kb_page_target, managed_join
 
 #: A refusal names at most this many pages to choose from.
 MAX_CANDIDATES = 5
@@ -136,7 +137,7 @@ _TITLES_BUILD_WAIT_SECONDS = 3.0
 
 
 class PageTitlesWarming(find.RetrievalIndexWarming):
-    """A call under a request budget named a page by title or short id before the title index was ready.
+    """A call under a request budget named a page by title before the title index was ready.
 
     The resolver that answers such a name is built from every page of the vault, which a request must
     not wait for. A subclass, so it keeps the retryable `RETRIEVAL_INDEX_WARMING` code and retry fields
@@ -281,15 +282,16 @@ def names_file(root: Path, value: str) -> bool:
     return bool(raw) and _named_file(root, raw, _nameable(root)) is not None
 
 
-def _identity_owners(root: Path, serve_stale: bool) -> Iterable[str]:
-    """Every well-formed `exomem_id` the vault holds, from the identity projection or one scan."""
+def _held_identities(root: Path, serve_stale: bool) -> tuple[Iterable[str], Iterable[str]]:
+    """Every well-formed `exomem_id` that a file-mode vault holds, and the path of every page, from the
+    identity projection or one scan."""
     snapshot = semantic_contract.current_reference_identity_snapshot(
         root, tolerate_external_pending=serve_stale
     )
     if snapshot is not None:
-        return tuple(snapshot.reference_owners)
-    owners = memory_refs.scan_reference_owners(root, managed_root(root))
-    return tuple(owner for _path, owner in owners)
+        return snapshot.reference_owners, snapshot.reference_paths
+    pages = memory_refs.scan_page_ids(root)
+    return [owner for _path, owner in pages if owner is not None], [path for path, _owner in pages]
 
 
 def _default_resolver(root: Path, *, wait_for_build: bool = True):
@@ -355,19 +357,25 @@ def _default_resolver(root: Path, *, wait_for_build: bool = True):
         raise PageTitlesWarming()
 
 
-def _owners_for_head(root: Path, head: str, *, serve_stale: bool) -> dict[str, str]:
+def _owners_for_head(
+    root: Path, head: str, *, serve_stale: bool, held: Iterable[str] | None = None
+) -> dict[str, str]:
     """The stored ids whose head is `head`, each with the path of the page this caller may see.
 
-    The ids come from the store or the identity projection, never from a page's file, so a page the
-    store holds before its file is written still answers.
+    `held` gives the ids of a file-mode vault that the caller has already read. The ids come from the
+    store or the identity projection, never from a page's file, so a page the store holds before its
+    file is written still answers.
     """
     # The head holds the first 35 bits of an id, and its first 8 hex digits are all inside them, so
     # they narrow the owners before each survivor is checked in full.
     leading = base64.b32decode((head + "a").upper()).hex()[:8]
     found: dict[str, str] = {}
-    stored = memory_refs.store_owners_by_prefix(root, leading)
+    if held is None:
+        held = memory_refs.store_owners_by_prefix(root, leading)
+    if held is None:
+        held = _held_identities(root, serve_stale)[0]
     with egress.decide_without_receipt(root):
-        for owner in _identity_owners(root, serve_stale) if stored is None else stored:
+        for owner in held:
             if not owner.startswith(leading) or page_ids.id_head(owner, "") != head:
                 continue
             try:
@@ -396,31 +404,54 @@ def memory_ref_of_id(root: Path, value: str) -> str | None:
     return memory_refs.memory_ref(next(iter(owners))) if len(owners) == 1 else None
 
 
-def _paths_for_head(
-    root: Path, head: str, *, serve_stale: bool, resolver_for: Callable[[], Any | None] | None = None
-) -> list[str]:
-    """The pages this caller may see whose id head is `head`.
+def _paths_for_head(root: Path, head: str, *, serve_stale: bool) -> list[str]:
+    """The pages this caller may see whose id head is `head`, from the identity rows, never the title index.
 
-    A page that holds no id is found through the broad resolver, which `resolver_for` supplies as for a
-    title (see `resolve_page`); when it gives none, such a page stays unresolved.
+    A page with no id of its own is named by a hash of its path; a stored id with the same head wins over it.
     """
-    paths = set(_owners_for_head(root, head, serve_stale=serve_stale).values())
+    visible = _nameable(root)
+    hashed = memory_refs.paths_by_path_head(root, head)
+    if find_corpus.store_serves(root):
+        owners = _owners_for_head(root, head, serve_stale=serve_stale)
+        with egress.decide_without_receipt(root):
+            return sorted(set(owners.values())) or [
+                path for path in hashed or () if visible is None or visible(path)
+            ]
+
+    def unowned(paths: Iterable[str]) -> list[str]:
+        with egress.decide_without_receipt(root):
+            return sorted(
+                path for path in paths if (visible is None or visible(path)) and _carries_head(root, path, head)
+            )
+
+    # A file-mode vault without a current projection reads its stored ids from every page, so a page that
+    # the sidecar names comes first. A miss takes the long way: the sidecar can trail a file. The caller
+    # sees no page behind a longer answer, since a withheld page counts as a miss.
+    if paths := unowned(hashed or ()):
+        return paths
+    held, pages = _held_identities(root, serve_stale)
+    owners = _owners_for_head(root, head, serve_stale=serve_stale, held=held)
+    return sorted(set(owners.values())) or unowned(
+        path for path in pages if page_ids.id_head(None, path) == head
+    )
+
+
+def _outside_for_head(root: Path, head: str, resolver: Any) -> list[str]:
+    """The pages outside the managed folder that this caller may see and whose id head is `head`.
+
+    Such a page has no identity row, so only a resolver that already exists names it by its id.
+    """
+    visible = _nameable(root)
     with egress.decide_without_receipt(root):
-        if paths:
-            return sorted(paths)
-        # A page with no id of its own is named by a hash of its path.
-        resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
-        if resolver is None:
-            return []
-        visible = _nameable(root)
-        return sorted(
+        return sorted({
             candidate.path
             for candidates in resolver.candidates_by_key.values()
             for candidate in candidates
-            if page_ids.id_head(None, candidate.path) == head
+            if not is_in_managed_root(candidate.path)
+            and page_ids.id_head(None, candidate.path) == head
             and (visible is None or visible(candidate.path))
             and _carries_head(root, candidate.path, head)
-        )
+        })
 
 
 def _current(root: Path, paths: list[str]) -> list[str]:
@@ -538,7 +569,7 @@ def resolve_page(
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
-    `resolver_for` gives the broad resolver that the title and the no-id short-id steps read. Left out it is
+    `resolver_for` gives the broad resolver that the title step reads. Left out it is
     `_default_resolver`, which a cold process without a request budget builds in full, as a write may, and
     which under a budget waits briefly for a background build, then refuses with `PageTitlesWarming`.
     A caller that passes a lookup which returns None leaves the title unresolved, as one that names nothing.
@@ -554,9 +585,18 @@ def resolve_page(
     if (named := _named_file(root, raw, visible)) is not None:
         return resolve_reference(root, named, serve_stale=serve_stale)
     if page_ids.is_page_id(raw):
-        paths = _paths_for_head(
-            root, raw.split(".", 1)[0], serve_stale=serve_stale, resolver_for=resolver_for
-        )
+        head = raw.split(".", 1)[0]
+        paths = _paths_for_head(root, head, serve_stale=serve_stale)
+        if not paths:
+            # The value may still name a page outside the managed folder, or be a title of the same shape. A
+            # request asks only titles that are ready: "retry shortly" would never end for an id of no page.
+            ready = resolver_for() if resolver_for is not None else _default_resolver(
+                root, wait_for_build=request_budget.current() is None
+            )
+            paths = [] if ready is None else _outside_for_head(root, head, ready)
+
+            def resolver_for():
+                return ready
         if len(paths) > 1:
             # Two pages share a 35-bit head; the version the caller read tells them apart.
             paths = [
@@ -568,7 +608,6 @@ def resolve_page(
             raise _ambiguous(root, paths, field, named=f"match the id {raw}")
         if paths:
             return resolve_reference(root, paths[0])
-        # No page holds that id: the value may still be a title of the same shape.
     resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
         return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)

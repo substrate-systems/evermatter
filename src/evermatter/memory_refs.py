@@ -20,6 +20,7 @@ from . import (
     call_spans,
     context_refs,
     foreground_priority,
+    page_ids,
     request_budget,
     reserved_paths,
     state_paths,
@@ -566,6 +567,12 @@ class ReferenceIndex:
                     "CREATE TABLE IF NOT EXISTS ref_meta "
                     "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
                 )
+                try:
+                    with conn:
+                        fill_path_heads(conn)
+                except sqlite3.OperationalError:
+                    # Another writer holds the sidecar. A reader hashes the rows without a head itself.
+                    log.debug("the reference sidecar's path heads wait for the next writer", exc_info=True)
                 reserved_paths._publish_sqlite_owner_family(
                     self.vault_root,
                     self.path,
@@ -679,11 +686,7 @@ class ReferenceIndex:
             "INSERT OR REPLACE INTO ref_meta(key, value) VALUES (?, ?)",
             ("schema_version", str(SCHEMA_VERSION)),
         )
-        conn.executemany(
-            "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status) "
-            "VALUES (?, ?, ?, ?, ?)",
-            entries,
-        )
+        _insert_identities(conn, entries)
         duplicate_ids = _duplicate_ids(conn)
         indexed = conn.execute(
             "SELECT COUNT(*) FROM identities WHERE status = 'valid'"
@@ -745,12 +748,7 @@ class ReferenceIndex:
                     # An unreadable or missing page keeps no row, as `_read_identity` decides.
                     row, raw = _identity_and_bytes(self.vault_root, path)
                     if row is not None:
-                        conn.execute(
-                            "INSERT INTO identities("
-                            "path, exomem_id, raw_id, source_hash, status"
-                            ") VALUES (?, ?, ?, ?, ?)",
-                            row,
-                        )
+                        _insert_identities(conn, [row])
                     replace_prior_rows(
                         conn,
                         rel,
@@ -2296,6 +2294,57 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
     return _from_store_identities(vault_root, owners)
 
 
+def paths_by_path_head(vault_root: Path, head: str) -> tuple[str, ...] | None:
+    """The pages that hold no well-formed id and whose path hashes to ``head`` (``page_ids.id_head``),
+    from the store's identity rows or the reference sidecar; None when a file-mode vault has no sidecar.
+
+    One seek of the path-head index, whatever the number of pages. In store mode a page whose
+    derivation trails its stored bytes answers from those bytes, as in ``store_owners_by_prefix``.
+    The sidecar can trail a file, so its answer is a candidate that the caller checks.
+    """
+    root = Path(vault_root)
+
+    def stored(conn: sqlite3.Connection) -> tuple[str, ...]:
+        from .vault_store import derivation
+
+        rows = set(_paths_headed(conn, head))
+        waiting = {
+            str(path)
+            for (path,) in conn.execute(
+                "SELECT path FROM store_derivation_queue WHERE operation = ?", (derivation.DERIVE,)
+            )
+            if page_ids.id_head(None, path) == head
+        }
+        pending = _underived_identities(conn, root, rows | waiting)
+        unowned = {path for path, row in pending.items() if row is not None and row[4] != "valid"}
+        return tuple(sorted((rows - pending.keys()) | unowned))
+
+    found = _from_store_identities(root, stored)
+    if found is not None:
+        return found
+    conn = ReferenceIndex(root)._current_readonly_connection()
+    if conn is None:
+        return None
+    with contextlib.closing(conn):
+        return tuple(sorted(_paths_headed(conn, head)))
+
+
+def _paths_headed(conn: sqlite3.Connection, head: str) -> list[str]:
+    """The paths of the identity rows without a well-formed id whose path hashes to ``head``."""
+    select = f"SELECT path FROM {_identities(conn)} WHERE status <> 'valid' AND"  # noqa: S608
+    try:
+        found = [str(path) for (path,) in conn.execute(f"{select} path_head = ?", (head,))]
+        # Rows that a release without the column wrote since the last writer opened: usually none.
+        unknown = conn.execute(f"{select} path_head IS NULL")
+    except sqlite3.OperationalError as error:
+        if "path_head" not in str(error):
+            raise
+        # No writer of this release has opened the file yet: the id index still narrows the rows.
+        found, unknown = [], conn.execute(f"{select} exomem_id IS NULL")
+    found.extend(str(path) for (path,) in unknown if page_ids.id_head(None, path) == head)
+    return found
+
+
 def _identities(conn: sqlite3.Connection) -> str:
     """Read id rows from a trusted view on a store reader, or the table on a sidecar or writer."""
     from .governance import trusted_views
@@ -2383,11 +2432,15 @@ def create_identity_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS identities ("
         "path TEXT PRIMARY KEY, exomem_id TEXT, raw_id TEXT NOT NULL, "
-        "source_hash TEXT NOT NULL, status TEXT NOT NULL)"
+        "source_hash TEXT NOT NULL, status TEXT NOT NULL, path_head TEXT)"
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_identities_exomem_id ON identities(exomem_id)"
     )
+    if "path_head" not in {row[1] for row in conn.execute("PRAGMA table_info(identities)")}:
+        # Nullable, so a release without the column keeps writing its rows; `fill_path_heads` heads them.
+        conn.execute("ALTER TABLE identities ADD COLUMN path_head TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_identities_path_head ON identities(path_head)")
     # Each prior path a live page claims, from its lineage and the relayout record. The stem
     # column serves the resolver's prior-stem step; both lookups are indexed point reads.
     conn.execute(
@@ -2399,6 +2452,27 @@ def create_identity_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_prior_paths_stem ON prior_paths(prior_stem)")
 
 
+def fill_path_heads(conn: sqlite3.Connection) -> None:
+    """Head each identity row that has none, as a release without the column writes them.
+
+    One index seek when every row has its head. The caller owns the transaction.
+    """
+    paths = conn.execute("SELECT path FROM identities WHERE path_head IS NULL").fetchall()
+    if paths:
+        conn.executemany(
+            "UPDATE identities SET path_head = ? WHERE path = ?",
+            ((page_ids.id_head(None, path), path) for (path,) in paths),
+        )
+
+
+def _insert_identities(conn: sqlite3.Connection, rows: Iterable[IdentityRow]) -> None:
+    conn.executemany(
+        "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status, path_head) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ((*row, page_ids.id_head(None, row[0])) for row in rows),
+    )
+
+
 #: A derived prior-path row: the prior path, the page that claims it, and the prior path's stem.
 PriorRow = tuple[str, str, str]
 ReferenceRows = tuple[list[tuple[str, str | None, str, str, str]], list[PriorRow]]
@@ -2407,11 +2481,7 @@ ReferenceRows = tuple[list[tuple[str, str | None, str, str, str]], list[PriorRow
 def derive_identities(vault_root: Path, conn: sqlite3.Connection) -> None:
     """Fill the empty ``identities`` and ``prior_paths`` tables from the files, as rebuilds do."""
     identities, priors = _scan_rows(vault_root)
-    conn.executemany(
-        "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status) "
-        "VALUES (?, ?, ?, ?, ?)",
-        identities,
-    )
+    _insert_identities(conn, identities)
     conn.executemany(
         "INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)", priors
     )
@@ -2554,11 +2624,7 @@ def replace_identity_row(
     """
     conn.execute("DELETE FROM identities WHERE path = ?", (rel,))
     if row is not None:
-        conn.execute(
-            "INSERT INTO identities(path, exomem_id, raw_id, source_hash, status) "
-            "VALUES (?, ?, ?, ?, ?)",
-            row,
-        )
+        _insert_identities(conn, [row])
 
 
 def _scan_pages(
@@ -2619,6 +2685,14 @@ def _scan_directory(
         if row is not None:
             entries.append(row)
     return entries
+
+
+def scan_page_ids(vault_root: Path) -> tuple[tuple[str, str | None], ...]:
+    """The path of every page the reference scan reads, with its well-formed id or None."""
+    return tuple(
+        (path, exomem_id if status == "valid" else None)
+        for path, exomem_id, _raw, _hash, status in _scan_pages(vault_root)
+    )
 
 
 def scan_reference_owners(vault_root: Path, directory: Path) -> tuple[tuple[str, str], ...]:

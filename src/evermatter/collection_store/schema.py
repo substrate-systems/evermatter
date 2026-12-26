@@ -1688,6 +1688,12 @@ def ensure_schema(conn: Connection) -> int:
                 from ..vault_store import canonicity, path_keys
 
                 path_keys.ensure(raw)
+                if raw.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'identities'").fetchone():
+                    from .. import memory_refs
+
+                    # Beside the path keys and for the same reason no revision: an older release writes on.
+                    memory_refs.create_identity_schema(raw)
+                    memory_refs.fill_path_heads(raw)
                 if canonicity.present(raw):
                     canonicity.converge(raw, origin="unknown")
             if target >= 5:

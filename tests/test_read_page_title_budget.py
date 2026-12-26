@@ -2,20 +2,36 @@
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 import pytest
+from _public_call import public_call
+from fastmcp import Client
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import (
     ALPHA,
     migrate_apply,
     vault,  # noqa: F401  (the fixture that `stored` builds on)
 )
+from test_vault_store_read_write import writer  # noqa: F401
 from test_vault_store_served import store_thread
 
-from evermatter import commands, find, freshness, page_ids, page_names, request_budget, semantic_contract
+from evermatter import (
+    commands,
+    find,
+    freshness,
+    memory_refs,
+    page_ids,
+    page_names,
+    request_budget,
+    semantic_contract,
+)
+from evermatter import server as server_module
 from evermatter import vault as vault_module
+from evermatter.vault_store import derivation, write
 
 #: The thread that `find` runs its one background build of the shared title resolver on.
 BACKGROUND_BUILD = "exomem-query-resolver-warm"
@@ -231,3 +247,96 @@ def test_repeated_title_build_errors_name_the_worker_in_the_log(vault, monkeypat
     named = [m for m in caplog.messages if BACKGROUND_BUILD in m and "OSError" in m]
     assert len(named) == 2
     assert "private file details" not in caplog.text
+
+
+@pytest.fixture
+def titles_behind(monkeypatch):
+    """The title index never gets ready: a call that waits for it is refused, and one that borrows it gets none."""
+    def behind(_root, *, wait_for_build=True):
+        if wait_for_build:
+            raise page_names.PageTitlesWarming()
+
+    monkeypatch.setattr(page_names, "_default_resolver", behind)
+    monkeypatch.setattr(server_module, "load_dotenv", lambda *args, **kwargs: None)
+
+
+def ask(tool: str, arguments: dict) -> dict:
+    """One reply of the MCP server, which binds the request budget as a connector's call does."""
+    async def run():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            return await client.call_tool(*public_call(tool, arguments), raise_on_error=False)
+
+    return asyncio.run(run()).structured_content
+
+
+@pytest.mark.parametrize("mode", ["vault", "stored"])
+def test_a_search_hit_opens_by_its_id_while_the_titles_are_behind(mode, request, titles_behind):
+    """Defect this guards: the hit of a page that holds no id of its own names it by an id alone, and
+    opening that id waited for the title index, so the page could not be opened until titles were ready."""
+    root = request.getfixturevalue(mode)
+    found = ask("search_memory", {"query": "lighthouse keeper logs the tide"})
+    hit = next((hit for hit in found["result"]["hits"] if hit["title"] == "Alpha"), None)
+    assert hit is not None, found
+    assert "path" not in hit and "ref" not in hit, "the case is a hit that only its id names"
+    assert hit["id"].startswith(page_ids.id_head(None, ALPHA))
+
+    read = ask("read_page", {"page": hit["id"]})
+
+    assert "logs the tide" in read.get("body", ""), read
+    with under_budget():
+        assert commands.op_read_memory(root, path=hit["id"])["path"] == ALPHA
+
+
+@pytest.mark.parametrize("mode", ["vault", "stored"])
+def test_an_id_that_no_page_has_is_not_found_while_the_titles_are_behind(mode, request, titles_behind):
+    """Defect this guards: an unknown id answered "retry shortly", and every retry answered it again."""
+    request.getfixturevalue(mode)
+    refused = ask("read_page", {"page": page_ids.page_id(None, "Knowledge Base/Notes/No such page.md", "0" * 64)})
+
+    assert refused["error"]["code"] == "NOT_FOUND", refused
+
+
+def test_a_page_that_waits_for_its_rows_opens_by_the_id_of_its_path(stored, writer, titles_behind, monkeypatch):  # noqa: F811
+    """Defect this guards: a page saved a moment ago without an id has no identity row yet, so its id named nothing."""
+    fresh = "Knowledge Base/Notes/Fresh page.md"
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=(
+            write.PagePut(fresh, b"---\ntitle: Fresh page\ntype: note\n---\n# Fresh page\n"),
+        )))
+
+    assert memory_refs.paths_by_path_head(stored, page_ids.id_head(None, fresh)) == (fresh,)
+    with under_budget():
+        assert page_names.resolve_page(stored, page_ids.page_id(None, fresh, "0" * 64)) == fresh
+
+
+def test_rows_of_an_older_release_keep_their_id_and_a_writer_indexes_them():
+    """Defect this guards: rows that a release without the path heads wrote named no page, or every lookup of one
+    read all of them for good."""
+    head = page_ids.id_head(None, ALPHA)
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE identities(path TEXT PRIMARY KEY, exomem_id TEXT, raw_id TEXT NOT NULL, "
+                     "source_hash TEXT NOT NULL, status TEXT NOT NULL)")
+        conn.execute("INSERT INTO identities VALUES (?, NULL, '', '', 'missing')", (ALPHA,))
+        assert memory_refs._paths_headed(conn, head) == [ALPHA], "before a writer opened the file"
+        memory_refs.create_identity_schema(conn)
+        assert memory_refs._paths_headed(conn, head) == [ALPHA], "beside rows without a head"
+        memory_refs.fill_path_heads(conn)
+        assert memory_refs._paths_headed(conn, head) == [ALPHA]
+        assert conn.execute("SELECT path FROM identities WHERE path_head IS NULL").fetchall() == []
+        statements: list[str] = []
+        conn.set_trace_callback(statements.append)
+        memory_refs._paths_headed(conn, head)
+        conn.set_trace_callback(None)
+        for statement in statements:
+            plan = " ".join(row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {statement}"))
+            assert "SEARCH" in plan and "SCAN" not in plan, (statement, plan)
+
+
+@pytest.mark.parametrize("mode", ["vault", "stored"])
+def test_a_page_outside_the_managed_folder_opens_by_its_id(mode, request):
+    """Defect this guards: such a page has no identity row, so a lookup of those rows alone loses the id it had."""
+    root = request.getfixturevalue(mode)
+    (root / "Harbour list.md").write_text("# Harbour list\n", encoding="utf-8")
+
+    assert page_names.resolve_page(root, page_ids.page_id(None, "Harbour list.md", "0" * 64)) == "Harbour list.md"
