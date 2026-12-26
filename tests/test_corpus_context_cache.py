@@ -131,33 +131,23 @@ def test_reserved_runtime_trees_do_not_enter_identity_census_or_cache_token(
     receipt_page.write_text(invalid_runtime_page, encoding="utf-8")
     reset_page.write_text(invalid_runtime_page, encoding="utf-8")
     batch_page.write_text(invalid_runtime_page, encoding="utf-8")
-    nested_reset_page.write_text(
-        _page(title="Nested reset lookalike"), encoding="utf-8"
-    )
+    nested_reset_page.write_text(invalid_runtime_page, encoding="utf-8")
 
     first = _shared_context(vault)
 
     assert set(first.pages) == {
         "Knowledge Base/Notes/Insights/one.md",
         "Knowledge Base/Notes/Insights/two.md",
-        f"Knowledge Base/Notes/.graph-reset-{'1' * 24}/page.md",
     }
     assert {entry.path for entry in first.identity_census.entries} == set(first.pages)
 
     receipt_page.write_text(invalid_runtime_page + "receipt changed\n", encoding="utf-8")
     reset_page.write_text(invalid_runtime_page + "reset changed\n", encoding="utf-8")
     batch_page.write_text(invalid_runtime_page + "batch changed\n", encoding="utf-8")
+    # No runtime name covers this one: it is a hidden folder.
+    nested_reset_page.write_text(invalid_runtime_page + "nested changed\n", encoding="utf-8")
 
     assert _shared_context(vault) is first
-
-    nested_reset_page.write_text(
-        _page(title="Changed nested reset lookalike"), encoding="utf-8"
-    )
-    changed = _shared_context(vault)
-    assert changed is not first
-    assert changed.pages[
-        f"Knowledge Base/Notes/.graph-reset-{'1' * 24}/page.md"
-    ].title == "Changed nested reset lookalike"
 
     kb = vault / "Knowledge Base"
     assert not semantic_contract._prune_identity_census_directory(
@@ -209,7 +199,7 @@ def test_reserved_runtime_trees_do_not_enter_identity_census_or_cache_token(
     assert vault_module.in_excluded_scan_dir(
         f"Knowledge Base/.graph-reset-{'f' * 24}/private.md"
     )
-    assert not vault_module.in_excluded_scan_dir(
+    assert vault_module.in_excluded_scan_dir(
         f"Knowledge Base/Notes/.graph-reset-{'f' * 24}/private.md"
     )
 

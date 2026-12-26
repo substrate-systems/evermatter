@@ -38,16 +38,17 @@ pytestmark = pytest.mark.timeout(300)
 #: What each walk yielded over the fixture before the shared walker, by path below the managed root:
 #: m `walk_md`, v `walk_vault_md`, k `_walk_kb`, s and l the strict (managed root) and loose (whole vault)
 #: walks of `_disk_page_census`, i `_build_identity_census`. A walk whose letter is missing leaves the path
-#: out. `_walk_kb` also yielded the paths of `KB_BEFORE_THE_SHARED_RULE`, and yields in `KB_ORDER`.
+#: out. `_walk_kb` also yielded the paths of `KB_BEFORE_THE_SHARED_RULE`, and yields in `KB_ORDER`. The other
+#: walks also yielded the pages of a hidden folder, which no walk enters now; a part folder is none.
 YIELDS = {
     "Notes/Alpha.md": "mvksli",
     "Notes/Deep/Deeper/Gamma.md": "mvksli",
     "Notes/readme.txt": "",
     "Notes/diagram.png": "",
     ".loose.md": "mvsli",
-    ".drafts/Draft.md": "mvsli",
+    ".drafts/Draft.md": "",
     "Notes/.hidden.md": "mvsli",
-    "Notes/.scratch/Idea.md": "mvsli",
+    "Notes/.scratch/Idea.md": "",
     "Records/Item.md": "mvksli",
     "Planning/Plan.md": "mvksli",
     "Notes/Folder.md/Inner.md": "mvksli",
@@ -77,7 +78,7 @@ YIELDS = {
 #: In a `nested` vault the shipped schema's sentinel lies below the managed root.
 NESTED_ONLY = {"_Schema/SKILL.md": "ksi"}
 #: In a `root` vault the managed root's own dot-named entries lie outside it: only the whole-vault walks list them.
-ROOT_TOP_DOTS = {".loose.md": "vl", ".drafts/Draft.md": "vl"}
+ROOT_TOP_DOTS = {".loose.md": "vl", ".drafts/Draft.md": ""}
 #: The vault's files outside the managed root, by vault-relative path.
 OUTSIDE = {
     NESTED: {"Reference/Outside.md": "vl", "Loose.md": "vl", ".obsidian/workspace.md": ""},

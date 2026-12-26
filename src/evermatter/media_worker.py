@@ -99,6 +99,7 @@ from .vault import (
     PlannedWrite,
     batch_atomic_write,
     content_hash,
+    in_hidden_folder,
     parse_frontmatter,
     post_commit_batch_fanout,
     read_guarded_text,
@@ -887,6 +888,10 @@ class MediaWorker:
 
     def _is_automatic_media_sidecar(self, sidecar: Path) -> bool:
         """Gate automatic work without opening a structured-only sidecar."""
+        if sidecar.is_relative_to(self._vault_root) and in_hidden_folder(
+            sidecar.relative_to(self._vault_root).as_posix()
+        ):
+            return False
         if not recall_policy.is_structured_only_path(self._vault_root, sidecar):
             return True
         try:

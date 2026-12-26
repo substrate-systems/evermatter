@@ -52,7 +52,15 @@ from . import (
 )
 from .cli_ops import OpError
 from .kbdir import outside_managed_root
-from .vault import PlannedWrite, batch_atomic_write, content_hash, kb_root, read_guarded_text
+from .vault import (
+    PlannedWrite,
+    batch_atomic_write,
+    content_hash,
+    in_hidden_folder,
+    is_hidden_folder_name,
+    kb_root,
+    read_guarded_text,
+)
 
 log = logging.getLogger(__name__)
 
@@ -553,16 +561,23 @@ def _iter_frame_dirs(kb: Path):
         except OSError:
             continue
         for entry in children:
-            # The entry's own type, so a page file is never statted to learn that it is no directory.
+            if (
+                entry.name in VAULT_SCAN_SKIP_DIRS
+                or is_hidden_folder_name(entry.name)
+                or (d == kb and outside_managed_root(entry.name))
+            ):
+                continue
+            # Do not let a visible link send cleanup into a hidden folder.
             try:
-                if not entry.is_dir():
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+                if os.name == "nt" and find_corpus.entry_kind(
+                    entry.stat(follow_symlinks=False)
+                ) is not find_corpus.EntryKind.DIRECTORY:
                     continue
             except OSError:
                 continue
             child = Path(entry.path)
-            # A `root` vault's managed root also lists what sits outside it; the caller removes what it yields.
-            if child.name in VAULT_SCAN_SKIP_DIRS or (d == kb and outside_managed_root(child.name)):
-                continue
             if child.name.endswith(scene_frames.FRAMES_DIR_SUFFIX):
                 yield child
             else:
@@ -588,7 +603,8 @@ def _stored_frame_dirs(vault_root: Path, kb: Path) -> list[Path]:
     return [
         vault_root / folder
         for folder in sorted(folders)
-        if not VAULT_SCAN_SKIP_DIRS.intersection(folder.split("/"))
+        if not in_hidden_folder(folder, folder=True)
+        and not VAULT_SCAN_SKIP_DIRS.intersection(folder.split("/"))
     ]
 
 

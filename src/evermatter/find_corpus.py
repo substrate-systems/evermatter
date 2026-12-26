@@ -17,7 +17,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import freshness, install_names, privacy_log, request_budget
+from . import freshness, install_names, privacy_log, request_budget, vault
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
 from .project_membership import all_projects as all_projects
@@ -1114,11 +1114,16 @@ def _report_to(on_error: Callable[[OSError], None] | None) -> Callable[[object, 
 def walk_name_admits(name: str, *, directory: bool) -> bool:
     """The walk's rule that reads an entry's name alone, for a folder to enter or a file to yield.
 
-    A folder is entered unless it is excluded by name; a file is yielded when it is Markdown and
-    not a sync conflict copy. The entry's kind and the reserved registry are the caller's to add.
+    A folder is entered unless it is excluded by name or hidden (`vault.is_hidden_folder_name`); a
+    file is yielded when it is Markdown and not a sync conflict copy. The entry's kind and the
+    reserved registry are the caller's to add.
     """
     if directory:
-        return name not in EXCLUDED_DIR_NAMES and not name.startswith(EXCLUDED_DIR_PREFIXES)
+        return not (
+            name in EXCLUDED_DIR_NAMES
+            or name.startswith(EXCLUDED_DIR_PREFIXES)
+            or vault.is_hidden_folder_name(name)
+        )
     return is_markdown_name(name) and not is_sync_conflict_copy(name)
 
 

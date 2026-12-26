@@ -857,6 +857,26 @@ def purge_semantic_only(
     return bool(succeeded)
 
 
+def drop_hidden_folder_rows(vault_root: Path) -> bool:
+    """Drop what a release before `vault.is_hidden_folder_name` indexed below hidden folders; True once nothing is left.
+
+    The files stay where they are. In store mode the importer's sweep drops the store's own rows, and this drops
+    the ones beside the store: the vectors, claims and picture rows.
+    """
+    from . import audit
+    from .vault_store import mode
+
+    pages, complete = audit.hidden_folder_pages(vault_root)
+    if not pages:
+        return complete
+    log.info("dropping the index rows of %d page(s) below hidden folders", len(pages))
+    if not mode.store_mode_for_reads(vault_root):
+        # No event names these pages: the registry never held them, so there is no corpus change to publish.
+        delete_after_remove(vault_root, pages, publish_corpus_change=False)
+    purge_semantic_only(vault_root, pages, lexical="skip")
+    return False
+
+
 def replay_deferred_embedding(
     vault_root: Path,
     paths: list[Path],
