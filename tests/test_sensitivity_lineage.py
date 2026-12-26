@@ -482,6 +482,24 @@ def test_a_filtering_read_refuses_while_the_store_cannot_prove_lineage(stored, w
         assert egress.path_levels(stored, egress.release_basis(stored), [OPEN])[OPEN] == egress.LEVEL_FULL
 
 
+def test_a_batch_reads_a_page_whose_label_waits_for_derivation_as_unproven(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the batch gives a page the classes from before a save that still waits for its derivation."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        CLINIC: UNLABELLED,
+        SUMMARY: note('title: Visit Summary\ntype: note\nsources: ["[[Clinic Visit]]"]\n'),
+        OPEN: note("title: Harbour Walk\ntype: note\n"),
+    })
+    run_pass(stored, writer, scope_pass.Retry())
+    monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
+    commit(writer, {CLINIC: LABELLED})
+    current = dict(writer.connection.execute(
+        "SELECT path, sha256 FROM store_pages WHERE path IN (?, ?, ?)", (CLINIC, SUMMARY, OPEN)))
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        assert sensitivity_lineage.classes_of_pages(stored, current) == {CLINIC: None, SUMMARY: None, OPEN: ()}
+
+
 def test_a_label_waiting_for_derivation_withholds_its_citers_and_releases_nothing(stored, writer, monkeypatch):  # noqa: F811
     """Defect: between a save that labels a page and its derivation, its citers are read from lineage that lacks
     the new class."""

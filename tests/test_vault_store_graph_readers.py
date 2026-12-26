@@ -1522,7 +1522,7 @@ def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  
         commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
         statements = sorted({
             sql for sql in calls
-            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and ("FROM released_" in sql or "cut_author" in sql)
         })
         # A trusted view's name is random for each connection, so the plan is read on the one that ran the
         # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.
