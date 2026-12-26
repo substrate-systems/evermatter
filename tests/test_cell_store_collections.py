@@ -388,17 +388,21 @@ def test_the_cells_start_prints_the_code_of_a_store_event():
     assert "event=cell_store_not_opened code=OSError" in run.stderr and "private" not in run.stderr
 
 
-@pytest.mark.parametrize("folder", ["_trash/2026-01-02", "Notes"])
-def test_a_page_whose_front_matter_does_not_parse_moves_and_comes_back_byte_for_byte(cell, monkeypatch, folder):
-    """A lost line break ran a nested value into the next key: the move keeps the page as it is and refuses nothing."""
+BROKEN_FRONT = b"---\ntitle: Broken\ntype: note\nsource:\n    label: some text readytags: [a, b]\n  other: x: y\n---\n# Broken\n"
+NOT_UTF_8 = b"---\ntitle: Broken\ntype: note\n---\n# Broken\n\nT\xf5de.\n"
+
+
+@pytest.mark.parametrize(("folder", "body"), [
+    ("_trash/2026-01-02", BROKEN_FRONT), ("Notes", BROKEN_FRONT), ("Notes", NOT_UTF_8),
+], ids=["trash", "front-matter", "not-utf-8"])
+def test_a_page_that_cannot_be_read_moves_and_comes_back_byte_for_byte(cell, monkeypatch, folder, body):
+    """A lost line break ran a nested value into the next key, or another encoding wrote the page: the move keeps it."""
     root, host = cell
     broken = f"Knowledge Base/{folder}/Broken.md"
-    body = b"---\ntitle: Broken\ntype: note\nsource:\n    label: some text readytags: [a, b]\n  other: x: y\n---\n# Broken\n\nBody.\n"
-    with pytest.raises(vault.FrontmatterError):
+    with pytest.raises((vault.FrontmatterError, UnicodeDecodeError)):
         vault.parse_frontmatter(body.decode(), custody=True)
     (root / broken).parent.mkdir(parents=True, exist_ok=True)
     (root / broken).write_bytes(body)
-    build_indexes(root)
 
     assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
     with closing(sqlite3.connect(connection.store_path(root))) as db:
