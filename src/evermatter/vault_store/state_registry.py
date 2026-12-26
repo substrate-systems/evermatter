@@ -167,6 +167,21 @@ STATE: dict[str, Database | Files] = {
     "..due-state*.tmp": Files("the list of what is due", Whole(named=True)),
     f"{held_fs.PUBLISH_TEMP_PREFIX}*": Files("a write that a stop cut off", Whole(named=True)),
     ".authorization-projections/": Files("the copies that a sharing rule releases", Step("projections")),
+    # --------------------------------------------------------------------------- saves, uploads and fetches that wait
+    ".write-intake.sqlite": Database("the saves that wait", {
+        **_all(Step("saves"), "intake", "intake_titles", "intake_input_preparations", "intake_input_aliases"),
+        **_all(NO_PAGE, "intake_declaration_state", "intake_input_totals", "intake_scope_progress",
+               "intake_scoped_receipts", "intake_legacy_aliases", "intake_receipt_counts", "intake_admission_totals",
+               "intake_kept_totals", "intake_later_counts", "intake_unknown_counts"),
+        **_SQLITE}, step="saves"),
+    ".write-intake-inputs/": Files("the saves that wait", Step("saves")),
+    "kept-files/": Files("the saves that wait", Step("saves")),
+    **dict.fromkeys(("held-uploads/", "upload-sessions/", "source-upload-sessions/", "upload-handoffs/",
+                     "source-upload-handoffs/", "upload-status/"), Files("the uploads that wait", Step("uploads"))),
+    **dict.fromkeys(("link-acquisition/", "link-acquisition-staging/", "link-comments/"),
+                    Files("the fetches of its link", Step("links"))),
+    **dict.fromkeys(("cloud-imports/", "local-imports/", "cloud-import-walks/", "import-expansion/", "import-filing/"),
+                    Files("the record of imports", _NAMES)),
     # ------------------------------------------------------------------------------------- pictures, recordings, files
     ".clip.sqlite": Database("the search of pictures", {
         "images": places.by_path("file_path"), "images_new": places.by_path("file_path"),
@@ -223,7 +238,7 @@ STATE: dict[str, Database | Files] = {
         _NAMES, "heat_events", "attributed", "heat_sessions", "heat_meta", "meta", "learning_misses") | _SQLITE),
     # A read that the door compared is kept with its request, as in the call log, and with no part of its reply.
     ".read-door-shadow.sqlite": Database("the record of compared reads", _all(
-        _NAMES, "reads", "tallies", "withdrawn") | _SQLITE),
+        _NAMES, "reads", "tallies", "judged_tallies", "withdrawn") | _SQLITE),
     "*.vocabulary-authority.sqlite": Database("the permissions of vocabulary changes", _all(_NAMES,
         "metadata", "activation", "authorities", "reservations", "reservation_authorities", "authority_uses",
         "authority_requests", "owner_decisions") | _SQLITE),

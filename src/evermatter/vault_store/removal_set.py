@@ -232,6 +232,15 @@ def read(root: Path, conn: Connection, named: str) -> SourceSet:
     target = _target(vault, named)
     unit = _unit(vault, target.path)
     members = _closure(vault, unit)
+    addresses = [url for path in sorted(unit) if isinstance(url := vault.all_fields(path).get("url"), str)]
+    if _belongs(vault, unit):
+        # The Source that a kept page belongs to stays, so its address can be saved and fetched as before.
+        addresses = []
+    for page in _filed_comments(vault, addresses):
+        if page not in members and all(
+            owner in members for owner in vault.pointing[page_fields.ERASE_WITH_LAST_OWNER].get(page, ())
+        ):
+            members |= _closure(vault, _unit(vault, page))
     copies = {path for member in members for path in vault.pointing[page_fields.ERASE_COPIED_TEXT].get(member, ())
               if member in vault.pointed[page_fields.ERASE_COPIED_TEXT].get(path, ())} - members
     files, shared = _originals(vault, members)
@@ -242,15 +251,13 @@ def read(root: Path, conn: Connection, named: str) -> SourceSet:
         members.update(vault.below(_parts(path)))
         (body,) = conn.execute(f"SELECT body FROM {vault.source} WHERE path = ?", (path,)).fetchone()  # noqa: S608
         rewrites.append(PagePut(path, _without_copied_text(bytes(body))))
-    addresses = [url for path in sorted(unit) if isinstance(url := vault.all_fields(path).get("url"), str)]
     assert target.identity is not None
     return SourceSet(
         Confirmed(
             reference=memory_refs.memory_ref(target.identity),
             pages={path: vault.pages[path].sha256 for path in sorted(members)},
             originals=files,
-            # The Source that a kept page belongs to stays, so its address can be saved and fetched as before.
-            addresses=() if _belongs(vault, unit) else tuple(dict.fromkeys(addresses)),
+            addresses=tuple(dict.fromkeys(addresses)),
             rewrites=tuple(rewrites),
             expect={path: Expect(sha256=vault.pages[path].sha256) for path in copies},
             parts=parts,
@@ -322,6 +329,21 @@ def _closure(vault: _Vault, unit: set[str]) -> set[str]:
             if all(owner in members for page in kept for owner in owners.get(page, ())):
                 waiting += kept
     return members
+
+
+def _filed_comments(vault: _Vault, addresses: Iterable[str]) -> Iterator[str]:
+    """The comments page of each address that its job filed and has not linked: only the job's record names it (D2)."""
+    from .. import duplicates, link_acquisition, link_comments, state_paths
+
+    if not (state_paths.vault_state_dir(vault.root) / link_acquisition.RECORDS).is_dir():
+        return
+    for canonical in {duplicates.canonical_url(address) for address in addresses} - {None}:
+        record = link_acquisition.read_record(vault.root, link_comments.record_id(canonical))
+        for page in link_comments.filed_pages(vault.root, record) if record is not None else ():
+            if page in vault.pages and (
+                record.get("page") or vault.all_fields(page).get("binary_sha256") == record["sha256"]
+            ):
+                yield page
 
 
 def _belongs(vault: _Vault, unit: set[str]) -> bool:

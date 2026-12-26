@@ -76,14 +76,14 @@ def _stored_text(body: str) -> str | None:
     return None if at == -1 else body[at + len(marker):].strip()
 
 
-def derive_page_payload(rel: str, raw: bytes) -> PagePayload | None:
+def derive_page_payload(rel: str, raw: bytes, *, retired: bool = False) -> PagePayload | None:
     """The payload identity of the page at `rel` whose bytes are `raw`, or None when it holds none.
 
     One function decides it for the catalogue's column (every build and upsert) and for the lookup's
     re-derivation, so the two cannot drift. A text Source's payload is its captured text; an imported text
     file's is its fenced text exactly as stored, which equals the file's bytes; an original's is the digest
     its page records, which `find_duplicate` re-hashes against the file itself. A superseded page holds no
-    payload, because it is a retired copy.
+    payload, because it is a retired copy. ``retired`` reads that copy too, for a removal.
     """
     lane = vault.in_append_only_tree(rel)
     if lane is None or not rel.lower().endswith(".md"):
@@ -96,7 +96,7 @@ def derive_page_payload(rel: str, raw: bytes) -> PagePayload | None:
     if marker is None:
         return None
     # A superseded page is a retired copy, so it is no payload holder (`duplicate_fold` retires copies this way).
-    if str(frontmatter.get("status") or "").casefold() == "superseded":
+    if not retired and str(frontmatter.get("status") or "").casefold() == "superseded":
         return None
     protected = raw_protection.marked(rel)
     source_url = None

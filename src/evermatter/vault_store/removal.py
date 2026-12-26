@@ -368,6 +368,9 @@ class Taken:
     earlier: tuple[str, ...]
     #: The copies in media stores that the removed pages name: the store, the object and the original's digest.
     copies: tuple[tuple[str, ...], ...]
+    #: The digests of the texts and originals, and of the external identities, that a waiting save would bring again.
+    payloads: tuple[str, ...]
+    captures: tuple[str, ...]
 
 
 def take_rows(tx: Connection, member: Member) -> Taken:
@@ -375,7 +378,7 @@ def take_rows(tx: Connection, member: Member) -> Taken:
 
     Each statement clears one table for the whole set, so their number does not grow with its units or links.
     """
-    from .. import vault
+    from .. import vault, write_intake_removal
     from ..governance import trusted_views
     from . import relationship_files, removal_replicas
 
@@ -388,15 +391,19 @@ def take_rows(tx: Connection, member: Member) -> Taken:
     files = json.dumps(sorted({*removed, *confirmed.originals}))
     tables = {name for (name,) in tx.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     copies: list[tuple[str, ...]] = []
+    payloads: list[str | None] = []
+    captures: list[str | None] = []
     pages, keys = [], [(PATH, path_digest(rel)) for rel in (*removed, *confirmed.originals)]
     # A link in a page that cites the Source can name it by its file name alone (`find`).
     keys.extend((PATH, path_digest(rel.rpartition("/")[2])) for rel in confirmed.pages)
-    for rel, sha256, fields, on_disk in tx.execute(
-        "SELECT p.path, p.sha256, p.frontmatter_json, m.sha256 FROM json_each(?) j "
+    for rel, sha256, fields, on_disk, body in tx.execute(
+        "SELECT p.path, p.sha256, p.frontmatter_json, m.sha256, p.body FROM json_each(?) j "
         "CROSS JOIN store_pages p ON p.path = j.value LEFT JOIN store_manifest m ON m.path = p.path", (paths,),
     ).fetchall():
+        payloads.append(write_intake_removal.payload_of(rel, bytes(body)))
         fields = json.loads(fields) if fields else {}
         copies.extend(tuple(copy) for copy in removal_replicas.copies_named(fields, dict(confirmed.originals)))
+        captures.append(write_intake_removal.capture_digest(fields.get("source_identity")))
         pages.append((rel, sha256, _identity(fields)))
         # The file holds the page with its relations block, so its bytes return under their own hash.
         keys.extend((PAGE, value) for value in {sha256, on_disk} - {None})
@@ -453,7 +460,8 @@ def take_rows(tx: Connection, member: Member) -> Taken:
         (json.dumps([relationship_files.path_for(rel) for rel in confirmed.pages]),),
     ))
     return Taken(tuple(keys), tuple(pages), tuple(confirmed.originals.items()), related, linking, relations,
-                 tuple(priors), tuple(dict.fromkeys(copies)))
+                 tuple(priors), tuple(dict.fromkeys(copies)), tuple(filter(None, dict.fromkeys(payloads))),
+                 tuple(filter(None, dict.fromkeys(captures))))
 
 
 #: The units of a set of pages, and the relationships that name one of them. The set is the first parameter.
@@ -520,6 +528,10 @@ def record(tx: Connection, member: Member, taken: Taken, revision: int) -> int:
         "earlier": list(taken.earlier),
         "copies": [list(copy) for copy in taken.copies],
         "citing": list(confirmed.citing),
+        # A later save retires the keys below, so the work on waiting saves, uploads and links has its own list.
+        "addresses": [value for kind, value in taken.keys if kind == ADDRESS],
+        "payloads": list(taken.payloads),
+        "captures": list(taken.captures),
         "places": {},
     }
     cursor = tx.execute(

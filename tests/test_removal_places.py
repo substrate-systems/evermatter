@@ -46,24 +46,13 @@ from evermatter import (
     state_paths,
     vocabulary_authority,
     working_set_heat,
+    write_intake,
+    write_intake_inputs,
     writer_lease,
 )
 from evermatter.collection_store import derived_rows
 from evermatter.governance import store as governance_store
 from evermatter.vault_store import places, removal, removal_work, state_registry, store_guard
-
-#: The places of uploads and imports that have not become a Source yet. Task 2.3 gives each one an entry and takes it
-#: off this list; until then a removal names such a file as unknown.
-WAITS_FOR_UPLOADS = {
-    ".write-intake.sqlite", ".write-intake-inputs/", "kept-files/", "held-uploads/", "upload-sessions/",
-    "source-upload-sessions/", "upload-handoffs/", "source-upload-handoffs/", "upload-status/", "cloud-imports/",
-    "local-imports/", "cloud-import-walks/", "import-expansion/", "import-filing/", "link-acquisition/",
-}
-
-
-def waits(relative: str) -> bool:
-    return any(relative == name or relative.startswith(name) or state_registry.database_name(relative) == name
-               for name in WAITS_FOR_UPLOADS)
 
 
 def unclassified(conn, entry: places.Database) -> list[str]:
@@ -81,7 +70,7 @@ def test_every_file_and_table_of_a_used_vault_has_an_entry_and_a_new_one_fails_t
     assert work(stored, writer).state == removal.REMOVED
     folder = state_paths.vault_state_dir(stored)
 
-    assert [name for name in state_registry.unnamed(folder) if not waits(name)] == []
+    assert state_registry.unnamed(folder) == []
     databases = 0
     for relative, path in state_registry.walk(folder):
         entry = state_registry.STATE.get(state_registry.entry_of(relative) or "")
@@ -132,7 +121,7 @@ def test_every_reserved_state_family_has_an_entry():
             names += (fits := [name for name in PATTERN_NAMES if pattern.match(name.rstrip("/"))])
             assert fits, f"{descriptor.id}: add a name that fits {pattern.pattern}"
         missing |= {name for name in names if state_registry.entry_of(name) is None}
-    assert {name for name in missing if not waits(name)} == set()
+    assert missing == set()
 
 
 #: How the code names a place below a vault's state folder: a text or a constant, after one of the two calls.
@@ -173,8 +162,7 @@ def test_every_name_that_the_code_joins_to_the_state_folder_has_an_entry():
     """Defect: a store that no test vault makes, and that no reserved family names, is on no list of a removal."""
     found = names_in_the_code()
     assert {"collections.sqlite", "held-uploads", "faces/index.sqlite", ".media-previews"} <= found.keys()
-    assert {name: stem for name, stem in found.items() if not waits(name) and not waits(name + "/")
-            and state_registry.entry_of(name) is None and state_registry.entry_of(name + "/") is None
+    assert {name: stem for name, stem in found.items() if state_registry.entry_of(name) is None and state_registry.entry_of(name + "/") is None
             and not any(key.startswith(name + "/") for key in state_registry.STATE)} == {}
 
 
@@ -221,6 +209,14 @@ def persist_roles(root):
     artifact_role_state.persist(root, {"pages": {}, "origins": {}, "dependencies": {}, "reverse": {}, "aliases": {},
                                       "support_epoch": 1})
 
+
+
+def waiting_saves(root):
+    conn = write_intake.connect(root, mode="create")
+    write_intake_inputs.install_capacity(conn)
+    return conn
+
+
 #: Each SQLite file that a plain store-mode vault does not have yet, opened by the module that owns it.
 OWNERS = {
     "collections-derived.sqlite": derived,
@@ -250,6 +246,7 @@ OWNERS = {
     "upload-commit-credit.sqlite": lambda root: media_capacity._open_credits(
         state_paths.vault_state_dir(root) / "upload-commit-credit.sqlite", create=True),
     "idempotency-*.sqlite": answers,
+    ".write-intake.sqlite": waiting_saves,
 }
 
 #: The files that the used vault above has, with the tables of their own registries.
