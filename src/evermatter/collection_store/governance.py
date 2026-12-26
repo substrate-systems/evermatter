@@ -192,12 +192,9 @@ def inherited_changed(before: str, after: str) -> bool:
 
 
 def _own_classes(schema: collections.ItemSchema, values: Mapping[str, Any]) -> list[str]:
-    """The classes a row names in its `sensitivity` field. Only an array of strings is that field: a column of
-    the same name and another type is an ordinary column, and no class."""
+    """The classes a row names in its `sensitivity` field."""
     spec = schema.fields.get(SENSITIVITY)
-    if spec is None or spec.type != "array" or spec.items is None or spec.items.type != "string":
-        return []
-    if values.get(SENSITIVITY) is None:
+    if not sensitivity_classes.takes_list(spec) or values.get(SENSITIVITY) is None:
         return []
     collections.validate_field_value(SENSITIVITY, values[SENSITIVITY], spec)
     return list(values[SENSITIVITY])

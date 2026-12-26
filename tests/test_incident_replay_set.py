@@ -838,6 +838,21 @@ def test_a_read_naming_the_page_opens_it_in_its_turn_only() -> None:
     assert not _opened([write, by_path], {"before": "first_write"})
 
 
+def test_a_read_by_the_skills_name_opens_the_page_that_the_reply_is() -> None:
+    """``read_page`` takes a name too, and a run that used it was counted as one that never opened the skill."""
+
+    def by_name(path: str, tool: str = "read_page") -> dict:
+        reply = json.dumps({"title": "text-voice", "path": f"Knowledge Base/{path}", "body": "# How I text"})
+        return _read(tool, 1, {"page": "text-voice"}, result=reply)
+
+    assert _opened([by_name(_SKILL_PAGE)], {"turn": 1})
+    assert not _opened([by_name("Notes/text-voice.md")], {"turn": 1})
+    assert not _opened([by_name(_SKILL_PAGE, tool="create_note")], {"turn": 1})
+    # A reply that only points at the page, without its text, is no read of it.
+    pointer = json.dumps({"path": f"Knowledge Base/{_SKILL_PAGE}"})
+    assert not _opened([_read("read_page", 1, {"page": "text-voice"}, result=pointer)], {"turn": 1})
+
+
 def test_a_skill_body_read_through_the_skills_extension_opens_it() -> None:
     # Neither is a tool the arm serves, so the call's name is the client's own.
     assert _opened([_read("skills/get", 2, {"uri": "skill://text-voice/SKILL.md"})], {"turn": 2})

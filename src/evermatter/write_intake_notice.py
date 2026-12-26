@@ -360,6 +360,24 @@ def _groups(counts: Counts) -> str:
     return ", ".join(groups)
 
 
+#: What the closing line of a notice tells the person of the saves that it names.
+_FAILED, _FAILED_WHY = "what failed", "what failed and why"
+
+
+def _telling(what: str, outcomes: Sequence[str]) -> str:
+    """Who tells the person about the named saves. A recent save is named to every conversation of the registration,
+    also to one that never sent it, whose answer would otherwise report a save that its sender has long corrected.
+    A save that is not confirmed needs the person's check, so any conversation tells of it. When both kinds are named,
+    each part says which saves it is about."""
+    unconfirmed = [outcome == NOT_CONFIRMED for outcome in outcomes]
+    if all(unconfirmed):
+        return f"Tell the person {what}."
+    if any(unconfirmed):
+        return (f"Tell the person which save is not confirmed. If you sent the one that was not saved, tell the person "
+                f"{what}. Otherwise leave that one out of an answer about something else.")
+    return f"If you sent it, tell the person {what}. Otherwise leave it out of an answer about something else."
+
+
 def _only_past(counts: Counts) -> bool:
     """Whether every save that the notice counts is past its naming window."""
     return 0 < counts.failed <= counts.past_window and not counts.unconfirmed and not counts.named
@@ -390,7 +408,7 @@ def lines(counts: Counts) -> list[str]:
         more = counts.failed + counts.unconfirmed - counts.past_window - len(counts.named)
         if more > 0:
             found.append(f"And {more} more; see review.")
-        found.append("Tell the person what failed and why.")
+        found.append(_telling(_FAILED_WHY, [save.outcome for save in counts.named]))
         # Codes and references are for the agent's tools and the person's review; they are not the answer.
         found.append("Diagnostics: " + "; ".join(_diagnostics(save) for save in counts.named))
     return [*found, FULL_LINE] if counts.full else found
@@ -400,7 +418,9 @@ def lines(counts: Counts) -> list[str]:
 _CLEARS = " and tells how to clear a save"
 _CHECK_FIRST = "Check a save that is not confirmed in that review before you call it saved."
 _NOT_NAMED = "This reply does not name {more} of them."
-_TELL, _TELL_WHY = "Tell the person what failed.", "Tell the person what failed and why."
+#: Every closing line of `_telling`, with whether the notice has room for the refusals.
+_TELLINGS = {_telling(what, outcomes): what == _FAILED_WHY for what in (_FAILED, _FAILED_WHY)
+             for outcomes in ((NOT_CONFIRMED,), (NOT_SAVED,), (NOT_SAVED, NOT_CONFIRMED))}
 
 
 def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, listed: frozenset[str]) -> list[str]:
@@ -427,7 +447,7 @@ def recall_lines(counts: Counts, *, refusals: bool, steps: bool, names: bool, li
     if (more := counts.failed + counts.unconfirmed - counts.past_window - len(told)) > 0:
         found.append(_NOT_NAMED.format(more=more))
     if named:
-        found.append(_TELL_WHY if refusals else _TELL)
+        found.append(_telling(_FAILED_WHY if refusals else _FAILED, [save.outcome for save in named]))
     return [*found, FULL_LINE] if counts.full else found
 
 
@@ -461,12 +481,15 @@ def read_recall_lines(notice: str | None) -> RecallLines | None:
     counts = [first.replace(_CLEARS, "", 1)]
     if said and said[0] == _CHECK_FIRST:
         counts.append(said.pop(0))
-    tell = said.pop() if said and said[-1] in (_TELL, _TELL_WHY) else None
+    tell = said.pop() if said and said[-1] in _TELLINGS else None
+    whole = _TELLINGS.get(tell, False)
     more = re.fullmatch(_NOT_NAMED.format(more=r"(\d+)"), said[-1]) if said else None
     if more:
         said.pop()
-    read = [_read_save_line(line, whole=tell == _TELL_WHY) for line in said]
+    read = [_read_save_line(line, whole=whole) for line in said]
     if None in read or bool(read) != (tell is not None) or len(saves := dict(read)) != len(read):
+        return None
+    if saves and tell != _telling(_FAILED_WHY if whole else _FAILED, [save["outcome"] for save in saves.values()]):
         return None
     return RecallLines((*counts, *full), _CLEARS in first, saves, int(more[1]) if more else 0)
 
