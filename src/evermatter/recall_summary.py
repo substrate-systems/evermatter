@@ -668,6 +668,19 @@ def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
     )
 
 
+def comparison_gaps(packet: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Names of the recall lanes that ended early, before a projection can drop their diagnostics."""
+    fired, _ = _limits(packet)
+    gaps = {(str(entry.get("role") or ""), entry["reason"]) for entry in _missing_entries(packet)
+            if entry.get("reason") in _GAPS_OF_ONE_CALL}
+    generation = packet.get("generation")
+    if isinstance(generation, Mapping) and generation.get("semantic_evidence") in _ENCODER_LATE:
+        gaps.add(("task_context", generation["semantic_evidence"]))
+    if "out_of_time" in fired and not gaps:
+        gaps.add(("", "out_of_time"))
+    return gaps
+
+
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     """Set `user_summary` and `limits` on the final packet, on every door.
 
@@ -679,6 +692,7 @@ def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
     fired, limits = _limits(packet, empty_turn=empty_turn)
     if read_door.marking() and _cut_short(packet, fired):
         read_door.left_to_record(read_door.CUT_SEARCH)
+        read_door.recall_gaps(packet)
     unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
     summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
     if unfinished:

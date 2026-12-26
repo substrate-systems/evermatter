@@ -199,7 +199,9 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     beside = {path for path, unit in ours if (path, unit) not in released}
     # A link that shows its page's title names that page too.
     links = {name for hit in oracle["hits"] for name in re.findall(r"\[\[([^]|#]+)", hit.get("excerpt", ""))}
-    beside -= {path for path, unit in ours if unit is None and heading(path) in links}
+    beside -= {path for path, unit in ours if unit is None
+               and {heading(path), Path(path).stem, path.removesuffix(".md")} & links}
+    beside -= {f"{path}.md" for path, hit in zip(shown, oracle["hits"], strict=True) if "id" not in hit}
     assert [unit for unit in ours if unit in released] == released, shape
     assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
     # A dataset's values leave at the full level or not at all, so the door must know them.
