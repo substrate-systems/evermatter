@@ -131,7 +131,7 @@ pub fn search(
     });
     ranked.truncate(config.most_hits.min(query.pool));
     let needle = identifier.as_deref().unwrap_or_default();
-    ranked.iter().map(|(card, _, best)| found(reader, index, &config.shape, card, best, needle)).collect()
+    ranked.iter().map(|(card, _, best)| found(reader, index, &config.shape, card, best, needle, query)).collect()
 }
 
 /// What a hit shows of the record.
@@ -142,6 +142,7 @@ fn found(
     card: &Card,
     best: &Best,
     needle: &str,
+    query: &Query,
 ) -> Result<Found, Reason> {
     let fail = reader.fail(Reason::DatasetValues);
     let root = Path::new(&reader.state.vault.root);
@@ -167,7 +168,7 @@ fn found(
         Some(held) => (0..fields.len()).filter(|at| held.contains(&fields[*at].0)).collect(),
         None => record.iter().position(|(_, text)| run(text).contains(needle)).into_iter().collect(),
     };
-    let (excerpt, passage) = dataset::shown(record, &matching, shape).ok_or(Reason::DatasetValues)?;
+    let (excerpt, passage) = dataset::shown(record, &matching, shape, query).ok_or(Reason::DatasetValues)?;
     Ok(Found { card: card.path.clone(), original: card.original.clone(), excerpt, passage, cut })
 }
 

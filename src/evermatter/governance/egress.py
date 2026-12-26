@@ -1803,6 +1803,7 @@ def project(
     options: Mapping[str, Any] | None = None,
     withheld_paths: frozenset[str] = frozenset(),
     compact: bool = False,
+    query_norm: str = "",
 ) -> dict[str, Any] | None:
     """The single serializer: render `payload` at `level`, or `None` for L0.
 
@@ -1876,9 +1877,10 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
-        # Cutting first could end inside an identity the strip removes whole, and leave half of it.
-        excerpt = _excerpt_of(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX)
+        # The compact cut starts from the released full preview.
+        from ..find_results import compact_excerpt
+
+        excerpt = compact_excerpt(str(out["excerpt"]), COMPACT_HIT_EXCERPT_MAX, query_norm)
         if excerpt:
             out["excerpt"] = excerpt
         else:
@@ -1890,6 +1892,7 @@ def project_hits(
     hits: Sequence[Any],
     *,
     compact: bool = False,
+    query_norm: str = "",
     withheld_paths: frozenset[str] = frozenset(),
 ) -> list[dict[str, Any]]:
     """Serialize a released candidate list — the only path out of `op_find`.
@@ -1907,6 +1910,7 @@ def project_hits(
             level,
             decision=decision,
             compact=compact,
+            query_norm=query_norm,
             withheld_paths=withheld_paths,
         )
         if projected is not None:

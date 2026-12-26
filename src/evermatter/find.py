@@ -7705,7 +7705,7 @@ def _keyword_hit(
     if transcript is not None:
         hit.passage = transcript.passage()
         hit.matched_part = 1
-        hit.excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
+        hit.excerpt = find_results.collapsed_excerpt(transcript.text, query_norm)
     hit.transcript_ts = transcript.timestamp if transcript else _transcript_ts_for_hit(
         page, None, query_norm, passage_ts=(part_match or {}).get("transcript_ts"),
     )
@@ -8821,8 +8821,7 @@ def _find_semantic(
                     if fpage is not None:
                         keyword_excerpt = _make_excerpt(fpage, query_norm)
                 if keyword_excerpt is None:
-                    body = page.body_stripped
-                    keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
+                    keyword_excerpt = find_results.leading_excerpt(page.body_stripped)
             return rel_path, page, keyword_excerpt
 
         built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
@@ -8951,6 +8950,7 @@ def _find_semantic(
         for rel_path, page, keyword_excerpt in selected:
             sources = {page.rel_path: page.snapshot_hash}
             ref = chunk_refs.get(rel_path)
+            chunk_page = None
             if ref is not None:
                 if rel_path not in chunk_text_by_path:
                     incomplete()
@@ -8969,7 +8969,7 @@ def _find_semantic(
                     continue
                 sources[frame_page.rel_path] = frame_page.snapshot_hash
             chunk = chunk_text_by_path.get(rel_path)
-            excerpt = _semantic_excerpt(page, query_norm, chunk, keyword_excerpt)
+            excerpt = _semantic_excerpt(page, query_norm, chunk, keyword_excerpt, chunk_page=chunk_page or frame_page)
             is_graph_only = (
                 rel_path in graph_set
                 and rel_path not in vector_rank_by_path
@@ -8993,7 +8993,7 @@ def _find_semantic(
             if transcript is not None:
                 verified_transcripts.add(page.rel_path)
                 part_match = {"matched_part": 1, "passage": transcript.passage()}
-                excerpt = _collapse(transcript.text)[:EXCERPT_MAX_LEN]
+                excerpt = find_results.collapsed_excerpt(transcript.text, query_norm)
             else:
                 # Read evidence under selection. Only the passage scan can wait for placement:
                 # reranking and unit filters need the hit, and video needs its time to select a frame.
