@@ -836,7 +836,6 @@
     "too-long spec/attention-queue :: A structured write settles its own unreflected outcomes",
     "too-long spec/attention-queue :: Activation Items Use Stable Review Lifecycle",
     "too-long spec/attention-queue :: Asserted Contradictions Rank Above Proximity In Attention",
-    "too-long spec/attention-queue :: Batched deterministic relation queue",
     "too-long spec/attention-queue :: Capped Surfacing With Explicit Counts",
     "too-long spec/attention-queue :: Collection candidacy is a projected audit category resolved by claims",
     "too-long spec/attention-queue :: Competing Is A Review State Honored By Every Queue",

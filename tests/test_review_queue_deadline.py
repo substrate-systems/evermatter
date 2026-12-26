@@ -185,3 +185,51 @@ def test_a_suggestion_that_only_a_cut_listing_showed_binds_by_its_id_and_its_ref
         vault, ref=item["ref"], action="dismiss", why="not a link", expected_fingerprint=item["fingerprint"]
     )
     assert dismissed["path"] == group["path"]
+
+
+@pytest.mark.parametrize("method", ["shared_sources", "shared_open_question", "retype"])
+def test_cut_suggestion_binds_even_when_accept_cannot_check_a_typed_link(
+    tmp_path, measuring, monkeypatch, method,
+) -> None:
+    import dreamer_fixture as fx
+    import sensing_fixture as sf
+    import test_relation_sensor_integration as sensor
+
+    vault = tmp_path / "vault"
+    initialize_backend(vault)
+    fx.write(vault, f"{NOTES}/source.md", sf.note("Source", "2026-01-01", "A field report."))
+    for name in ("a", "b"):
+        extra = ""
+        if method == "shared_open_question":
+            extra = f"\n## Open Question\n- id: q-{name}\n\nWhy does the pressure fall?\n"
+        if name == "b":
+            extra += "\n## Relations\n\n- derived_from [[source]]\n"
+            if method == "retype":
+                extra += "- links_to [[Notes/Insights/a]]\n"
+        note = sf.note(name, "2026-01-02", f"Pressure reading {name}.", extra=extra)
+        if method == "shared_sources":
+            note = note.replace("\n---\n", f"\nsources:\n  - {NOTES}/source.md\n---\n", 1)
+        fx.write(vault, f"{NOTES}/{name}.md", note)
+    fx.seed(vault)
+    fx.publish_graph(vault)
+    if method == "retype":
+        sf.enable(monkeypatch)
+        sensor._active(monkeypatch)
+        sf.settle(vault)
+        sensor._worker_and_ingest(vault, sensor.TypeStub())
+    prepare_vault(vault)
+
+    # Stop after a and b. A whole read of this tiny vault could mask a failed lookup.
+    reply = _list(vault, measuring, "relation-queue", lambda n: 45.0 if n == 2 else 0.0)
+    assert reply["budget"]["truncated"] == ["review.relation-queue"]
+    items = [item for group in reply["groups"] for item in group["items"] if item["method"] == method]
+    assert items
+    for item in items:
+        item_id = review_ids.item_id(item)
+        assert review_ids.bind_shown(vault, item_id) == {
+            "ref": item["ref"], "expected_fingerprint": item["fingerprint"], "source_path": item["from"],
+        }
+        with pytest.raises(ValueError, match="REVIEW_REFRESH_REQUIRED"):
+            commands.op_connect_memory(vault, operation="accept-relation", item_id=item_id, why="Check link")
+        dismissed = commands.op_triage_memory(vault, item_id=item_id, action="dismiss", why="Unrelated")
+        assert dismissed["path"] == item["from"]

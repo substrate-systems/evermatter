@@ -962,19 +962,22 @@ surface, and the absence SHALL be indistinguishable from the item not existing.
 
 ### Requirement: Batched deterministic relation queue
 
-`review_memory(mode="relation-queue")` SHALL return a read-only deterministic
-batch of graph-native relation candidates grouped by source page. Each item
-SHALL carry a stable `exomem://review/relation/<id>` ref, signal fingerprint,
-candidate triple, method, evidence, and source hint. The queue SHALL exclude
-already-authored edges, unresolved placeholders, and unchanged candidates with
-unexpired dismiss or snooze decisions. It SHALL report `mutated: false`,
-activation-aligned coverage, and explicit truncation. A non-current graph SHALL
-produce its typed retryable state, never a Markdown or embedding fallback.
+`review_memory(mode="relation-queue")` SHALL group graph candidates by source page.
+Complete scans SHALL be deterministic. Each item SHALL carry a stable
+`evermatter://review/relation/<id>` ref, fingerprint, triple, method, evidence and source hint.
+Exclude authored edges, unresolved placeholders and active dismissals or snoozes for that fingerprint.
+Report `mutated: false`, activation coverage and truncation.
+A non-current graph SHALL return its typed retryable state without fallback.
 
 #### Scenario: Deterministic batch with filtering
-- **WHEN** the queue is read twice on an unchanged current graph
+- **WHEN** two reads scan every page of an unchanged current graph
 - **THEN** both reads return the same items in the same order without authored
   duplicates, unresolved placeholders, or unexpired suppressed fingerprints
+
+#### Scenario: The deadline cuts the scan
+- **WHEN** a read stops at the deadline
+- **THEN** the queue reports an incomplete list and applies the same filters and order to the pages it read
+- **AND** the next scan resumes at the first unread page, so the items can differ even on an unchanged graph
 
 #### Scenario: Read never mutates
 - **WHEN** the queue is read

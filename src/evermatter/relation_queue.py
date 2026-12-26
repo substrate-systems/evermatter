@@ -1453,19 +1453,23 @@ def _remember_shown(vault_root: Path, groups: list[dict[str, Any]]) -> None:
             _SHOWN.popitem(last=False)
 
 
-def shown_review(vault_root: Path, head: str) -> dict[str, str] | None:
-    """The `ref`, `fingerprint` and `from` page of a suggestion that a cut listing showed and its page still offers."""
+def _shown_hint(vault_root: Path, head: str) -> tuple[str, str] | None:
     with _SHOWN_LOCK:
-        shown = _SHOWN.get(_shown_key(vault_root, head))
+        return _SHOWN.get(_shown_key(vault_root, head))
+
+
+def shown_review(vault_root: Path, head: str) -> dict[str, str] | None:
+    """Recheck the identity and fingerprint of a suggestion from a cut listing."""
+    shown = _shown_hint(vault_root, head)
     if shown is None:
         return None
     review_id, source_path = shown
     try:
-        fields, _unsettled = open_reviews(vault_root, source_path, identities=[review_id])
+        # Triage can still decide a suggestion when accept cannot verify an authored link.
+        current = resolve_candidate(vault_root, relation_review_ref(review_id), source_path=source_path)
     except ValueError:
         return None  # No current graph, or another audience: the whole read says which.
-    current = fields.get(review_id)
-    return current and {"ref": current["ref"], "fingerprint": current["fingerprint"], "from": source_path}
+    return {"ref": current.ref, "fingerprint": current.fingerprint, "from": source_path}
 
 
 def _refuse_other_audiences(vault_root: Path) -> None:
@@ -1500,8 +1504,10 @@ def resolve_candidate(
     _refuse_other_audiences(vault_root)
     vault_root = Path(vault_root)
     wanted = parse_relation_review_ref(ref)
-    if source_path is None and (shown := shown_review(vault_root, page_ids.part_head(ref))) is not None:
-        source_path = shown["from"]
+    if source_path is None:
+        shown = _shown_hint(vault_root, page_ids.part_head(ref))
+        if shown is not None and shown[0] == wanted:
+            source_path = shown[1]
     if source_path is None:
         queue = build_queue(
             vault_root,

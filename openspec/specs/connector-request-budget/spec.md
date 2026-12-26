@@ -98,7 +98,12 @@ Budgeted audits SHALL check their remaining allowance before expensive preparati
 
 ### Requirement: A Review Listing Cut By The Deadline Says So
 
-When a request budget applies, the relation-queue and activation listings SHALL stop reading pages in time to deliver their reply. A cut listing SHALL say first that it is not complete, mark its counts as minimums and name the cut in its `budget` block. The next listing SHALL start at the first page that the cut one did not read. A suggestion that a cut listing showed SHALL stay decidable by its id until the service restarts. A listing that read every page SHALL carry none of this.
+Budgeted relation and activation listings SHALL stop in time to reply.
+A cut listing SHALL say first that it is incomplete, mark counts as minimums and name the cut in `budget`.
+The next listing SHALL resume at the first unread page.
+Each process SHALL remember the last 4096 distinct relation suggestions shown by cut listings across all vaults.
+While remembered and current, each SHALL remain decidable by id.
+A complete scan SHALL omit the cut notice, minimums and deadline marker.
 
 #### Scenario: A large vault outlasts one listing
 
