@@ -69,6 +69,15 @@ The inbound read SHALL find the stored links of a file by the path of its page, 
 - **WHEN** a restricted caller lists the links to a withheld file that a visible page links with a stored link, and to a missing path
 - **THEN** both replies are the same empty success, with neither `stored_links` nor `stored_links_unchecked`
 
+### Requirement: The inbound read chooses a named page among those that the caller may see
+
+When a name fits several pages, the inbound read SHALL choose once, among the pages that the caller may see. `count`, `inbound` and `stored_links` SHALL all come from that choice.
+
+#### Scenario: A withheld page has the same name
+
+- **WHEN** a restricted caller lists the links to a bare name that one visible page and one withheld page have
+- **THEN** the reply equals the one from a vault without the withheld page
+
 ### Requirement: A delete names the lines that link what it removes
 
 In store mode, the reply to a delete SHALL lead with `stored_links` when the caller may see stored links from other pages to what the delete removes, or to the page of a removed file. It SHALL hold `outcome` and `incoming`, as a page read gives them. For a folder, `incoming` SHALL hold the links that start outside it. `inbound_link_count` SHALL keep counting written links, and a stored link SHALL stop no delete. When the store cannot tell, the reply SHALL lead with `stored_links_unchecked`.
@@ -123,6 +132,20 @@ In store mode, `graph_context` SHALL return the edge of a stored link under the 
 
 - **WHEN** a restricted caller asks for the graph around the project's page, and one of the three files is withheld from the caller
 - **THEN** the reply equals the one from a vault without that file and its link
+
+### Requirement: The graph shows a link of a line only between whole and current pages
+
+`graph_context` SHALL return the edge of a stored link only when each page whose unit is an end of the link is released to the caller in full, as a page read requires. When the link ends on a unit, the edge SHALL show only while the graph rows of the target page are those of its stored version.
+
+#### Scenario: The page of a line is released as an excerpt
+
+- **WHEN** a stored link starts or ends on a unit of a page of which a restricted caller gets an excerpt only
+- **THEN** the reply holds no edge of that link, and the page read lists none
+
+#### Scenario: An edit removed the linked line
+
+- **WHEN** an edit of the target page alone removes the unit at which a stored link ends, and the store has not yet derived that page
+- **THEN** the reply holds no edge of that link
 
 ### Requirement: A view that derives a page again keeps its stored links
 

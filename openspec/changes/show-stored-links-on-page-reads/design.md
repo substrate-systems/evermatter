@@ -41,7 +41,7 @@ One rule holds for every reader. A link shows exactly when both of its ends stan
 | Page read in each form, inbound read, delete reply, link suggestions | `page_links` judges both ends (D1) | No link | The link counts for the page that answers (D11) | No link and no trace |
 | Exact unit read | The unit that was asked for must stand. `_visible_relationships` judges the other end | No link to a removed unit | As in the page read (D11) | No link and no trace |
 | Unit list of a page | Both units must stand on the page (`same_page_supersessions`) | No pair | Does not arise, as both ends are on one page | A restricted caller gets no list |
-| Graph context, brief, search by a relation, recall connections, map | `GraphView.edge` and `_edge_recall_allowed` judge both ends | No edge | No edge, as for an authored link | No edge and no trace (D7) |
+| Graph context, brief, search by a relation, recall connections, map | `GraphView.edge` and `_edge_recall_allowed` judge both ends. A page that has a line of the link must be released in full (D7) | No edge | No edge, as for an authored link | No edge and no trace (D7) |
 | Audit of lost ends (`_check_relationship_orphans`) | It names each end that no longer stands | Named, with the way to repair it | Not named | Its stored part is served to the owner only |
 | Relations block of a page's file on disk | It is the owner's own file and no reply | Kept, as the store keeps the link | Kept | Does not arise |
 | The other readers in the non-goals | They read no stored link | – | – | – |
@@ -54,7 +54,7 @@ To be built: `unit_edges.page_links`, beside `relationship_page`. It reads both 
 
 - It uses the frame of `relationship_page`: the read budget, the release decision context, the request snapshot and the parser check.
 - Outgoing rows come from `identities_at` and `outgoing_unit_batch`. The first is asked for the anchors that stand on the page now, as `_relationship_edge_batches` asks it for the graph. `units_on` does not serve here, because it also gives units that were removed.
-- To be built: `relationships.incoming_at`, for the incoming rows of one or more paths. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page` in the item order of "Each direction gives an exact total and its first ten links". `incident` reads the same rows, but in no order and without a bound.
+- To be built: `relationships.incoming_at`, for the incoming rows of one or more paths. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page`, and gives the rows as they come. Each index holds the item order of "Each direction gives an exact total and its first ten links" for one unit or one page only. An order across several would need a temporary sort of all their rows. The exact total reads every row in any case, so `page_links` counts them in the order of the index and keeps the first items of the reply while it counts. It never holds more than one item above the limit.
 - `_visible_relationships` judges the target end only. To be built: a parameter that names the end to judge, so that incoming rows are judged at their source end. The end on the page that is read is judged there too. `_RelationshipEndpoint.from_units` gives the anchors that name exactly one unit, for either end.
 
 A stored link outlives its line: "Removing a unit keeps its stored relationships" in `make-vault-store-canonical` promises that. A line keeps its links as long as its anchor stands, whatever its words. `require_kept` already refuses an edit that drops a linked anchor, unless the edit retires that unit by name. A link can therefore lose its line through such an edit, an edit outside Evermatter or a delete.
@@ -74,6 +74,15 @@ Alternatives that lost:
 
 A cap on the rows that are read, with a mark that more exist, is not used. With withheld rows under the cap, the mark could tell a restricted caller that they exist. Both directions share one read budget, `READ_WAIT_SECONDS`, and the outgoing direction is read first.
 
+For a restricted caller, two rules keep withheld rows out of that budget. They hold for `page_links` and for `relationship_page`:
+
+- **What the caller may see is decided off the clock.** The budget stands still while a batch of rows is read and both releases of each row are decided. It runs while the links that the caller may see are checked. Withheld links alone can therefore never make a reply say "unchecked", however many they are.
+- **The budget is the lookup's own.** An unrestricted lookup gets no more than the call has left. A restricted lookup gets its full budget, because withheld rows that an earlier step of the call read could have spent the rest.
+
+The limit of the whole call still holds. It can end a call that runs that long, as it ends every other call.
+
+A cap on the withheld rows is no alternative. The total would then be wrong, or the reply would have to say "unchecked" because of rows that the caller may not see.
+
 ### D3. The field follows the body, not the hash
 
 `_with_cited_by` adds its field only when the reply holds a `content_hash` and a memory reference. A window of a long extracted text holds no hash, nor does a Source page that is read without its readings. These are the pages of the files that people link. The condition is therefore a `body`, full release and no frontmatter-only read.
@@ -92,7 +101,10 @@ For a caller from whom nothing is withheld, the read first asks the three indexe
 
 The engine's look (D8) leaves every page for which this look can find a row. The engine therefore never answers for a page that can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
-A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The read budget remains a side channel: many withheld rows can use it up. The unit read has the same property today. The check of the parser rows covers the whole store too, so a withheld page that lags can lengthen the time in which replies say "unchecked". The blind review with the privacy lens decides whether it is acceptable here.
+A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. Two things could still tell of withheld pages, and each has a rule:
+
+- **A parser pass is one state of the whole memory.** While it runs, every reply that could carry stored links says "unchecked", to every caller. The sentence names no page and gives no number. This stays so when only withheld pages are left in the pass. The caller learns that the memory is being read again, and a pass over visible pages looks the same. To leave out withheld pages, each read would have to decide the release of every page that the pass has left.
+- **The time that a reply takes is the one exception.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. The content of the reply does not change. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
 
 ### D6. The inbound read lists and continues
 
@@ -103,6 +115,8 @@ In a vault without a sharing policy, the read finds the target's pages only for 
 1. `_link_target_pages` gives the Markdown files that the target names. For `guide.md` it gives that file, and not its page `guide-notes.md`. For a path that is no Markdown file, the path itself goes on.
 2. `originals.bound_companion` gives the page beside a kept file. It knows each form of that page's name and confirms that the page names the file, so it serves every kind of kept file. A target without such a page is the page itself.
 
+A name can fit several pages. The read keeps those that the caller may see and makes one choice for the whole reply. Without that, a withheld page of the same name would leave the written links counted and not listed, and it would make the stored links ambiguous.
+
 `suggest_links` replies with a list, which has no place for a sentence. It therefore gives its suggestions without one when the store cannot answer. A second save of a link that exists adds no row.
 
 ### D7. Two repairs keep a stored link in the graph
@@ -110,6 +124,12 @@ In a vault without a sharing policy, the read finds the target's pages only for 
 **The stamps.** `stored_relationship_edge` writes no `parent_generation`, `parent_source_hash` or `parser_version`. `_interpreted` marks the edge as a semantic unit's, and `_current_record` then drops it as `invalid_generation_stamp`. No test in `tests/test_vault_store_relationships.py` calls graph context, so none shows this.
 
 The repair gives the edge the three stamps from the structural row of its source page when the edge is interpreted. That row holds them (`structural_metadata`), and `_interpreted` has the page in hand. `_current_record` then judges the edge as it judges an authored one. The derived rows do not change, so nothing is derived again. Leaving the check out for stored links is simpler, but it would serve an edge of a page that has moved on.
+
+The source page alone is not enough. An edit of the target page can remove the line at which the link ends, and the store derives that page later. The edge to a line therefore needs a current target page too. `Interpretations.parent` already gives the units of a page no address while its summary is not that of the stored version. `_interpreted` then cannot resolve the anchor and drops the edge, so no second check is needed.
+
+**The release.** `GraphView.keep` admits a page of which the caller gets an excerpt only. The page read lists a link of a line only when the page that has the line is released in full. `_interpreted` applies that rule to stored edges, through the same `full_release_among`. A page that is itself the end of a link needs no more than the view's own check, as in the page read.
+
+**The notice.** A graph reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone can cause it. `_store_registry_lag` leaves it out for every restricted caller. The inbound read, graph context, search, the brief, the map and recall all use that rule.
 
 **The second derivation.** When a withheld page could change where a written link leads, `GraphView._derive` resolves the linking page's written links again. It also brings back the linking page's indexed name mentions. Each graph reader keeps stored links in the indexed rows it already reads and replaces the written links that the view resolved again. This lets the reader use its existing endpoint checks and limits. A withheld link spends no place in a limit, and the links that show still pass `GraphView.edge`.
 
@@ -150,7 +170,7 @@ Both ways between the versions are bounded:
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
 - **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
 
-A caller who sees a replaced Source but not its successor therefore gets no link to it. A vault without the successor would show that link. This is the first exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
+A caller who sees a replaced Source but not its successor therefore gets no link to it. A vault without the successor would show that link. This is the one exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
@@ -171,7 +191,7 @@ A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would
 
 - **The check of the source end is new code that decides what a caller may see.** Each way to fail has a scenario, and a blind review with a privacy lens reads that code.
 - **A Source with a long line of corrections costs one page read for each step back.** The steps share the read budget, and `source_coverage` pays the same cost today.
-- **A page that very many lines link can cost the whole read budget on each read.** The reply then says that one direction could not be checked. The test for a page with very many links measures this.
+- **A page that very many lines link can cost the whole read budget on each read.** The reply then says that one direction could not be checked. For a restricted caller, the lookup can take longer than the budget, because the budget does not count the withheld rows (D2). The test for a page with very many links measures this.
 - **One linked page whose parser row lags makes its whole direction unchecked.** The unit read has the same rule today, because a partial total would be a wrong number. A read after the row has followed is complete.
 - **An agent may repeat the outcome too often.** The sentence stands in the field and not at the top of the page read.
 
@@ -229,7 +249,10 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | Every linking page is withheld | 2.5 |
 | | A withheld linking page is behind | 2.5 |
 | | The successor of a linked Source is withheld | 2.5 |
+| G: The work on withheld pages does not show in a reply | More withheld links than the read can check in its time | 2.15 |
+| | A withheld page has a save that waits | 2.17 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
+| | Only withheld pages are left in a parser pass | 2.16 |
 | G: Every route of a page read decides about stored links | The engine meets a linked page | 1.1 |
 | | The engine meets a page that counts the links of another page | 1.1 |
 | | The engine meets a page without stored links | 1.1 |
@@ -246,6 +269,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | The target is an earlier version | 2.9 |
 | | The target is a name that fits two pages | 2.9 |
 | | A target that the caller may not see | 2.5 |
+| E: The inbound read chooses a named page among those that the caller may see | A withheld page has the same name | 2.18 |
 | E: A delete names the lines that link what it removes | A person deletes a page that only a line links | 2.10 |
 | | A person deletes a file that has a page | 2.10 |
 | | A person deletes a folder | 2.10 |
@@ -255,6 +279,8 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | The graph around a linked file | 2.12 |
 | | The source page is not current | 2.12 |
 | | One linked file is withheld | 2.12 |
+| E: The graph shows a link of a line only between whole and current pages | The page of a line is released as an excerpt | 2.19 |
+| | An edit removed the linked line | 2.20 |
 | E: A view that derives a page again keeps its stored links | A written link to a withheld page beside a stored link | 2.13 |
 | | A stored link to the withheld page too | 2.13 |
 | | The other readers of the graph | 2.13 |

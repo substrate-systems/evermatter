@@ -29,6 +29,13 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 2.12 In `tests/test_vault_store_graph_readers.py`, test "Graph context serves a stored link as it serves an authored one".
 - [x] 2.13 In the same file, test "A view that derives a page again keeps its stored links". The page writes a link to a withheld page and has a stored link to a visible one. Assert that the view did derive the page again. Repeat with each reader that the third scenario names, and compare each reply with the one of a second vault.
 - [x] 2.14 In `tests/test_corpus_aware.py`, test "Link suggestions count a stored link as a link".
+- [x] 2.15 In `tests/test_vault_store_relationships.py`, give a page more withheld links than the read can check in its time. Compare each reply with the one of a second vault without them.
+- [x] 2.16 In the same file, leave only withheld pages in a parser pass. Assert that a restricted and an unrestricted caller get the same sentence.
+- [x] 2.17 In the same file, leave a save of a withheld page waiting. Assert that the graph, search, the inbound read, the map and recall say nothing of it to a restricted caller.
+- [x] 2.18 In the same file, list the links to a bare name that a visible and a withheld page share.
+- [x] 2.19 In `tests/test_vault_store_graph_readers.py`, release a page of a line as an excerpt only. Assert that no edge of its stored link shows.
+- [x] 2.20 In the same file, remove the linked line by an edit of the target page alone, and ask for the graph before the store derives that page.
+- [x] 2.21 In `tests/test_read_door_serve.py`, follow a request that the engine hands back to the reply of the worker, and assert its `stored_links`.
 
 ## 3. Code for the readers
 
@@ -43,6 +50,11 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 - [x] 3.9 Give the edge of a stored link the stamps of its source page (design D7, "The stamps").
 - [x] 3.10 Keep stored links in each reader's indexed rows when the view replaces written links, so the existing checks and limits still apply (design D7, "The second derivation").
 - [x] 3.11 Update the help texts of the page read and the inbound read, and regenerate the contract files that hold them. Say in the shipped skill, in general words, that `stored_links` lists the links of lines.
+- [x] 3.12 Decide what a restricted caller may see off the clock, and give that caller's lookup a budget of its own (design D2).
+- [x] 3.13 Read incoming rows in the order of the index, and keep the first items while counting (design D1).
+- [x] 3.14 In the graph, require the full release of each page that has a line of a stored link (design D7).
+- [x] 3.15 Leave the notice of waiting saves out of every reply to a restricted caller (design D7).
+- [x] 3.16 Choose the page of a name once, among the pages that the caller may see (design D6).
 
 ## 4. A link by a title that ends in `.md`
 
@@ -59,7 +71,7 @@ Tasks 2.1 to 2.10 add tests to `tests/test_vault_store_relationships.py`, unless
 
 - [ ] 6.1 Run `uv run python scripts/test_change.py` for each pull request, and the native parity tests for groups 1 and 4.
 - [x] 6.2 Get a blind review of the Python part by a reviewer who did not write it.
-- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it whether a withheld page whose parser row lags can be told from the time in which replies say "unchecked". Ask it to accept or refuse the two exceptions of "A withheld stored link leaves no trace" (design D5 and D11).
+- [ ] 6.3 Get a second blind review with a privacy lens. Give it the check of both ends, the step to an earlier version, the graph's second derivation, the delete reply, the cursor and each sentence. Ask it to tell a vault with a withheld page from one without it. Ask it to accept or refuse the two rules of design D5 about a parser pass and about the time of a reply, and the exception of "A withheld stored link leaves no trace" (design D11).
 - [ ] 6.4 Confirm that group 1 is on `main` and in the engine that the release ships. Then merge the Python part.
 
 ## 7. Counts before and after

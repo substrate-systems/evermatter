@@ -247,10 +247,7 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with two exceptions:
-
-- outside an exact look, a link to a replaced Source does not show when its successor is withheld;
-- withheld links can use up the time of the read, and the links are then unchecked.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with one exception: outside an exact look, a link to a replaced Source does not show when its successor is withheld.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -274,14 +271,33 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 - **THEN** the read of the unit's page neither shows nor counts the link
 - **AND** the read of the replaced Source is refused, with the same words as when no link exists
 
+### Requirement: The work on withheld pages does not show in a reply
+
+The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL NOT be told that recent saves wait, because the count of those saves covers withheld pages too.
+
+#### Scenario: More withheld links than the read can check in its time
+
+- **WHEN** a page has so many withheld links in both directions that deciding about them takes longer than the read may spend on stored links
+- **THEN** the page read, the unit read and the inbound read each equal the one from a vault without the withheld pages
+
+#### Scenario: A withheld page has a save that waits
+
+- **WHEN** the only save that the store has not yet derived is one of a withheld page
+- **THEN** no reply to a restricted caller says that recent saves wait
+
 ### Requirement: An unchecked reply does not tell which pages have links
 
-When the store cannot answer at all, a restricted caller SHALL get `stored_links_unchecked` on every page read that could carry `stored_links`, whether or not a stored relationship touches the page.
+When the store cannot answer at all, a restricted caller SHALL get `stored_links_unchecked` on every page read that could carry `stored_links`, whether or not a stored relationship touches the page. A pass that reads the whole memory again for a new parser is such a state for every caller until its last page is done. The reply SHALL NOT tell which pages are left.
 
 #### Scenario: The store is behind for a restricted caller
 
 - **WHEN** the store is still deriving its pages for a new parser, and a restricted caller reads one page that a stored relationship touches and one page that none touches
 - **THEN** both replies carry the same `stored_links_unchecked`
+
+#### Scenario: Only withheld pages are left in a parser pass
+
+- **WHEN** a parser pass has only withheld pages left, and a restricted caller and an unrestricted caller read the same linked page
+- **THEN** both replies carry the same `stored_links_unchecked`, as they do while visible pages are left
 
 ### Requirement: Every route of a page read decides about stored links
 
