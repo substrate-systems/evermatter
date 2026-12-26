@@ -1,7 +1,8 @@
 """What a record save under a class policy repeats, and what it may keep, while it holds the vault boundary."""
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 
 import pytest
 from test_collection_store_writer import CID
@@ -154,6 +155,23 @@ def test_a_save_prepares_before_it_takes_the_boundary(writer, recorder, boundary
     assert boundary.prepared == ["free"]
     # The boundary itself is taken and left on live configuration, not on what the preparation keeps.
     assert boundary.pins == [({}, None), (None, None)]
+
+
+def test_a_caller_with_an_authorization_session_prepares_only_under_the_boundary(
+    writer, recorder, boundary,  # noqa: F811
+):
+    """Defect: a save that waits for the boundary keeps a read transaction open on the session store."""
+    with pytest.raises(CollectionError):  # a session that nothing issued has no rights
+        boundary.append(replace(recorder, verified_authorization_session=object()))
+    assert "free" not in boundary.prepared
+    assert not saved(writer)
+
+
+def test_a_save_that_no_recheck_can_prove_prepares_once(writer, recorder, boundary, monkeypatch):  # noqa: F811
+    """Defect: without a class policy the save prepared before the boundary, dropped the result and prepared again."""
+    monkeypatch.setattr(source_dependencies, "_record_configuration", lambda _writer: nullcontext())
+    assert boundary.append(recorder)["outcome"] == "committed"
+    assert boundary.prepared == ["held"]
 
 
 def test_a_save_through_the_command_route_prepares_before_the_boundary_too(

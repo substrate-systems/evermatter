@@ -605,9 +605,13 @@ class _Preparation:
 
 
 @contextmanager
-def _preparation(writer, name, collection, arguments):
-    """Prepare one record save; its file inputs and its authorization stay held until the commit or the end of the block."""
+def _preparation(writer, name, collection, arguments, *, ahead=False):
+    """Prepare one record save; its file inputs and its authorization stay held until the commit or the end of the block.
+    With `ahead`, None when no recheck can prove the preparation again later."""
     with _record_configuration(writer) as recheck, ExitStack() as authorization:
+        if ahead and recheck is None:
+            yield None
+            return
         authorization.enter_context(writer._authorization())
         yield _Preparation(recheck, authorization, *_prepare_record(writer, name, collection, arguments))
 
@@ -618,10 +622,14 @@ def _prepare_ahead(root, original, name, collection, arguments, context, ahead):
     What it read is proven again before anything is saved. Under the boundary, where no other writer can move them,
     `current` compares the store and the count of the vault's mutations. In the transaction, `recheck` compares every
     file input, as for any save. Without a class policy there is no such recheck, so that save prepares under the
-    boundary.
+    boundary. So does a save of a caller with an authorization session: its preparation holds a read transaction on
+    the session store, which must not stay open while the save waits.
     """
+    from ..governance.principal import effective_principal
     from . import preview
 
+    if effective_principal().verified_authorization_session is not None:
+        return None
     phase = preview.source_metadata_phase(root)
     if phase is None:
         return None
@@ -641,10 +649,10 @@ def _prepare_ahead(root, original, name, collection, arguments, context, ahead):
                 and writer.handle.release_cache._stamp() == stamp)
 
     try:
-        ready = ahead.enter_context(_preparation(writer, name, collection, arguments))
+        ready = ahead.enter_context(_preparation(writer, name, collection, arguments, ahead=True))
     except Exception:  # noqa: BLE001 - the preparation under the boundary decides again and gives the save's refusal
         return None
-    if ready.recheck is None or ready.replay is not None:
+    if ready is None or ready.replay is not None:
         ahead.close()
         return None
     return ready, current
