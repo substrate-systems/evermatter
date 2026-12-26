@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
 import string
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -146,6 +148,27 @@ def test_two_originals_with_one_name_and_an_empty_one_are_all_kept(tmp_path):
 
 
 # A file that does not arrive whole, or that Evermatter refuses.
+
+def test_a_download_removes_only_old_header_and_part_files_in_originals(tmp_path):
+    sandbox = Sandbox(tmp_path)
+    originals = _originals(sandbox)
+    originals.mkdir(mode=0o700, parents=True)
+    (originals / "nested").mkdir()
+    old = time.time() - 22 * 60
+    for name in ("t.1.auth", "t.1.part", "nested/t.1.part", "t.1.other", "saved.part"):
+        path = originals / name
+        path.touch()
+        os.utime(path, (old, old))
+    for name in ("t.2.auth", "t.2.part"):
+        (originals / name).touch()
+
+    with _gateway() as gateway:
+        rc, output = sandbox.fetch(_address(gateway.base), TICKET, DIGEST)
+
+    assert rc == KEPT, output
+    assert set(_files(sandbox)) == {
+        f"{DIGEST}.pdf", "nested", "nested/t.1.part", "t.1.other", "saved.part", "t.2.auth", "t.2.part"}
+
 
 @pytest.mark.parametrize("shell", SHELLS)
 @pytest.mark.parametrize(("answer", "sentence"), [

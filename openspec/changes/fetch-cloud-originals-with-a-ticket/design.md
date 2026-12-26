@@ -106,7 +106,7 @@ T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256'
 4. It hashes the part file and compares the digest with `SHA256`.
 5. It renames the part file to the digest, plus the extension after the address's last dot when that is one to eight ASCII letters or digits. It prints the path, the size and the digest.
 
-No name from the server or the vault reaches the file system. A second download of the same bytes ends at the same name. Any failure deletes the part file.
+No name from the server or the vault reaches the file system. A second download of the same bytes ends at the same name. The block deletes the header and any part file on exit. If the block is killed, a later download removes those files once they are over 20 minutes old.
 
 | Exit | Meaning for a download |
 |---|---|
@@ -116,7 +116,7 @@ No name from the server or the vault reaches the file system. A second download 
 | 3 | `curl` could not reach Evermatter |
 | 5 | The run command found another block text |
 
-On 401 the block says to call `download_files` again. On 429 and 503 it says to try again later. When the block cannot fetch the file, the agent gives the person the `link`.
+On 401 the block says to call `download_files` again. On 429 and 503 it says to try again later. In those two cases the agent waits half a minute and runs the same command once more. If the file is still missing, the agent gives the person the `link`.
 
 ## Decisions
 

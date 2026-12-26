@@ -85,7 +85,7 @@ repeat that sentence.
 ## Fetch a saved file
 
 Each file of a `download_files` reply from Evermatter Cloud can hold `fetch` beside its `link`. When your shell has
-network and `curl`, run this command once for each file that has `fetch`:
+network and `curl`, run this command for each file with `fetch` that you need, one file after another:
 
 ```sh
 ( f="$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
@@ -111,7 +111,8 @@ The block keeps the file only when its SHA-256 equals `SHA256`, and then prints 
 | 5 | The run command found that the block differs from this text. Copy it again, once. |
 
 When the block's sentence says to call `download_files` again, do that once and run the command with the new values.
-In every other case where no file is kept, give the person that file's `link`, which opens while they are signed in.
+If it says too many downloads run at once or Evermatter is not ready, wait half a minute and run the same command once more.
+If no file is kept, give the person that file's `link`, which opens while they are signed in.
 Do the same when the client blocks the command, when your shell has no network or no `curl`, and for a file with no
 `fetch`. "Recover a stored original" in [tools](tools.md) says what to do for a file with no `link`.
 
@@ -213,7 +214,7 @@ enter() {
   umask 077
   folder=$(cd -P "$1" 2>/dev/null && pwd -P) || not_kept 'the private folder is not safe'
   folder=${folder%/}/$2
-  mkdir "$folder" 2>/dev/null || :
+  if mkdir "$folder" 2>/dev/null; then chmod g-s "$folder" 2>/dev/null; fi
   [ ! -L "$folder" ] && cd -P "$folder" 2>/dev/null && [ "$(pwd -P)" = "$folder" ] || not_kept 'the private folder is not safe'
   [ "$(find . -prune -type d -user "$(id -u)" -perm 700 -print 2>/dev/null)" = . ] || not_kept 'the private folder is not safe'
 }
@@ -410,11 +411,13 @@ download() {
   command -v curl >/dev/null 2>&1 || not_kept 'this sandbox has no curl'
 
   enter "$HOME/.evermatter" originals
+  # A killed shell cannot run its trap. Leave recent files for downloads still running.
+  find . -maxdepth 1 -type f \( -name 't.*.auth' -o -name 't.*.part' \) -mmin +20 -exec rm -f {} + 2>/dev/null
   trap 'rm -f "t.$$.auth" "t.$$.part"' EXIT
   trap 'exit 1' HUP INT TERM
   { printf 'Authorization: Bearer %s\n' "$t" >"t.$$.auth" && printf '' >"t.$$.part"; } 2>/dev/null ||
     not_kept 'the private folder cannot be written'
-  c=$(fetch -s --connect-timeout 30 -m 900 -o "t.$$.part" -w '%{http_code}' -H "@t.$$.auth" "$u")
+  c=$(fetch -s --connect-timeout 30 -m 570 -o "t.$$.part" -w '%{http_code}' -H "@t.$$.auth" "$u")
   x=$?
   case $c in
     ''|000) reach ;;

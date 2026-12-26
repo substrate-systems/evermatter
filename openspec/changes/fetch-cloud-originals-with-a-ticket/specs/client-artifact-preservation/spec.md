@@ -194,17 +194,17 @@ Each exit that the block takes without a server answer SHALL print one plain sen
 
 ### Requirement: The skill fetches a Cloud original with the packaged block
 
-In every edition except the listed Claude edition, the skill text SHALL tell an agent whose shell has network and `curl` to run the packaged block once for each file that carries `fetch`. Each value from the reply SHALL be one single-quoted word. No file name SHALL enter the command, and the vault path only percent-encoded inside the address. In every other case the text SHALL tell the agent to give the person the `link`. The text SHALL NOT name `cloud download`. The listed Claude edition SHALL name no command.
+Except in the listed Claude edition, the skill SHALL tell the agent to fetch only files the task needs or the person wants on this computer. When the shell has network and `curl`, the agent SHALL run the packaged block for those files with `fetch`, one file after another. Each value from the reply SHALL be one single-quoted word. No file name SHALL enter the command, and the vault path only percent-encoded inside the address. In every other case the text SHALL tell the agent to give the person the `link`. The text SHALL NOT name `cloud download`. The listed Claude edition SHALL name no command.
 
 #### Scenario: An agent with a shell recovers originals
 
-- **WHEN** an agent whose shell has network and `curl` gets two files with `fetch`
-- **THEN** it runs the block once for each file, and no sign-in opens
+- **WHEN** an agent whose shell has network and `curl` needs the contents of two files with `fetch`
+- **THEN** it runs the block for one file after another, and no sign-in opens
 - **AND** each kept file's SHA-256 equals the reply's
 
 #### Scenario: A file is not kept
 
-- **WHEN** the agent has no such shell, the file carries no `fetch`, or the block did not keep the file
+- **WHEN** the agent has no such shell, the file carries no `fetch`, or the last attempt kept no file
 - **THEN** it gives the person that file's `link`
 
 #### Scenario: A saved name with shell characters

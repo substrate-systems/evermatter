@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -515,6 +516,21 @@ def test_a_value_with_shell_syntax_stops_the_block_before_any_byte_moves(upload_
 
     assert rc == STOPPED and output.startswith("Not kept this time:"), output
     assert not planted.exists() and server.wire.log == []
+
+
+@needs_shell
+def test_a_new_upload_folder_drops_the_setgid_bit_of_its_parent(tmp_path):
+    sandbox = Sandbox(tmp_path)
+    sandbox.tmp.chmod(0o2700)
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    ticket = upload_handoff.TOKEN_PREFIX + "a" * upload_handoff.NONCE_CHARS
+    with _recorder(status=201) as (base, seen):
+        rc, output = sandbox.send({"send": {"url": base + "/upload", "ticket": ticket}}, file)
+
+    assert rc == TOOK, output
+    assert seen == ["/upload"]
+    assert stat.S_IMODE(sandbox.record(ticket).stat().st_mode) == 0o700
 
 
 @needs_shell
