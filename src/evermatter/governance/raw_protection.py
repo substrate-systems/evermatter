@@ -18,6 +18,7 @@ from urllib.parse import unquote
 import yaml
 
 from .. import context_refs, layout, memory_refs, request_budget, reserved_paths, state_paths, vault
+from ..kbdir import managed_split
 from . import (
     authorization_custody,
     authorization_session_authority,
@@ -232,9 +233,31 @@ def _authority(
     return True, trusted_purpose
 
 
+def import_record(path: str) -> bool:
+    """Whether `path` is a record that an import keeps for itself: its run, the index of the run of each stage, the
+    report page of a run, or the series file at the root of a stage.
+
+    It holds the names, the hashes and the captions of every staged file, or counts them, whoever may see that file. A
+    caller reads the import through its replies, which show each caller their own view.
+    """
+    folded = path.casefold()
+    if "_adoption/runs" in folded or "_adoption/stage-runs" in folded:
+        below = managed_split(path, key=str.casefold)
+        return below is not None and f"{below.casefold()}/".startswith(("_adoption/runs/", "_adoption/stage-runs/"))
+    if "_adoption/" in folded and "-adoption-run-" in folded:
+        below = managed_split(path, key=str.casefold)
+        return below is not None and below.casefold().startswith("_adoption/")
+    return folded.endswith("/.exomem-series.json") and folded.startswith("_imports/")
+
+
+def owner_only(path: str) -> bool:
+    """Whether only a caller from whom nothing is withheld may know of `path`, whatever the rules say of it."""
+    return layout.at_former_place(path) or import_record(path)
+
+
 def floored(path: str) -> bool:
     """Whether `permits` has to ask who reads the item at `path`; for any other path it admits everybody."""
-    return marked(path) or layout.at_former_place(path)
+    return marked(path) or owner_only(path)
 
 
 def permits(
@@ -247,13 +270,13 @@ def permits(
 
     No-byte admission can defer an original release until it establishes its authority
     and binding. Derived pixels require current owner authority and need no bytes.
-    An item at a former place (`layout.at_former_place`) is for the unrestricted owner alone: this floor
+    An item at a former place and the record of an import (`owner_only`) are for the unrestricted owner alone: this floor
     also decides for a guest of a vault without a policy, whom no scope describes.
     """
     if not floored(path):
         return True
     state_paths.note_live_read()  # the live session, the page's binding and the original are read where they lie
-    if layout.at_former_place(path):
+    if owner_only(path):
         from . import egress  # imports this module, so it loads on use
 
         if not egress.unrestricted_content_access(root, who):
