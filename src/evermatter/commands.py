@@ -17894,7 +17894,7 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
-    references: dict[str, str] | None = None,
+    references: dict[str, Any] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
@@ -17935,9 +17935,9 @@ def op_record_memory(
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
         automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
-        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref, or {"collection", "key": {its key field: field of the row}} for a several-field key}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
-        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
+        references: With new_fields: {added field: target}, a target as in new_collection; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.

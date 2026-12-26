@@ -911,8 +911,9 @@ def test_a_unit_on_a_field_without_one_points_to_a_new_field(served):
     assert error["code"] == "UNIT_NOT_DECLARED" and "new field" in error["message"]
 
 
+@pytest.mark.parametrize("mapped", [False, True])
 def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused_like_a_missing_one(
-        served, tmp_path, monkeypatch):
+        served, tmp_path, monkeypatch, mapped):
     # The refusal must not tell a writer that a collection it cannot read exists.
     write_scope(served, paths="Records/Work/**")
     write_rule(served, ceiling=0)
@@ -920,10 +921,11 @@ def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "record_memory")
     errors = []
     for target in ("Work", "No such collection"):
+        named = {"collection": target, "key": {"title": "batch", "day": "run"}} if mapped else target
         with request_scope(author), pytest.raises(OpError) as refused:
             writer_lease.invoke_command(command, served, action="append", collection=CHILD, why=WHY,
                                         item={"run": "r1", "batch": "Canonical"},
-                                        new_collection={"natural_key": ["run"], "references": {"batch": target}})
+                                        new_collection={"natural_key": ["run"], "references": {"batch": named}})
         public = refused.value.as_public_dict()
         errors.append({name: value for name, value in public.items() if name not in ("details", "request_id")}
                       | {"details": {name: value for name, value in (refused.value.details or {}).items()
@@ -933,3 +935,94 @@ def test_a_reference_to_an_existing_collection_the_caller_cannot_read_is_refused
     assert withheld["code"] == "INVALID_REFERENCE_TARGET"
     assert withheld == {**missing, "message": missing["message"].replace("No such collection", "Work")}
     assert CID not in str(withheld)
+
+
+BATCHES, READINGS_OF = "Batches", "Batch readings"
+#: One reading of batch A of the pears; its parent's natural key takes both fields.
+READING = {"fruit": "pear", "batch": "A", "hour": 1, "peak": {"value": 56, "unit": "°C"}}
+MAPPED = {"batch": {"collection": BATCHES, "key": {"fruit": "fruit", "batch": "batch"}}}
+
+
+def add_reading(root, references, item=READING):
+    return served_call(root, "record_memory", action="append", collection=READINGS_OF, item=item, why=WHY,
+                       new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
+
+
+def refused_reading(root, references, item=READING) -> dict:
+    return refusal(root, action="append", collection=READINGS_OF, item=item, why=WHY,
+                   new_collection={"natural_key": ["fruit", "batch", "hour"], "references": references})
+
+
+def titles(root) -> set[str]:
+    return {entry["title"] for entry in served_call(root, "record_memory", action="inspect")["collections"]}
+
+
+@pytest.fixture
+def batches(served):
+    """A parent whose natural key has two fields, so that naming it alone does not say which row a child means."""
+    for batch, out in (("A", 600), ("B", 250)):
+        served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                    item={"fruit": "pear", "batch": batch, "dried": out},
+                    new_collection={"natural_key": ["fruit", "batch"]})
+    return served
+
+
+def test_a_child_links_by_every_part_of_its_parents_key_in_the_call_that_creates_it(batches):
+    receipt = add_reading(batches, MAPPED)
+
+    links = inspected(batches, receipt["collection_id"])["references"]
+    assert [(link["field"], link["status"]) for link in links] == [("batch", "ok")]
+    [row] = served_call(batches, "record_memory", action="query", collection=READINGS_OF,
+                        query={"version": 1, "select": ["hour", "batch.dried"]})["rows"]
+    assert row["batch.dried"] == 600
+
+
+def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_the_references_that_work(batches):
+    refused = refused_reading(batches, {"batch": BATCHES})
+
+    assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET" and READINGS_OF not in titles(batches)
+    fixed = refused["details"]["send_instead"]
+    assert fixed == {"new_collection.references": MAPPED}
+    assert json.dumps(MAPPED) in refused["message"]
+    assert add_reading(batches, fixed["new_collection.references"])["created_collection"]["title"] == READINGS_OF
+
+
+def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_caller(batches):
+    item = {"kind": "pear", "batch": "A", "hour": 1}
+    refused = refusal(batches, action="append", collection=READINGS_OF, item=item, why=WHY,
+                      new_collection={"natural_key": ["kind", "batch", "hour"], "references": {"batch": BATCHES}})
+
+    assert "send_instead" not in refused["details"] and READINGS_OF not in titles(batches)
+    assert "'fruit'" in refused["message"] and '"key": {"fruit": "<field of the row>", "batch": "batch"}' in refused["message"]
+
+
+def test_a_new_field_links_by_every_part_of_its_parents_key(batches):
+    created = create_child(batches, {"run": "r1", "fruit": "pear"})
+    row = {"run": "r2", "fruit": "pear", "batch": "B"}
+    refused = refusal(batches, action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
+                      references={"batch": BATCHES})
+    assert refused["details"]["send_instead"] == {"references": MAPPED}
+
+    served_call(batches, "record_memory", action="append", collection=CHILD, item=row, why=WHY, new_fields=["batch"],
+                references=refused["details"]["send_instead"]["references"])
+
+    [link] = inspected(batches, created["collection_id"])["references"]
+    assert (link["field"], link["status"]) == ("batch", "ok")
+
+
+@pytest.mark.parametrize("target", [
+    {"key": {"fruit": "fruit"}}, {"collection": BATCHES, "key": {}}, {"collection": BATCHES, "key": {"fruit": 1}},
+    {"collection": BATCHES, "fields": {"fruit": "fruit"}}, ["Batches"], "",
+])
+def test_a_reference_of_another_shape_is_refused_with_both_shapes(batches, target):
+    refused = refused_reading(batches, {"batch": target})
+
+    assert refused["code"] == "INVALID_ARGUMENTS" and READINGS_OF not in titles(batches)
+    assert '"key": {<its key field>: <field of the row>}' in refused["message"]
+
+
+def test_a_key_that_names_a_field_the_row_does_not_carry_creates_nothing(batches):
+    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": {"fruit": "species", "batch": "batch"}}})
+
+    assert "'species'" in refused["message"] and READINGS_OF not in titles(batches)
+
