@@ -307,7 +307,11 @@ def _failure_text(error: BaseException) -> str:
     if isinstance(error, MCPError) and error.data is not None:
         return f"{error}\n{error.data}"
     if isinstance(error, subprocess.TimeoutExpired):
-        output = b"".join((error.stdout or b"", error.stderr or b"")).decode("utf-8", "replace")
+        # `subprocess.run` with an encoding may attach text, bytes or nothing to the timeout.
+        output = "".join(
+            part.decode("utf-8", "replace") if isinstance(part, bytes) else part or ""
+            for part in (error.stdout, error.stderr)
+        )
         if ROLLBACK_ERROR in output:
             return f"{error}\n{output}"
     return "\n".join((str(error) or type(error).__name__, *getattr(error, "__notes__", ())))

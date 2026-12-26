@@ -586,6 +586,7 @@ jobs:
             throw "failed to verify per-volume 8.3 alias creation"
           }
       - name: Every test module loads on Windows
+        if: needs.scope.outputs.docs_only != 'true'
         # A module-level import of a POSIX-only name (fcntl, resource, signal.SIGHUP) stops the
         # whole cross-platform run at collection, so no Windows test runs at all. Collecting
         # here names such an import on the pull request that adds it.
@@ -677,6 +678,7 @@ jobs:
       # The Windows reading of the stat floor that OpenSpec change drop-store-mode-tree-walks gates its listing
       # cache on (task 1.1b). It measures and never gates. The change's second pull request removes both steps.
       - name: Installed journey on Windows
+        if: needs.scope.outputs.docs_only != 'true'
         # A person's first use on Windows: install this tree's wheel into a fresh environment,
         # set it up, save, find it again, restart, and see an edit made outside the product.
         timeout-minutes: 8
