@@ -638,8 +638,9 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             return (membership.evaluate_snapshot(
                 page, compiled, content_hash=hashlib.sha256(raw).hexdigest(), authored=authored,
             ),)
-        return (membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
-                                              artifact_copy=artifact_copy).require_classified(),)
+        # A stored original is admitted with its page: each has to be, so neither lends the other a view or a write.
+        return membership.evaluate_path_only(root, path, compiled, proposed_companion=proposed_companion,
+                                             artifact_copy=artifact_copy).require_subjects()
 
 
 def _permits_membership(root: Path, path: str, bound: Ceiling, compiled: policy.Policy,

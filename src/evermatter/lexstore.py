@@ -15941,8 +15941,8 @@ class LexicalStore:
         sit in the identity, so a change to any of them reads a different key and
         finds nothing to reuse. The catalogue generation is the only input a
         stored entry may be older than: the entry is then patched by dropping
-        each verdict whose page row changed or left, which is the catalogue
-        delta. The signatures read every row of the scope, once per generation
+        each verdict whose page row changed or left, or that a changed page may
+        describe, which is the catalogue delta. The signatures read every row of the scope, once per generation
         for all callers, and only when the generation moved or a page has no
         verdict.
 
@@ -15962,10 +15962,15 @@ class LexicalStore:
             allowed = entry.allowed
         else:
             signatures = self._generation_signatures(col, generation, read_signatures)
+            from .preserve import markdown_originals
+
             held = entry.signatures
+            # A page that is new or changed also ends the verdict of a file that it may describe.
+            described = {original for path, now in signatures.items() if now != held.get(path)
+                         for original in markdown_originals(path)}
             allowed = {
                 path: verdict for path, verdict in entry.allowed.items()
-                if (now := signatures.get(path)) is not None and now == held.get(path)
+                if (now := signatures.get(path)) is not None and now == held.get(path) and path not in described
             }
         missing = tuple(path for path in candidates if path in live or path not in allowed)
         if missing and signatures is None:

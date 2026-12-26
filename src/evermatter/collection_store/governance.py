@@ -3998,13 +3998,15 @@ class OperationAuthorization:
         admit = connector_boundary.scopes_filter(self.root, self.who)
         # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
         plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
+        # Only a restricted caller needs the page beside a captured file, which `allows_file` asks.
+        whole = not egress.caller_restricted(self.root, principal=self.who)
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
             if deadline is not None and (expired := deadline.expired()) is not None:
                 raise runtime.records_refusal(expired, deadline)
             chunk = plain[start:start + store_read.KEYS_PER_QUERY]
-            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy).items():
+            for path, scopes in page_admission.scopes_many(self.root, chunk, self.policy, described=whole).items():
                 if not admit(path, scopes):
                     answers[path] = False
                     continue
@@ -4067,6 +4069,8 @@ class OperationAuthorization:
         decision = Decision(0)
         try:
             if not self._floors_admit(path):
+                return False
+            if metadata is None and not egress.captured_page_permits(self.root, path, self.who, purpose=self.purpose):
                 return False
             # A renderer supplies canonical metadata; otherwise the path places the file when it can.
             if metadata is not None:
