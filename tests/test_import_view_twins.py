@@ -8,12 +8,14 @@ hidden files, so a reply, a count or a call that differs between the two is a si
 from __future__ import annotations
 
 import difflib
+import functools
 import json
 import os
 import re
 import shutil
 import uuid
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 import test_adoption_series as series
@@ -31,6 +33,7 @@ from evermatter import (
     export_expansion,
     import_stage,
     import_windows,
+    layout,
     lexstore,
     request_budget,
 )
@@ -89,8 +92,10 @@ def _steady_twins(monkeypatch: pytest.MonkeyPatch, granted_writer: None) -> None
     """The same import ID for each stage, and a call that reads one staged file or one item of an export, as a long import does.
 
     A catalogue that a rebuild holds knows no earlier copy here, so the time of that rebuild adds no line to a reply.
+    No case changes the layout of its vault, so it is read once: each look at it opens the store, and a call takes many.
     """
     monkeypatch.setattr(series, "uuid", _FixedIds)
+    monkeypatch.setattr(layout, "managed_of", functools.cache(layout.managed_of))
     candidates = lexstore.payload_candidates
     monkeypatch.setattr(lexstore, "payload_candidates", lambda root, digest: candidates(root, digest) or ())
     monkeypatch.setattr(adoption_run, "_call_budget", lambda: _SteadyBudget(seconds=1e6))
@@ -153,8 +158,15 @@ def _timeless(value: object) -> object:
     return kept
 
 
+#: What no two imports share: the identity in the name of a page, a run ID, and any other ID or digest. A name that starts with its date is none.
+RANDOM = re.compile(
+    r"(?<= \()[0-9a-f]{16}(?=\))|(?<=%20%28)[0-9a-f]{16}(?=%29)|[a-z]+-\d{8}-[0-9a-f]{8}\b"
+    r"|(?<![\w\-])(?!\d{4}-\d\d-\d\d-)(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{20,}\b"
+)
+
+
 def _plain(replies: list[dict]) -> list[str]:
-    """The replies without what no two imports share: the times, and the random part of an ID or of a digest."""
+    """The replies without the times and without `RANDOM`. The rest of the name of a page stays, so another name is a difference."""
     names: dict[str, str] = {}
 
     def name(match: re.Match) -> str:
@@ -165,12 +177,28 @@ def _plain(replies: list[dict]) -> list[str]:
     text = re.sub(r"\b[a-z]+-\d{4}-[0-9a-f]{8}\b", "<cursor>", text)
     text = re.sub(r'"([a-z_]*(?:seconds|elapsed|free_bytes))": [\d.]+', r'"\1": 0', text)
     text = re.sub(r'"plan_id": "[0-9a-f]+"', '"plan_id": 0', text)  # it seals random refs of the planned pages
-    return re.sub(r"\b(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{20,}\b", name, text).splitlines()
+    return RANDOM.sub(name, text).splitlines()
 
 
 def _same(told: list[list[str]]) -> None:
     difference = [line for line in difflib.unified_diff(*told, "with", "without", n=1, lineterm="")]
     assert not difference, "\n".join(difference)[:4000]
+
+
+NAME = "Sources/Imported/2026-12-25-notes-on-the-marmot-plan (0f0f0f0f0f0f0f0f).md"
+
+
+@pytest.mark.parametrize("other, alike", (
+    (NAME.replace("0f", "a1"), True),
+    (NAME.replace("marmot", "beaver"), False),
+    (NAME.replace(" (", "-2 ("), False),
+    (NAME.replace(" (0f0f0f0f0f0f0f0f)", ""), False),
+    (NAME.replace("0f0f0f0f0f0f0f0f", "0f0f0f0f"), False),
+), ids=("another identity", "another title", "a second name", "no identity", "half an identity"))
+def test_the_name_of_a_page_is_compared_but_for_its_random_part(other: str, alike: bool) -> None:
+    """Catches a comparison of two imports that is silent on a page that a hidden file gave another name."""
+    first, second = ([{"path": name, "source_ref": f"evermatter://source/{quote(name)}"}] for name in (NAME, other))
+    assert (_plain(first) == _plain(second)) is alike
 
 
 def _pages(vault: Path) -> dict[str, str]:
@@ -213,6 +241,8 @@ def test_an_import_with_hidden_files_reads_as_the_import_without_them(way: str, 
         calls.append(len(replies))
         told.append(_plain([*replies, *_reads(vault, GUEST, replies[-1]["run_id"])]))
         filed.append(_pages(vault))
+        names = [RANDOM.sub("", path) for path in source_pages(vault)]
+        assert len(set(names)) == len(names), "two pages differ only in their random part, so it decides which comes first"
         if not absent:
             assert set(HIDDEN[hidden][0]) <= _left(vault), "a hidden file left the stage"
 
