@@ -181,10 +181,15 @@ def background_job() -> Iterator[None]:
         _local.job -= 1
 
 
+def in_background_job() -> bool:
+    """Whether this thread runs a governed maintenance job."""
+    return bool(getattr(_local, "job", 0))
+
+
 @contextmanager
 def request_foreground() -> Iterator[None]:
     """`foreground()` for a dispatched command, except inside `background_job()`."""
-    if getattr(_local, "job", 0):
+    if in_background_job():
         yield
         return
     with foreground():

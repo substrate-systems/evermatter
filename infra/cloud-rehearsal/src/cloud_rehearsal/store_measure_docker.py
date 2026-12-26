@@ -355,13 +355,13 @@ def holds():
     return {"holds": found}
 
 def fence():
-    cell_lease = __import__(name + ".cell_lease", fromlist=["x"])
+    embedded_lease = __import__(name + ".embedded_lease", fromlist=["x"])
     cloud_cell = __import__(name + ".cloud_cell", fromlist=["x"])
     authority = __import__(name + ".collection_store.authority", fromlist=["x"])
     coordinator = __import__(name + ".lease_coordinator", fromlist=["x"])
     marker = authority.read_marker(vault)
     marker = json.loads(marker) if isinstance(marker, (str, bytes)) else marker
-    store = coordinator.SQLiteLeaseStore(cell_lease.database_path(vault))
+    store = coordinator.SQLiteLeaseStore(embedded_lease.database_path(vault))
     held = store.collection_store_fence(cloud_cell.configured_cell_id())
     return {"fence_generation": held.get("generation"),
             "marker_generation": (marker or {}).get("collection_store_fence", {}).get("generation")}

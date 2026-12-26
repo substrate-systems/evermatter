@@ -8,6 +8,7 @@ installs restic never means the restic tests were quietly absent.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -699,6 +700,25 @@ def test_staging_a_write_ahead_log_database_leaves_no_sidecar_files_beside_it(va
 
     assert staged >= 1 and findings == []
     assert not list(state.glob("collections.sqlite-*"))  # a read-only open would have left a -wal and a -shm
+
+
+def test_a_vaults_own_coordinator_is_copied_before_the_store_it_guards(vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Defect: a save between the two copies left a store older than its recorded head, which a restore refuses."""
+    state = _state_dir(vault)
+    for name in ("collections.sqlite", "writer-leases.sqlite"):
+        with contextlib.closing(sqlite3.connect(state / name)) as database:
+            database.execute("CREATE TABLE decisions (name TEXT)")
+    copied, copy = [], vault_backup._copy_sqlite
+
+    def recorded(source, target):
+        copied.append(source.name)
+        return copy(source, target)
+
+    monkeypatch.setattr(vault_backup, "_copy_sqlite", recorded)
+
+    vault_backup.stage_state(vault, tmp_path / "stage")
+
+    assert copied.index("writer-leases.sqlite") < copied.index("collections.sqlite")
 
 
 _HOLDS_SHARED_LOCK = """

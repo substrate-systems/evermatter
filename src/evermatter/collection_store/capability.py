@@ -48,7 +48,7 @@ VAULT_STORE_CLOUD_V1 = "vault-store-cloud-v1"
 
 #: The store capabilities this build enables.
 RELEASED: frozenset[str] = frozenset(
-    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1}
+    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1, VAULT_STORE_DEFAULT_V1}
 )
 # S1.8 defines one release capability and a one-way rollback, not a user vocabulary.
 DISABLED_KEY = "records_summary_disabled"

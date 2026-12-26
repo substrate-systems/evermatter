@@ -26,7 +26,7 @@ from hard_kill import kill_self
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, migrate_apply, vault  # noqa: F401
 
-from evermatter import cell_lease, cloud_import_job, init, vault_portability
+from evermatter import cloud_import_job, embedded_lease, init, vault_portability
 from evermatter.cloud_import import ArchiveRefused
 from evermatter.collection_store import authority, capability, replica
 from evermatter.vault_store import (
@@ -78,7 +78,7 @@ def cell(vault, tmp_path, monkeypatch):  # noqa: F811
         monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
         monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
         monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")  # a killed import's lease lapses within the test
-        monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+        monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
 
     return vault, destination, enter
 

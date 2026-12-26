@@ -24,6 +24,7 @@ from .. import (
     __version__,
     cloud_cell,
     deferred_index,
+    embedded_lease,
     epistemic_graph,
     freshness,
     index_sync,
@@ -506,6 +507,7 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
+    embedded_lease.embed_local(vault_root, operator=True)
     availability.require_supported_lease()
     if not connection.store_path(vault_root).is_file():
         raise OpError(
@@ -836,6 +838,9 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         work = Path(scratch)
         expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
+            # Private to this run: `_install` copies the rows in one durable transaction, and
+            # `remove_stale_staging` drops what a crash leaves. Syncing each DDL statement only costs time.
+            conn.execute("PRAGMA synchronous=OFF")
             staged = stage(root, conn, expected, revision=revision)
             timings.update(staged.timings)
             _refuse_partial_walk(staged)
