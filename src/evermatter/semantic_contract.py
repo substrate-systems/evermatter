@@ -4800,7 +4800,7 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
     lineage or configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page
     delta leave the caller to start over at a later point.
     """
-    from . import capture_inventory, state_migration
+    from . import capture_inventory, state_migration, state_paths
     from .collection_store import connection
     from .collection_store.views import store_identity
     from .vault_store import mode, ownership, read
@@ -4890,8 +4890,12 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                 revision = view.revision
             if initial is None or (start := _store_census_point(initial)) is None:
                 return None
-            owner_type_basis.loaded_dependency()
-            capture_type_dependency = note_types.Basis(root).loaded_dependency()
+            # Each load asks for the vault's state directory at every step. A request asks once, and so does the build:
+            # it runs beside saves, and what it burns here they wait for.
+            for basis in (owner_type_basis, capture_basis := note_types.Basis(root)):
+                with state_paths.resolution_scope():
+                    basis.loaded_dependency()
+            capture_type_dependency = capture_basis.dependency
 
             after = ""
             while True:

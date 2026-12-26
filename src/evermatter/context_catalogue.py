@@ -2168,8 +2168,8 @@ def ensure_unlisted(
     `fold` says how far a managed runtime advances a warm catalogue here
     (`FOLD_MODES`). A reader that can serve the rows it has, and has another
     thread to bring them forward, passes `defer`: any movement of the vault
-    then answers unlisted with no fold and no scheduling. The scheduled pass
-    itself passes `background`.
+    then answers unlisted with no fold and no scheduling, apart from the edges
+    that a rebuild owes. The scheduled pass itself passes `background`.
 
     `abstains_on_lag` says the reader answers warming while the catalogue is
     behind by unlisted work, so a background build scheduled for that lag
@@ -2210,6 +2210,8 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
+            # A new project moves the activation index and no page, so the stamp alone does not tell of it.
+            and catalogue.mirrored_activation_token() == json.dumps(list(index.token()))
             and not catalogue.pending() and catalogue.tags_filled() and not catalogue.edges_owed()
             and _rules_hold(root, catalogue)
         ):
@@ -2241,7 +2243,8 @@ def _advance(
         return _catch_up(root, freshness_stamp, fold, "rules_moved", cold=cold)
     if catalogue.edges_owed():
         # One more pull, as the reader after a rebuild has always made. The page rows are current, so no reader is told.
-        _catch_up(root, freshness_stamp, fold, "edges_owed", cold=cold)
+        # A deferring reader asks for it too: its map matches the stamp, so no other pass would ever pay this debt.
+        _catch_up(root, freshness_stamp, FOLD_INLINE if fold == FOLD_DEFER else fold, "edges_owed", cold=cold)
     return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold) and (
         visible is None
         or not view_lag.catalogue_only_withheld(root, catalogue, index, visible, registry_visible=registry_visible)
