@@ -53,16 +53,16 @@ def _reason(error):
 def _external(raw, kind):
     """Whether a link names something outside the vault: by its declared kind, or as a URI of another scheme.
 
-    A URI holds no white space, so a title such as "Recipe: Soup" is a title."""
+    A URI continues right after its colon, so "Recipe: Soup" is a title. The rest may hold white space: a vault read
+    proves no web address dead, however it is written."""
     if not record_formats.is_vault_link_kind(kind):
         return True
-    if any(character.isspace() for character in raw):
-        return False
     try:
         scheme = urlsplit(raw).scheme
     except ValueError:
         return False
-    return bool(scheme) and scheme not in context_refs.SCHEMES
+    rest = raw[len(scheme) + 1:]
+    return bool(scheme) and scheme not in context_refs.SCHEMES and bool(rest) and not rest[0].isspace()
 
 
 def _source_fields(manifest):

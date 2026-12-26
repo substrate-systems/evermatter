@@ -32,7 +32,7 @@ The owner-only `maintenance.audit` operation SHALL accept the opt-in category `r
 
 - **WHEN** the audit encounters external links, Planning parent or area, text with no declared target, or references or links in file or derived collections
 - **THEN** the reply names the exclusions separately from unchecked fields and collections
-- **AND** a link is external when its field declares a kind outside the vault, or when its value holds no white space and starts with a URI scheme that the vault does not own; a title that holds a colon and a space is checked as a title
+- **AND** a link is external when its field declares a kind outside the vault, or when its value starts with a URI scheme that the vault does not own and continues directly after the colon, even when white space follows later; a title with a space after its colon is checked as a title
 - **AND** these exclusions do not make coverage incomplete
 
 #### Scenario: Every eligible link reaches its target

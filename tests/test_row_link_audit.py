@@ -447,7 +447,8 @@ def test_file_links_use_the_read_resolver_and_external_uris_stay_out_of_scope(st
 def test_a_title_with_a_colon_is_a_title_and_not_an_external_link(store, monkeypatch):
     create(store, DIARY, diary_text("    links: {type: array, items: {type: link}}\n"), "Diary")
     page(store.root, "Notes/Guide.md", "Recipe: Soup", ALPHA)
-    seed(store, [{"title": "Visit", "links": ["Recipe: Soup", "Decision: keep the shed", "https://example.org/a"]}], cid=DIARY)
+    seed(store, [{"title": "Visit", "links": ["Recipe: Soup", "Decision: keep the shed", "https://example.org/a",
+                                             "https://example.org/my file.pdf", "mailto:a@example.org, b@example.org"]}], cid=DIARY)
     publish_page_index(store, monkeypatch, "Recipe: Soup")
     answer, coverage = report(store)
 

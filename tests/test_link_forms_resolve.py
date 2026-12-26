@@ -3,6 +3,7 @@
 The pages are invented. Their titles carry the punctuation real titles carry: an em dash, parentheses and a comma.
 """
 
+import pytest
 from test_collection_link_values import ALPHA, K1, K2, K3, append, link_warnings, page, stored
 from test_collection_link_values import world as world  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401
@@ -42,6 +43,16 @@ def test_a_page_without_an_identity_keeps_the_value_and_says_it_has_no_stable_id
     assert "names no page" not in warning
     assert "links_without_page" not in result, "the page exists, so the reply's lead must not say it names none"
     assert stored(world, K3)["page"] == "Plain note"
+
+
+@pytest.mark.parametrize("link", ["Knowledge Base/Evidence/scan.pdf", "[[Evidence/scan.pdf]]"])
+def test_a_link_to_a_file_is_kept_as_written_without_a_warning(world, link):
+    file = world.root / "Knowledge Base/Evidence/scan.pdf"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"%PDF-1.4")
+    result = append(world, {"page": link})
+    assert not link_warnings(result) and "links_without_page" not in result
+    assert stored(world)["page"] == link
 
 
 def test_a_title_that_names_one_page_still_resolves_after_other_writes(world):
