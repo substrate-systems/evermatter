@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import io
 import json
+import random
 import time
 from pathlib import Path
 
@@ -48,6 +49,7 @@ from evermatter import (
     query_data,
     read_engine_client,
     record_currency,
+    record_page,
     records,
     server_transfer,
     structured_collections,
@@ -70,6 +72,7 @@ LINKED = "00000000-0000-4000-8000-000000000002"
 LOGGED = "00000000-0000-4000-8000-000000000003"
 CHARTED = "00000000-0000-4000-8000-000000000004"
 SIGNALLED = "00000000-0000-4000-8000-000000000005"
+VOYAGED = "00000000-0000-4000-8000-000000000006"
 
 #: One field of each type, with the fields out of alphabetical order, since a row shows them in the written order.
 HARBOR = f"""---
@@ -135,6 +138,50 @@ item_schema:
         hour: {{type: string}}
 ---
 """
+
+#: A register whose rows hold rows of their own. Its schema says nothing of what a child row holds; the tables do. They
+#: stand in another order than the fields.
+VOYAGES = f"""---
+type: collection
+exomem_id: {VOYAGED}
+title: Voyages
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+record_presentation:
+  version: 1
+  summary:
+    - {{field: voyage, label: Voyage}}
+  tables:
+    - field: cargo
+      label: Cargo
+      columns: [{{field: goods, type: string}}, {{field: crates, label: Crates, type: integer}}]
+    - field: stops
+      columns:
+        - {{field: port, type: string}}
+        - {{field: hours, type: number}}
+        - {{field: arrived, type: date}}
+        - {{field: sure, type: boolean}}
+item_schema:
+  natural_key: [voyage]
+  fields:
+    voyage: {{type: string, required: true}}
+    stops: {{type: array, items: {{type: object}}}}
+    tons: {{type: number}}
+    cargo: {{type: array, items: {{type: object}}}}
+    rig: {{type: string}}
+---
+"""
+
+#: The same register, with a link in a child row and one beside the tables.
+ESCORTED = VOYAGES.replace("        - {field: port, type: string}\n", (
+    "        - {field: pilot, type: link, link_kind: note}\n        - {field: port, type: string}\n")).replace(
+    "    rig: {type: string}\n", "    rig: {type: string}\n    home: {type: link}\n")
 
 #: The same register with a file for each row, whose recipe calls the note long text.
 FILED = HARBOR.replace("strategy: sqlite", "strategy: markdown-items").replace(
@@ -215,6 +262,19 @@ WORKS = "Knowledge Base/Records/Harbor works/_collection.md"
 LOG = "Knowledge Base/Records/Watch log/_collection.md"
 
 PILOTS = "Knowledge Base/Records/Pilots/_collection.md"
+
+LEGS = "Knowledge Base/Records/Voyages/_collection.md"
+
+TRIPS = [
+    # The cells of a child row stand in another order than the columns, and two of them have none.
+    {"voyage": "Autumn", "rig": "sloop", "tons": 3, "cargo": [{"crates": 4, "goods": "Rope"}, {"goods": "Tar"}],
+     "stops": [{"sealed": "for the master alone", "hours": 1.5, "port": "Quay", "arrived": "2026-01-02", "sure": True},
+               {"port": "Mole", "watch": [{"name": "Ines"}]}, {}]},
+    {"voyage": "Brisk", "rig": "ketch", "stops": [{"port": None, "hours": 2}]},
+    {"voyage": "Calm", "tons": 5, "cargo": [{"goods": "\u00c9toffe \"fine\"", "crates": 0}]},
+    {"voyage": "Dawn", "rig": "sloop", "tons": 1, "stops": [], "cargo": []},
+    {"voyage": "Ebb", "stops": None, "rig": "sloop"},
+]
 
 VESSELS = [
     {"vessel": "Dunlin", "built": "1998-05-04", "moored": "2026-01-02T03:04:05Z", "tons": 12.5, "crew": 3, "afloat": True,
@@ -532,6 +592,229 @@ def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault
     ask(scenario)
 
 
+def test_a_child_row_shows_the_columns_that_its_table_declares_and_no_other_cell(ask):
+    """A child row that shows a cell which no column declares tells what the owner's table leaves out."""
+    async def scenario(client, asker):
+        await collection(client, LEGS, VOYAGES, TRIPS)
+        shown = (await asker.compare({"collection": VOYAGED}, "every row"))["rows"]
+        assert "sealed" not in json.dumps(shown) and "Ines" not in json.dumps(shown)
+        first = next(row for row in shown if row["voyage"] == "Autumn")
+        assert first["stops"][1:] == [
+            {"port": "Mole", "hours": None, "arrived": None, "sure": None},
+            {"port": None, "hours": None, "arrived": None, "sure": None}]
+        assert [list(row) for row in first["stops"]] == [["port", "hours", "arrived", "sure"]] * 3
+        for name, fields in {
+            # A table without rows shows as one, behind the fields that the row holds and in the order of the tables.
+            "Brisk": ["voyage", "stops", "rig", "cargo"], "Calm": ["voyage", "tons", "cargo", "stops"],
+            "Dawn": ["voyage", "tons", "rig", "cargo", "stops"], "Ebb": ["voyage", "rig", "cargo", "stops"],
+        }.items():
+            row = next(row for row in shown if row["voyage"] == name)
+            assert list(row)[:len(fields)] == fields and [] in (row["cargo"], row["stops"]), row
+        sloop = {"column": "rig", "value": "sloop"}
+        for args in (
+            {"columns": ["stops"]}, {"columns": ["tons", "cargo", "record_id", "voyage", "stops"]}, {"limit": 2},
+            {"sort_by": "tons", "descending": True, "limit": 3}, {"filters": [sloop]}, {"options": {"detail": "full"}},
+            {"filters": [{"column": "record_id", "value": first["record_id"]}]},
+            {"filters": [{"column": "voyage", "value": "Flood"}]},
+        ):
+            await asker.compare({"collection": VOYAGED, **args}, json.dumps(args))
+        for args in ({"limit": 2}, {"limit": 1, "columns": ["cargo", "voyage"]}, {"limit": 3, "sort_by": "voyage"}):
+            await walk(asker, {"collection": VOYAGED, **args}, 5)
+        for aggregate in ("count", "sum:tons", "group:rig", "distinct:voyage", "max:tons"):
+            await asker.compare({"collection": VOYAGED, "options": {"aggregate": aggregate}}, aggregate)
+        # What names a child row, or one of its cells, stays with Python.
+        for args in (
+            {"columns": ["port"]}, {"columns": ["stops", "goods"]}, {"filters": [{"column": "port", "value": "Mole"}]},
+            {"filters": [{"column": "stops", "op": "exists"}]}, {"sort_by": "cargo"}, {"columns": ["child_index"]},
+            {"options": {"expand_child": "stops"}}, {"options": {"expand_children": True}},
+            {"options": {"aggregate": "sum:hours"}}, {"options": {"aggregate": "profile"}},
+        ):
+            assert await asker.agree({"collection": VOYAGED, **args}) == "args_unported", args
+
+    ask(scenario)
+
+
+def test_a_child_row_that_python_cannot_show_withholds_every_reply_of_its_collection(ask):
+    """Python reads every row before it selects one. An engine that looks at the shown rows alone answers where Python
+    says that the collection needs repair."""
+    asked = ({}, {"filters": [{"column": "voyage", "value": "Autumn"}]}, {"columns": ["voyage"]},
+             {"options": {"aggregate": "count"}})
+
+    async def scenario(client, asker):
+        broken = {
+            "a cell of another type": (VOYAGES, {"voyage": "Flood", "stops": [{"port": "Quay"}, {"hours": "many"}]}),
+            "a date that is none": (VOYAGES, {"voyage": "Flood", "stops": [{"arrived": "2026-02-30"}]}),
+            "a needed table without rows": (
+                VOYAGES.replace("cargo: {type: array,", "cargo: {type: array, required: true,"), {"voyage": "Flood", "cargo": []}),
+        }
+        for number, (name, (manifest, row)) in enumerate(broken.items(), 21):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            path = f"Knowledge Base/Records/Voyages {number}/_collection.md"
+            await collection(client, path, manifest.replace(VOYAGED, identity).replace("title: Voyages", f"title: Voyages {number}"), [
+                {**trip, "cargo": [{"goods": "Rope"}]} for trip in TRIPS])
+            for args in asked:
+                assert await asker.agree({"collection": identity, **args}) is None, "control"
+            await call(client, "record_memory", {
+                "action": "append", "collection": path, "item": row, "why": "Register a row"})
+            for args in asked:
+                assert await asker.agree({"collection": identity, **args}) == "page_unported", (name, args)
+
+    ask(scenario)
+
+
+@pytest.mark.parametrize("storage", ["sqlite", "markdown-items"])
+@pytest.mark.parametrize("gap", ["required", "size"])
+def test_python_checks_the_child_rows_that_the_table_shows(ask, vault_root, monkeypatch, storage, gap):  # noqa: F811
+    """The table drops a required cell or adds enough nulls to exceed the node limit."""
+    manifest = VOYAGES.replace("strategy: sqlite", f"strategy: {storage}")
+    if gap == "required":
+        manifest = manifest.replace("items: {type: object}", (
+            "items: {type: object, properties: {seal: {type: string, required: true}}}"), 1)
+        stops = [{"port": "Pier", "seal": "closed"}]
+    else:
+        # Isolate the node limit from page byte sizing. Each object gains four nulls.
+        monkeypatch.setattr(record_page, "BUDGET_BYTES", 256 * 1024)
+        stops = [{} for _ in range(820)]
+
+    async def scenario(client, asker):
+        if storage == "markdown-items":
+            monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        await collection(client, LEGS, manifest, [{"voyage": "Early"}, {"voyage": "Late", "stops": stops}])
+        if storage == "markdown-items":
+            await written(vault_root)
+            await asyncio.to_thread(import_files, vault_root)
+        args = {"collection": VOYAGED, "sort_by": "voyage"}
+        oracle, served = await asker.both(args)
+        assert oracle.get("withheld") or (
+            oracle.get("truncated") and oracle.get("continuation") and [row["voyage"] for row in oracle["rows"]] == ["Early"]
+        ), oracle
+        assert (served.status, served.reason) == ("not_served", "page_unported"), list(oracle)
+
+    ask(scenario)
+
+
+def test_drawn_child_table_queries_match_python_or_go_back_to_it(ask):
+    """Draw manifests, rows, and requests while including each shape that can change the projection."""
+    rng = random.Random(7283)
+    shapes = ["optional", "required", "hidden required", "enum", "parent name", "null row", "wrong type"]
+    rng.shuffle(shapes)
+
+    async def scenario(client, asker):
+        equal = asked = 0
+        for number, shape in enumerate(shapes, 31):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            title = f"Crossings {number}"
+            field = "voyage" if shape == "parent name" else rng.choice(["pier", "dock"])
+            options = rng.sample(["Cove", "Pier", "Mole"], 2)
+            properties = {field: {"type": "string"}}
+            if shape == "required":
+                properties[field]["required"] = True
+            elif shape == "hidden required":
+                properties["seal"] = {"type": "string", "required": True}
+            elif shape == "enum":
+                properties[field] = {"type": "enum", "enum": options}
+            item = json.dumps({"type": "object", "properties": properties})
+            manifest = (
+                VOYAGES.replace(VOYAGED, identity).replace("title: Voyages", f"title: {title}")
+                .replace("{field: port, type: string}", f"{{field: {field}, type: string}}")
+                .replace("items: {type: object}", f"items: {item}", 1)
+            )
+            path = f"Knowledge Base/Records/{title}/_collection.md"
+            rows = []
+            for index in range(rng.randint(3, 5)):
+                children = []
+                for _ in range(rng.randint(1, 4)):
+                    child = {field: rng.choice(options), "hours": rng.choice([None, 0, 2.5])}
+                    if shape == "hidden required":
+                        child["seal"] = "closed"
+                    if shape not in {"required", "enum"} and rng.choice([False, True]):
+                        child.pop(field)
+                    children.append(child)
+                rows.append({"voyage": f"Passage {index}", "tons": rng.randint(1, 20), "stops": children})
+            if shape == "null row":
+                rows[-1]["stops"].append(None)
+            elif shape == "wrong type":
+                rows[-1]["stops"][0]["hours"] = "late"
+            await collection(client, path, manifest, rows)
+
+            # Include an ordinary browse and draw both requests the engine ports and requests for Python.
+            requests = [{}]
+            for _ in range(8):
+                choices = [
+                    {"columns": rng.choice([["stops"], ["voyage", "stops"], ["voyage"]])},
+                    {"sort_by": rng.choice(["voyage", "tons", "stops"]), "descending": rng.choice([True, False])},
+                    {"filters": [{"column": "voyage", "value": rng.choice(rows)["voyage"]}]},
+                    {"options": {"expand_child": "stops"}},
+                ]
+                requests.append({"limit": rng.randint(1, len(rows)), **rng.choice(choices)})
+            for args in requests:
+                reason = await asker.agree({"collection": identity, **args})
+                assert reason in {None, "args_unported", "page_unported"}, (shape, args, reason)
+                equal += reason is None
+                asked += 1
+        print(f"Child table parity: {equal} of {asked} replies equal")
+        assert equal >= asked // 3, (equal, asked)
+
+    ask(scenario)
+
+
+def test_a_link_in_a_child_row_shows_only_where_it_names_something(ask, vault_root, monkeypatch):  # noqa: F811
+    """Python leaves a link that names nothing out of a child row and says nothing of it. The engine must not show it."""
+    monkeypatch.setattr(query_data, "INFERENCE_ROWS", 1)  # so that a link in a later row is read for the note alone
+    page = "00000000-0000-4000-8000-0000000000a1"
+
+    async def scenario(client, asker):
+        await pages(vault_root, {"Quay": page})
+        await collection(client, LEGS, ESCORTED, [
+            {"voyage": "Autumn", "stops": [{"port": "Quay", "pilot": f"exomem://memory/{page}"}, {"port": "Mole"}]},
+            {"voyage": "Brisk", "stops": [{"pilot": f"[[{INSIGHTS}/Quay|the quay]]"}], "home": f"[[{INSIGHTS}/Quay]]"},
+        ])
+        shown = await asker.compare({"collection": VOYAGED}, "each link names a page")
+        assert f"evermatter://memory/{page}" in json.dumps(shown["rows"]) and "exomem://memory" not in json.dumps(shown["rows"])
+        for args in ({"columns": ["stops"]}, {"sort_by": "voyage", "limit": 1}, {"options": {"aggregate": "count"}}):
+            await asker.compare({"collection": VOYAGED, **args}, json.dumps(args))
+
+        async def add(row):
+            await call(client, "record_memory", {
+                "action": "append", "collection": LEGS, "item": row, "why": "Register a row"})
+
+        def picked(voyage, **more):
+            return {"collection": VOYAGED, "filters": [{"column": "voyage", "value": voyage}], **more}
+
+        await add({"voyage": "Calm", "stops": [{"port": "Mole", "pilot": "[[Lost pilot]]"}]})
+        oracle, served = await asker.both(picked("Calm"))
+        assert "pilot" not in oracle["rows"][0]["stops"][0] and served.reason == "projected_links", oracle
+        # In a row that no page shows, such a link changes nothing, also where another row has the same text.
+        await add({"voyage": "Dawn", "rig": "[[Lost pilot]]"})
+        for args in (picked("Autumn"), picked("Dawn"), picked("Calm", columns=["voyage"])):
+            assert "links_without_page" not in await asker.compare(args, json.dumps(args))
+        # A link beside the tables is read in every row, not in the first ones alone, so Python's note names it here.
+        await add({"voyage": "Ebb", "rig": "[[Lost quay]]"})
+        await add({"voyage": "Flood", "home": "[[Lost quay]]"})
+        for args in (picked("Ebb"), picked("Ebb", columns=["rig"])):
+            oracle, served = await asker.both(args)
+            assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links", args
+        await asker.compare(picked("Autumn"), "a dead link that no shown row holds")
+
+    ask(scenario)
+
+
+def test_a_table_of_rows_with_files_shows_as_python_shows_it(ask, vault_root, monkeypatch):  # noqa: F811
+    """The rows of an old register keep their files, and the table stands in the text of each."""
+    async def scenario(client, asker):
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        await collection(client, LEGS, VOYAGES.replace("strategy: sqlite", "strategy: markdown-items"), TRIPS)
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+        shown = await asker.compare({"collection": VOYAGED}, "every row")
+        # The manifest stands among the sources too.
+        assert len(shown["rows"]) == len(shown["source_versions"]) - 1 == 5 and "sealed" not in json.dumps(shown["rows"])
+        await walk(asker, {"collection": VOYAGED, "limit": 2}, 5)
+        await asker.compare({"collection": VOYAGED, "columns": ["stops", "voyage"], "sort_by": "voyage"}, "columns")
+
+    ask(scenario)
+
+
 def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_shown_as_a_symbol(ask, monkeypatch):
     """A number without its unit, or beside a unit's key, is read as another quantity."""
     monkeypatch.setattr(query_data, "INFERENCE_ROWS", 2)  # so that a third row holds a column of its own
@@ -661,7 +944,7 @@ def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_
     ask(scenario)
 
 
-def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it(ask):
+def test_a_table_of_child_rows_is_seen_wherever_its_header_declares_it(ask):
     """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
     calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
     calls:
@@ -679,14 +962,24 @@ def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it
         "below a quoted text": f"record_presentation:\n  version: 1\n{label}{tables}",
         "none": "",
     }
+    # The link names no page, so a reading that finds the table leaves the row to Python. A header that this reading is
+    # not sure of leaves the collection.
+    reasons = {"plain": "projected_links", "named elsewhere": "collection_shape", "below a quoted text": "collection_shape"}
 
     async def scenario(client, asker):
+        titled = CHARTS.replace("item_schema:\n", f"{recipes['plain']}item_schema:\n").replace(
+            "    remark: {type: string}\n", "    calls: {type: array, items: {type: object}}\n")
+        await collection(client, "Knowledge Base/Records/Charts/_collection.md", titled, [
+            {"edition": "first", "name": "Quay", "calls": [{"ship": "Dunlin"}]}])
+        assert await asker.agree({"title": "Quay"}) == "collection_shape"
         for number, (name, recipe) in enumerate(recipes.items(), 11):
             identity = f"00000000-0000-4000-8000-{number:012}"
             manifest = calls.replace(CID, identity).replace("Harbor works", f"Calls {name}").replace("item_schema:\n", f"{recipe}item_schema:\n")
             await collection(client, f"Knowledge Base/Records/Calls {name}/_collection.md", manifest, [
                 {"vessel": "Dunlin", "calls": [{"ship": f"[[{INSIGHTS}/Quay]]"}]}])
-            assert await asker.agree({"collection": identity}) == ("collection_shape" if recipe else None), name
+            assert await asker.agree({"collection": identity}) == reasons.get(name), name
+        # This one looks no title up, so a lookup that names it ends before it reads a title.
+        assert await asker.agree({"title": "Quay", "collection": "00000000-0000-4000-8000-000000000011"}) == "collection_shape"
 
     ask(scenario)
 

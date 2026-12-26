@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::fold;
+use crate::listing::is_page;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::search::pages::Pages;
@@ -255,7 +256,7 @@ fn changed(store: &Connection, since: [i64; 2]) -> rusqlite::Result<Option<(BTre
         let Some(path) = entry.get::<_, Option<String>>(1)? else { return Ok(None) };
         // The rows are of notes and of manifests alone.
         let both = [Some(path), entry.get(2)?].into_iter().flatten();
-        paths.extend(both.filter(|path| path.ends_with(".md")));
+        paths.extend(both.filter(|path| is_page(path)));
     }
     Ok(None)
 }
@@ -359,6 +360,13 @@ mod tests {
         assert_eq!(since(1).as_deref(), Some("draft table.md, old barge.md, tide table.md"));
         assert_eq!(since(0), None, "the whole store was written since");
         assert_eq!(changed(&log(&[(2, Some("old barge.md"), None)]), [1, 1]).unwrap(), None, "the log begins later");
+        let capital = log(&[
+            (1, Some("tide table.md"), None),
+            (2, Some("Old barge.MD"), Some("Draft.Md")),
+            (3, Some("a.txt"), None),
+        ]);
+        let found = changed(&capital, [1, 1]).unwrap().unwrap().0;
+        assert_eq!(Vec::from_iter(found), ["Draft.Md", "Old barge.MD"], "a page is one in any letter case");
 
         let many = |newer: usize| {
             let mut entries = vec![(1, Some("first.md"), None)];

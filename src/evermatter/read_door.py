@@ -35,6 +35,8 @@ RECALL = "activate_context"
 #: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
 #: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+#: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
+LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
@@ -60,6 +62,8 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+#: A selected reply that the door lost before comparison. The next copy carries the count with the other missed reads.
+MISSED_SAMPLE = "sample_missed:"
 #: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
 #: launcher, and an upgrade replaces only the worker and the door. So an ingress without this may be an older one, under
 #: which a wrong reply would go on unseen, and the door serves nothing for it.
@@ -132,6 +136,21 @@ def command_of(name: str | None) -> str | None:
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
     return RECALL_REST if rest and command == RECALL else command
+
+
+def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:
+    """Whether a hook asks over REST for its person's saved level and nothing else. The worker answers that before it
+    reads anything, so neither the ingress nor the door has anything to wait for."""
+    from .hook_cadence_carrier import HEADER, ONLY_HEADER
+
+    said = {name.lower(): value for name, value in headers}
+    if command != RECALL_REST or any(said.get(name.encode("ascii")) != b"1" for name in (HEADER, ONLY_HEADER)):
+        return False
+    try:
+        asked = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(asked, dict) and not str(asked.get("turn") or "").strip()
 
 
 def commands_in(*modes: str) -> tuple[str, ...]:
@@ -350,6 +369,11 @@ def left_behind() -> None:
     marks = _LEFT.get()
     if marks is not None:
         marks.append(mark({"kind": BEHIND}))
+
+
+def has_left(kind: str) -> bool:
+    """Whether this read marked ``kind`` before, without a field of its own."""
+    return mark({"kind": kind}) in (_LEFT.get() or ())
 
 
 def marking() -> bool:

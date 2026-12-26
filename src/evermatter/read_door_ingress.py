@@ -290,11 +290,14 @@ class DoorUpstream:
         worker's answer. The caller ends that copy in any case.
 
         A door that is gone or silent past its budget loses its routes until it answers a probe again (but see ``_ask``).
-        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
+        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it. Nor is the door
+        asked for a hook's saved level alone, which it never answers.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
         rest, reason = self._rests[command], RESTING
-        if rest.lets_in():
+        if read_door.asks_level_alone(command, headers, body):
+            reason = read_door.LEVEL_ALONE
+        elif rest.lets_in():
             reason, reply, sample = "door_unreachable", None, self._sample(command, body)
             asked = [(read_door.COMPARES_HEADER, read_door.SERVED)]
             if sample is not None:
@@ -305,12 +308,13 @@ class DoorUpstream:
             finally:
                 rest.ended(reason)
                 if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
+                    if reply is not None:
+                        self._missed(sample, "memory" if reply.kept == b"memory" else "door_not_ready")
                     sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
                 if reply.kept == b"memory":
-                    self._samples["memory"] += 1
                     self._shadow_ended(command, "memory")
                 return replace(reply, sample=sample)
         self._passes[reason] += 1
@@ -447,6 +451,7 @@ class DoorUpstream:
             return
         if copy.sampled:
             self._samples[reason] += 1
+            self._unasked[copy.command, read_door.MISSED_SAMPLE + reason] += 1
         elif _let_in(copy):
             self._unasked[copy.command, reason] += 1
 

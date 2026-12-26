@@ -22,8 +22,6 @@ from typing import Any
 from . import read_door, read_door_search, read_engine_client
 
 COMMAND = read_door.RECALL
-#: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
-LEVEL_ALONE = "level_alone"
 #: The arguments that no recall of the engine's follows yet.
 _WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-word-set -- this tool's own argument names
 
@@ -36,7 +34,7 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     turn = str(arguments.get("turn") or "").strip()
     # The arguments do not show it: a header of the request says it, over REST alone.
     if not turn and hook_cadence_carrier._CADENCE_ONLY.get():  # noqa: SLF001 - what `recovery_packet` asks
-        return LEVEL_ALONE
+        return read_door.LEVEL_ALONE
     if read_engine_settings.leaves_recall():
         return "surface"
     # An empty anchor is one that Python reads too.

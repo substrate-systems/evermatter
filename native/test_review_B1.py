@@ -148,12 +148,13 @@ def test_a_restored_store_shows_no_name_that_it_never_had(held):  # noqa: F811
 
 
 @ONE
-def test_a_topic_does_not_bear_the_day_of_a_deleted_note(held):  # noqa: F811
+@pytest.mark.parametrize("ending", ("md", "MD"))
+def test_a_topic_does_not_bear_the_day_of_a_deleted_note(held, ending):  # noqa: F811
     """A person deletes the only note about a topic. The map goes on listing the topic, with the day of that note.
 
     A topic has no page of its own, so nothing asks the trail about the pages that it stands for. Python gives the same
     line, so a comparison of the two never tells."""
-    root, note = held.root, f"{NOTES}/reed-bed.md"
+    root, note = held.root, f"{NOTES}/reed-bed.{ending}"
 
     async def scenario() -> None:
         await held.write(PAGES | {
@@ -208,7 +209,8 @@ async def same_or_left(held: Held, args: dict, what: str) -> dict:  # noqa: F811
 
 
 @ONE
-def test_a_turn_that_says_what_a_page_is_called_now_gets_that_page(held):  # noqa: F811
+@pytest.mark.parametrize("ending", ("md", "MD"))
+def test_a_turn_that_says_what_a_page_is_called_now_gets_that_page(held, ending):  # noqa: F811
     """The products that change are too old for the short map of these recalls, so that the words of the turn alone lead
     to them. Catches an engine that knows only the names that the index has, and answers as if the vault had no such
     page. Python reads the page again and names it."""
@@ -234,10 +236,10 @@ def test_a_turn_that_says_what_a_page_is_called_now_gets_that_page(held):  # noq
     person, kin = "Knowledge Base/Entities/People/Hazel Trestle.md", {"entity_type": "person", "relationship": "brother"}
 
     async def scenario() -> None:
-        await held.write(PAGES | {f"{PRODUCTS}/{file}.md": before for _, file, before, _, _ in cases} | {
+        await held.write(PAGES | {f"{PRODUCTS}/{file}.{ending}": before for _, file, before, _, _ in cases} | {
             person: _page("Hazel Trestle", "They mend nets.", "entity", entity_type="person").replace("2026-09-10", day)})
         await asyncio.to_thread(indexed, root)
-        await held.write({f"{PRODUCTS}/{file}.md": now for _, file, _, now, _ in cases} | {
+        await held.write({f"{PRODUCTS}/{file}.{ending}": now for _, file, _, now, _ in cases} | {
             person: _page("Hazel Trestle", "They mend nets.", "entity", **kin).replace("2026-09-10", day)})
         for phase in ("before the first job", "between the two jobs"):
             for what, file, _, _, turn in (*cases, ("a relationship", "Hazel Trestle", "", "", "When does my brother come?")):
@@ -414,6 +416,8 @@ COLOURS = ("Amber", "Birch", "Cobalt", "Dapple", "Ember", "Fennel", "Garnet", "H
            "Linden", "Mallow", "Nettle", "Ochre", "Poplar", "Quartz", "Russet", "Sorrel", "Thistle", "Umber", "Violet")
 THINGS = ("Anvil", "Bellows", "Capstan", "Derrick", "Easel", "Funnel", "Gantry", "Hopper", "Ingot", "Jigsaw", "Kettle",
           "Loom", "Mangle", "Nozzle", "Orrery", "Pulley", "Quern", "Ratchet", "Spindle", "Trestle", "Urn", "Vise")
+#: A page ends in any letter case, and a few here do.
+ENDINGS = ("md",) * 7 + ("MD",)
 PLACES = ("Works", "Yard", "Store", "Line", "Annex", "Relay", "Depot")
 UNSPACED = ("\u6e2f\u53e3\u5009\u5eab", "\u5317\u65b9\u5009\u5eab", "\u6771\u4eac\u5de5\u623f")
 KIN = ("brother", "coordinator", "wife", "colleague", "friend")
@@ -470,7 +474,7 @@ class Shelf:
                 front[key] = value
         if kind == "thing" and rng.random() < 0.3:
             del front["status"]  # its state then comes from the notes that it is linked with
-        path = path or f"{folder}/{rng.choice((title, title.replace(' ', '-').lower()))}.md"
+        path = path or f"{folder}/{rng.choice((title, title.replace(' ', '-').lower()))}.{rng.choice(ENDINGS)}"
         units = "\n".join(f"- [{rng.choice(('rule', 'preference', 'decision', 'finding'))}] {self.words()} #soot"
                           for _ in range(rng.randint(1, 3)))
         self.titles[path] = title
@@ -547,7 +551,7 @@ class Shelf:
         elif kind == "written back":
             await held.write({path: f"{text}\nMore.\n"})
         else:
-            moved = str(Path(path).with_name(f"{new}.md"))
+            moved = str(Path(path).with_name(f"{new}.{rng.choice(ENDINGS)}"))
             operation = {"operation": "move", "old_path": path, "new_path": moved} if kind == "move" else {
                 "operation": "delete", "path": path, "confirm": True, "force_orphan": True, "force_superseded": True}
             reply = await held.client.call_tool(*public_call("manage_memory_file", operation), raise_on_error=False)
