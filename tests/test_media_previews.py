@@ -80,33 +80,50 @@ def test_pdf_preview_draws_only_the_first_page_in_the_child(vault, served, monke
     alias = _call(mcp, {"kind": "preview", "path": captured.sidecar_path})
     assert alias.structured_content == result.structured_content
     with Image.open(io.BytesIO(base64.b64decode(alias.content[1].data))) as again:
-        assert again.size == shown.size and again.getpixel((again.width // 2, again.height // 2))[0] > 200
+        assert again.size == shown.size
+        red, green, blue = again.getpixel((again.width // 2, again.height // 2))
+        assert red > 200 and green < 50 and blue < 50
 
 
-def test_a_preview_by_its_page_reads_that_page_and_no_other(vault, source_schema, served, monkeypatch):
+@pytest.mark.parametrize("layout", ["ordinary", "older"])
+def test_a_preview_by_its_page_opens_no_unrelated_page(vault, source_schema, served, monkeypatch, layout):
     """A page beside the Source that looked like its companion made one preview read every stored Source."""
-    from pathlib import Path
+    from test_source_corrections import _legacy_markdown_pair
 
-    from evermatter import add, source_capture
+    from evermatter import add, reserved_paths, source_capture
     from evermatter.governance.principal import library_scope
-    from evermatter.preserve import _sidecar_paths
+    from evermatter.preserve import _sidecar_path
 
     mcp, _ = served
+    name = "report.txt" if layout == "ordinary" else "report.md"
     with library_scope():
         saved = add.add(
             vault, source_schema, content="", title="A report", source_type="session",
-            artifact=add.SourceArtifact(io.BytesIO(b"Stored attachment"), "report.txt", "text/plain"),
+            artifact=add.SourceArtifact(io.BytesIO(b"Stored attachment"), name, "text/plain"),
         )
-    beside = vault / _sidecar_paths(Path(saved.path), protected=False, source=True)[0]
-    beside.write_text("---\ntype: note\n---\n\n# Notes on the report\n", encoding="utf-8")
+    original, page = vault / saved.artifact_path, vault / saved.path
+    if layout == "older":  # An older release named the page of a Markdown original differently.
+        original, page = _legacy_markdown_pair(vault, original, page)
+    beside = _sidecar_path(page, protected=False)
+    selected, neighbour, stored = (path.relative_to(vault).as_posix() for path in (page, beside, original))
+    assert not beside.exists()
+    beside.write_text("---\ntype: [note\n---\n\n# A damaged page\n", encoding="utf-8")
 
     def unexpected(*args, **kwargs):
         pytest.fail("one preview read every stored Source")
 
+    opened = []
+    read = reserved_paths.read_generic_bytes
+
+    def recorded(root, relative, *args, **kwargs):
+        opened.append(str(relative))
+        return read(root, relative, *args, **kwargs)
+
     monkeypatch.setattr(source_capture, "canonical_pages", unexpected)
-    by_page, by_file = (_call(mcp, {"kind": "preview", "path": path}) for path in (saved.path, saved.artifact_path))
-    assert by_page.structured_content == by_file.structured_content
-    assert by_page.structured_content["path"] == saved.artifact_path
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", recorded)
+    by_page = _call(mcp, {"kind": "preview", "path": selected}).structured_content
+    assert by_page["path"] == stored
+    assert selected in opened and neighbour not in opened
 
 
 def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatch):

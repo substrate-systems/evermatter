@@ -158,7 +158,7 @@ After the live original and pixel checks pass, the preview action SHALL render p
 
 - **WHEN** the caller may read the companion page and selects it instead of the original
 - **THEN** the reply shows the original that this page holds
-- **AND** the read opens no other stored page, whatever lies beside the companion
+- **AND** the read opens no page that cannot be a companion of that original
 
 #### Scenario: The PDF cannot be drawn
 

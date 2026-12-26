@@ -208,18 +208,17 @@ def _page_original(root: Path, page: str) -> tuple[str, dict]:
 
 
 def _named(root: Path, selected: str) -> tuple[str, dict]:
-    """The original that `selected` is, or that this one page holds. It follows no correction and reads no other page."""
+    """The original that this one page holds, or that `selected` is. It follows no correction."""
     from .record_governance import full_release_filter
 
-    try:
-        return selected, _companion(root, selected)[1]
-    except reserved_paths.ReservedPathLeafError as error:
-        if error.code != "MISSING" or not selected.lower().endswith(".md"):
-            raise
-    # The page tells which file it holds, so the caller must be allowed to read the page itself.
-    if not full_release_filter(root)(selected):
-        raise RecoveryUnavailable
-    return _page_original(root, selected)
+    # A page is read before its path is tried as an original, which would open the pages beside it. It tells which
+    # file it holds, so the caller must be allowed to read the page itself.
+    if selected.lower().endswith(".md") and full_release_filter(root)(selected):
+        try:
+            return _page_original(root, selected)
+        except (RecoveryUnavailable, reserved_paths.ReservedPathLeafError, *vault.MALFORMED_FRONTMATTER_ERRORS):
+            pass  # This page holds no file, so it can only be a stored Markdown original.
+    return selected, _companion(root, selected)[1]
 
 
 def _descriptor(path: str, metadata: dict, copied: reserved_paths.GenericFileCopy) -> dict:
