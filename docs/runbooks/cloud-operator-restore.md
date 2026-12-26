@@ -76,19 +76,26 @@ A `forward-only-held` cell (upgrade phase `exomem.io/upgrade-phase: forward-only
 
 ### Repair a restore that reports `RESTORE_STORE_INCOMPLETE`
 
-The restore Job found that the restore point lacks the cell's store, or a part of it. cellctl keeps the cell at zero
-replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell that carries a hold, so do these steps:
+The restore Job found that the restore point lacks a part of the cell's store, or that the store is damaged. cellctl keeps
+the cell at zero replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell that carries a hold,
+and a drill needs the cell's running container, so do these steps:
 
-1. Choose another snapshot of the cell, with a drill that passes: `infra/scripts/cloud_restore.sh drill "$CELL_ID" "$SNAPSHOT"`.
-   A snapshot from before the failed attempt loses the saves made after it. Tell the owner which time it holds.
+1. Choose another snapshot of the cell. Start with `last_backup_snapshot` from the read-only query in the export runbook's
+   "Select the source and snapshot", if it is not the refused restore point. A snapshot from before the failed attempt
+   loses the saves made after it. Tell the owner which time it holds.
 2. On the K3s server, as root and from a checkout of the reviewed release, set `CELL_ID` and `SNAPSHOT`, then run the
-   first block. It pauses cellctl and starts the restore Job. Expect `condition met`. If the Job fails, do not run the
-   second block: the cell stays stopped. Resume cellctl with `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`.
-3. Run the second block in the same shell. It marks the hold's own restore point as restored, which means that the volume is good, and
-   resumes cellctl. cellctl then starts the cell on its earlier image, ends the hold and clears the code.
-4. Expect the cell Ready. Recall one note through its connector, then make one governed write and read it back.
-5. Remove the mark: `kubectl -n "$NS" annotate statefulset cell exomem.io/restored-snapshot-`.
-6. Find why the restore point was incomplete before you resume the rollout or permit another store attempt.
+   first block. It pauses cellctl and starts the restore Job, which replaces the volume's contents and then judges them.
+   It judges the store only when the release runs with `cellctl.storeBackupChecks: true`: expect `store checks: true`,
+   otherwise stop. Expect `restored:` with the snapshot's ID at the end.
+3. After `restored: no` with no log of the Job, the Job did not start and nothing changed: repeat the block. After
+   `restored: no` with a log, repeat the first block with an older snapshot. With none left, resume cellctl with
+   `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`. The cell stays stopped.
+4. Run the second block in the same shell. It refuses to run without a finished restore. It marks the hold's own restore
+   point as restored, which means that the volume is good, and resumes cellctl. cellctl then starts the cell on its
+   earlier image, ends the hold and clears the code.
+5. Expect the cell Ready. Recall one note through its connector, then make one governed write and read it back.
+6. Remove the mark: `kubectl -n "$NS" annotate statefulset cell exomem.io/restored-snapshot-`.
+7. Find why the restore point was refused before you resume the rollout or permit another store attempt.
 
 ```bash
 : "${CELL_ID:?the cell ID}" "${SNAPSHOT:?the ID of the good snapshot}"
@@ -100,22 +107,68 @@ kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
 # A cell has exactly one namespace, under the old or the new name.
 NS=$(kubectl get namespace -l "exomem.io/cloud-cell=$CELL_ID" -o name | sed -n 's|^namespace/\(e[xv][om]-cell-.*\)$|\1|p')
 echo "$NS"   # expect one name; otherwise stop here
+echo "store checks: $(kubectl -n exomem-cloud get deployment cellctl \
+  -o 'jsonpath={.spec.template.spec.containers[*].env[?(@.name=="CELLCTL_STORE_BACKUP_CHECKS")].value}')"   # expect true
 kubectl -n exomem-cloud scale deployment cellctl --replicas=0
 kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
 kubectl -n "$NS" get pods   # expect no pod in phase Running
 JOB=$(python3 -I infra/scripts/cloud_restore_manifests.py in-place --kubeconfig "$ADMIN_KUBECONFIG" \
     --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --field-manager cloud-operator-restore)
-kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=60m
+RESTORED=
+while kubectl -n "$NS" get "job/$JOB" >/dev/null; do
+  kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=20s 2>/dev/null && RESTORED=$SNAPSHOT && break
+  kubectl -n "$NS" wait --for=condition=failed "job/$JOB" --timeout=1s 2>/dev/null && break
+done
+kubectl -n "$NS" logs "job/$JOB" --tail=5
+echo "restored: ${RESTORED:-no}"
 ```
 
 ```bash
-: "${NS:?the namespace from the first block}"
+: "${NS:?the namespace from the first block}" "${RESTORED:?the first block finished no restore}"
 point() { kubectl -n "$NS" get statefulset cell -o "jsonpath={.metadata.annotations.exomem\.io/$1}"; }
 POINT=$(point pre-upgrade-snapshot)
 [ -n "$POINT" ] || POINT=$(point pre-upgrade-volume-snapshot)
 [ -n "$POINT" ] && kubectl -n "$NS" annotate --overwrite statefulset cell "exomem.io/restored-snapshot=$POINT" \
   && kubectl -n exomem-cloud scale deployment cellctl --replicas=1
 ```
+
+### Handle a backup that reports `BACKUP_STORE_DAMAGED`
+
+The backup Job read the cell's whole store and its writer coordinator and found a broken page, or a broken page
+stopped the reading. The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the
+older snapshots stay. The cell still serves, and each later backup reports the same code. An upgrade of a cell on a
+network volume ends at its backup, on the volume that it had. A cell on local storage upgrades beside its backup, so
+its upgrade goes on. If that fails, cellctl puts the cell's own clone back with the damage that it had. A planned move
+ends at its backup and leaves the cell stopped, see "If the move fails" in [cloud dedicated
+host](cloud-dedicated-host.md). The cell's row shows only `BACKUP_FAILED` or `MOVE_BACKUP_FAILED`. The exact code is
+in cellctl's log and in the backup Job's termination message.
+
+1. Do not delete a snapshot. If the cell stands on a move mark, remove the mark first. The rollout tries the cell's
+   upgrade again after each backoff, and on a network volume each try stops the cell for the length of a backup. Pause
+   the rollout if the repair takes longer than that.
+2. For a cell on local storage, stop here: keep it serving and ask the maintainers. The restore Job replaces the
+   volume before it judges the copy, and no drill can test the copy first, so a bad copy would leave the cell stopped
+   without its newest saves.
+3. For a cell on a network volume, take `last_backup_snapshot` from the read-only query in the export runbook's
+   "Select the source and snapshot". Run a drill of it, as "Run a drill" says. A copy from before
+   `cellctl.storeBackupChecks: true`, or from an older cell image, was never judged and can hold the same damage. The
+   drill refuses such a copy. Then keep the cell serving and ask the maintainers.
+4. After a good drill, tell the owner which time the copy holds: a restore loses the saves made after it. Then restore
+   it, as "Restore a cell in place" says.
+5. Expect the next backup to pass. It prunes again by itself.
+
+### Handle a backup that reports `BACKUP_STORE_INCOMPLETE`
+
+The snapshot does not hold the store, its manifest or its coordinator, or the volume itself has lost one. The Job forgot
+that snapshot. Each later backup reports the same code, so the newest saves have no copy outside the cell until it is
+repaired. The row shows only `BACKUP_FAILED`. The exact code is in cellctl's log and in the Job's termination message.
+
+1. Do not stop, upgrade or move the cell: its running process can hold the only complete copy.
+2. Look whether the cell's state directory holds `collections.sqlite`, `writer-leases.sqlite` and
+   `.state-migration.json`.
+3. With all three present, read the Job's log and wait for the next backup.
+4. With one missing, or after a second failed backup, keep the cell running and ask the maintainers. A restore of
+   `last_backup_snapshot` loses the saves made after it.
 
 ## How the script runs
 

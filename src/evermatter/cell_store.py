@@ -14,6 +14,7 @@ and acts on no key. Readiness reports the vault's mode, read from the store, and
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -181,6 +182,12 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         attempts[-1] = {**attempts[-1], "outcome": INTERRUPTED}
         record["last"] = INTERRUPTED
         _write_record(vault_root, record)
+    if record["last"] == INTERRUPTED:
+        # Its private copy of the notes would take the room that a retry needs, and go into every backup.
+        from .vault_store import migrate
+
+        with contextlib.suppress(OSError):
+            migrate.remove_stale_staging(vault_root)
     if not key or not key.strip():
         return record["last"]
     parsed = parse_key(key)

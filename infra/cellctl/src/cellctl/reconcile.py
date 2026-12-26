@@ -4022,7 +4022,8 @@ def _creation_record(
     A later empty volume, a hold, or a cell already provisioned when the setting changes
     never acquires a creation grant. A completed init consumes it even before serving readiness.
     The used grant stays unconfirmed until the cell reports a store (`_created_mode`). An import, or an operator who
-    no longer names a creation image, ends that wait.
+    no longer names a creation image, ends that wait. With no image named, a cell whose first pod has not started
+    gives its grant back and starts on files.
     """
     record = previous.get("store_creation")
     used = (
@@ -4044,6 +4045,8 @@ def _creation_record(
         held = row.hold_kind or observation.statefulset_hold_kind
         granted = "claim" in record or "confirmed" in record
         return {"pending": False} | ({"confirmed": False} if granted and images and held != "import" else {})
+    if not images and not observation.statefulset_replicas and not observation.pod_exists:
+        return {"pending": False}
     if ("claim" not in record and observation.pvc_uid and observation.statefulset_exists
             and observation.statefulset_replicas == 0 and not observation.pod_exists):
         return {"pending": True, "claim": observation.pvc_uid}
@@ -4096,9 +4099,27 @@ STORE_ATTEMPT_RECORD = "store_attempt"
 _STORE_TARGET_MODE = {STORE_MIGRATE: cell_readiness.VAULT_MODE_STORE, STORE_ROLLBACK: cell_readiness.VAULT_MODE_FILE}
 
 
+def _store_attempt(record: Any) -> dict | None:
+    """The store attempt that a custody record holds. A malformed one raises, so that nothing starts past it."""
+    attempt = record.get(STORE_ATTEMPT_RECORD)
+    if attempt is None:
+        return None
+    if attempt["action"] not in _STORE_TARGET_MODE or not isinstance(attempt["retry_after"], str):
+        raise ValueError("the row's store attempt is malformed")
+    return attempt
+
+
 def _store_attempts(rows: Iterable[CellRow]) -> dict[str, dict]:
-    """Each cell's store attempt that no read of its mode has confirmed yet."""
-    found = {row.cell_id: json.loads(row.custody_observation or "{}").get(STORE_ATTEMPT_RECORD) for row in rows}
+    """Each cell's store attempt that no read of its mode has confirmed yet.
+
+    It reads every row before any row's own error boundary. A malformed record names no attempt here, and stops
+    only its own cell later, not the pass."""
+    found = {}
+    for row in rows:
+        try:
+            found[row.cell_id] = _store_attempt(json.loads(row.custody_observation or "{}"))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
     return {cell_id: attempt for cell_id, attempt in found.items() if attempt}
 
 
@@ -4414,7 +4435,7 @@ async def _reconcile_row(
                              "STORE_CREATION_WRONG_MODE", row.cell_id)
         if creation is not None:
             custody["store_creation"] = creation
-        attempt = _open_store_attempt(row, observation, previous.get(STORE_ATTEMPT_RECORD), memory)
+        attempt = _open_store_attempt(row, observation, _store_attempt(previous), memory)
         if attempt is not None:
             custody[STORE_ATTEMPT_RECORD] = attempt
         move = _store_move_record(row, observation, previous.get("store_move"), cluster_config, memory, now,

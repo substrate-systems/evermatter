@@ -5285,7 +5285,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         media_collector_url=media_endpoint, media_collector_credential="collector",
     ))
     # One Secret never holds both keys: a first start creates the store, and an upgrade hold changes it.
-    full_secret["data"] |= render_secret(replace(spec, replicas=1, store_create=True))["data"]
+    full_secret["data"] |= render_secret(replace(
+        spec, replicas=1, hold_kind=None, store_create=True))["data"]
     full_secret["data"] |= render_secret(replace(
         spec, hold_kind="upgrade", store_migration="migrate", store_restore_point="c" * 64))["data"]
     assert {"store-create", "store-migration"} <= full_secret["data"].keys()

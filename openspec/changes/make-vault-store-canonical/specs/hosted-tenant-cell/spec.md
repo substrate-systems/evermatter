@@ -41,6 +41,12 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 - **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
 - **THEN** the cell waits without starting that image
 
+#### Scenario: The operator turns creation off while a new cell waits
+
+- **WHEN** the operator names no creation image any more and no pod of a new cell has started
+- **THEN** cellctl ends that cell's creation record and starts it on files
+- **AND** an image named later grants that cell nothing
+
 #### Scenario: A new cell comes up on files despite its grant
 
 - **WHEN** a new cell completes its first initialization with a creation grant and its readiness reports file mode, or no mode
@@ -241,9 +247,11 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 
 #### Scenario: A broken page stops the prune
 
-- **WHEN** store backup checks are enabled, a backup that prunes has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator
+- **WHEN** store backup checks are enabled, a backup has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator, or the store cannot be read
 - **THEN** the Job reports `BACKUP_STORE_DAMAGED`, prunes nothing and keeps the new snapshot
-- **AND** a backup that prunes nothing skips this check
+- **AND** a planned move, or an upgrade that waits for its backup, goes no further, and the cell's volume stays as it was
+- **AND** an upgrade that runs beside its backup goes on, and its rollback puts the attempt's own clone back with the damage that it had
+- **AND** a word index that does not match its text is not a fault, in a backup or in a restore
 
 #### Scenario: A volume without a store-mode row lost its store or its log
 

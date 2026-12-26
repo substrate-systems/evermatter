@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import tempfile
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -66,9 +67,15 @@ async def start_and_save(cell: Cell, stage: str, pages: dict[str, str]) -> tuple
             raise RuntimeError(f"{stage} failed to save")
         pages[title] = marker
         for page, expected in pages.items():
-            reply = await session.call("read_page", {"page": page})
-            if reply.is_error or reply.error_code or expected not in json.dumps(reply.structured):
-                raise RuntimeError(f"{stage} failed to recover a page")
+            # A cell that has just started can refuse a title until its index is built.
+            give_up = time.monotonic() + 90
+            while True:
+                reply = await session.call("read_page", {"page": page})
+                if not (reply.is_error or reply.error_code) and expected in json.dumps(reply.structured):
+                    break
+                if time.monotonic() > give_up:
+                    raise RuntimeError(f"{stage} failed to recover a page")
+                await asyncio.sleep(2)
     writer = run(["docker", "exec", cell.serving, "python3", "-c", WRITER])
     store, generation, token = json.loads(writer.stdout.strip().splitlines()[-1])
     cell.stop()
