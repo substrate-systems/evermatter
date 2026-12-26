@@ -68,7 +68,7 @@ pub(super) fn serve(
 
     let mut selected: Vec<(Place<String>, J)> = Vec::new();
     let mut matched = 0;
-    query.scan(collection, filters, column.as_deref(), |_, (file, key, added, row), value| {
+    query.scan(collection, filters, column.as_deref(), true, |_, (file, key, added, row), value| {
         if let Some(value) = value {
             matched += 1;
             if spec.is_some() {

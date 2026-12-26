@@ -387,7 +387,8 @@ def test_docker_docs_explain_cuda_capability_and_os_tradeoffs() -> None:
     assert "`cuda`, `X.Y.Z-cuda`" in text
     assert "The CUDA image is **capable**, not **resident by default**" in text
     assert "native NSSM remains" in text
-    assert "Docker Linux containers do not expose Metal/MPS/MLX" in text
+    assert "is not tested, and there is no native install" in text
+    assert "shows a Linux container no Metal GPU" in text
 
 
 def test_windows_service_scripts_gate_selected_profile_before_success() -> None:

@@ -1603,3 +1603,17 @@ def test_the_structural_summary_carries_every_category_to_body_free_readers() ->
         context=compact.context, parent_ref=STABLE_PARENT_REF, path="",
     )
     assert (materialized.categories, materialized.unit_ref) == (compact.categories, compact.unit_ref)
+
+
+def test_binding_a_unit_changes_its_identity_fields_and_nothing_else() -> None:
+    markdown = "- [configuration] Value #tag ^one\n\n## Decision\n- category: configuration, risk\n\nBody.\n"
+    for unit in parse_semantic_units(markdown, parent_ref=STABLE_PARENT_REF).units:
+        changes = {"parent_ref": None, "unit_ref": "ref", "fingerprint": "f", "occurrence": 7}
+        assert semantic_units._with_plain_fields(unit, **changes) == replace(unit, **changes)
+
+
+def test_the_occurrence_keys_of_a_page_are_those_of_its_occurrences() -> None:
+    markdown = "# Title\n\n- [risk] Value\n\n## Empty\n\n## Decision\n- category: risk\n\nBody.\n"
+    candidates = semantic_units.scan_semantic_units(markdown, path="a.md")
+    keys = frozenset(item.key for item in semantic_units.structural_occurrences(candidates))
+    assert keys and semantic_units.candidate_occurrence_keys(candidates) == keys

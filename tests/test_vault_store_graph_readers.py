@@ -1378,20 +1378,31 @@ def traced_sql(vault):  # noqa: F811
 
 
 @pytest.mark.timeout(500)
-def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
-    """The relation filter's candidate edges are cut in the statement: the withheld page that supports
-    the claim is no participant, and the read took its rows from the released edges."""
+def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault, monkeypatch):  # noqa: F811
+    """The relation filter's candidate edges are cut where they are read: the withheld page that supports
+    the claim is no participant, and its edge is gone before any candidate is made of it."""
     write_pages(vault)
     restrict_external(vault, 'tags: ["secret"]')
     build_indexes(vault)
     assert migrate_apply(vault) == 0
+
+    read_edges, real = [], epistemic_graph._stored_candidates
+
+    def candidates(rows, **keywords):
+        read_edges.extend(rows)
+        return real(rows, **keywords)
+
+    monkeypatch.setattr(epistemic_graph, "_stored_candidates", candidates)
 
     with traced_sql(vault) as calls:
         hits = find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
 
     assert EVIDENCE in {hit.path for hit in hits}
     assert SECRET not in {hit.path for hit in hits}
-    assert any("FROM released_edges" in sql for sql in calls)
+    ends = {path for row in read_edges for path in row[:2]}
+    assert EVIDENCE in ends and SECRET not in ends
+    # The request's page cut decides the edges of a hub (`Released.edges_by_page`).
+    assert any("cut_author" in sql for sql in calls)
 
 
 @pytest.mark.timeout(500)
@@ -1511,7 +1522,7 @@ def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  
         commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
         statements = sorted({
             sql for sql in calls
-            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and ("FROM released_" in sql or "cut_author" in sql)
         })
         # A trusted view's name is random for each connection, so the plan is read on the one that ran the
         # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.

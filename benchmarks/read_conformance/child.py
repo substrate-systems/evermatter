@@ -131,13 +131,15 @@ async def _serve_case(
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
+        began = time.time()
         row["engine"] = (await engine.ask(case.op, leaf, lambda: door.call(tool, arguments))).wire()
+        row["engine"]["observed"] = (began, time.time())
     written = recorder.delta()
-    started = time.perf_counter()
+    started, began = time.perf_counter(), time.time()
     try:
         with _packets() as packets:
             outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
-        row["python"] = {**outcome.envelope(), "intents": _from_its_own_start(recorder.delta(), written)}
+        row["python"] = {"observed": (began, time.time()), **outcome.envelope(), "intents": _from_its_own_start(recorder.delta(), written)}
         if packets and isinstance(outcome.reply, dict) and "omitted" in outcome.reply:
             # The engine's records name the pages of the whole packet.
             row["python"]["released"] = packets[-1]

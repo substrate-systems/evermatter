@@ -336,7 +336,9 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                       ("unit-3", "supersedes", "unit-0", None),
                       ("unit-0", "supports", "unit-1", None), ("unit-0", "supersedes", "unit-2", 1)))),
             )
-            listed = {unit["text"]: unit for unit in (await same("stored", page=HARBOUR, part="units"))["units"]}
+            assert (await refused("unit_links", page=HARBOUR))["body"]
+            assert (await refused("unit_links", page=HARBOUR, options={"include_raw": True}))["content"]
+            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=HARBOUR, part="units"))["units"]}
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
             # Python shows the links that the store holds of one unit, also when nobody asks for them.
@@ -361,9 +363,32 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, NULL, NULL, 1, NULL)",
                  ("edge-twice", "twice-new", "supersedes", "twice-old-0")),
             )
-            listed = {unit["text"]: unit for unit in (await same("told twice", page=twice, part="units"))["units"]}
+            listed = {unit["text"]: unit for unit in (await refused("unit_links", page=twice, part="units"))["units"]}
             assert len(listed["Named as written"]["superseded_by"]) == 1
             assert len(listed["The later view."]["supersedes"]) == len(spelled("")) - 1
+            # Neither target has an outgoing link. A limited reader leaves before the store window opens.
+            async def limited():
+                reply = await asyncio.to_thread(
+                    engine_read, engine_client, vault_root, {"page": PLAIN},
+                    principal=lambda who: {**who, "ceiling": {**who["ceiling"], "denied_scope_ids": ["s"]}},
+                )
+                assert (reply.status, reply.reason, reply.reply, reply.revision) == ("not_served", "connector_boundary", None, None)
+
+            await limited()
+            execute(
+                vault_root,
+                ("INSERT INTO store_unit_ids VALUES ('other', ?, ?, 'opens')", (RICH, f"exomem://memory/{identity(2)}")),
+                ("INSERT INTO store_relationships VALUES ('to-unit', 'unit-1', 'supports', 'other', NULL, NULL, 1, NULL)", ()),
+                ("INSERT INTO store_relationships VALUES ('to-page', 'unit-1', 'supports', NULL, ?, NULL, 1, NULL)", (PLAIN,)),
+            )
+            await limited()
+            assert (await refused("unit_links", page=RICH, part="units"))["units"]
+            assert (await refused("unit_links", page=PLAIN))["body"]
+            await same("header only", page=PLAIN, options={"frontmatter_only": True})
+            execute(vault_root, ("UPDATE store_relationships SET retired_revision = 1 WHERE retired_revision IS NULL", ()))
+            await same("retired incoming unit link", page=RICH, part="units")
+            await same("retired incoming page link", page=PLAIN)
+            await same("retired outgoing links", page=HARBOUR, options={"include_raw": True})
             # An address that a unit has left: Python follows the unit, and no unit of the page may take the address.
             execute(vault_root, ("INSERT INTO store_unit_aliases VALUES (?, ?)", (f"exomem://memory/{identity(1)}#closes", "unit-1")))
             listed = await same("an address that is taken", page=HARBOUR, part="units")

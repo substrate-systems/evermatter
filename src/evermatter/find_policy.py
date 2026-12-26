@@ -70,6 +70,11 @@ def _function_word_stems() -> frozenset[str]:
     return _FUNCTION_WORD_STEMS
 
 
+def prime() -> None:
+    """Build the stems that every query is read with, so that the first one does not."""
+    _function_word_stems()
+
+
 def query_word_stem_groups(query: str) -> list[tuple[list[str], bool, int]]:
     """Per query word: its distinct BM25 stems, whether it is a function word,
     and how many of those stems must occur for the word to count as present.

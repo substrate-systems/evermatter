@@ -1604,8 +1604,13 @@ def schema_version(conn: sqlite3.Connection, *, ceiling: int | None = None) -> i
     if revision_table is not None:
         # Contradictory metadata risks a wrong migration; refuse this store for repair.
         columns = conn.execute("PRAGMA table_xinfo(alembic_version)").fetchall()
-        strict = conn.execute("SELECT strict FROM pragma_table_list WHERE schema='main' AND name='alembic_version' COLLATE NOCASE").fetchone()
-        if (revision_table != ("table",) or strict != (1,) or len(columns) != 1 or columns[0][1] != "version_num"
+        # Named with its database, the list leaves out the temporary views of a governed reader, whose columns
+        # SQLite would first resolve one by one. It takes no table name: the store guard refuses that form.
+        strict = [
+            row[5] for row in conn.execute("PRAGMA main.table_list")  # (schema, name, type, ncol, wr, strict)
+            if row[1].lower() == "alembic_version"
+        ]
+        if (revision_table != ("table",) or strict != [1] or len(columns) != 1 or columns[0][1] != "version_num"
                 or columns[0][2].upper() != "TEXT" or columns[0][5] != 1):
             raise SchemaMetadataError("malformed installation revision table")
         revisions = conn.execute("SELECT version_num FROM alembic_version").fetchall()
