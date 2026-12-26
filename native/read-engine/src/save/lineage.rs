@@ -267,6 +267,7 @@ mod tests {
                  CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT);
                  CREATE TABLE scope_set_queue(path TEXT PRIMARY KEY);
                  CREATE TABLE store_pages(path TEXT PRIMARY KEY);
+                 CREATE TABLE store_derivation_queue(path TEXT PRIMARY KEY);
                  CREATE TABLE item_rows(row_id, collection_id);
                  INSERT INTO sensitivity_items(key) VALUES ('{PAGE}'), ('Notes/Story.md'), ('Notes/Tale.md'), ('/row/r9'), ('Notes/Rope.md');
                  INSERT INTO store_pages VALUES ('{PAGE}'), ('Notes/Story.md'), ('Notes/Tale.md'), ('Notes/Rope.md');

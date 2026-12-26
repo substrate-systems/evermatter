@@ -244,6 +244,7 @@ def test_an_address_is_compared_as_python_compares_it_or_not_at_all(shelf):
         "https://harbour.example/%C3%A4", "https://harbour.example/a#b?c", "https://harbour.example/a;b=1", "https://harbour.example//a//b",
         "https://harbour.example\\a", "https://harbour%41.example/A", "https://HARBOUR.example./", "\u3000https://harbour.example/a\u2003",
         "https://" + "harbour/" * 255, "https://harbour.example/a b", "https://user:Pass@harbour.example:443/",
+        "https://oldyoutube.com/watch?v=harbourtide",
     ]
     broken = [
         "", " ", "harbour", "harbour.example/a", "//harbour.example/a", "https:/harbour.example", "https:harbour", "https://",
@@ -254,6 +255,8 @@ def test_an_address_is_compared_as_python_compares_it_or_not_at_all(shelf):
     left = [
         "https://[::1]/a", "https://sadam.näide/a", "https://harbour.example/a\tb", "ht\ntps://harbour.example/a",
         "https://harbour.example/" + "a" * 2048,
+        # Python looks for the item that such a link names.
+        "https://www.youtube.com/watch?v=harbourtide", "https://youtu.be/harbourtide?t=4", "https://x.com/harbour",
     ]
     for url in odd:
         shelf.same(url, "none", 0)

@@ -832,7 +832,8 @@ pub(super) mod tests {
         store
             .execute_batch(
                 "CREATE TABLE store_held(path); CREATE TABLE store_derivation_queue(path, failed_code);
-                 CREATE TABLE store_projection_queue(operation, path, from_path)",
+                 CREATE TABLE store_projection_queue(operation, path, from_path);
+                 CREATE TABLE store_meta(key, value); CREATE TABLE sensitivity_owed(key)",
             )
             .unwrap();
         assert_eq!(free(&store, &page(PROJECTS)), Ok(()));
@@ -840,6 +841,7 @@ pub(super) mod tests {
             ("store_held VALUES (?1)", Refusal::PathHeld),
             ("store_derivation_queue VALUES (?1, 'BROKEN')", Refusal::PathFailed),
             ("store_projection_queue VALUES ('move', ?1, NULL)", Refusal::MovePending),
+            ("sensitivity_owed VALUES (?1)", Refusal::LineageOwed),
         ] {
             store.execute_batch("SAVEPOINT one").unwrap();
             store.execute(&format!("INSERT INTO {row}"), [PROJECTS]).unwrap();

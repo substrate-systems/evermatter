@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import threading
@@ -241,9 +242,11 @@ def test_values_that_leave_the_source_in_its_place(root, engine):  # noqa: F811
             assert (await asker.same("the folder in small letters", lower, domain="equipment"))["destination"] == lower
             (root / f"{base(root)}Sources/Papers/Equipment tools").mkdir()
             assert (await asker.same("another folder", lower, domain="equipment"))["destination"] == lower
+            shutil.rmtree((root / lower).parent)
+            stored = await asker.same("a folder that the store alone holds", lower, domain="equipment")
+            assert stored["destination"] == lower
             (root / f"{base(root)}Sources/Papers/EQUIPMENT").mkdir()
-            both = await asker.same("two folders for one domain", lower, domain="equipment")
-            assert both["destination"] is None and "refusal_scope" not in both
+            await asker.refused("two folders for one domain", "page_unported", lower, domain="equipment")
         unusable = f"{folder(root, 'Books')}unusable.md"
         await put(root, {unusable: source("book", "'2024'")})
         assert (await asker.same("a domain that is no key", unusable, source_kind="book"))["destination"] is None

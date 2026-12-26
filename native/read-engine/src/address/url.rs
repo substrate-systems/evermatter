@@ -46,6 +46,16 @@ pub(super) fn canonical_url(url: &str) -> Result<Option<String>, Unusual> {
     Ok(Some(format!("{scheme}://{user}{}{port}{slash}{tail}", host.to_ascii_lowercase())))
 }
 
+/// Whether the host of `canonical`, an address in that form, is one of `hosts` or lies below one of them
+/// (`acquisition_policy.host_row`).
+pub(super) fn is_under(canonical: &str, hosts: &[String]) -> bool {
+    let rest = canonical.split_once("://").map_or("", |(_, rest)| rest);
+    let netloc = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
+    let host = netloc.rsplit_once('@').map_or(netloc, |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(host, _)| host);
+    hosts.iter().any(|known| host.strip_suffix(known.as_str()).is_some_and(|below| below.is_empty() || below.ends_with('.')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +71,17 @@ mod tests {
             ("\u{a0}https://Reader@harbour.example/ ", "https://Reader@harbour.example/"),
         ] {
             assert_eq!(canonical_url(written), Ok(Some(form.to_owned())), "{written}");
+        }
+    }
+
+    #[test]
+    fn a_host_is_under_a_known_one_only_by_whole_labels() {
+        let known = ["harbour.example".to_owned()];
+        for under in ["https://harbour.example", "http://user@pier.harbour.example:8443/a@b.example", "https://harbour.example?a"] {
+            assert!(is_under(under, &known), "{under}");
+        }
+        for other in ["https://oldharbour.example/", "https://a.example/harbour.example", "https://harbour.example@a.example/"] {
+            assert!(!is_under(other, &known), "{other}");
         }
     }
 

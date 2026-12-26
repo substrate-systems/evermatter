@@ -1,12 +1,12 @@
 //! The kinds and domains of a source, and the folder that they give it (`source_taxonomy`,
 //! `vocabulary_resolution.resolve_source_domain`). The worker states both axes, and the engine names none of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-use rusqlite::OptionalExtension;
+use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 
 use crate::fold;
@@ -170,7 +170,8 @@ impl Taxonomy {
             match self.existing(reader, &below, domain, folder)?.as_slice() {
                 [] => folder.name.clone(),
                 [one] => one.clone(),
-                _ => return Ok(None),
+                // Python chooses the one that a write belongs in.
+                _ => return Err(PageUnported),
             }
         } else {
             folder.name.clone()
@@ -180,16 +181,27 @@ impl Taxonomy {
         Ok(Some(if is_flat { format!("{below}/{}", filed.leaf) } else { format!("{below}/{name}/{}", filed.leaf) }))
     }
 
-    /// `vocabulary_resolution._existing_projection_spelling`: the folders below `parent` that stand for the domain.
+    /// `vocabulary_resolution._existing_projection_spelling`: the folders below `parent` that stand for the domain, both
+    /// those that hold a stored file and those on the disk.
     fn existing(&self, reader: &Reader, parent: &str, domain: &str, folder: &Folder) -> Result<Vec<String>, Reason> {
-        let parent = Path::new(&reader.state.vault.root).join(parent);
-        match fs::symlink_metadata(&parent) {
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Ok(found) if found.is_dir() => {}
-            _ => return Err(VaultLayout),
+        let stands = |name: &str| -> Result<bool, Reason> {
+            let key = self.key.key_of(name)?;
+            let is_named = key.is_some_and(|key| key == domain || folder.aliases.contains(&key));
+            Ok(is_named || fold::label_key(name).ok_or(PageUnported)? == folder.fold)
+        };
+        let mut same = BTreeSet::new();
+        for name in stored_folders(reader, parent)? {
+            if stands(&name)? {
+                same.insert(name);
+            }
         }
-        let mut same = Vec::new();
-        for entry in fs::read_dir(&parent).map_err(|_| VaultLayout)? {
+        let parent = Path::new(&reader.state.vault.root).join(parent);
+        let entries = match fs::symlink_metadata(&parent) {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Ok(found) if found.is_dir() => Some(fs::read_dir(&parent).map_err(|_| VaultLayout)?),
+            _ => return Err(VaultLayout),
+        };
+        for entry in entries.into_iter().flatten() {
             if reader.control.late() {
                 return Err(Reason::Deadline);
             }
@@ -202,14 +214,25 @@ impl Taxonomy {
                 continue;
             }
             let name = entry.file_name().into_string().map_err(|_| VaultLayout)?;
-            let key = self.key.key_of(&name)?;
-            let is_named = key.is_some_and(|key| key == domain || folder.aliases.contains(&key));
-            if is_named || fold::label_key(&name).ok_or(PageUnported)? == folder.fold {
-                same.push(name);
+            if stands(&name)? {
+                same.insert(name);
             }
         }
-        Ok(same)
+        Ok(same.into_iter().collect())
     }
+}
+
+/// The folders directly below `parent` that hold a stored file.
+fn stored_folders(reader: &Reader, parent: &str) -> Result<BTreeSet<String>, Reason> {
+    let fail = reader.fail(StoreError);
+    let sql = "SELECT DISTINCT substr(path, ?3, instr(substr(path, ?3), '/') - 1) \
+               FROM (SELECT path FROM store_pages UNION ALL SELECT path FROM store_binaries) \
+               WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') > 0";
+    let mut statement = reader.conn.prepare_cached(sql).map_err(&fail)?;
+    // A zero comes right after the slash.
+    let (start, end, after) = (format!("{parent}/"), format!("{parent}0"), parent.chars().count() as i64 + 2);
+    let names = statement.query_map(params![start, end, after], |row| row.get(0)).map_err(&fail)?;
+    names.collect::<Result<_, _>>().map_err(&fail)
 }
 
 impl Axis {

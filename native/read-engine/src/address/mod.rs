@@ -51,6 +51,9 @@ struct State {
     store_binding: bool,
     /// `sources_by_url.LIMIT`: the most Sources that one reply lists.
     limit: usize,
+    /// The hosts of the services whose links have a row of their own (`link_providers`). Python maps such a link to the
+    /// address of its item, looks under both addresses, and adds the parts of a video.
+    item_hosts: Vec<String>,
     /// `upload_sessions.max_bytes_from_env`.
     max_upload_bytes: i64,
     /// `sources_by_url.discussion_settings` as compact JSON text, which keeps the order of its keys.
@@ -75,6 +78,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let address = State::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     let discussion = J::from_compact(&address.discussion).ok_or(Reason::BadFrame)?;
     let (url, sha256) = arguments(&request.args)?;
+    if url::is_under(&url, &address.item_hosts) {
+        return Err(Reason::ArgsUnported);
+    }
     admit_vault(&read)?;
     read::governance_inert(&read.vault)?;
     if !address.indexed {

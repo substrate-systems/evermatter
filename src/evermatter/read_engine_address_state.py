@@ -17,6 +17,7 @@ from . import (
     duplicates,
     held_fs,
     lexstore,
+    link_providers,
     originals,
     reserved_paths,
     source_coverage,
@@ -71,6 +72,7 @@ def address_frame_state(vault_root: str | os.PathLike[str]) -> dict[str, Any]:
         "full_texts": _full_texts(),
         "store_binding": _store_binding(root),
         "limit": sources_by_url.LIMIT,
+        "item_hosts": [host for row in link_providers.rows() for host in row.hosts],
         "max_upload_bytes": upload_sessions.max_bytes_from_env(),
         # A text, because the engine's maps sort their keys and the reply keeps Python's order.
         "discussion": json.dumps(sources_by_url.discussion_settings(), ensure_ascii=False, separators=(",", ":")),
