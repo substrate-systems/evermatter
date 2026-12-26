@@ -2371,7 +2371,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     assert not dark.store_migration_estimates and not dark.store_creation_images
     assert not dark.store_backup_checks and not dark.store_migration_retry_after
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
-            dark.store_migration_rollback_cell_ids, dark.store_migration_immediate_cell_ids) == ((), False, (), ())
+            dark.store_migration_rollback_cell_ids) == ((), False, ())
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
     estimates = {canary: {"pages": 17, "millisecondsPerPage": 9}}
@@ -2382,19 +2382,16 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
                                    "--set-json", "cellctl.storeMigrationRetryAfter=" + json.dumps({canary: "c" * 64}),
                                    "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
-                                   "--set-json", f"cellctl.storeMigrationImmediateCellIds={json.dumps([canary])}",
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
     assert listed.store_migration_estimates == estimates and listed.store_creation_images == (qualified,)
     assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
-            listed.store_migration_rollback_cell_ids, listed.store_migration_immediate_cell_ids) == (
-        (canary,), False, (rollback,), (canary,))
+            listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
     # The fleet stays off even when a cell can retry.
     for value, bad in (("storeCreationImages", ["mutable"]), ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
-                       ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary]),
-                       ("storeMigrationImmediateCellIds", ["not-a-cell"])):
+                       ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")
         assert result.returncode != 0 and value in result.stderr, (value, result.stderr)
 

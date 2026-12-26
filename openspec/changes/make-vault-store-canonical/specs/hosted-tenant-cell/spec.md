@@ -93,19 +93,13 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 
 ### Requirement: A named cell changes its store mode on the image it runs
 
-cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window, or at once for a named cell that the operator also lists as immediate, for one cell at a time, in the order the operator named them, and never while the rollout is paused or another cell's upgrade, restore or move hold runs. No upgrade of another cell SHALL start while a hold with a store action runs. An upgrade hold that changes a named cell's image SHALL still carry the action. The cell's custody record SHALL say whether the named cell is `listed`, `moving`, `moved`, `failed` or `unclear`, and since when.
+cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window and never while the rollout is paused. A named cell that waits for another image SHALL start no such hold: the upgrade hold that changes its image SHALL carry the action.
 
 #### Scenario: A named cell moves without a release
 
 - **WHEN** the operator names a file-mode cell that already runs the current image and its upgrade window opens
 - **THEN** cellctl stops the cell, records a restore point, starts the same image with the migrate key and ends the hold when the cell is ready
 - **AND** an image update that is due for another cell waits until that hold ends
-
-#### Scenario: The operator lets a named cell move at once
-
-- **WHEN** a named cell is also listed as immediate and no other hold runs
-- **THEN** its hold starts outside its upgrade window
-- **AND** a cell that is listed as immediate and not named for a move or a rollback never starts one
 
 #### Scenario: The restore point cannot be taken
 
@@ -116,6 +110,29 @@ cellctl SHALL start an upgrade hold for a cell that the operator names for migra
 
 - **WHEN** a cell does not become ready in time after the migrate key was applied on its own image
 - **THEN** cellctl restores the restore point on that image and pauses the rollout, and no other named cell starts
+
+### Requirement: Named cells change their store mode one after another
+
+A hold with a store action SHALL run alone: it starts beside no upgrade, restore or move of another cell, and no upgrade of another cell starts while it runs. Of several named cells that could start in one pass, only the first in the named order SHALL start. No cell SHALL start its action while another named cell's attempt runs, failed or cannot be read; its image update MAY go on without the action.
+
+#### Scenario: One named cell failed
+
+- **WHEN** a named cell's attempt failed and the next named cell's window opens
+- **THEN** the next cell stays as it is until the failed cell moves or the operator no longer names it
+
+### Requirement: A store move is known by its own mark and its recorded state
+
+The upgrade hold of a store move SHALL carry its own mark that it changes no image, and cellctl SHALL treat its target as applied only after it recorded that apply. The cell's custody record SHALL name the wanted action, SHALL say whether it is `listed`, `moving`, `moved`, `failed` or `unclear` and since when, and SHALL drop a `listed` record of a cell that the operator no longer names.
+
+#### Scenario: A move starts while a catalogue build yields
+
+- **WHEN** a move's hold starts by annotation, because catalogue builds on the node must end first, and the cell still runs
+- **THEN** the next pass stops the cell and takes the restore point, and records no failure
+
+#### Scenario: A rollback that a restore undid
+
+- **WHEN** a cell named for rollback serves the store after an attempt that a restore put back
+- **THEN** its record says `failed` with the action `rollback`
 
 ### Requirement: cell-init acts at most once on each key on one volume
 

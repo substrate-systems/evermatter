@@ -620,6 +620,13 @@ def _decide_stopped(
     return decision
 
 
+def _target_applied(observation: ClusterObservation, target: str | None) -> bool:
+    """Whether the attempt's target runs. A store move targets the image the cell ran, so only the recorded apply
+    says it: a hold that started by patch has not stopped the old pod yet."""
+    return (observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+            and (not observation.statefulset_store_move or observation.statefulset_target_applied_at is not None))
+
+
 def _start_upgrade(
     row: CellRow, observation: ClusterObservation, now: datetime, cell_image: str | None,
     store_migration: str | None = None, store_move: bool = False,
@@ -642,6 +649,7 @@ def _start_upgrade(
         upgrade_target=previous if store_move else target_image(row, cell_image),
         # hosted-tenant-cell: admission is pinned here, so a configuration change during the hold changes nothing.
         store_migration=store_migration,
+        store_move=store_move,
         row_updates={
             "hold_kind": "upgrade",
             "hold_started_at": now,
@@ -759,6 +767,7 @@ def _continue_upgrade(
         # hosted-tenant-cell: the pinned action and its restore point ride the hold; every exit drops them.
         fields.setdefault("store_migration", observation.statefulset_store_migration)
         fields.setdefault("store_restore_point", observation.statefulset_store_restore_point)
+        fields.setdefault("store_move", observation.statefulset_store_move)
         return Decision(apply_manifests=True, read_only=read_only, hold_kind="upgrade",
                         hold_started_at=hold_started_at, previous_image=previous_image,
                         upgrade_target=target, **fields)
@@ -814,10 +823,9 @@ def _continue_upgrade(
             pause=False,
         )
 
-    # hosted-tenant-cell: a hold whose target is the image the cell ran exists only for its store action. When that
-    # action was dropped, because the restore point could not be taken, nothing is left to do: the cell restarts as
-    # it was, and the backup backoff keeps the next try out of the same window.
-    if (target == previous_image and observation.statefulset_target_applied_at is None
+    # hosted-tenant-cell: a store move whose action was dropped, because the restore point could not be taken, has
+    # nothing left to do: the cell restarts as it was, and the backup backoff delays the next try.
+    if (observation.statefulset_store_move and observation.statefulset_target_applied_at is None
             and observation.statefulset_store_migration is None):
         retry_after, retry_minutes = _next_backup_backoff(observation, now, config)
         return end_attempt(
@@ -916,7 +924,7 @@ def _continue_upgrade(
     # successful for an image that never ran. A refusal of this apply is
     # handled by reconcile.py's apply layer -- decide() is pure and never
     # sees the apply's own result, only what the NEXT observation shows.
-    target_applied = observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+    target_applied = _target_applied(observation, target)
     if not target_applied:
         return hold(
             replicas=1,
@@ -1056,7 +1064,7 @@ def _continue_upgrade_local(
         fields.setdefault("store_restore_point", restore_point)
         return hold(row_updates=updates, **fields)
 
-    target_applied = observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+    target_applied = _target_applied(observation, target)
 
     # Steps 1-2: the VolumeSnapshot is taken only once the pod object is gone,
     # when the node has flushed the volume. Its name goes in the annotation at
@@ -1108,8 +1116,8 @@ def _continue_upgrade_local(
             if not backup_done:
                 # hosted-tenant-cell: an admitted hold's target waits for the clone's restore-point backup.
                 return step({"observed_state": "stopping"}, replicas=0, image=previous_image, **backup_steps)
-            if target == previous_image:
-                # A hold for the store action alone ends instead; the next pass sees the dropped action.
+            if observation.statefulset_store_move:
+                # A store move ends instead; the next pass sees the dropped action.
                 return step({"observed_state": "stopping"}, replicas=0, image=previous_image, store_migration=None)
             # That backup failed or ran out of time: the target applies without the key and keeps file mode.
             admission = {"store_migration": None}

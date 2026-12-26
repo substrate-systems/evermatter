@@ -254,6 +254,9 @@ UPGRADE_PHASE_ANNOTATION = "exomem.io/upgrade-phase"
 # restore point that its restore-point backup recorded. cell-init's key renders only while both are set.
 STORE_MIGRATION_ANNOTATION = "exomem.io/store-migration"
 STORE_RESTORE_POINT_ANNOTATION = "exomem.io/store-restore-point"
+# hosted-tenant-cell: marks an upgrade hold that changes no image and exists for its store action alone. Equal images
+# do not say so: an ordinary recovery can also end on the image that the cell ran before.
+STORE_MOVE_ANNOTATION = "exomem.io/store-move"
 # D4: the cell's upgrade window ("<hour> history" or "<hour> default"), its UTC
 # day, and when the cell first fell behind its target. They sit on the
 # StatefulSet's metadata, never its pod template, so writing them restarts no
@@ -265,7 +268,7 @@ ROLLOUT_ANNOTATIONS = (UPGRADE_WINDOW_ANNOTATION, UPGRADE_WINDOW_AT_ANNOTATION, 
 
 
 def upgrade_start_annotations(
-    started_at: str, previous_image: str, target: str, store_migration: str | None = None,
+    started_at: str, previous_image: str, target: str, store_migration: str | None = None, store_move: bool = False,
 ) -> dict[str, str]:
     """warm-cell-catalogue: the hold that an upgrade start writes by patch, not by
     server-side apply, in the pass that cancels the cell's catalogue builds."""
@@ -274,12 +277,14 @@ def upgrade_start_annotations(
                    PREVIOUS_IMAGE_ANNOTATION: previous_image, UPGRADE_TARGET_ANNOTATION: target}
     if store_migration is not None:
         annotations[STORE_MIGRATION_ANNOTATION] = store_migration
+    if store_move:
+        annotations[STORE_MOVE_ANNOTATION] = "true"
     return annotations
 
 
 # The keys that patch writes, read from the function itself so the ownership
 # check in ClusterClient.observe_cells cannot drift from what the patch writes.
-UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", "", store_migration=""))
+UPGRADE_START_ANNOTATION_KEYS = frozenset(upgrade_start_annotations("", "", "", store_migration="", store_move=True))
 
 
 def _check_literal_service_url(endpoint: str, port: int, name: str) -> None:
@@ -471,6 +476,7 @@ class CellManifestSpec:
     store_create_ref: bool = False
     store_migration: str | None = None
     store_restore_point: str | None = None
+    store_move: bool = False
     # D4: the window and candidate-since annotations, copied from the live
     # object (or this pass's new values) into every render, because server-side
     # apply drops an annotation its manager stops sending.
@@ -1367,6 +1373,8 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[STORE_MIGRATION_ANNOTATION] = spec.store_migration
         if spec.store_restore_point:
             annotations[STORE_RESTORE_POINT_ANNOTATION] = spec.store_restore_point
+        if spec.store_move:
+            annotations[STORE_MOVE_ANNOTATION] = "true"
     annotations.update(spec.rollout_annotations)
 
     # D6/D8: the backup-retry-after backoff must survive a hold ending, so

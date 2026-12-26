@@ -347,10 +347,6 @@
           "additionalProperties": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
         },
         "storeMigrationFleetDefault": {"type": "boolean", "const": false},
-        "storeMigrationImmediateCellIds": {
-          "type": "array", "maxItems": 1024, "uniqueItems": true,
-          "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
-        },
         "storeMigrationRollbackCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}

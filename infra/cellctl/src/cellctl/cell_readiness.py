@@ -168,14 +168,16 @@ STORE_SETTLED = (VAULT_NO_OUTCOME, "CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BAC
 #: How far the move of a named cell is, for the operator who names the next one. A closed set this module writes.
 MOVE_LISTED, MOVE_RUNNING, MOVE_DONE = "listed", "moving", "moved"
 MOVE_FAILED, MOVE_UNCLEAR = "failed", "unclear"
+MOVE_UNSETTLED = frozenset({MOVE_RUNNING, MOVE_FAILED, MOVE_UNCLEAR})
 
 
-def store_move_state(mode: str, outcome: str) -> str:
-    """The state of a named cell outside a hold, from its readiness: the store says `moved`, whatever led there."""
-    if mode == VAULT_MODE_STORE and outcome != VAULT_UNKNOWN:
-        return MOVE_DONE
-    if mode != VAULT_MODE_FILE or outcome == VAULT_UNKNOWN:
+def store_move_state(wanted: str, mode: str, outcome: str) -> str:
+    """The state of a cell outside a hold, from its readiness: serving the wanted mode is `moved`, whatever led
+    there."""
+    if mode == VAULT_UNKNOWN or outcome == VAULT_UNKNOWN:
         return MOVE_UNCLEAR
+    if mode == wanted:
+        return MOVE_DONE
     if outcome in STORE_SETTLED and not store_attempt_undone(mode, outcome):
         return MOVE_LISTED
     return MOVE_FAILED
