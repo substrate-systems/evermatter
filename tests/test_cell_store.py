@@ -36,11 +36,17 @@ LEASE_VARIABLES = (
 )
 
 
+def forget_lease(monkeypatch) -> None:
+    """No lease variables now, nor after the test: an embedded coordinator sets them in this process."""
+    for name in LEASE_VARIABLES:
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def cell(vault, tmp_path, monkeypatch):  # noqa: F811
     """The root as a cell's: Cloud mode, the cell id, a release with the Cloud step, and no lease variables."""
-    for name in LEASE_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    forget_lease(monkeypatch)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
