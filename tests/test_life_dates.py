@@ -44,6 +44,7 @@ def test_life_span_does_not_inherit_and_survives_saving_the_registry(vault: Path
     def row(label: str) -> dict:
         return {
             "folder": f"{label}s", "label": label, "parent": "concept",
+            "aliases": [],
             "capture_guidance": f"A {label.lower()} page.",
         }
 
@@ -60,6 +61,11 @@ def test_life_span_does_not_inherit_and_survives_saving_the_registry(vault: Path
     for type_id in ("organization", "concept", "library", "decision", "place"):
         assert not types.has_life_span(type_id)
     assert registry.load(entity_types.SPEC, vault).entries["place"].attributes["life_span"] is False
+    horse = commands.op_link(
+        vault, entity_type="horse", name="Brindle Reed", summary="A fictional horse.",
+        facets={"birth_date": "2011~"},
+    )
+    assert _front(vault / horse["path"])["birth_date"] == "2011~"
 
 
 @pytest.mark.parametrize(
@@ -148,11 +154,16 @@ def _front(page: Path) -> dict:
     return vault_module.parse_frontmatter(page.read_text(encoding="utf-8"))[0]
 
 
+def _edit_field(vault: Path, path: str, field: str, value: str) -> dict:
+    return commands.op_edit_memory(
+        vault, path=path, why="Correct the date.",
+        operation={"kind": "patch_frontmatter", "field": field, "value": value},
+    )
+
+
 @pytest.mark.parametrize("writer", ["edit", "link", "create", "overwrite", "move"])
 def test_writers_agree_on_a_life_date_and_its_refusal(vault: Path, writer: str) -> None:
-    if writer == "edit":
-        _page(vault, _PERSON, _FRONT)
-    elif writer == "overwrite":
+    if writer in {"edit", "overwrite"}:
         _page(vault, _PERSON, _FRONT)
     elif writer == "move":
         _page(vault, _ORGANIZATION, {**_FRONT, "entity_type": "organization"})
@@ -160,9 +171,7 @@ def test_writers_agree_on_a_life_date_and_its_refusal(vault: Path, writer: str) 
 
     def write(value: str) -> dict:
         if writer == "edit":
-            return commands.op_edit_memory(
-                vault, path=_PERSON, why="Correct the date.", field="birth_date", value=value,
-            )
+            return _edit_field(vault, _PERSON, "birth_date", value)
         if writer == "link":
             return commands.op_link(
                 vault, entity_type="person", name="Rin Fallow", summary="A fictional person.",
@@ -209,24 +218,30 @@ def test_kind_move_to_a_type_without_life_span_refuses(vault: Path) -> None:
 
 def test_unrelated_edits_keep_old_entity_values_and_ordinary_note_keys(vault: Path) -> None:
     person = _page(vault, _PERSON, {**_FRONT, "birth_date": "spring 2011"})
-    commands.op_edit_memory(vault, path=_PERSON, why="Add detail.", new_body=_BODY + "\nNew detail.\n")
+    commands.op_edit_memory(
+        vault, path=_PERSON, why="Add detail.",
+        operation={
+            "kind": "replace_body", "new_body": _BODY + "\nNew detail.\n",
+            "expected_hash": commands.op_get(vault, path=_PERSON)["content_hash"],
+        },
+    )
     assert "New detail." in person.read_text(encoding="utf-8")
     assert _front(person)["birth_date"] == "spring 2011"
     note = "Knowledge Base/Loose note.md"
     ordinary = _page(vault, note, {"title": "Loose note", "birth_date": "12/05/1990"})
-    commands.op_edit_memory(vault, path=note, why="Correct metadata.", field="birth_date", value="12/06/1990")
+    _edit_field(vault, note, "birth_date", "12/06/1990")
     assert _front(ordinary)["birth_date"] == "12/06/1990"
 
 
 def test_writes_check_the_owner_day_and_which_dates_can_overlap(vault: Path, monkeypatch) -> None:
     monkeypatch.setattr(life_dates, "owner_day", lambda root: date(2026, 3, 1))
     person = _page(vault, _PERSON, {**_FRONT, "birth_date": "2015"})
-    commands.op_edit_memory(vault, path=_PERSON, why="Record the death.", field="death_date", value="2015-03-01")
+    _edit_field(vault, _PERSON, "death_date", "2015-03-01")
     with pytest.raises(ValueError, match="death_date ends before the earliest day of birth_date"):
-        commands.op_edit_memory(vault, path=_PERSON, why="Correct the death.", field="death_date", value="../2014-12-31")
+        _edit_field(vault, _PERSON, "death_date", "../2014-12-31")
     assert _front(person)["death_date"] == "2015-03-01"
     with pytest.raises(ValueError, match="birth_date starts after the owner's local day"):
-        commands.op_edit_memory(vault, path=_PERSON, why="Correct the birth.", field="birth_date", value="2026-03-02")
+        _edit_field(vault, _PERSON, "birth_date", "2026-03-02")
 
 
 def test_declared_facet_keeps_working_on_an_opted_out_type(vault: Path) -> None:
@@ -256,7 +271,8 @@ def _read_entity(vault: Path, reader: str, path: str = _PERSON) -> dict:
 def test_readers_change_age_at_the_owners_midnight_without_a_write(
     vault: Path, reader: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    page = _page(vault, _PERSON, {**_FRONT, "birth_date": date(1990, 6, 15)})
+    page = _page(vault, _PERSON, {**_FRONT, "birth_date": "1990-06-15"})
+    page.write_text(page.read_text(encoding="utf-8").replace('"1990-06-15"', "1990-06-15"), encoding="utf-8")
     before_bytes = page.read_bytes()
     with principal.request_scope(principal.owner_principal()):
         time_zone_setting.set_zone(vault, "Pacific/Auckland")

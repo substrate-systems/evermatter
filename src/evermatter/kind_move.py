@@ -344,6 +344,8 @@ def plan(
     vault_root: Path, *, old_rel: str, new_rel: str, source: str, fields: Mapping[str, Any]
 ) -> KindChange:
     """The change `fields` makes to the page at `old_rel`, checked against its new kind at `new_rel`."""
+    from . import life_dates, page_fields
+
     _refuse_governed(vault_root, fields)
     front, has_block = page_lineage.read_front(source)
     if not has_block:
@@ -353,6 +355,17 @@ def plan(
             "`fields`",
         )
     _refuse_claimed_aliases(vault_root, old_rel, fields)
+    if not page_fields.SHIPPED_LIFE_DATE_FIELDS.isdisjoint(fields) and note_types.Basis(vault_root).selects(
+        fields.get(vault.TYPE_FIELD, front.get(vault.TYPE_FIELD)), note_types.entity_role,
+    ):
+        # A move renders its field changes before it reaches semantic preflight.
+        try:
+            life_dates.check_forms(
+                {key: value for key, value in fields.items() if value is not None},
+                page_fields.life_date_fields(vault_root),
+            )
+        except life_dates.LifeDateError as error:
+            raise KindMoveError(life_dates.INVALID_LIFE_DATE, str(error)) from error
     after, _ = page_lineage.read_front(_change(front, fields).transform(source))
     kind = _check_kind(vault_root, old_rel=old_rel, new_rel=new_rel, front=after)
     stored = _stored_fields(

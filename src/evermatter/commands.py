@@ -6715,12 +6715,10 @@ def _refuse_bad_life_date_form(vault_root: Path, frontmatter: Mapping[str, Any])
         note_types.Basis(vault_root).selects(frontmatter.get("type"), note_types.entity_role)
     ):
         return
-    for bound, field in page_fields.life_date_fields(vault_root).items():
-        if field in frontmatter:
-            try:
-                life_dates.parse_field(frontmatter[field], field, bound)
-            except life_dates.LifeDateError as error:
-                raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
+    try:
+        life_dates.check_forms(frontmatter, page_fields.life_date_fields(vault_root))
+    except life_dates.LifeDateError as error:
+        raise ValueError(f"{life_dates.INVALID_LIFE_DATE}: {error}") from error
 
 
 def _refuse_unreadable_life_date(vault_root: Path, content: str) -> None:

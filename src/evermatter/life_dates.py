@@ -104,17 +104,21 @@ def owner_day(root: Path) -> date:
         return agenda.local_day(root, temporal.now()).today
 
 
+def check_forms(front: Mapping[str, Any], fields: Mapping[str, str]) -> dict[str, LifeDate]:
+    return {
+        bound: parse_field(front[field], field, bound)
+        for bound, field in fields.items()
+        if field in front
+    }
+
+
 def check_page(
     root: Path, path: str, front: Mapping[str, Any], fields: Mapping[str, str], today: date,
 ) -> dict[str, LifeDate]:
     """Check the dates of an entity page against its type, each other and the local day."""
     from .kind_move import page_entity_types
 
-    parsed = {
-        bound: parse_field(front[field], field, bound)
-        for bound, field in fields.items()
-        if field in front
-    }
+    parsed = check_forms(front, fields)
     if not parsed:
         return parsed
     types = page_entity_types(root, path, front)

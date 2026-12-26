@@ -172,6 +172,9 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
     out: list[EntityTypeDefinition] = []
     for entry in vocabulary_registry.pack_entries("entity-types.yaml"):
         attributes = entry.attributes
+        life_span = attributes.get("life_span", True)
+        if not isinstance(life_span, bool):
+            raise RuntimeError(f"shipped entity type {entry.key!r}: life_span must be true or false")
         out.append(
             EntityTypeDefinition(
                 id=entry.key,
@@ -182,7 +185,7 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
                 self_identity=attributes.get("self_identity") is True,
-                life_span=attributes.get("life_span") is not False,
+                life_span=life_span,
                 claim_sections=tuple(attributes.get("claim_sections") or ()),
                 frontmatter_values=_values_tuple(attributes.get("frontmatter_values")),
                 traits=tuple(attributes.get("traits") or ()),
@@ -1250,7 +1253,7 @@ class _Adapter:
             raw["capture_guidance"] = entry.guidance
             for name in _OVERLAY_ATTRIBUTES:
                 if name in entry.attributes:
-                    raw[name] = _plain_attribute(entry.attributes[name])
+                    raw[name] = _plain_attribute(name, entry.attributes[name])
             raw["status"] = entry.status
             if entry.replaced_by:
                 raw["replaced_by"] = entry.replaced_by
@@ -1264,7 +1267,7 @@ class _Adapter:
         }
         for name in _OVERLAY_ATTRIBUTES:
             if name in entry.attributes:
-                row[name] = _plain_attribute(entry.attributes[name])
+                row[name] = _plain_attribute(name, entry.attributes[name])
         if entry.parent:
             row["parent"] = entry.parent
         row["status"] = entry.status
@@ -1300,11 +1303,13 @@ _OVERLAY_ATTRIBUTES = (
 )
 
 
-def _plain_attribute(value: Any) -> Any:
+def _plain_attribute(name: str, value: Any) -> Any:
     """Convert frozen containers to plain YAML and preserve scalars for validation."""
+    if name == "life_span":
+        return value
     if isinstance(value, Mapping):
         return {str(name): list(values or ()) for name, values in value.items()}
-    return list(value) if isinstance(value, tuple) else value
+    return list(value or ())
 
 
 def _usage(vault_root: Path, snapshot: vocabulary_registry.Snapshot) -> Any:
