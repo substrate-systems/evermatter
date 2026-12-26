@@ -246,8 +246,9 @@ def _own_connection(tool_name: str, args: argparse.Namespace, tools: tuple[str, 
     A person can connect a second Evermatter, for work for example, and its account has a level of its own. A
     plugin that carries its server gives the prefix of that server's tools (`--level-tools`), and the whole
     name must match, because `mcp_evermatter_` also starts the tools of a server named `evermatter_work`.
-    Without the option, the connection is the one named exactly Evermatter, or Exomem as before; an install that
-    has only the person's own connectors (`--account-level`) also takes a claude.ai connector of that name.
+    Without the option, the connection is the one named exactly Evermatter, or Exomem as before, set up by the person
+    or carried by the plugin of that name; an install that has only the person's own connectors (`--account-level`)
+    also takes a claude.ai connector of that name. A server of another plugin never counts, whatever its own name is.
     """
     if args.level_tools:
         return tool_name in {prefix + tool for prefix in args.level_tools for tool in tools}
