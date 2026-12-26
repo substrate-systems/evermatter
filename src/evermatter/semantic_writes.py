@@ -4287,7 +4287,7 @@ def _move_dependency_signature(
     path: str,
     *,
     visible: Callable[[str], bool] | None = None,
-    resolver: vault.WikilinkResolver | None = None,
+    view: Mapping[str, Sequence[semantic_contract.RelationFact]] | None = None,
 ) -> tuple[Any, ...]:
     """What a page's standing in a move depends on.
 
@@ -4298,7 +4298,7 @@ def _move_dependency_signature(
     """
     state = corpus.pages[path]
     outbound, inbound, _visible = semantic_contract.writer_view_relations(
-        state, corpus, visible=visible, resolver=resolver
+        state, corpus, visible=visible, view=view
     )
 
     def fact_signature(fact: semantic_contract.RelationFact) -> tuple[Any, ...]:
@@ -4408,22 +4408,18 @@ def _move_evaluation_pairs(
     # A signature already includes authored resolution, identity/status, inbound/outbound
     # qualifying sets, and registry disposition inputs. It reads the two corpora alone and
     # nothing that this function found, so one pass over the pages finds every dependent.
-    # A mover other than the owner is judged over its view, decided once.
+    # A mover other than the owner is judged over its view, decided and derived once.
     visible = vault.writer_link_visibility(after_corpus.vault_root)
-    resolvers: dict[str, vault.WikilinkResolver | None] = {"before": None, "after": None}
-    if visible is not None:
-        resolvers = {
-            "before": before_corpus.link_resolver(),
-            "after": after_corpus.link_resolver(),
-        }
+    before_view = semantic_contract.relations_in_view(before_corpus, visible)
+    after_view = semantic_contract.relations_in_view(after_corpus, visible)
     candidates = after_corpus.eligible_compiled_paths | after_corpus.status_unavailable_paths
     for path in sorted(candidates):
         if path in pairs or path not in before_corpus.pages:
             continue
         if _move_dependency_signature(
-            before_corpus, path, visible=visible, resolver=resolvers["before"]
+            before_corpus, path, visible=visible, view=before_view
         ) != _move_dependency_signature(
-            after_corpus, path, visible=visible, resolver=resolvers["after"]
+            after_corpus, path, visible=visible, view=after_view
         ):
             # A dependent whose standing changes needs its own class to be judged.
             semantic_contract.require_page_status(after_corpus.pages[path])

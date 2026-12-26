@@ -7932,7 +7932,7 @@ def _possible_link_authors(page: SemanticPageState, corpus: SemanticCorpusContex
     root = corpus.vault_root
     claims = corpus.prior_claims if corpus.prior_claims is not None else claims_module.current(root)
     keys = _resolver_dependency_keys(root, {page.path: page.title}) | _resolver_dependency_keys(
-        root, {prior.removesuffix(".md") + ".md": "" for prior in claims_module.changed_priors(claims, claims, (page.path,))}
+        root, {prior.removesuffix(".md") + ".md": "" for prior in claims.priors_of(page.path)}
     )
     if not corpus.fact_authors:
         corpus.fact_authors.update((fact.identity, fact.authored_path) for fact in corpus.relation_facts)
@@ -7942,12 +7942,33 @@ def _possible_link_authors(page: SemanticPageState, corpus: SemanticCorpusContex
     }
 
 
+def relations_in_view(
+    corpus: SemanticCorpusContext, visible: Callable[[str], bool] | None
+) -> dict[str, list[RelationFact]]:
+    """What `writer_view_relations` derives for each page, by page, for a caller that judges every page of a corpus."""
+    facts = _stored_facts_in_view(corpus, visible)
+    if visible is not None:
+        facts += _derive_relation_facts(
+            corpus.vault_root,
+            {path: state for path, state in corpus.pages.items() if visible(path)},
+            corpus.link_resolver(),
+            corpus.registry,
+            target_states=corpus.pages,
+            visible=visible,
+        )
+    view: dict[str, list[RelationFact]] = {}
+    for fact in facts:
+        for path in {fact.logical_source_path, fact.logical_target_path}:
+            view.setdefault(path, []).append(fact)
+    return view
+
+
 def writer_view_relations(
     page: SemanticPageState,
     corpus: SemanticCorpusContext,
     *,
     visible: Callable[[str], bool] | None | object = _DECIDE,
-    resolver: vault.WikilinkResolver | None = None,
+    view: Mapping[str, Sequence[RelationFact]] | None = None,
 ) -> tuple[tuple[RelationFact, ...], tuple[RelationFact, ...], Callable[[str], bool] | None]:
     """The page's outbound and inbound facts as the current writer may judge them.
 
@@ -7960,40 +7981,36 @@ def writer_view_relations(
     graph, keeps every fact.
 
     A caller judging many pages of one corpus passes the writer's `visible`
-    (from `vault.writer_link_visibility`) rather than deciding it per page. The
-    `resolver` defaults to the maps the corpus already holds, so no page builds one.
+    (from `vault.writer_link_visibility`) rather than deciding it per page, and
+    the `view` of `relations_in_view`, so that no page is derived twice.
     """
-    outbound = corpus.outbound.get(page.path, ())
-    inbound = corpus.inbound.get(page.path, ())
     if visible is _DECIDE:
         visible = corpus.writer_visibility
     if visible is _DECIDE:
         visible = vault.writer_link_visibility(corpus.vault_root)
-    stored = _stored_facts_in_view(corpus, visible)
-    extra_out = tuple(fact for fact in stored if fact.logical_source_path == page.path)
-    extra_in = tuple(fact for fact in stored if fact.logical_target_path == page.path)
-    if visible is None or not callable(visible) or not visible(page.path):
-        return (*outbound, *extra_out), (*inbound, *extra_in), None
-    if resolver is None:
-        resolver = corpus.link_resolver()
-    authors = sorted(path for path in _possible_link_authors(page, corpus) - {page.path} if visible(path))
-    facts = _derive_relation_facts(
-        corpus.vault_root,
-        {page.path: page, **{path: corpus.pages[path] for path in authors}},
-        resolver,
-        corpus.registry,
-        target_states=corpus.pages,
-        visible=visible,
-    )
+    judged = callable(visible) and visible(page.path)
+    if view is not None:
+        # The text of a link that resolves nowhere in the view can still be the path of a page that the view hides.
+        facts = view.get(page.path, ()) if judged or not callable(visible) else ()
+    else:
+        facts = _stored_facts_in_view(corpus, visible)
+        if judged:
+            authors = sorted(path for path in _possible_link_authors(page, corpus) - {page.path} if visible(path))
+            facts += _derive_relation_facts(
+                corpus.vault_root,
+                {page.path: page, **{path: corpus.pages[path] for path in authors}},
+                corpus.link_resolver(),
+                corpus.registry,
+                target_states=corpus.pages,
+                visible=visible,
+            )
+    outbound = tuple(fact for fact in facts if fact.logical_source_path == page.path)
+    inbound = tuple(fact for fact in facts if fact.logical_target_path == page.path)
+    if not judged:
+        return (*corpus.outbound.get(page.path, ()), *outbound), (*corpus.inbound.get(page.path, ()), *inbound), None
     return (
-        tuple(sorted(
-            (*(fact for fact in facts if fact.logical_source_path == page.path), *extra_out),
-            key=lambda item: item.identity,
-        )),
-        tuple(sorted(
-            (*(fact for fact in facts if fact.logical_target_path == page.path), *extra_in),
-            key=lambda item: item.identity,
-        )),
+        tuple(sorted(outbound, key=lambda item: item.identity)),
+        tuple(sorted(inbound, key=lambda item: item.identity)),
         visible,
     )
 

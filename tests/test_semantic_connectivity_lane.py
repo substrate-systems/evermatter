@@ -417,6 +417,75 @@ def test_a_link_to_a_new_page_counts_the_same_whether_a_withheld_namesake_makes_
     assert "RELATION_DISPOSITION_MISSING" in judged(page, author, withheld, visible=None)
 
 
+def _linked_corpus(tmp_path: Path, pages: int, rows: list) -> semantic_contract.SemanticCorpusContext:
+    """Pages that support each other by path, by name and by an earlier name, beside a withheld namesake of the first."""
+    from dataclasses import replace
+
+    from evermatter import prior_claims
+
+    folder = "Knowledge Base/Notes/Insights"
+    states = [
+        _state(tmp_path, f"{folder}/page-{at:02d}.md", _source(title=f"Page {at:02d}", body=_OBS + "## Relations\n" + "".join(
+            f"- supports [[{link}]]\n" for link in (
+                f"{folder}/page-{(at + 1) % pages:02d}", f"page-{(at + 2) % pages:02d}", f"Old {(at + 3) % pages:02d}", "page-00", "Knowledge Base/Private/page-00.md"))))
+        for at in range(pages)
+    ]
+    withheld = _state(tmp_path, "Knowledge Base/Private/page-00.md", _source(body=_OBS + f"## Relations\n- supports [[{folder}/page-01]]\n"))
+    rows.extend((f"Knowledge Base/Notes/Old {at:02d}.md", state.path, f"Old {at:02d}") for at, state in enumerate(states))
+    corpus = semantic_contract.SemanticCorpusContext.from_states(
+        tmp_path, [*states, withheld], registry=relation_registry.core_registry(),
+        identity_census=semantic_contract.StableIdentityCensus(
+            tuple(semantic_contract.StableIdentityEntry(state.path, None) for state in (*states, withheld))),
+        prior_claims=prior_claims.PriorClaims(tmp_path, False, rows),
+    )
+    return replace(corpus, writer_visibility=lambda path: path != withheld.path)
+
+
+def test_a_move_beside_hidden_pages_reads_the_vault_once_however_many_pages_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Counts the pages that are derived again and the prior paths that are read, for each side of the move."""
+    from evermatter import semantic_writes, vault
+
+    counted = {"pages": 0, "prior paths": 0}
+
+    class Rows(list):
+        def __iter__(self):  # noqa: ANN204
+            counted["prior paths"] += len(self)
+            return super().__iter__()
+
+    derive = semantic_contract._derive_relation_facts
+
+    def deriving(root, states, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        counted["pages"] += len(states)
+        return derive(root, states, *args, **kwargs)
+
+    monkeypatch.setattr(semantic_contract, "_derive_relation_facts", deriving)
+
+    def work(pages: int) -> dict[str, int]:
+        before, after = (_linked_corpus(tmp_path, pages, Rows()) for _ in range(2))
+        monkeypatch.setattr(vault, "writer_link_visibility", lambda _root: after.writer_visibility)
+        counted.update(dict.fromkeys(counted, 0))
+        assert semantic_writes._move_evaluation_pairs(
+            old_path=None, new_path=None, changed={}, before_corpus=before, after_corpus=after) == ()
+        return dict(counted)
+
+    few, many = work(6), work(24)
+    assert few["pages"] == 2 * 6 and many["pages"] == 2 * 24
+    assert many["prior paths"] <= 4 * few["prior paths"]
+
+
+def test_the_facts_of_a_whole_view_are_those_of_each_page_judged_alone(tmp_path: Path) -> None:
+    corpus = _linked_corpus(tmp_path, 6, [])
+    view = semantic_contract.relations_in_view(corpus, corpus.writer_visibility)
+    for page in corpus.pages.values():
+        alone = semantic_contract.writer_view_relations(page, corpus)
+        assert semantic_contract.writer_view_relations(page, corpus, view=view) == alone
+    outbound, inbound, _visible = semantic_contract.writer_view_relations(
+        corpus.pages["Knowledge Base/Notes/Insights/page-00.md"], corpus, view=view)
+    assert len(outbound) == 5 and len(inbound) == 3 + 6
+
+
 def test_a_restricted_writers_links_resolve_over_one_resolver_however_many_pages_it_judges(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
