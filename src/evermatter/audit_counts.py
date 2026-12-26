@@ -25,47 +25,52 @@ class Measurement:
     started_at: dt.datetime
     finished_at: dt.datetime
     counts: dict[str, int | None]
-
-    @property
-    def complete(self) -> bool:
-        return all(count is not None for count in self.counts.values())
+    #: Whether every check ran to its end. A check that ran may still have no count, such as one without its index.
+    every_check_ran: bool
+    #: How many folders, pages and schema files no check could read. The counts leave them out.
+    unreadable_inputs: int = 0
 
     def as_dict(self) -> dict:
         return {
             "started_at": self.started_at.isoformat(),
             "finished_at": self.finished_at.isoformat(),
             "counts": dict(self.counts),
+            "every_check_ran": self.every_check_ran,
+            "unreadable_inputs": self.unreadable_inputs,
         }
 
     @classmethod
     def from_report(cls, vault: str, started_at: dt.datetime, report: AuditReport) -> Measurement | None:
-        checks = (report.metadata or {}).get("coverage", {}).get("checks", {})
+        coverage = (report.metadata or {}).get("coverage", {})
+        checks = coverage.get("checks", {})
         if checks.keys() != set(ALL_CATEGORIES):
             return None
         counts = {name: check["count"] for name, check in checks.items()}
         finished_at = dt.datetime.now(dt.UTC)
         if finished_at < started_at or all(count is None for count in counts.values()):
             return None
-        return cls(vault, started_at, finished_at, counts)
+        every_check_ran = all(check["status"] not in ("skipped", "interrupted") for check in checks.values())
+        return cls(vault, started_at, finished_at, counts, every_check_ran,
+                   coverage.get("unreadable_inputs", {}).get("count", 0))
 
 
 @dataclass(frozen=True)
 class History:
     latest_attempt: Measurement | None = None
-    last_complete: Measurement | None = None
+    last_full_pass: Measurement | None = None
 
     def with_measurement(self, measurement: Measurement) -> History:
-        latest, complete = self.latest_attempt, self.last_complete
+        latest, full = self.latest_attempt, self.last_full_pass
         if latest is None or latest.started_at < measurement.started_at:
             latest = measurement
-        if measurement.complete and (complete is None or complete.started_at < measurement.started_at):
-            complete = measurement
-        return History(latest, complete)
+        if measurement.every_check_ran and (full is None or full.started_at < measurement.started_at):
+            full = measurement
+        return History(latest, full)
 
     def as_dict(self) -> dict:
         return {
             "latest_attempt": self.latest_attempt.as_dict() if self.latest_attempt is not None else None,
-            "last_complete": self.last_complete.as_dict() if self.last_complete is not None else None,
+            "last_full_pass": self.last_full_pass.as_dict() if self.last_full_pass is not None else None,
         }
 
 
@@ -117,7 +122,9 @@ def _parse_measurement(value: object, vault: str, now: dt.datetime) -> Measureme
     if value is None:
         return None
     # nosemgrep: ep-word-set -- The measurement format declares these exact fields.
-    if not isinstance(value, dict) or value.keys() != {"started_at", "finished_at", "counts"}:
+    if not isinstance(value, dict) or value.keys() != {
+        "started_at", "finished_at", "counts", "every_check_ran", "unreadable_inputs",
+    }:
         raise ValueError("invalid audit measurement shape")
     started, finished = (dt.datetime.fromisoformat(value[key]) for key in ("started_at", "finished_at"))
     if (started.utcoffset() != dt.timedelta(0) or finished.utcoffset() != dt.timedelta(0)
@@ -128,7 +135,10 @@ def _parse_measurement(value: object, vault: str, now: dt.datetime) -> Measureme
             or all(count is None for count in counts.values())
             or any(count is not None and (type(count) is not int or count < 0) for count in counts.values())):
         raise ValueError("invalid audit measurement counts")
-    return Measurement(vault, started, finished, counts)
+    ran, unreadable = value["every_check_ran"], value["unreadable_inputs"]
+    if type(ran) is not bool or type(unreadable) is not int or unreadable < 0:
+        raise ValueError("invalid audit measurement coverage")
+    return Measurement(vault, started, finished, counts, ran, unreadable)
 
 
 def read(vault_root: Path, vault: str | None) -> History:
@@ -149,19 +159,19 @@ def read(vault_root: Path, vault: str | None) -> History:
             return History()
         payload = json.loads(raw)
         if (not isinstance(payload, dict)
-                or payload.keys() != {"version", "vault", "latest_attempt", "last_complete"}  # nosemgrep: ep-word-set -- Versioned state fields.
+                or payload.keys() != {"version", "vault", "latest_attempt", "last_full_pass"}  # nosemgrep: ep-word-set -- Versioned state fields.
                 or type(payload["version"]) is not int or payload["version"] != _VERSION
                 or payload["vault"] != vault):
             return History()
         now = dt.datetime.now(dt.UTC)
         latest = _parse_measurement(payload["latest_attempt"], vault, now)
-        complete = _parse_measurement(payload["last_complete"], vault, now)
-        if complete is not None and (not complete.complete or latest is None
-                                    or complete.started_at > latest.started_at):
+        full = _parse_measurement(payload["last_full_pass"], vault, now)
+        if full is not None and (not full.every_check_ran or latest is None
+                                 or full.started_at > latest.started_at):
             return History()
-        if latest is not None and latest.complete and latest != complete:
+        if latest is not None and latest.every_check_ran and latest != full:
             return History()
-        return History(latest, complete)
+        return History(latest, full)
     except (OSError, ValueError, TypeError, RecursionError):
         return History()
 

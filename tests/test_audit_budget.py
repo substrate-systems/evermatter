@@ -1,5 +1,8 @@
 """An expired audit must never turn incomplete evidence into a clean census."""
 
+import os
+from pathlib import Path
+
 import pytest
 from test_collection_store_service import service as service  # noqa: F401
 
@@ -500,7 +503,7 @@ def test_unreadable_index_leaves_its_count_unknown_and_preserves_a_measured_zero
     report = commands.op_audit(vault, categories=["index_drift", "duplicated_sidecar"])
 
     assert report["meta"]["coverage"]["checks"] == {
-        "duplicated_sidecar": {"status": "complete", "count": 0},
+        "duplicated_sidecar": {"status": "readable_only", "count": 0},
         "index_drift": {"status": "unknown", "count": None},
     }
     assert report["presentation"]["actionable_count"] is None
@@ -857,3 +860,51 @@ def test_a_page_outside_the_managed_folder_that_cannot_be_read_leaves_the_link_c
     page.write_bytes(b"---\ntitle: River \xff\n---\n")
     checks = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
     assert checks == {"broken_wikilink": {"status": "unknown", "count": None}}
+
+
+@pytest.mark.parametrize("check", [
+    "unregistered_project_key", "frontmatter_compliance", "project_binding", "path_variants", "index_drift",
+    "reference_identity",
+])
+def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkeypatch):
+    """Each check drops what it cannot open, so its own count looks the same as a clean one."""
+    kb = vault / "Knowledge Base"
+    if check == "project_binding":
+        registry = kb / "_Schema" / "project-keys.yaml"
+        registry.parent.mkdir(exist_ok=True)
+        registry.write_text("version: 1\nprojects: [\n")
+        hidden = registry
+    elif check in ("path_variants", "index_drift"):
+        hidden = kb / "Notes" / "Closed"
+        hidden.mkdir(parents=True)
+        scan = os.scandir
+
+        def refuse(path="."):
+            if Path(os.fsdecode(path)) == hidden:
+                raise PermissionError(13, "closed", str(path))
+            return scan(path)
+
+        monkeypatch.setattr(os, "scandir", refuse)
+    else:
+        hidden = kb / "Notes" / "Insights" / "closed.md"
+        hidden.parent.mkdir(parents=True, exist_ok=True)
+        hidden.write_bytes(b"---\ntype: insight\nproject: gauge\n---\n\xff\n")
+
+    result = commands.op_audit(vault, categories=[check])
+    coverage = result["meta"]["coverage"]
+    assert coverage["unreadable_inputs"] == {"count": 1, "paths": [hidden.relative_to(vault).as_posix()]}
+    assert coverage["checks"][check]["status"] != "complete" and coverage["complete"] is False
+    assert result["presentation"]["actionable_count"] is None
+    assert "could not read 1" in result["outcome"]
+
+
+def test_a_default_audit_of_a_readable_vault_can_be_complete(vault, monkeypatch):
+    """The generic-share review samples a cohort by design, and a check that is off holds no total back."""
+    from evermatter import relation_census
+
+    monkeypatch.setattr(relation_census, "generic_share_review",
+                        lambda _root: ([], {"status": "partial", "files_unreadable": 0}))
+    checks = ["relation_generic_share", "relevance_pairs_pending", "broken_wikilink"]
+    monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")
+    coverage = commands.op_audit(vault, categories=checks)["meta"]["coverage"]
+    assert coverage["complete"] is True
