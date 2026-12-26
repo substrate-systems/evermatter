@@ -2,13 +2,14 @@
 
 `store_measure.py` measures the same move on one container without cellctl, and `store_lifecycle.py` rehearses a cell
 that is created in the store. This mode proves what an operator relies on for a cell that already holds pages. The
-chart values name the cells, cellctl starts the holds, and every page is read back through the gateway.
+chart values name the cells, cellctl starts the holds, and every page, row and plan item is read back through the gateway.
 
 Three cells start on a baseline image whose store capability is switched off, as a cell does that still runs an older
 release. A is the canary. The cells keep the P3 storage domain, so each hold takes the stopped backup.
 
 - B is named too early, on the baseline image: its attempt fails, it keeps its files and nothing tries again. After the
-  update the operator names the failure, and the second attempt moves it on the image it runs.
+  update the operator permits a second attempt, which refuses halfway: its collections are in the store and its pages
+  are not. It must serve and back up in that state. The third attempt moves it on the image it runs.
 - A moves inside its own update.
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
   goes back to files with everything it saved in the store, and moves once more on the image it runs.
@@ -57,6 +58,7 @@ from .scenarios import (
     first_session,
     redeem_invite,
 )
+from .store_measure import retried
 from .substrate import seed_invite
 
 if TYPE_CHECKING:
@@ -73,7 +75,48 @@ MOVE_TIMEOUT = 1500
 # cellctl reads the vault mode of a serving cell every ten minutes, so the row's record can be that late.
 RECORD_TIMEOUT = 780
 # Every proof runs on one UTC day, because cellctl computes a cell's window again when the day changes.
-MINUTES_NEEDED_IN_DAY = 150
+MINUTES_NEEDED_IN_DAY = 170
+
+ROWS, PLAN = "Store move rows", "Store move plan"
+# How long a queued row may take to show in a query, and a call may be refused as busy after a start.
+SETTLE_SECONDS = 90
+PLAN_PATH = "Knowledge Base/Planning/Store move/_collection.md"
+PLAN_MANIFEST = f"""---
+type: collection
+exomem_id: 3f0c9a52-6f0b-4a57-9a0e-5d3b0c1f7a21
+title: {PLAN}
+semantic_profile: planning
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: markdown-items
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [title]
+  fields:
+    title:
+      type: string
+      required: true
+    status:
+      type: string
+---
+
+Invented work for the rehearsal.
+"""
+
+# A second page whose name differs from a stored one only by case. The store refuses such a vault in the move's
+# second step, after the collections went in.
+MAKE_TWIN = """
+from pathlib import Path
+page = sorted(p for p in Path("/data/vault").rglob("*.md") if "before" in p.name.lower() and "move" in p.name.lower())[0]
+twin = page.with_name(page.stem.upper() + ".md")
+assert not twin.exists()
+twin.write_text("# A second spelling" + chr(10))
+print(twin)
+"""
+REMOVE_TWIN = "import pathlib, sys; pathlib.Path(sys.argv[1]).unlink()"
 
 READINESS_PROBE = """
 import json, urllib.error, urllib.request
@@ -158,13 +201,12 @@ class HoldWatch:
                 await asyncio.wait_for(self._stop.wait(), 1.0)
 
 
-def store_settings(*, named: list[str], back: list[str], at_once: list[str], retry: dict[str, str]) -> list[str]:
+def store_settings(*, named: list[str], back: list[str], retry: dict[str, str]) -> list[str]:
     """The environment that the chart renders from the `cellctl.storeMigration*` values an operator edits."""
 
     return [
         f"CELLCTL_STORE_MIGRATION_CELL_IDS={json.dumps(named)}",
         f"CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS={json.dumps(back)}",
-        f"CELLCTL_STORE_MIGRATION_IMMEDIATE_CELL_IDS={json.dumps(at_once)}",
         f"CELLCTL_STORE_MIGRATION_RETRY_AFTER={json.dumps(retry)}",
     ]
 
@@ -176,15 +218,16 @@ class StoreMove:
     outcome: dict[int, str] = field(default_factory=dict)
     # Every page each cell acknowledged: title to the marker its text holds.
     pages: dict[str, dict[str, str]] = field(default_factory=lambda: {"A": {}, "B": {}, "C": {}})
+    # The marker of every record and plan item each cell acknowledged.
+    items: dict[str, list[str]] = field(default_factory=lambda: {"A": [], "B": [], "C": []})
     closed_hour: int = 0
     retry_after: str = ""
 
     # --- what a proof does to the cells -------------------------------------------------------
 
     async def name_cells(self, *, named: tuple[Tenant, ...] = (), back: tuple[Tenant, ...] = (),
-                         at_once: tuple[Tenant, ...] = (), retry: dict[str, str] | None = None) -> None:
-        settings = store_settings(named=[t.cell_id for t in named], back=[t.cell_id for t in back],
-                                  at_once=[t.cell_id for t in at_once], retry=retry or {})
+                         retry: dict[str, str] | None = None) -> None:
+        settings = store_settings(named=[t.cell_id for t in named], back=[t.cell_id for t in back], retry=retry or {})
         await asyncio.to_thread(self.ctx.kubectl, "set", "env", "deployment/cellctl", "--namespace", CLOUD_NAMESPACE, *settings)
         await asyncio.to_thread(self.ctx.kubectl, "rollout", "status", "deployment/cellctl", "--namespace",
                                 CLOUD_NAMESPACE, "--timeout=180s")
@@ -223,9 +266,26 @@ class StoreMove:
                     raise StepFailure(f"cell {tenant.label} refused a save ({stage}): {result.error_code or 'tool error'}")
                 self.pages[tenant.label][title] = marker
                 await asyncio.sleep(PAGE_PACE_SECONDS)
+            item = f"{stage} {secrets.token_hex(6)}"
+            await self.settled(tenant, session, "add_record", {
+                "collection": ROWS, "item": {"marker": item}, "new_collection": {"natural_key": ["marker"]},
+                "why": "A rehearsal row."})
+            if not self.items[tenant.label]:
+                await self.settled(tenant, session, "manage_memory", {"operation": "plans.create", "arguments": {
+                    "manifest_path": PLAN_PATH, "manifest_text": PLAN_MANIFEST, "why": "A rehearsal plan.", "scaffold": True}})
+            await self.settled(tenant, session, "add_plan_item", {
+                "collection": PLAN, "item": {"title": item}, "why": "A rehearsal plan item."})
+            self.items[tenant.label].append(item)
+
+    @staticmethod
+    async def settled(tenant: Tenant, session: MeasuredSession, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = await retried(lambda: session.call(tool, arguments), seconds=SETTLE_SECONDS)
+        if result.is_error or result.error_code:
+            raise StepFailure(f"cell {tenant.label} refused {tool}: {result.error_code or 'tool error'}")
+        return result.structured
 
     async def read_all(self, tenant: Tenant) -> int:
-        """Read back every page the cell ever acknowledged, by title, and look for its marker."""
+        """Read back every page the cell ever acknowledged, by title and marker, and every record and plan item."""
 
         lost = []
         async with self.session(tenant) as session:
@@ -234,17 +294,33 @@ class StoreMove:
                 if reply.is_error or reply.error_code or marker not in json.dumps(reply.structured):
                     lost.append(title)
                 await asyncio.sleep(PAGE_PACE_SECONDS)
+            for tool, collection, column in (("query_records", ROWS, "marker"), ("query_plan_items", PLAN, "title")):
+                # A row can be accepted before a query shows it.
+                deadline = time.monotonic() + SETTLE_SECONDS
+                while True:
+                    rows = (await self.settled(tenant, session, tool, {"collection": collection, "limit": 100})).get("rows") or []
+                    missing = set(self.items[tenant.label]) - {row.get(column) for row in rows}
+                    if not missing or time.monotonic() > deadline:
+                        break
+                    await asyncio.sleep(3)
+                if missing:
+                    raise StepFailure(f"cell {tenant.label}: {tool} lacks {len(missing)} of {len(self.items[tenant.label])} item(s)")
         if lost:
             raise StepFailure(f"cell {tenant.label} lost {len(lost)} of {len(self.pages[tenant.label])} page(s): {lost[:3]}")
         return len(self.pages[tenant.label])
 
-    async def vault_store(self, tenant: Tenant) -> dict[str, Any]:
+    async def run_in(self, tenant: Tenant, script: str, *arguments: str) -> str:
+        """Run a short script in the cell's serving pod."""
+
         pod = await asyncio.to_thread(self.ctx.runtime_pod, tenant.cell_id)
         if pod is None:
             raise StepFailure(f"cell {tenant.label} has no pod to read")
-        probe = await asyncio.to_thread(self.ctx.exec_in, namespace_name(tenant.cell_id), pod["metadata"]["name"],
-                                        "python3", "-c", READINESS_PROBE)
-        return json.loads(probe.stdout) or {}
+        ran = await asyncio.to_thread(self.ctx.exec_in, namespace_name(tenant.cell_id), pod["metadata"]["name"],
+                                      "python3", "-c", script, *arguments)
+        return ran.stdout
+
+    async def vault_store(self, tenant: Tenant) -> dict[str, Any]:
+        return json.loads(await self.run_in(tenant, READINESS_PROBE)) or {}
 
     async def expect(self, record: StepRecord, tenant: Tenant, *, mode: str, outcome: str | None, stage: str) -> dict[str, Any]:
         """The cell's mode and last outcome, then every page, then one more save that is read back too."""
@@ -367,16 +443,42 @@ class StoreMove:
         await self.close_windows()
 
     # 18
-    async def the_operator_permits_a_second_attempt(self, record: StepRecord) -> None:
+    async def a_move_that_stops_halfway_leaves_a_whole_cell(self, record: StepRecord) -> None:
+        ctx, b = self.ctx, self.ctx.b
+        twin = (await self.run_in(b, MAKE_TWIN)).strip()
+        try:
+            await self.name_cells(named=(ctx.a, b, ctx.c), retry={b.cell_id: self.retry_after})
+            await self.open_window(b, record)
+            await self.one_hold(record, b, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
+            await self.close_windows()
+            # The first reference is used up, so naming it still permits nothing more.
+            state = await self.vault_store(b)
+            record.evidence["B_after_half_a_move"] = {key: state.get(key) for key in ("mode", "last_outcome")}
+            if state.get("mode") != "file" or state.get("last_outcome") in (None, "CELL_STORE_MIGRATED", "CELL_STORE_NOT_RELEASED"):
+                raise StepFailure(f"the move did not refuse halfway: {record.evidence['B_after_half_a_move']}")
+            if state.get("retry_after") in (None, self.retry_after):
+                raise StepFailure("the second failure gives the operator no new reference")
+            self.retry_after = state["retry_after"]
+            await self.read_all(b)
+            await self.save(b, "after half a move")
+            await self.read_all(b)
+            record.evidence["nightly_backup_taken"] = bool(await ctx.backup(b.cell_id))
+            await self.close_windows()
+            await self.read_all(b)
+        finally:
+            await self.run_in(b, REMOVE_TWIN, twin)
+
+    # 19
+    async def the_operator_permits_another_attempt(self, record: StepRecord) -> None:
         ctx, b = self.ctx, self.ctx.b
         await self.name_cells(named=(ctx.a, b, ctx.c), retry={b.cell_id: self.retry_after})
         await self.open_window(b, record)
-        await self.one_hold(record, b, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
+        await self.one_hold(record, b, 3, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, b, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.close_windows()
         await self.name_cells(named=(ctx.a, b, ctx.c))
 
-    # 19
+    # 20
     async def a_moved_cell_survives_a_restart_and_backs_up(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
         pod = await asyncio.to_thread(ctx.runtime_pod, c.cell_id)
@@ -394,7 +496,7 @@ class StoreMove:
         await self.close_windows()
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after a backup")
 
-    # 20
+    # 21
     async def the_way_back_keeps_every_later_save(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
         await self.name_cells(named=(ctx.a, ctx.b), back=(c,))
@@ -403,16 +505,15 @@ class StoreMove:
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="after the way back")
         await self.close_windows()
 
-    # 21
-    async def the_same_cell_moves_again_at_once(self, record: StepRecord) -> None:
-        """Its window is closed: the operator lets this cell move without waiting for it."""
-
+    # 22
+    async def the_same_cell_moves_again(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
-        await self.name_cells(named=(ctx.a, ctx.b, c), at_once=(c,))
+        await self.name_cells(named=(ctx.a, ctx.b, c))
+        await self.open_window(c, record)
         await self.one_hold(record, c, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the second move")
 
-    # 22
+    # 23
     async def the_rows_say_moved_and_nothing_else_ran(self, record: StepRecord) -> None:
         ctx = self.ctx
         # Every window is open and every cell is named: a cell that is in the store must start nothing.
@@ -434,8 +535,8 @@ class StoreMove:
         await self.rollout_runs()
         counts = {tenant.label: len(self.watch.of(tenant)) for tenant in ctx.tenants}
         record.evidence["upgrade_holds"] = counts
-        if counts != {"A": 1, "B": 3, "C": 3}:
-            raise StepFailure(f"the cells went through {counts} upgrade holds, not A 1, B 3 and C 3")
+        if counts != {"A": 1, "B": 4, "C": 3}:
+            raise StepFailure(f"the cells went through {counts} upgrade holds, not A 1, B 4 and C 3")
 
 
 # (number, the proof, the proofs it needs). A step record takes its name from the method.
@@ -445,11 +546,12 @@ PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tupl
     (15, StoreMove.the_canary_moves_inside_its_update, (14,)),
     (16, StoreMove.a_named_cell_that_waits_for_the_update_moves_inside_it, (15,)),
     (17, StoreMove.an_update_alone_does_not_repeat_a_failed_move, (15,)),
-    (18, StoreMove.the_operator_permits_a_second_attempt, (17,)),
-    (19, StoreMove.a_moved_cell_survives_a_restart_and_backs_up, (16,)),
-    (20, StoreMove.the_way_back_keeps_every_later_save, (19,)),
-    (21, StoreMove.the_same_cell_moves_again_at_once, (20,)),
-    (22, StoreMove.the_rows_say_moved_and_nothing_else_ran, (18, 21)),
+    (18, StoreMove.a_move_that_stops_halfway_leaves_a_whole_cell, (17,)),
+    (19, StoreMove.the_operator_permits_another_attempt, (18,)),
+    (20, StoreMove.a_moved_cell_survives_a_restart_and_backs_up, (16,)),
+    (21, StoreMove.the_way_back_keeps_every_later_save, (20,)),
+    (22, StoreMove.the_same_cell_moves_again, (21,)),
+    (23, StoreMove.the_rows_say_moved_and_nothing_else_ran, (19, 22)),
 ]
 
 

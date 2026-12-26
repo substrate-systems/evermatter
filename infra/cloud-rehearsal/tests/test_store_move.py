@@ -32,10 +32,10 @@ def test_every_proof_needs_only_earlier_ones() -> None:
 
 
 def test_the_settings_are_what_cellctl_parses() -> None:
-    settings = dict(item.split("=", 1) for item in store_move.store_settings(named=["a", "b"], back=["c"], at_once=["a"], retry={"b": "f0"}))
+    settings = dict(item.split("=", 1) for item in store_move.store_settings(named=["a", "b"], back=["c"], retry={"b": "f0"}))
     assert {name: json.loads(value) for name, value in settings.items()} == {
         "CELLCTL_STORE_MIGRATION_CELL_IDS": ["a", "b"], "CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS": ["c"],
-        "CELLCTL_STORE_MIGRATION_IMMEDIATE_CELL_IDS": ["a"], "CELLCTL_STORE_MIGRATION_RETRY_AFTER": {"b": "f0"}}
+        "CELLCTL_STORE_MIGRATION_RETRY_AFTER": {"b": "f0"}}
 
 
 def row(kind: str | None, minute: int) -> dict:

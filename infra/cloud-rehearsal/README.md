@@ -297,13 +297,13 @@ The exit code is 0 only when every proof passed. The mode never gates a node.
 
 Dispatch it with `gh workflow run cloud-rehearsal.yml -f mode=store-move`. It runs after steps 1 to 3 on the P3 storage domain, so each move takes the stopped backup first.
 
-Three cells hold pages on an image whose store capability is withheld. cellctl then does each move from the chart values that an operator edits:
+Three cells hold pages, a record collection and a plan on an image whose store capability is withheld. cellctl then does each move from the chart values that an operator edits:
 
-- Cell B is named too early. Its attempt fails, it keeps its files, and an open window starts no second attempt. After the update, `storeMigrationRetryAfter` permits one, and it succeeds.
+- Cell B is named too early. Its attempt fails, it keeps its files, and an open window starts no second attempt. After the update, `storeMigrationRetryAfter` permits one, which stops halfway because two page names differ only by case. The cell must still serve its pages, records and plan, and take a backup. The next permitted attempt succeeds.
 - Cell A, the canary, moves inside its own update.
-- Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs, at once and outside its window.
+- Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs.
 
-After every step the mode reads each page the cell ever acknowledged, then saves one more. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
+After every step the mode reads each page, record and plan item the cell ever acknowledged, then saves one more of each. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
 
 The mode does not measure a large vault. `store-mode-measure` does that.
 
