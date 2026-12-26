@@ -2120,7 +2120,7 @@ def fitted_recall(
         write_intake,
         write_intake_recall,
     )
-    from .read_door import in_door, left_out
+    from .read_door import fit_basis, in_door, left_out, note_fit
 
     whole, added = reply, {key: reply[key] for key in appended}
     pending = None
@@ -2146,6 +2146,7 @@ def fitted_recall(
         policy_in_full=policy_in_full,
     )
     size_left = size - reporting_detail.room(vault_root)
+    proof = fit_basis(released, added, size_left)
     form = write_intake_recall.WHOLE
     room = notices.room(form)
     fitted = fit(size_left - room)
@@ -2182,7 +2183,9 @@ def fitted_recall(
         left_out(whole, reply)
     if pending is not None and "update_notice" in reply and not pending[1]():
         del reply["update_notice"]
-    return notices.send(reply, form)
+    result = notices.send(reply, form)
+    note_fit(proof, result, bool(fitted.cut))
+    return result
 
 
 def peek_request_id() -> str | None:

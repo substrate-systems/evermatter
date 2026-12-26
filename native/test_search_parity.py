@@ -56,6 +56,8 @@ from evermatter import (  # noqa: E402
     ocr_facts,
     preserve,
     ranking_config,
+    read_door_release,
+    read_door_search,
     read_engine_client,
     read_engine_search_state,
     scene_frames,
@@ -142,6 +144,17 @@ async def python_search(client, args: dict) -> dict:
     return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
+def proven(root: Path, reply: read_engine_client.EngineReply, *, search: bool = False,
+           due_rows: list[dict] | tuple = ()) -> read_engine_client.EngineReply:
+    """The engine's reply, once the door's own proof accepts it. Catches a reply that the door would hand back every time:
+    nothing would compare it with Python's then, and no comparison would say so."""
+    if reply.served:
+        faults = read_door_release.read(root, reply, due_rows=due_rows).check(
+            root, reply.reply, read_door_search.logged_paths(reply) if search else None, search=search)
+        assert not faults, (faults, reply.records, reply.reply)
+    return reply
+
+
 def engine_search(engine_client, root: Path, args: dict, **search) -> read_engine_client.EngineReply:
     """Ask the engine as the door will. ``search`` replaces members of the frame's ``state.search``."""
     frame = owner_frame(root)
@@ -152,7 +165,7 @@ def engine_search(engine_client, root: Path, args: dict, **search) -> read_engin
     for name in (vectors and vectors["sidecar"]["file"], images.get("file"), state["values"]["file"]):
         if name and (folder / name).exists():
             frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
-    return engine_client.request("search", args, **frame)
+    return proven(root, engine_client.request("search", args, **frame), search=True)
 
 
 def logged_searches(log: Path) -> list[dict]:
@@ -199,7 +212,9 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     beside = {path for path, unit in ours if (path, unit) not in released}
     # A link that shows its page's title names that page too.
     links = {name for hit in oracle["hits"] for name in re.findall(r"\[\[([^]|#]+)", hit.get("excerpt", ""))}
-    beside -= {path for path, unit in ours if unit is None and heading(path) in links}
+    beside -= {path for path, unit in ours if unit is None
+               and {heading(path), Path(path).stem, path.removesuffix(".md")} & links}
+    beside -= {f"{path}.md" for path, hit in zip(shown, oracle["hits"], strict=True) if "id" not in hit}
     assert [unit for unit in ours if unit in released] == released, shape
     assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
     # A dataset's values leave at the full level or not at all, so the door must know them.
