@@ -12499,7 +12499,7 @@ def invoke_command(
         read_only = False
     # A write that goes outside the writer (a redeemed save, a transfer cancel) is counted read-only here, but its
     # reply must keep the unbounded census walk: a cut would hide a committed outcome behind the audit refusal.
-    census_walk_bounded = read_only and not invocation_writes_outside_writer(command, kwargs)
+    pure_read = read_only and not invocation_writes_outside_writer(command, kwargs)
 
     active_surface = capabilities_module.current_active_surface()
     request_bound_surface = (
@@ -12614,9 +12614,7 @@ def invoke_command(
         # keeps its target literal in every mode, so a preview (validate_only, dry_run) names the
         # page its commit acts on, and a write outside the writer stays a write.
         reads = _INVOCATION_READS.set(command.read_only)
-        answers = _INVOCATION_ANSWERS.set(
-            read_only and not invocation_writes_outside_writer(command, kwargs)
-        )
+        answers = _INVOCATION_ANSWERS.set(pure_read)
         try:
             if worker_route is not None:
                 from . import foreground_priority
@@ -12742,7 +12740,7 @@ def invoke_command(
     # the way out, so an except-block outside it records credential blocks into
     # a collector that is already gone, and emits no receipt for a governed read
     # that touched withheld items before failing.
-    from . import access, published_admission
+    from . import access, published_admission, state_paths
     from .collection_store import preview as store_preview
     from .governance import artifact_census, companions, lifecycle, policy
     from .governance.authorization_request import (
@@ -12891,8 +12889,12 @@ def invoke_command(
                         # counted read-only commits nothing in its request, so it keeps the pin and its catch-up.
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
-                # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
+                # Direct reads need the same placement scope as reads beside the writer. End it
+                # before the terminal filter and receipt, which must see current placement.
+                with (
+                    body_meter as measured, call_spans.span("command.body", measured, uncovered=True),
+                    state_paths.resolution_scope() if pure_read else nullcontext(),
+                ):
                     result = _invoke()
                 body_returned = True
                 # A save's preview reads its earlier standing choices in this request's snapshot.
@@ -12919,7 +12921,7 @@ def invoke_command(
                 with (
                     call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
                     # A cold census walk stops at the deadline here, where the cut becomes the fixed refusal below.
-                    artifact_census.walks_within_request_budget() if census_walk_bounded else nullcontext(),
+                    artifact_census.walks_within_request_budget() if pure_read else nullcontext(),
                     exact_report_paths(retained_report.exact_paths) if retained_report is not None else nullcontext(),
                     held_report_evidence(retained_report.held_evidence)
                     if retained_report is not None else nullcontext(),
@@ -12983,9 +12985,9 @@ def invoke_command(
                             if error_checkpoint is not None:
                                 error_checkpoint()
                             # A fatal signal runs with no checkpoint by design, so only an Exception may meet the cut.
-                            bounded = census_walk_bounded and isinstance(error, Exception)
+                            bounded = pure_read and isinstance(error, Exception)
                             with (
-                                call_spans.span("command.terminal_filter"),
+                                call_spans.span("command.terminal_filter"), published_admission.deciding(own=True),
                                 artifact_census.walks_within_request_budget() if bounded else nullcontext(),
                             ):
                                 postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)

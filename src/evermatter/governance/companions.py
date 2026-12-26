@@ -11,8 +11,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from .. import media_types, originals, reserved_paths, vault
-from ..kbdir import managed_join, managed_root_rel
+from .. import media_types, originals, published_admission, reserved_paths, vault
+from ..kbdir import managed_join, managed_root_rel, managed_state
 
 SEMANTIC_KEYS = ("projects", "tags", "types", "classes")
 CompanionReason = Literal[
@@ -351,6 +351,33 @@ def classify_proposed_sibling(artifact_path: str, *, artifact_sha256: str,
     return result
 
 
+# Keep one bounded inventory in a pinned request. Larger walks still answer in full.
+_DISK_CARD_LIMIT = 4096
+
+
+def _reopen_dataset_documents(root: Path, inventory, view, declared: frozenset[str]):
+    """Recheck disk files at their physical spellings and read claims from the pinned store."""
+    for path, identity, digest in inventory:
+        try:
+            document = reserved_paths.read_generic_bytes(root, path, physical=True)
+        except reserved_paths.ReservedPathLeafError as error:
+            raise CompanionClassificationError("companion_unsafe") from error
+        if document.identity != identity or _digest(document) != digest:
+            raise CompanionClassificationError("companion_unsafe")
+        yield path, document
+
+    # Apply the same root, reserved-name and Markdown checks as the original merged listing.
+    for path in declared:
+        if not path.startswith(managed_join("")) or not path.casefold().endswith(".md"):
+            continue
+        if reserved_paths.classify_logical(path).blocked:
+            continue
+        page = view.page(path)
+        if page is None:
+            raise CompanionClassificationError("companion_unsafe")
+        yield path, reserved_paths.GenericFileSnapshot(page.body, None, page.meta.mtime)
+
+
 def _dataset_documents(vault_root, artifact_path: str, pages: tuple[str, ...] | None):
     from ..vault_store import mode, read
 
@@ -358,23 +385,44 @@ def _dataset_documents(vault_root, artifact_path: str, pages: tuple[str, ...] | 
         for path in pages:
             yield path, _read_companion(vault_root, path)
         return
+    root = Path(vault_root)
     select = None
-    if mode.store_mode_for_reads(Path(vault_root)):
-        # The store names the pages that declare this artifact, so the listing reads no other stored page.
-        with read.snapshot(Path(vault_root)) as view:
-            others = view.page_paths() - view.pages_declaring("data_file", artifact_path)
+    memo = None
+    if mode.store_mode_for_reads(root):
+        # The terminal filter opens its own decision set even when it shares the body's store snapshot.
+        phase = published_admission.request_decisions()
+        memo = read.request_memo(root) if phase is not None else None
+        key = (__name__, "disk_cards")
+        binding = (phase, managed_state())
+        kept = memo.get(key) if memo is not None else None
+        with read.snapshot(root) as view:
+            declared = view.pages_declaring("data_file", artifact_path)
+            if kept is not None and kept[0] == binding:
+                yield from _reopen_dataset_documents(root, kept[1], view, declared)
+                return
+            others = view.page_paths() - declared
 
         def select(entries):
             return [name for name, _kind in entries if managed_join(name) not in others]
     try:
-        entries = reserved_paths.list_generic_tree(vault_root, managed_root_rel(), recursive=True, select=select)
+        entries = reserved_paths.list_generic_tree(root, managed_root_rel(), recursive=True, select=select)
     except reserved_paths.ReservedPathLeafError as error:
         raise CompanionClassificationError("companion_unsafe") from error
+    inventory = []
     for entry in entries:
-        if entry.markdown is not None:
-            yield managed_join(entry.relative_path), reserved_paths.GenericFileSnapshot(
-                entry.markdown, entry.identity, entry.mtime or 0.0,
-            )
+        if entry.markdown is None:
+            continue
+        path = managed_join(entry.relative_path)
+        document = reserved_paths.GenericFileSnapshot(entry.markdown, entry.identity, entry.mtime or 0.0)
+        # Only the disk portion is common to all artifacts. Never publish a partial inventory.
+        if memo is not None and entry.identity is not None:
+            if len(inventory) == _DISK_CARD_LIMIT:
+                memo = None
+            else:
+                inventory.append((path, entry.identity, _digest(document)))
+        yield path, document
+    if memo is not None:
+        memo[key] = (binding, inventory)
 
 
 def _dataset_cards(vault_root, artifact_path: str, pages: tuple[str, ...] | None = None):

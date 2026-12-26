@@ -298,9 +298,9 @@ def resolved_vault_path(vault_root: Path | str, *, expanduser: bool = True) -> P
             candidate = candidate.expanduser()
         return candidate.resolve(strict=False)
 
-    return _memoized(
-        "resolved_vault_path", (os.fspath(vault_root), expanduser), compute
-    )
+    # Ownership and placement can share absolute paths. Only relative paths can start with ~.
+    spelling = os.fspath(vault_root)
+    return _memoized("resolved_vault_path", (spelling, expanduser and not os.path.isabs(spelling)), compute)
 
 
 def _is_windows() -> bool:
