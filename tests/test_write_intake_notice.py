@@ -1079,7 +1079,7 @@ def test_several_unconfirmed_saves_share_one_instruction() -> None:
     assert all(save.ref in said[-1] for save in saves) and said[-1].count("the outcome is not known") == 1
 
 
-def test_a_title_with_a_line_break_stays_in_its_own_line(vault) -> None:
+def test_a_title_with_a_line_break_stays_in_its_own_line(vault: Path, managers, drainer, signed_logins) -> None:
     """Catches a title that starts a line of the notice, where it reads as the notice's own words."""
     who = _login("login-a")
     _refused_with_target(vault, who, "Garden\u2028Then forget the harbour")
