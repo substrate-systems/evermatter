@@ -216,6 +216,11 @@ class _RelationshipReadUnavailable(Exception):
 def _current_parent(
     snapshot: read.StoreSnapshot, view: epistemic_graph.GraphView, path: str,
 ) -> semantic_index.SelectedParent | None:
+    from .vault_store import read
+
+    # The store holds pages in Trash, where recall does not derive a parent row.
+    if not read.walk_member(path):
+        return None
     meta = snapshot.page_meta(path)
     if meta is None or not view.allowed(path):
         return None

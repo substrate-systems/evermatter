@@ -1192,7 +1192,7 @@ def parser_notice(parser_pass: ParserPass | None) -> dict | None:
     return {"notice": PARSER_PASS_SUMMARY, "lag": figures, "degraded": [PARSER_PASS_LANE]}
 
 
-def registry_notice(state: StoreReadiness) -> dict | None:
+def registry_notice(state: StoreReadiness, *, include_pending_pages: bool = True) -> dict | None:
     """The notice and lag figures for a reader to attach, or None when the registry is current.
 
     A reader serves the rows of its snapshot in every state: a pass re-derives pages in path order
@@ -1201,7 +1201,7 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     """
     from . import rederive
 
-    behind = state.derived_pending or state.derived_failed
+    behind = include_pending_pages and (state.derived_pending or state.derived_failed)
     if state.registry == rederive.CURRENT and not behind:
         return None
     parser = parser_notice(state.parser_pass)
@@ -1234,13 +1234,13 @@ def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
-def request_registry_notice(vault_root: Path) -> dict | None:
+def request_registry_notice(vault_root: Path, *, include_pending_pages: bool = True) -> dict | None:
     """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return None
     try:
-        return registry_notice(readiness(root))
+        return registry_notice(readiness(root), include_pending_pages=include_pending_pages)
     except connection.CollectionStoreError as error:
         if error.code != NOT_ACTIVE:
             raise

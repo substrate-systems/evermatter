@@ -3,8 +3,10 @@
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
 import time
+from contextlib import closing
 from dataclasses import replace
 
 import pytest
@@ -30,18 +32,24 @@ from evermatter import (
     semantic_index,
     semantic_writes,
     session_units,
+    state_migration,
+    state_paths,
     unit_corrections,
     unit_edges,
     vault_portability,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
+from evermatter.collection_store import connection, preview
+from evermatter.governance import egress, policy
 from evermatter.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     library_scope,
+    owner_principal,
     request_scope,
 )
+from evermatter.server_rest import RestJSONResponse
 from evermatter.vault_store import (
     derivation,
     held,
@@ -53,6 +61,24 @@ from evermatter.vault_store import (
 )
 from evermatter.vault_store import read as store_read
 from evermatter.vocabulary import registry as vocabulary_registry
+
+
+def store_without_extra_pages(root, other):
+    """Copy the common fixture before adding pages that only one vault will ever hold."""
+    shutil.copytree(root, other)
+    state = state_paths.vault_state_dir(other)
+    state.mkdir(parents=True)
+    manifest = state_migration._load_manifest(state_paths.vault_state_dir(root), vault_root=root)
+    manifest["vault_identity"] = state_paths.vault_state_key(other)
+    state_migration._write_manifest(state, manifest)
+    with closing(sqlite3.connect(connection.store_path(root))) as source:
+        with closing(sqlite3.connect(connection.store_path(other))) as destination:
+            source.backup(destination)
+    return other
+
+
+def reply_bytes(reply):
+    return RestJSONResponse(reply).body
 
 
 def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes(
@@ -1771,6 +1797,18 @@ def test_inbound_keeps_stored_links_apart_from_written_links(served, writer):  #
     assert shorthand["stored_links"] == reply["stored_links"]
     assert reply["inbound"] == []
     assert reply["count"] == 0
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a written reference.",
+        puts=(write.PagePut(ALPHA, f"# Alpha\n\nSee [[{target.removesuffix('.md')}]].\n".encode()),),
+    ))
+    with library_scope():
+        mixed = commands.op_list_inbound_links(served, target=target)
+    assert next(iter(mixed)) == "stored_links"
+    [written] = mixed["inbound"]
+    assert written["path"] == ALPHA
+    assert mixed["count"] == mixed["stored_links"]["incoming"]["total"] == 1
+    outcome = mixed["stored_links"]["outcome"].lower()
+    assert "one stored link" in outcome and "one link is written" in outcome
 
 
 def test_deleting_a_page_names_its_stored_inbound_links(served, writer, monkeypatch):  # noqa: F811
@@ -1793,6 +1831,77 @@ def test_deleting_a_page_names_its_stored_inbound_links(served, writer, monkeypa
         )
     assert next(iter(unchecked)) == "stored_links_unchecked"
     assert unchecked["inbound_link_count"] == 0
+
+
+@pytest.fixture
+def linked_picture(served, writer):  # noqa: F811
+    from test_attachment_source_ingestion import _PNG
+
+    original = "Knowledge Base/Notes/Charts/marker.png"
+    companion = f"{original}.md"
+    (served / original).parent.mkdir(parents=True, exist_ok=True)
+    (served / original).write_bytes(_PNG)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a picture of the marker.",
+        puts=(
+            write.PagePut(SIGNAL, b"# Signal\n\n- [rule] Use the marker. ^lamp\n"),
+            write.PagePut(companion, f"---\ntitle: Marker picture\ndata_file: {original}\n---\n\n# Marker\n".encode()),
+        ),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("lamp", SIGNAL, "lamp"),),
+            added=(relationships.Relationship("marker-link", "lamp", "supports", target_page_path=companion),),
+        ),
+    ))
+    return original, companion
+
+
+def test_deleting_an_ordinary_picture_names_links_to_its_remaining_page(served, linked_picture):  # noqa: F811
+    original, companion = linked_picture
+    with library_scope():
+        reply = commands.op_delete(served, path=original, confirm=True)
+        remaining = commands.op_read_memory(served, path=companion)
+    assert next(iter(reply)) == "stored_links"
+    [item] = reply["stored_links"]["incoming"]["items"]
+    assert (item["source_path"], item["source_anchor"], item["target_path"]) == (SIGNAL, "lamp", companion)
+    assert reply["inbound_link_count"] == 0
+    assert not (served / original).exists()
+    assert (served / reply["trash_path"]).is_file()
+    assert remaining["path"] == companion
+
+
+def test_restricted_delete_matches_a_vault_without_the_linking_page(served, writer, tmp_path):  # noqa: F811
+    import time_machine
+    from test_read_views import VIEW, _declare
+    from test_vault_store_rederive import store_writer
+
+    target = "Knowledge Base/Notes/Charts/Marker.md"
+    _declare(served, ("Notes/Charts/**",))
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a marker note.", puts=(write.PagePut(target, b"# Marker\n"),),
+    ))
+    control = store_without_extra_pages(served, tmp_path / "without-linking-page")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a separate reading.",
+        puts=(write.PagePut(SIGNAL, b"# Signal\n\n- [rule] Use the marker. ^lamp\n"),),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("lamp", SIGNAL, "lamp"),),
+            added=(relationships.Relationship("marker-link", "lamp", "supports", target_page_path=target),),
+        ),
+    ))
+    with library_scope():
+        assert commands.op_read_memory(served, path=target)["stored_links"]["incoming"]["total"] == 1
+    caller = owner_principal(surface="mcp").with_read_view(VIEW)
+    with time_machine.travel("2026-03-01T12:00:00Z", tick=False), request_scope(caller):
+        assert "stored_links" not in commands.op_read_memory(served, path=target)
+        reply = commands.op_delete(served, path=target, confirm=True)
+        with store_writer(control) as bound, preview.offline_owner(control, bound, production=False):
+            without = commands.op_delete(control, path=target, confirm=True)
+    assert reply_bytes(reply) == reply_bytes(without)
+    assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
+    assert reply["inbound_link_count"] == 0
+    assert reply["trash_path"]
 
 
 def test_page_reads_use_legacy_rows_before_the_graph_and_change_no_rows(served, writer, monkeypatch):  # noqa: F811
@@ -1843,24 +1952,30 @@ def test_page_reads_use_legacy_rows_before_the_graph_and_change_no_rows(served, 
     assert [item["id"] for item in incoming["items"]] == ["new-link"]
 
 
-def test_restricted_page_read_carries_no_trace_of_a_withheld_target(served, writer):  # noqa: F811
+def test_restricted_reads_hide_withheld_targets(served, writer, tmp_path):  # noqa: F811
     restrict_external(served, 'tags: ["secret"]')
-    _claim_with_stored_links(served, writer, 2, secret=(1,))
-    withheld = "Knowledge Base/Notes/Observations/Pier 01.md"
+    _claim_with_stored_links(served, writer, 2)
+    control = store_without_extra_pages(served, tmp_path / "without-withheld")
+    withheld = "Knowledge Base/Notes/Observations/Pier 02.md"
     absent = "Knowledge Base/Notes/Observations/Missing Pier.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a separate pier note.",
+        puts=(write.PagePut(withheld, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+    ))
+    with library_scope():
+        commands.op_observe_memory(
+            served, path=SIGNAL, operation="assess", unit="lamp", reason="Keep the pier link.",
+            relations=[{"kind": "supports", "target": f"[[{withheld}]]"}],
+        )
+        assert commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]["total"] == 3
     with request_scope(EXTERNAL):
-        with_withheld = commands.op_read_memory(served, path=SIGNAL)
+        reply = commands.op_read_memory(served, path=SIGNAL)
+        assert reply["stored_links"]["outgoing"]["total"] == 2
+        assert reply_bytes(reply) == reply_bytes(commands.op_read_memory(control, path=SIGNAL))
         target = commands.op_list_inbound_links(served, target=withheld)
-        missing = commands.op_list_inbound_links(served, target=absent)
-    assert with_withheld["stored_links"]["outgoing"]["total"] == 1
-    assert json.dumps(target) == json.dumps(missing)
-    with writer.handle.transaction() as tx:
-        tx.execute("DELETE FROM store_relationship_history WHERE relationship_id IN ("
-                   "SELECT id FROM store_relationships WHERE target_page_path=?)", (withheld,))
-        tx.execute("DELETE FROM store_relationships WHERE target_page_path=?", (withheld,))
-    with request_scope(EXTERNAL):
-        without_link = commands.op_read_memory(served, path=SIGNAL)
-    assert json.dumps(with_withheld) == json.dumps(without_link)
+        for root, path in ((control, withheld), (served, absent)):
+            assert reply_bytes(target) == reply_bytes(commands.op_list_inbound_links(root, target=path))
+        assert target == {"inbound": [], "count": 0}
 
 
 def test_inbound_cursor_counts_visible_links_once_per_page(served, writer):  # noqa: F811
@@ -1887,13 +2002,68 @@ def test_inbound_cursor_counts_visible_links_once_per_page(served, writer):  # n
         incoming = first["stored_links"]["incoming"]
         assert list(incoming) == ["status", "total", "next_after", "items"]
         second = commands.op_list_inbound_links(served, target=target, limit=1, continuation=incoming["next_after"])
-        with pytest.raises(ValueError, match="INVALID_CONTINUATION"):
-            commands.op_list_inbound_links(served, target=target, continuation="stored:damaged")
     following = second["stored_links"]["incoming"]
     assert incoming["total"] == following["total"] == 2
     assert set(second) == {"stored_links"}
     assert "next_after" not in following
     assert [item["id"] for item in incoming["items"] + following["items"]] == ["first", "second"]
+
+    restrict_external(served, f'paths: ["{origin}"]')
+    with request_scope(EXTERNAL):
+        refusals = []
+        for path in (target, origin, "Knowledge Base/Notes/Missing.md"):
+            with pytest.raises(ValueError, match="INVALID_CONTINUATION") as caught:
+                commands.op_list_inbound_links(served, target=path, continuation="stored:damaged")
+            refusals.append(str(caught.value).encode("utf-8"))
+    assert len(set(refusals)) == 1
+
+
+def test_inbound_picture_path_and_companion_basename_find_the_same_stored_links(served, linked_picture):  # noqa: F811
+    original, companion = linked_picture
+    targets = (original, companion, "marker.png")
+    with library_scope():
+        replies = [commands.op_list_inbound_links(served, target=target) for target in targets]
+    for target, reply in zip(targets, replies, strict=True):
+        assert next(iter(reply)) == "stored_links", target
+        assert reply["stored_links"] == replies[0]["stored_links"]
+    [item] = replies[0]["stored_links"]["incoming"]["items"]
+    assert (item["source_path"], item["source_anchor"], item["target_path"]) == (SIGNAL, "lamp", companion)
+
+
+def test_inbound_derived_mentions_continue_without_repeating_stored_links(served, writer):  # noqa: F811
+    from test_vault_store_graph_readers import ENTITY, mention_pages
+
+    pages = mention_pages(hidden=0)
+    pages["Knowledge Base/Notes/Another use.md"] = "# Another use\n\nFlint Registry checked the log.\n"
+    pages[SIGNAL] = "# Signal\n\n- [rule] Use the log. ^lamp\n"
+    chart = "Knowledge Base/Notes/Charts/Chart.md"
+    pages[chart] = "# Chart\n"
+    pages["Knowledge Base/Notes/Surveys/Chart.md"] = "# Chart\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the registry and its uses.",
+        puts=tuple(write.PagePut(path, body.encode()) for path, body in pages.items()),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("lamp", SIGNAL, "lamp"),),
+            added=(
+                relationships.Relationship("registry-link", "lamp", "supports", target_page_path=ENTITY),
+                relationships.Relationship("chart-link", "lamp", "supports", target_page_path=chart),
+            ),
+        ),
+    ))
+    derivation.drain(served, writer)
+    with library_scope():
+        first = commands.op_list_inbound_links(served, target=ENTITY, limit=1)
+        cursor = first["derived_mentions"]["continuation"]
+        second = commands.op_list_inbound_links(served, target=ENTITY, limit=1, continuation=cursor)
+        ambiguous = commands.op_list_inbound_links(served, target="Chart")
+    assert first["stored_links"]["incoming"]["total"] == 1
+    assert not {"stored_links", "stored_links_unchecked"} & second.keys()
+    assert not {"stored_links", "stored_links_unchecked"} & ambiguous.keys()
+    assert "continuation" not in second["derived_mentions"]
+    assert [
+        row["path"] for reply in (first, second) for row in reply["derived_mentions"]["mentions"]
+    ] == ["Knowledge Base/Notes/Another use.md", "Knowledge Base/Notes/Visible use.md"]
 
 
 def test_replaced_source_links_follow_two_corrections_without_an_old_anchor(
@@ -1950,18 +2120,68 @@ def test_replaced_source_links_follow_two_corrections_without_an_old_anchor(
         old_inbound = commands.op_list_inbound_links(served, target=old.path)
         new_inbound = commands.op_list_inbound_links(served, target=current.path)
         assert old_inbound["stored_links"] == new_inbound["stored_links"]
-    restrict_external(served, f'paths: ["{current.path}"]')
-    with writer.handle.transaction() as tx:
-        tx.execute(
-            "UPDATE graph_nodes SET metadata=json_set(metadata, '$.structural.parent_source_hash', 'earlier') "
-            "WHERE node_key=?",
-            (f"file:{old.path}",),
+        assert old_inbound["stored_links"]["incoming"]["total"] == 2
+        assert {item["source_anchor"] for item in old_inbound["stored_links"]["incoming"]["items"]} == {"lamp"}
+
+
+def test_a_link_to_a_corrected_source_requires_both_versions(
+    served, writer, source_schema, tmp_path, monkeypatch,  # noqa: F811
+):
+    import time_machine
+    from test_vault_store_rederive import store_writer
+
+    from evermatter import add
+
+    _claim_with_stored_links(served, writer, 0)
+    with library_scope():
+        with time_machine.travel("2026-02-01T12:00:00Z", tick=False):
+            old = add.add(
+                served, source_schema, title="Quay plan", source_type="session", content="Use the east quay.",
+            )
+        expected_hash = commands.op_read_memory(served, path=old.path)["content_hash"]
+        control = store_without_extra_pages(served, tmp_path / "without-link")
+        commands.op_observe_memory(
+            served, path=SIGNAL, operation="assess", unit="lamp", reason="Keep the quay plan.",
+            relations=[{"kind": "supports", "target": old.ref}],
         )
+
+        def correct(root):
+            current = add.add(
+                root, source_schema, title="Revised quay plan", source_type="session", content="Use the west quay.",
+                correction={"supersedes": old.ref, "expected_hash": expected_hash, "reason": "The route changed."},
+            )
+            restrict_external(root, f'paths: ["{current.path}"]')
+            return current.path
+
+        with monkeypatch.context() as fixed, time_machine.travel("2026-03-01T12:00:00Z", tick=False):
+            fixed.setattr(memory_refs, "new_id", lambda: "00000000-0000-4000-8000-000000000033")
+            current = correct(served)
+            with store_writer(control) as bound, preview.offline_owner(control, bound, production=False):
+                control_current = correct(control)
+
     with request_scope(EXTERNAL):
         private = commands.op_read_memory(served, path=SIGNAL)
-        assert "stored_links" not in private and "stored_links_unchecked" not in private
-        with pytest.raises(ValueError, match="NOT_FOUND"):
-            commands.op_read_memory(served, path=old.path)
+        assert not {"stored_links", "stored_links_unchecked"} & private.keys()
+        errors = []
+        for root in (served, control):
+            assert commands.op_read_memory(root, path=old.path, follow_corrections=False)["path"] == old.path
+            with pytest.raises(ValueError, match="NOT_FOUND") as caught:
+                commands.op_read_memory(root, path=old.path)
+            errors.append(str(caught.value).encode("utf-8"))
+        assert errors[0] == errors[1]
+
+    for root, successor in ((served, current), (control, control_current)):
+        scope = policy.governance_root(root) / "scopes" / "secret.yaml"
+        scope.write_text(scope.read_text().replace(successor, old.path))
+    with request_scope(EXTERNAL):
+        private = commands.op_read_memory(served, path=SIGNAL)
+        assert reply_bytes(private) == reply_bytes(commands.op_read_memory(control, path=SIGNAL))
+        assert not {"stored_links", "stored_links_unchecked"} & private.keys()
+        inbound = commands.op_list_inbound_links(served, target=current)
+        assert reply_bytes(inbound) == reply_bytes(commands.op_list_inbound_links(control, target=control_current))
+        reply = commands.op_read_memory(served, path=current)
+        assert reply_bytes(reply) == reply_bytes(commands.op_read_memory(control, path=control_current))
+        assert not {"stored_links", "stored_links_unchecked"} & reply.keys()
 
 
 def test_a_rich_unit_update_without_kind_keeps_its_written_link_and_saves_the_other(
@@ -2151,24 +2371,27 @@ def test_deleting_a_folder_reports_links_only_from_outside_it(served, writer):  
     folder = "Knowledge Base/Notes/Charts"
     inside = f"{folder}/Inside.md"
     chart = f"{folder}/Map.md"
+    inset = f"{folder}/Inset.md"
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Keep the chart and its remarks.",
         puts=(
             write.PagePut(SIGNAL, b"# Signal\n\n- [rule] Outside this folder. ^lamp\n"),
             write.PagePut(inside, b"# Inside\n\n- [rule] Inside this folder. ^map\n"),
             write.PagePut(chart, b"# Map\n"),
+            write.PagePut(inset, b"# Inset\n"),
         ),
         relationship_change=relationships.Change(
             actor="owner",
             identities=(relationships.UnitIdentity("outer", SIGNAL, "lamp"), relationships.UnitIdentity("inner", inside, "map")),
             added=(
                 relationships.Relationship("external-link", "outer", "supports", target_page_path=chart),
-                relationships.Relationship("internal-link", "inner", "supports", target_page_path=chart),
+                relationships.Relationship("internal-link", "inner", "supports", target_page_path=inset),
             ),
         ),
     ))
     with library_scope():
         answer = commands.op_delete(served, path=folder, confirm=True, recursive=True)
+    assert next(iter(answer)) == "stored_links"
     assert answer["inbound_link_count"] == 0
     [link] = answer["stored_links"]["incoming"]["items"]
     assert answer["stored_links"]["incoming"]["total"] == 1 and link["source_path"] == SIGNAL
@@ -2203,9 +2426,16 @@ def test_a_markdown_original_and_its_page_show_the_same_incoming_links(served, w
             assert [edge["target_path"] for edge in listed["items"]] == [original, companion]
 
 
-def test_stored_links_follow_the_anchor_through_external_edits(served, writer):  # noqa: F811
-    origin = b"# Signal\n\n- [rule] Use the chart. ^lamp\n- [rule] Check the tide. ^tide\n"
-    target = b"# Chart\n\n- [rule] The tide is high. ^chart\n"
+def test_stored_links_follow_the_anchor_through_external_edits(served, writer, monkeypatch):  # noqa: F811
+    retired_line = "- [rule] Take a sounding. ^sounding"
+    outside_line = "- [rule] Mark the channel. ^channel"
+    origin = (
+        f"# Signal\n\n- [rule] Use the chart. ^lamp\n- [rule] Check the tide. ^tide\n"
+        f"{retired_line}\n{outside_line}\n"
+    ).encode()
+    chart_id = "00000000-0000-4000-8000-000000000022"
+    chart_header = f"---\nexomem_id: {chart_id}\n---\n\n# Chart\n".encode()
+    target = chart_header + b"\n- [rule] The tide is high. ^chart\n"
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Record the lines.",
         puts=(write.PagePut(SIGNAL, origin), write.PagePut(BETA, target)),
@@ -2215,47 +2445,103 @@ def test_stored_links_follow_the_anchor_through_external_edits(served, writer): 
                 relationships.UnitIdentity("lamp", SIGNAL, "lamp"),
                 relationships.UnitIdentity("tide", SIGNAL, "tide"),
                 relationships.UnitIdentity("chart", BETA, "chart"),
+                relationships.UnitIdentity("sounding", SIGNAL, "sounding"),
+                relationships.UnitIdentity("channel", SIGNAL, "channel"),
             ),
             added=(
                 relationships.Relationship("to-unit", "lamp", "supports", target_unit_id="chart"),
-                relationships.Relationship("to-page", "tide", "supports", target_page_path=BETA),
+                relationships.Relationship(
+                    "to-page", "tide", "supports", target_page_path=BETA,
+                    target_page_ref=f"exomem://memory/{chart_id}",
+                ),
                 relationships.Relationship("same-page", "tide", "supports", target_unit_id="lamp"),
+                relationships.Relationship("sounding-link", "sounding", "supports", target_page_path=BETA),
+                relationships.Relationship("channel-link", "channel", "supports", target_page_path=BETA),
             ),
         ),
     ))
-    with library_scope():
-        for layout, outgoing, incoming in (
-            (origin, ["to-unit", "same-page", "to-page"], ["to-page", "to-unit"]),
-            (origin.replace(b"Use the chart", b"Use the late chart"), ["to-unit", "same-page", "to-page"], ["to-page", "to-unit"]),
-            (origin.replace(b"^lamp", b"^other"), ["to-page"], ["to-page"]),
-            (origin, ["to-unit", "same-page", "to-page"], ["to-page", "to-unit"]),
-        ):
-            if stored_body(served, SIGNAL) != layout:
-                write.commit(writer, write.StoreChange(
-                    write.Origin.OUTSIDE_EDITOR, "Bring in a file edit.", puts=(write.PagePut(SIGNAL, layout),),
-                ))
-            first = commands.op_read_memory(served, path=SIGNAL)["stored_links"]
-            second = commands.op_read_memory(served, path=BETA)["stored_links"]
-            assert first["incoming"]["total"] == 0
-            assert [item["id"] for item in first["outgoing"]["items"]] == outgoing
-            assert [item["id"] for item in second["incoming"]["items"]] == incoming
-        write.commit(writer, write.StoreChange(
-            write.Origin.OUTSIDE_EDITOR, "Bring in a file edit.",
-            puts=(write.PagePut(BETA, b"# Chart\n"),),
-        ))
-        first = commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    watching = importer.Importer(served, run=lambda work: work(writer))
+
+    def check(incoming, *, same_page=True):
+        first = commands.op_read_memory(served, path=SIGNAL)["stored_links"]
         second = commands.op_read_memory(served, path=BETA)["stored_links"]["incoming"]
-        assert [item["id"] for item in first["items"]] == ["same-page", "to-page"]
-        assert [item["id"] for item in second["items"]] == ["to-page"]
+        outgoing = incoming | ({"same-page"} if same_page else set())
+        assert first["incoming"]["total"] == 0
+        assert first["outgoing"]["total"] == len(outgoing)
+        assert second["total"] == len(incoming)
+        assert {item["id"] for item in first["outgoing"]["items"]} == outgoing
+        assert {item["id"] for item in second["items"]} == incoming
+
+    def outside_edit(path, layout):
+        projecting.run_pass()
+        (served / path).write_bytes(layout)
+        report = watching.import_paths([path])
+        assert report.imported == [path], report
+
+    with library_scope():
+        check({"to-unit", "to-page", "sounding-link", "channel-link"})
+        page = commands.op_read_memory(served, path=SIGNAL, units=True)
+        retirement = [unit["unit_ref"] for unit in page["units"] if unit["unit_ref"].endswith("#sounding")]
+        assert len(retirement) == 1
+        edit = {"kind": "replace_string", "old_string": retired_line + "\n", "new_string": ""}
+        reviewed = commands.op_edit_memory(
+            served, SIGNAL, "Retire the sounding rule.", operation=edit, retire_units=retirement, validate_only=True,
+        )["semantic"]
+        commands.op_edit_memory(served, SIGNAL, "Retire the sounding rule.", operation={
+            **edit,
+            "transition_token": reviewed["transition_token"],
+            "relation_disposition": "reviewed_none",
+            "relation_review_hash": reviewed["relation_review_hash"],
+            "relation_review_reason": "The edit removes a line.",
+        }, retire_units=retirement)
+        check({"to-unit", "to-page", "channel-link"})
+
+        monkeypatch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+        stable = stored_body(served, SIGNAL).replace((outside_line + "\n").encode(), b"")
+        for layout, incoming, same_page in (
+            (stable, {"to-unit", "to-page"}, True),
+            (stable.replace(b"Check the tide", b"Check the late tide"), {"to-unit", "to-page"}, True),
+            (stable.replace(b"^lamp", b"^other"), {"to-page"}, False),
+            (stable, {"to-unit", "to-page"}, True),
+            (stable + b"- [rule] A duplicate marker. ^lamp\n", {"to-page"}, False),
+            (stable, {"to-unit", "to-page"}, True),
+        ):
+            outside_edit(SIGNAL, layout)
+            check(incoming, same_page=same_page)
+        outside_edit(BETA, chart_header)
+        check({"to-page"})
+        write.commit(writer, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Record that the old chart is gone.", deletes=(write.PageDelete(BETA),),
+        ))
+        replacement = chart_header.replace(chart_id.encode(), b"00000000-0000-4000-8000-000000000023")
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Record a different chart.", puts=(write.PagePut(BETA, replacement),),
+        ))
+        assert "stored_links" not in commands.op_read_memory(served, path=BETA)
+        [item] = commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]["items"]
+        assert item["id"] == "same-page"
+
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Link the replacement chart.",
+            relationship_change=relationships.Change(
+                actor="owner",
+                added=(relationships.Relationship("replacement-link", "tide", "supports", target_page_path=BETA),),
+            ),
+        ))
+        check({"replacement-link"})
+        trashed = commands.op_delete(served, path=BETA, confirm=True, force_orphan=True)
+        assert trashed["stored_links"]["incoming"]["total"] == 1
+        outgoing = commands.op_read_memory(served, path=SIGNAL)["stored_links"]["outgoing"]
+        assert outgoing["total"] == 1
+        assert [item["id"] for item in outgoing["items"]] == ["same-page"]
 
 
 def test_an_inbound_read_of_a_withheld_original_cannot_find_its_visible_companion(
-    served, writer,  # noqa: F811
+    served, writer, tmp_path,  # noqa: F811
 ):
     original = "Knowledge Base/Notes/Charts/survey.txt"
     companion = f"{original}.md"
-    (served / original).parent.mkdir(parents=True, exist_ok=True)
-    (served / original).write_text("The chart marks the evening tide.", encoding="utf-8")
     restrict_external(served, f'paths: ["{original}"]')
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "Keep a survey.",
@@ -2269,12 +2555,15 @@ def test_an_inbound_read_of_a_withheld_original_cannot_find_its_visible_companio
             added=(relationships.Relationship("survey-link", "lamp", "supports", target_page_path=companion),),
         ),
     ))
+    control = store_without_extra_pages(served, tmp_path / "without-original")
+    (served / original).parent.mkdir(parents=True, exist_ok=True)
+    (served / original).write_text("The chart marks the evening tide.", encoding="utf-8")
     with request_scope(EXTERNAL):
         visible = commands.op_list_inbound_links(served, target=companion)
         withheld = commands.op_list_inbound_links(served, target=original)
-        missing = commands.op_list_inbound_links(served, target="Knowledge Base/Notes/Charts/absent.txt")
+        missing = commands.op_list_inbound_links(control, target=original)
     assert visible["stored_links"]["incoming"]["total"] == 1
-    assert json.dumps(withheld) == json.dumps(missing)
+    assert reply_bytes(withheld) == reply_bytes(missing) == b'{"inbound":[],"count":0}'
 
 
 def test_an_incoming_timeout_keeps_a_proven_outgoing_count(served, writer, monkeypatch):  # noqa: F811
@@ -2294,34 +2583,57 @@ def test_an_incoming_timeout_keeps_a_proven_outgoing_count(served, writer, monke
     assert "stored_links" not in other and "stored_links_unchecked" in other
 
 
-def test_a_withheld_linking_page_with_a_stale_row_leaves_no_trace(served, writer):  # noqa: F811
+def test_restricted_reads_hide_links_from_withheld_sources(served, writer, tmp_path, monkeypatch):  # noqa: F811
     restrict_external(served, 'tags: ["secret"]')
     _claim_with_stored_links(served, writer, 1)
     target = "Knowledge Base/Notes/Observations/Pier 00.md"
+    only_hidden = "Knowledge Base/Notes/Observations/Chart.md"
     hidden = "Knowledge Base/Notes/Observations/Private chart.md"
-    with request_scope(EXTERNAL):
-        page_before = commands.op_read_memory(served, path=target)
-        inbound_before = commands.op_list_inbound_links(served, target=target)
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "Record a separate reading.",
-        puts=(write.PagePut(hidden, b"---\ntags: [secret]\n---\n\n# Chart\n\n- [rule] Use the chart. ^chart\n"),),
+        write.Origin.GOVERNED, "Keep a chart.", puts=(write.PagePut(only_hidden, b"# Chart\n"),),
+    ))
+    control = store_without_extra_pages(served, tmp_path / "without-linking-page")
+    hidden_body = b"---\ntags: [secret]\n---\n\n# Private chart\n\n- [rule] Use the chart. ^chart\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a separate reading.", puts=(write.PagePut(hidden, hidden_body),),
         relationship_change=relationships.Change(
             actor="owner",
             identities=(relationships.UnitIdentity("hidden-chart", hidden, "chart"),),
-            added=(relationships.Relationship("chart-link", "hidden-chart", "supports", target_page_path=target),),
+            added=tuple(relationships.Relationship(
+                f"chart-link-{index}", "hidden-chart", "supports", target_page_path=path,
+            ) for index, path in enumerate((target, only_hidden))),
         ),
     ))
-    with writer.handle.transaction() as tx:
-        tx.execute(
-            "UPDATE graph_nodes SET metadata=json_set(metadata, '$.structural.parent_source_hash', 'earlier') "
-            "WHERE node_key=?",
-            (f"file:{hidden}",),
-        )
+
+    def compare():
+        with request_scope(EXTERNAL):
+            for path, total in ((target, 1), (only_hidden, 0)):
+                for operation, argument in ((commands.op_read_memory, "path"), (commands.op_list_inbound_links, "target")):
+                    reply = operation(served, **{argument: path})
+                    assert reply_bytes(reply) == reply_bytes(operation(control, **{argument: path}))
+                    assert "stored_links_unchecked" not in reply
+                    if total:
+                        assert reply["stored_links"]["incoming"]["total"] == total
+                    else:
+                        assert "stored_links" not in reply
+
+    compare()
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Revise the separate reading.",
+            puts=(write.PagePut(hidden, hidden_body.replace(b"Use the chart", b"Use the newer chart")),),
+        ))
+    assert rows(served, "SELECT path FROM store_derivation_queue WHERE path = ?", hidden)
+    compare()
+
+    for root in (served, control):
+        rule = policy.governance_root(root) / "rules" / "secret-external.yaml"
+        rule.write_text(rule.read_text().replace("ceiling: 0", "ceiling: 1"))
+    derivation.drain(served, writer)
     with request_scope(EXTERNAL):
-        page_after = commands.op_read_memory(served, path=target)
-        inbound_after = commands.op_list_inbound_links(served, target=target)
-    assert json.dumps(page_after) == json.dumps(page_before)
-    assert json.dumps(inbound_after) == json.dumps(inbound_before)
+        assert egress.release_level_for(served, hidden, record=False) == egress.LEVEL_NOTICE
+    compare()
 
 
 def test_page_reads_preserve_a_relation_kind_defined_by_the_vault(served, writer):  # noqa: F811
@@ -2356,3 +2668,12 @@ def test_page_reads_preserve_a_relation_kind_defined_by_the_vault(served, writer
             answer = commands.op_read_memory(served, path=path)
             [item] = answer["stored_links"][direction]["items"]
             assert item["kind"] == "x.charts"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Remove the chart relation from the registry.",
+        deletes=(write.PageDelete(registry),),
+    ))
+    assert not projector.Projector(served, run=lambda work: work(writer)).run_pass().deferred
+    settle_to_the_end(served, writer)
+    with library_scope():
+        for path in (SIGNAL, BETA):
+            assert not {"stored_links", "stored_links_unchecked"} & commands.op_read_memory(served, path=path).keys()

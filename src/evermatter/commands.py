@@ -2879,7 +2879,10 @@ _PRE_ADMISSION_SIGNALS = (
 _Tool = TypeVar("_Tool", bound=Callable[..., Any])
 
 
-def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False) -> dict | None:
+def _store_registry_lag(
+    vault_root: Path, restricted: bool | None = None, *, parser_only: bool = False,
+    include_pending_pages: bool = True,
+) -> dict | None:
     """The registry notice (``notice`` and ``lag``) that a store-mode reader's result carries, or None.
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
@@ -2891,7 +2894,7 @@ def _store_registry_lag(vault_root: Path, restricted: bool | None = None, *, par
 
     found = (
         store_read.parser_notice(store_read.parser_pass_now(vault_root)) if parser_only
-        else store_read.request_registry_notice(vault_root)
+        else store_read.request_registry_notice(vault_root, include_pending_pages=include_pending_pages)
     )
     if found is None:
         return None
@@ -7475,7 +7478,9 @@ def op_list_inbound_links(
         # knowledge, so it is not held.
         if unseen:
             projection_timing_module.floor_restricted_outcome()
-    registry_lag = _store_registry_lag(vault_root, restricted)
+    # A vault-wide count of pending page saves can be nonzero solely because a withheld
+    # page was saved. Registry passes still get their notice for both callers.
+    registry_lag = _store_registry_lag(vault_root, restricted, include_pending_pages=not restricted)
     if registry_lag is not None:
         payload.update(registry_lag)
     if stored_mode and (continuation is None or stored_after is not None):
