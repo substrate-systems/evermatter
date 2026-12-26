@@ -259,6 +259,7 @@ The worker's second read is a real one, so its release writes a second receipt. 
 **Recall state (reads 3).** A recall reads state that only the worker's memory holds. The worker stays its one owner. The door keeps a copy, and asks the worker nothing during a recall.
 - *A fourth connection*, `state`, on the control link. The worker sends every part below when it opens, then each change under the next number. Each lease answer, about once a second, names the newest number. A door that lacks it, or lacks the connection, passes the recall (`recall_state_behind`).
 - *Due items.* When the connection opens, the worker sends its whole list in pieces, with the commit that the list covers. After that it sends only the changed entries, with the commit that the list covers now. A commit without a due item moves that commit too. The engine compares it with the commit that it reads. Any later commit that touches what the list is made from passes the recall (`due_state_behind`): a page, a plan item or a record row that is new, changed or deleted, also one that the list does not name. No age in seconds counts as fresh.
+- *A save that the core made* names its due items only when the worker's store thread follows it, in a turn after the commit. The list covers such a commit once that turn has offered every item of it. Until then the list keeps the commit before it, and a recall that the save touches passes to Python (`due_state_behind`).
 - *Told once*: the upkeep item and the advice to save an episode. The door finds from its copy whether a recall may carry one, by session starts, Dreamer flags and episode counts. It passes such a recall, so the worker alone tells and records it. The door counts every other recall in its copy at once, and reports it after the reply under a number of its own. The worker's next message names the last report that it holds, and the door adds its later ones again. A lost report can shift an advice, or repeat the notice that the Dreamer failed.
 - *Small facts*, sent when they change: the pages that use raises, and whether the page corpus is published.
 - *How old a copy can be.* The due list is exact, by its commit. The worker looks at every other part once a second, and a lease answer names no state when the last look is more than two seconds old. So such a part is normally one second old. A busy worker can be late to answer for the lease. The door waits up to 20 seconds for it, but keeps the old number for six seconds only, so the part can be about eight seconds old. The worst that this costs is an advice, or the rank that use gives a page, one recall later, or an upkeep item at the next start of a session. No reply says something wrong because of it.
@@ -329,6 +330,84 @@ The release publishes the package in jobs that no other job needs. A wheel on th
 Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
 The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
+### D12. A daily audit judges the core's real saves
+
+The conformance run compares both implementations on invented vaults. A fault that only a real page shows needs a check on the real store, so the service audits the core's saves once a day. It checks the canonical text beside the receipt chain and the derived rows, because neither of those reads the text.
+
+The audit compares rows with the same code and the same classes as the conformance run. It derives a page again in a transaction on a private copy of the store and rolls it back. A child process does the work, so its memory has its own bound and the service can end it at any time. A sample of the pages that Python itself wrote runs beside the core's. A difference that both show at the same rate neither blames nor clears the core, so the status names it apart from the core's own.
+
+The core keeps a save's outcome and journal for seven days. Each night the audit looks again at every page and row that a save of those days names, and compares it with the newest entry of its own history, whoever wrote that entry. It therefore sees a page that is lost or spoiled after a sound first night. It also asks whether the store grew from the one that the last audit saw. A lower revision, or a changed row in the store's trail, means that an older copy was put back. A journal without an outcome counts as a possibly lost save. A save whose journal is missing is still judged, but without the name of its command.
+
+One night derives a limited number of pages, for a limited time. The audit records by name what it did not reach, and the next audit takes that first.
+
+The scope set of a page decides who may read it, and it depends on the owner's policy. The child has a state root of its own and cannot compile that policy. The service hands the compiled policy to the child, together with the manifest that says that the store holds the pages. Without a policy that held all through the copy, the audit judges no scope set and is incomplete. No sample of Python's pages clears a difference in a scope set.
+
+The audit writes a page's own rows again as well: the header fields, the hash and size, the origin and the keys of its path, in the way that Python's commit does. It asks whether the file's row says that the file holds this text, once no change of the page waits. Some columns have no second source, such as a time, a reason or a value drawn at random. The audit's record names them, so that "equal" is not read as more than it is.
+
+The audit proves that a page holds what its save committed, and that its rows follow from those bytes. It does not plan the save again, so a wrong edit of the text that the core committed and reported consistently stays unseen. That includes a link that leads to another page than Python would have chosen, a count in an index page that does not match the pages, and a plan that another commit had overtaken. The conformance run covers the plan, also with another commit between the plan and the commit (D13). The audit also misses rows that are spoiled after their page was judged, and a store that was put back together with the audit's own record. A wrong scope row whose page still waits for the scope pass counts as waiting until the pass has run.
+
+The folders of the journals and of the audit's record are not reserved paths. A reserved name is also refused to the user's own folders in the vault. Neither folder belongs in a backup. A journal is of use only beside the store that it was written for, and an audit record from another store would report a sound store as put back.
+
+Alternative rejected: check in the audit that the saved links lead where Python would lead them. The right target depends on the pages that existed at the save. The copy has the pages of the audit's own time, so a page that came later would make a right link look wrong.
+
+Alternative rejected: turn a command's switch back by itself. A fault of the audit would then change which implementation serves the owner's saves.
+
+### D13. The core commits only a plan that holds at its commit
+
+The core plans a save before it takes the write boundary, so that no other writer waits for the plan. Another writer can commit in between. A plan reads more than the pages that it writes: a link depends on every page that has or could have that name, and a count depends on every page in its folder. A check of the read pages alone therefore misses a page that is new, gone or renamed.
+
+Inside the write boundary the core compares the point of the store with the one that it planned from. When they differ, it plans the save once more there, on the state that it will commit to. When the time that the boundary allows does not suffice, or when the change touches a registry, the access rules or another page that Python states rules or names from, the core hands the save back whole.
+
+A count in an index page is a count of pages. The core counts the sources from the stored pages with each save of a source. The counts of notes and entities stay Python's: the core serves a save that touches the index pages only while those counts match the pages. For a new note it then writes the number of pages with the new one, and the store must still have as many pages in each counted folder as Python found.
+
+The core hands back a save whose relation names a page that it cannot find, or one that several pages could be. A link of that kind in the text is saved with the warning that Python gives. Python also asks whether such a name deserves a page, and keeps that it asked. The core does not ask. It tells the door which names the page linked before the save. After the commit the door runs Python's own steps, on the page index that its process keeps in memory. Without that index the reply carries no question and says that advice is missing.
+
+The core also hands back each save of a note whose text links to a page that the access rules exclude, or to the page of a method. Python counts such a link by other rules.
+
+Alternative rejected: ask in the core. The record of what was asked is a file of the vault that Python writes under a lock of its own.
+
+Alternative rejected: list every page and every name that a plan looked at, and check that list at the commit. Each new kind of input would need its own entry, and a missing entry would be a silent error.
+
+### D14. The service confirms a save inside its transaction
+
+Python's writer asks its coordinator again before each transaction, and it decides under the policy that stands then. The core cannot see either, so it asks the service over the save's own connection, inside the transaction and under the time limit of the transaction. Without a coordinator no other machine can take the lease, and the grant ends with the service's process, so then a save asks only because it rests on a policy. A coordinator that answers slower than the time limit sends every save to Python.
+
+What can end from outside while the transaction runs is asked in one place, directly before the COMMIT: the service's answer, the grant, the store's gate and the time limit. Everything else that a save rests on is a row of the store. The write lock keeps those rows as they are, so the transaction reads them where it begins, and a refused save does no work.
+
+Follow-up, after the first command's saves have moved: one function that states every condition of a save and that the transaction calls once, directly before the COMMIT. Until then the order of the transaction stays as it was tested.
+
+Each save of a page rests on the policy, because the core stores under which scopes the page falls. The policy is not in the store, so the check of D13 does not see it change. The stored scopes carry the policy's own mark, so rows from before a change of the policy count as missing until Python derives them again.
+
+### D15. A row's save is proven before it commits
+
+One wrong event makes Python refuse a collection's history from then on, and no later save can repair it. A comparison of finished saves finds such a fault too late. So the core reads its new event back from the stored rows in the same transaction, with code of its own. This costs a few indexed reads for each save, and a fault costs a slower save instead of a history.
+
+The proof and the writer share the decoder of a row with its memo (`cells::Memo`), the JSON text (`J::canonical`), the hash function and the Unicode tables. A fault in one of these gives the same wrong value on both sides, so the proof cannot see it. The random histories that Python's verifier reads after the core cover these parts (`native/test_record_save_history.py`).
+
+The proof reads the newest event and its links to the last one. The mark `verified_through_txn` stands for all before it. A Python that has just started trusts no mark and verifies from the first event. With damage in an older event the core therefore goes on saving where that Python refuses. The daily audit reads the whole history with Python and finds the damage.
+
+### D16. One list of the rows that stop every save
+
+Python's writer refuses every save while certain rows stand in the store, for example the mark of a replica that diverged. The core holds the same rows in one list and looks for them inside its transaction (`FENCES` in `save/txn.rs`). A copied rule can be forgotten, so a test sets each row and asks both writers. It also fails when Python asks for a row that neither the list nor the test knows. What the store cannot show, the service answers in the same transaction (D14).
+
+### D18. Python rebuilds the rows after a save command goes back
+
+The store keeps one interval for all commands that the core saves. The first save that may go to the core records the last audit entry and the last collection transaction in one store transaction, and each further command joins the same interval. The histories name every change once and do not name the program that derived its rows, so an interval for each command would rebuild the same rows several times. An interval is `open`, then `rebuilding`, then `completed`.
+
+Three things end it, for all its commands at once: the owner's `evermatter save-core off`, a release that no longer opens the command, and a setting that keeps the engine of the service off. An engine that is only down ends nothing. A difference that the daily audit or the drill finds closes no route by itself. It is reported, and the owner or the next release withdraws the command. Each switch has an identity, so a quick off and on still ends the interval. A command that stays on goes to Python while the rebuild runs and opens the next interval with its first save after it.
+
+A save in flight checks the interval again before it is confirmed. Python makes new saves from the withdrawal on. The transaction that ends the interval waits for any accepted commit and then records the last audit entry and the last collection transaction again.
+
+The rebuild takes bounded turns, and each turn writes its cursor in the transaction that does its work. So a restart repeats at most one turn.
+
+- **Pages.** For each path that the interval names, a turn writes again what the core's commit stores beside the page: the header as JSON, the custody row and the key of the path. It then queues the path, and the normal worker derives the rest from the current bytes or removes the old rows.
+- **Rows.** The collection history names the affected rows. Python writes their current payload and their query, date, timeline and reference indexes again from the immutable versions, then the totals.
+- **Vectors.** Replayed pages and new saves take turns, so a new save does not wait for the end of the rebuild. A page is encoded again even when its stamp matches. A process that can encode nothing skips this part and gives the reason.
+- **Reminders.** The due-state queue repairs them from canonical data. They do not wait for the vectors.
+
+A rebuild ends or says why it does not. A page or a collection that cannot be derived is left out by name and holds back nothing else. When the histories cannot name what the core wrote, for example because the store was replaced, the rebuild takes every page and row of the store. `evermatter status` shows the state, what is still owed, what was left out and the last error. While the rebuild runs, a recall and a read of records or plans tell the reader in one sentence that some results may be out of date.
+
+**What proves it.** The drill (`native/test_save_withdrawal.py`) runs both programs, withdraws the command and compares the rebuilt state with a twin that only Python wrote. It plants a wrong claim in the reminders and a wrong artifact role. A second drill takes back one save of each kind: a page, a recap, a record row and a plan item. It spoils a derived row of each before the rebuild. The faults in the page tables, the header, the custody row, the path key, the rows, the totals and the vectors are unit tests (`tests/test_save_rebuild.py`), one fault at a time. The time of a rebuild at three sizes is measured only on request (`EVERMATTER_MEASURE_SAVE_REBUILD`).
 
 ## Risks / Trade-offs
 
@@ -336,17 +415,17 @@ The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Wi
 - **Exact governance parity is hard.** The core refuses any request that it cannot decide, and Python serves it. The terminal filter stays outside the core until the protocol piece, so the core does not check itself. After it, a setting brings Python's filter back until retirement.
 - **Much of a read's time in the door is Python's.** The frame, the release step and the filter take it. For a records query the engine needs only a small part of the whole. So a command switches on the door's own measured time, never on the engine's.
 - **Three processes need more memory than one.** Each piece reports the resident size of all of them against the grant. The shadow rests under memory pressure.
+- **The first save after a start reads relations from the disk.** To find the pages that name a note otherwise than by its title, a save reads the ends of every relation that a header states. Later saves find them in memory. The timed comparison on a large vault decides whether an index or a list in memory is worth it.
 - **A live fault may show only on a large vault.** Before a write command switches, the same case runs through both implementations on a copy of a real store, and the changed rows must be equal.
 
 ## Migration Plan
 
 1. A piece merges with its switch `off`.
 2. The switch goes to `shadow` for reads. Writes complete the twin-vault comparison and the takeover drill.
-3. A service switches to `on` when it has the three results of D10.
-4. To undo at once, the owner withdraws the command (D10). To undo for good, set the switch to `off` and restart the service. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of every page that the core wrote.
+3. A service switches a read to `on` when it has the three results of D10. A kind of save needs other proof before it switches to `on`: 50 real cases of that kind without an unexplained difference from Python, a drill of its undo, two blind reviews, a backup of the vault and its state, and the nightly replay of real saves. A kind without 50 real cases stays in Python. The saves open one command at a time: a release names the ones that can switch on, and each of them has a switch of its own, which every release ships `off`. The first names observations, new, edited and replaced notes, recaps, new and edited rows, a row that is taken back, and plan items. Every other save, such as a capture, stays in Python by name, because a setting left from a test must not send a save to code that only the tests have run.
+4. To undo a read at once, the owner withdraws the command (D10). To undo it for good, set the switch to `off` and restart the service. To undo a save, the owner runs `evermatter save-core off [COMMAND]`, which without a command means every save. It holds from the next save on, needs no restart, and also holds over one: it writes the config file, and for saves that file wins over the environment. Python then serves every request. This holds until the retirement is approved, also after the protocol piece: a setting then brings the Python listener and its filter back. After a write command's undo, Python rebuilds the derived rows of the pages and records saved during its opening (D18).
 5. The retirement piece removes a command's Python path after its soak.
 
 ## Open Questions
 
 - Does the writer pass between the two implementations for each command, or do the core writes switch together? The writer design measures the cost of a handover and decides.
-- Does a live write need a check of its canonical text beside the chain verifier and the derived-row audit? The writer design answers.
