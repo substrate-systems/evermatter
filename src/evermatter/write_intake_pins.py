@@ -36,6 +36,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
+from filelock import Timeout
+
 from . import private_state
 
 log = logging.getLogger(__name__)
@@ -78,6 +80,8 @@ class Waiting:
     status: str | None = None
     #: The binding of the hold the file was claimed from, if any: the kept save names itself to a redeem of that hold.
     hold: str | None = None
+    #: An unstaged hold needs its claim lock at placement and a hash of the linked bytes.
+    unstaged: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +225,25 @@ def files_sent(arguments: Mapping[str, Any], declared: FileParameters) -> list[A
     return [item for item in files if isinstance(item, Mapping) and str(item.get(_FILE_ID)).strip() == selected]
 
 
+def unstaged_holds(
+    vault_root: Path, arguments: Mapping[str, Any], declared: FileParameters,
+) -> list[Waiting]:
+    """Use only the current request's access to still-live, unclaimed holds."""
+    from . import held_uploads
+
+    seen = {file.reference for file in (*waiting(), *stored())}
+    found = []
+    for item in files_sent(arguments, declared):
+        reference = item.get(_REFERENCE) if isinstance(item, Mapping) else None
+        if not held_uploads.is_held_reference(reference) or reference in seen:
+            continue
+        seen.add(reference)
+        if (held := held_uploads.pin_source(vault_root, reference)) is not None:
+            found.append(Waiting(reference, held.path, held.size, held.sha256, held.content_type, held.filename,
+                                 lambda: None, held.record.get("status"), held.record["binding"], unstaged=True))
+    return found
+
+
 def sends_every_pin(arguments: Mapping[str, Any], vault_root: Path, file_states: str | None, stored: frozenset[str],
                     declared: FileParameters) -> bool:
     """Whether `arguments` send every pinned file of a kept row, by its handle or by its bytes, which are in `stored`."""
@@ -231,15 +254,16 @@ def sends_every_pin(arguments: Mapping[str, Any], vault_root: Path, file_states:
     return kept is not None and all(stored.issuperset(kept[handle]) for handle in left)
 
 
-def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str, Any] | None:
+def identity(
+    arguments: Mapping[str, Any], declared: FileParameters, *, unstaged: Sequence[Waiting] = (),
+) -> dict[str, Any] | None:
     """`arguments` with each staged file named by its bytes; None when they name no staged file.
 
     A retry sends a new link or the same handle for the same bytes, so the bytes identify the file.
     """
     held = _DEFERRAL.get()
-    if held is None:
-        return None
-    named, used = _replaced(arguments, _contents((*held.files(), *held.stored())), declared)
+    staged = () if held is None else (*held.files(), *held.stored())
+    named, used = _replaced(arguments, _contents((*staged, *unstaged)), declared)
     return named if used else None
 
 
@@ -350,9 +374,9 @@ def plan(arguments: Mapping[str, Any], files: Sequence[Waiting], declared: FileP
 @contextmanager
 def holding(pinning: Pinning) -> Iterator[bool]:
     """Keep the original stages until the keeper finishes, even if its caller already left."""
-    files = {pin.file for pin in pinning.pins}
+    files = {pin.file for pin in pinning.pins if not pin.file.unstaged}
     held = _DEFERRAL.get()
-    taken = held is not None and held.take(files)
+    taken = not files or (held is not None and held.take(files))
     try:
         yield taken
     finally:
@@ -432,8 +456,10 @@ def _store(vault_root: Path) -> Path:
     return private_state.store(vault_root, STORE_DIRNAME)
 
 
-def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, deadline: float) -> None:
+def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, deadline: float) -> tuple[Pin, ...]:
     """Make each pin durable while the intake transaction still owns its publication."""
+    from . import held_uploads
+
     _check_deadline(deadline)
     store = _store(vault_root)
     pending = store / "pending"
@@ -443,12 +469,22 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
     ids = [pin.id for pin in pinning.pins]
     private_state.write_record(pending, intake_id, {"pins": ids}, temp_suffix=".part", durable=True)
     private_state.sync_directory(pending)
+    placed = []
     try:
         for kept in pinning.pins:
             _check_deadline(deadline)
             file = kept.file
             payload = store / f"{kept.id}.bin"
-            _place(file, payload, deadline=deadline)
+            if file.unstaged:
+                try:
+                    held_uploads.link_pin(vault_root, file.reference, payload, size=file.size,
+                                          sha256=file.sha256, deadline=deadline)
+                    _verify_pin(payload, file, deadline)
+                except (OSError, Timeout):
+                    payload.unlink(missing_ok=True)
+                    continue
+            else:
+                _place(file, payload, deadline=deadline)
             with payload.open("r+b") as durable:
                 if os.fstat(durable.fileno()).st_size != file.size:
                     raise OSError("the kept file differs from its stage")
@@ -461,11 +497,25 @@ def place(vault_root: Path, intake_id: str, scope: str, pinning: Pinning, *, dea
                 record["status"] = file.status
             with private_state.stage_record(pending, intake_id, record, temp_suffix=".part", durable=True) as metadata:
                 os.replace(metadata, store / f"{kept.id}.json")
+            placed.append(kept)
         private_state.sync_directory(store)
         _check_deadline(deadline)
     except Exception:
         _discard_pending(store, intake_id, ids)
         raise
+    return tuple(placed)
+
+
+def _verify_pin(payload: Path, file: Waiting, deadline: float) -> None:
+    digest = hashlib.sha256()
+    with payload.open("rb") as source:
+        if os.fstat(source.fileno()).st_size != file.size:
+            raise OSError("the kept file differs from its hold")
+        while chunk := source.read(_CHUNK):
+            _check_deadline(deadline)
+            digest.update(chunk)
+    if digest.hexdigest() != file.sha256:
+        raise OSError("the kept file differs from its hold")
 
 
 def published(vault_root: Path, intake_id: str, pinning: Pinning) -> None:
@@ -668,6 +718,8 @@ def upload_custody(
             return "missing"
         if arrival and row["state"] == write_intake.APPLIED:
             return "saved"
+        if arrival and names_to_attach(states(row["file_states"])):
+            return "missing"
         # A redeem may substitute another file. Only a receipt bound to this upload can prove it was saved.
         if row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED):  # nosemgrep: ep-word-membership -- intake states
             return "unknown"
@@ -762,12 +814,32 @@ def names_link(arguments: Mapping[str, Any], declared: FileParameters) -> bool:
 
 def without_links(arguments: Mapping[str, Any], declared: FileParameters) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """`arguments` with each fetched link removed from its file, and each such file's state."""
+    return _without_refs(arguments, declared, lambda item: _fetched_link(item.get(_REFERENCE)))
+
+
+def without_unpinned(
+    arguments: Mapping[str, Any], declared: FileParameters, missing_pins: set[str],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Remove an unowned or unavailable handle, retaining only the sender's own file names."""
+    from .held_uploads import is_held_reference
+
+    sent = files_sent(arguments, declared)
+    written, dropped = _without_refs(arguments, declared, lambda item: (
+        item in sent and (is_held_reference(reference := item.get(_REFERENCE))
+                          or isinstance(reference, str) and reference in missing_pins)
+    ))
+    return written, [{**item, "held_upload": True} for item in dropped]
+
+
+def _without_refs(
+    arguments: Mapping[str, Any], declared: FileParameters, drop: Callable[[Mapping[str, Any]], bool],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     written = dict(arguments)
     dropped: list[dict[str, Any]] = []
     for name, items in _file_lists(arguments, declared):
         edited = []
         for item in items:
-            if isinstance(item, Mapping) and _fetched_link(item.get(_REFERENCE)):
+            if isinstance(item, Mapping) and drop(item):
                 dropped.append({"state": LINK_DROPPED, **{
                     key: item[key] for key in (_FILE_ID, "file_name") if key in item}})
                 edited.append({key: value for key, value in item.items() if key != _REFERENCE})
@@ -777,12 +849,17 @@ def without_links(arguments: Mapping[str, Any], declared: FileParameters) -> tup
     return written, dropped
 
 
+def names_to_attach(dropped: Iterable[Mapping[str, Any]]) -> tuple[str, ...]:
+    return tuple(str(item.get("file_name") or item.get(_FILE_ID) or "an unnamed file")
+                 for item in dropped if item.get("held_upload"))
+
+
 def unattached(
     arguments: Mapping[str, Any], file_states: str | None, declared: FileParameters,
 ) -> tuple[list[str], list[Any]]:
     """The files whose link the row dropped and that `arguments` still send without one, by name,
     and every file handle that `arguments` send, as a redeem's `overrides` would repeat them."""
-    dropped = {str(state.get(_FILE_ID)): state for state in states(file_states)
+    dropped = {str(state.get(_FILE_ID) or state.get("file_name")): state for state in states(file_states)
                if state.get("state") == LINK_DROPPED}
     if not dropped:
         return [], []
@@ -790,9 +867,9 @@ def unattached(
     handles: list[Any] = []
     for _, items in _file_lists(arguments, declared):
         for item in items:
-            if isinstance(item, Mapping) and _FILE_ID in item:
+            if isinstance(item, Mapping):
                 handles.append(item)
-                state = dropped.get(str(item[_FILE_ID]))
+                state = dropped.get(str(item.get(_FILE_ID) or item.get("file_name")))
                 if state is not None and _REFERENCE not in item:
-                    missing.append(str(state.get("file_name") or item[_FILE_ID]))
+                    missing.append(str(state.get("file_name") or item.get(_FILE_ID) or "an unnamed file"))
     return missing, handles

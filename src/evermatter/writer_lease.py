@@ -11458,7 +11458,11 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer, supersession_candidates
+        from . import save_answer, supersession_candidates, write_intake_kept
+
+        if injected and (redeemed := write_intake_kept.redeem_held_resend(
+                injected[0], command, _leaf_arguments(kwargs))) is not None:
+            return redeemed
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None

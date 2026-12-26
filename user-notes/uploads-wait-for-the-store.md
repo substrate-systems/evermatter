@@ -1,4 +1,4 @@
 ---
 title: Uploaded files can wait
 ---
-If Evermatter is busy when your file arrives, it can keep trying until the stated deadline and tells you if it cannot confirm the save.
+Evermatter can retry busy uploads until the stated deadline and keep files from refused saves available for you to finish later.

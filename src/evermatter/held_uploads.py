@@ -35,6 +35,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -656,7 +657,7 @@ def existing(vault_root: Path, secret: str) -> dict | None:
             record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
             owned = binding is not None and hmac.compare_digest(
                 str(record["binding"]).encode("utf-8"), binding.encode("utf-8"))
-            if not owned or not (store / f"{key}.bin").is_file():
+            if not owned or float(record["expires"]) <= _now() or not (store / f"{key}.bin").is_file():
                 return None
             return _handle(record, secret, key)
         except (OSError, ValueError, KeyError, TypeError):
@@ -683,6 +684,43 @@ def live(vault_root: Path, reference: object) -> dict | None:
         return _handle(record, secret, key)
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def pin_source(vault_root: Path, reference: str, *, strict: bool = False) -> Redeemed | None:
+    """Find a caller-owned hold that a kept save could pin without claiming it."""
+    bindings = _bindings()
+    secret = _reference_secret(reference) if is_held_reference(reference) else ""
+    if not bindings or _SECRET.fullmatch(secret) is None:
+        return None
+    try:
+        store, key = _store(vault_root), _key(secret)
+        record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+        bound, size = record["binding"].encode("utf-8"), record["size"]
+        if (not any(hmac.compare_digest(bound, binding.encode("utf-8")) for binding in bindings)
+                or not (_now() < float(record["expires"]) < math.inf) or type(size) is not int or size < 0):
+            return None
+        _require_available(store, record)
+        payload = store / f"{key}.bin"
+        if not stat.S_ISREG(payload.lstat().st_mode):
+            return None
+        return Redeemed(payload, size, record["sha256"], record["content_type"],
+                        record["filename"], key, record)
+    except (HeldUploadError, FileNotFoundError):
+        return None
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        if strict:
+            raise
+        return None
+
+
+def link_pin(vault_root: Path, reference: str, payload: Path, *, size: int, sha256: str, deadline: float) -> None:
+    """Link the hold under its claim lock, so redeem or cancel cannot change the path we take."""
+    store = _store(vault_root)
+    with FileLock(store / ".lock", timeout=max(0.0, deadline - time.monotonic())):
+        held = pin_source(vault_root, reference)
+        if held is None or held.size != size or held.sha256 != sha256:
+            raise OSError("the held file can no longer be pinned")
+        os.link(held.path, payload)
 
 
 def is_cancellable_reference(value: object) -> bool:
