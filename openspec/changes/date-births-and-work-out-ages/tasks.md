@@ -7,12 +7,12 @@
 
 ## 2. Dates and ages
 
-- [ ] 2.1 `life_dates.py`: parse and show each form, and count the age. Test: birthdays, 29 February, each grain, estimates, born this year, deaths of each form, and a read on the stated day that gives a stated age back.
+- [ ] 2.1 `life_dates.py`: parse and show each form, and count the age. Test: birthdays, 29 February, each grain, estimates, born this year, deaths of each form, two ranges, an estimate with a range, and a read on the stated day that gives a stated age back.
 
 ## 3. Writes
 
-- [ ] 3.1 The check in `semantic_contract.py`, run when a life date or the type changes. Test: `edit_note`, `link`, `create_file`, a whole-page edit and a kind move, each with one accepted and one refused value and the message text.
-- [ ] 3.2 A facet of the same name stays valid, and the audit names it. Test: such a vault loads, writes through `facets`, saves its registry and reads the age.
+- [ ] 3.1 The check in `semantic_contract.py`, run when a life date or the type changes. Test: `edit_note`, `link`, `create_file`, a whole-page edit and a kind move, each with `2011~` accepted, `2011-02-30` refused and the message text; and an ordinary note with such a key stays editable.
+- [ ] 3.2 `facets` takes the life dates on every type with a life span, and a declared facet of the same name stays valid. Test: a new person with `2011~`; and a vault that declares the facet, also on `concept`, loads, writes through `facets`, saves its registry and reads the age.
 
 ## 4. Reads
 
@@ -23,5 +23,5 @@
 ## 5. Guidance and proof
 
 - [ ] 5.1 The bootstrap line, and the page types reference in the skill. Test: the scaffold leak test and the bootstrap budget.
-- [ ] 5.2 Compare a real model with and without the change on a few invented turns that state an age, a birthday and a death, at one draw each.
+- [ ] 5.2 Compare a real model with and without the change on a few invented turns that state an age, a birthday and a death, at one draw each. Expected cost: under 1 dollar. Report it as a single draw, not as proof.
 - [ ] 5.3 Add the user note, sync the specs and archive the change.

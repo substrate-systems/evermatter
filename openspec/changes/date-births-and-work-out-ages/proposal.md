@@ -32,6 +32,6 @@ name, so no reader could find it.
 
 - `src/evermatter/vocabulary/packs/core/`: `page-fields.yaml` and `entity-types.yaml`.
 - `src/evermatter/`: `page_fields.py`, `entity_types.py`, `semantic_contract.py`, `link.py`, `kind_move.py`,
-  `commands.py`, `read_engine_client.py`, and a new `life_dates.py`.
+  `set_frontmatter_field.py`, `commands.py`, `read_engine_client.py`, and a new `life_dates.py`.
 - The bootstrap, and the shipped skill's page types reference.
 - No stored page changes. A page without the fields reads as before.

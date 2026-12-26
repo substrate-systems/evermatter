@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A Life Date Is One Value That States Its Precision
-`birth_date` and `death_date` SHALL each hold one value: a day, a month or a year in ISO form, with `~` after it for an estimate. `death_date` SHALL also accept `../` before a day, for a death on or before it. A year stored as a number SHALL read as that year. One call SHALL save the date and its precision.
+`birth_date` and `death_date` SHALL each hold one value: a day, a month or a year in ISO form, with `~` after it for an estimate. `death_date` SHALL also accept `../` before a day, for a death on or before it. A value that YAML reads as a number or a date SHALL read as that year or day. One call SHALL save the date and its precision.
 
 #### Scenario: An estimated year in one call
 - **WHEN** a caller sets `birth_date` to `2011~` on a person page
@@ -12,11 +12,19 @@
 - **THEN** a read shows the birth date as 2011
 
 ### Requirement: Every Writer Checks A Life Date The Same Way
-A write that changes a life date or the page's type SHALL be refused, before any change, when the value has no accepted form, when the birth is after the day of the write, when the death is before the birth, or when the type has no life span. The message SHALL name the field and what it accepts. A stored value SHALL NOT block a write that changes neither.
+A write that changes a life date or the page's type SHALL be refused, before any change, when the value has no accepted form, when the earliest day of a birth or a death is after the owner's local day, when the latest day of the death is before the earliest birth, or when the type has no life span. The message SHALL name the field and what it accepts. A stored value SHALL NOT block a write that changes neither.
 
 #### Scenario: A form that is not accepted
 - **WHEN** a caller sets `birth_date` to `about 2011`
 - **THEN** the write is refused, and the message lists the forms with `2011~` for an estimate
+
+#### Scenario: An impossible day
+- **WHEN** a caller sets `birth_date` to `2011-02-30`
+- **THEN** the write is refused with the same message, which names the field and the forms
+
+#### Scenario: A birth and a death in the same year
+- **WHEN** a page has `birth_date: 2015` and a caller sets `death_date` to `2015-03-01`
+- **THEN** the write succeeds
 
 #### Scenario: A kind move to a type without a life span
 - **WHEN** a person page with a birth date is moved to `organization`
@@ -26,26 +34,34 @@ A write that changes a life date or the page's type SHALL be refused, before any
 - **WHEN** a page holds `birth_date: spring 2011` and a caller adds an observation
 - **THEN** the observation is saved
 
-### Requirement: A Facet Of The Same Name Keeps Working
-A vault facet named as a life date SHALL stay valid, and its values SHALL read as the shipped field. The audit SHALL report the facet as no longer needed, and SHALL NOT report it as a registry finding.
+### Requirement: Facets Take The Life Dates
+The `facets` argument SHALL take the life dates on every type with a life span, declared or not, and SHALL check them as any other write of a life date. A vault facet named as a life date SHALL stay valid, its values SHALL read as the shipped field, and its type SHALL take life dates whatever its `life_span`. The audit SHALL report the facet as no longer needed, and SHALL NOT report it as a registry finding.
+
+#### Scenario: A new person with an estimated birth
+- **WHEN** a caller creates a person with `facets: {birth_date: "2011~"}` and the type declares no such facet
+- **THEN** the page is created with that birth date
 
 #### Scenario: A vault that declared the facet first
 - **WHEN** a vault's animal type declares a `birth_date` facet and a caller writes it through `facets`
 - **THEN** the write succeeds, and a read of the page gives the age
 
 ### Requirement: Page Readers Work Out The Age On The Day Of The Read
-`read_page`, its frontmatter-only form and `fetch` SHALL give the life dates and the age of a page whose birth date the caller may see. The age SHALL be the full years up to the owner's local day. No page, index, cache or version hash SHALL hold it. A stored value that breaks a rule SHALL give no age, and the reply SHALL say why.
+`read_page`, its frontmatter-only form and `fetch` SHALL give the life dates and the age of an entity page whose birth date the caller may see. On any other page the keys SHALL stay ordinary keys. The age SHALL be the full years up to the owner's local day. No page, index, cache or version hash SHALL hold it. A stored value that breaks a rule SHALL give no age, and the reply SHALL say why.
 
 #### Scenario: The day before and the day of a birthday
 - **WHEN** a page has `birth_date: 1990-06-15` and it is read on 14 and on 15 June 2026
 - **THEN** the first read says 35 and the second says 36
+
+#### Scenario: A note that another app wrote
+- **WHEN** an ordinary note holds `birth_date: 12/05/1990`
+- **THEN** a read shows the key as it is, with no age, and an edit of the note is not refused for it
 
 #### Scenario: A caller who may not see the date
 - **WHEN** a restricted caller reads a page whose birth date is withheld from them
 - **THEN** the reply holds neither the date nor the age
 
 ### Requirement: An Age Says No More Than Its Date
-The earliest and the latest possible birth SHALL each be counted, and the latest SHALL NOT be after the day counted to. The age SHALL be one value when they agree, "X or Y" when they are one apart, and "from X to Y" otherwise. An estimate SHALL give one value marked "about", counted from the middle of its period. An age SHALL never be below zero, and zero SHALL read as "under 1".
+The earliest and the latest possible birth SHALL each be counted, and the latest SHALL NOT be after the day counted to. The age SHALL be one value when they agree, "X or Y" when they are one apart, and "from X to Y" otherwise. An estimated date SHALL count as the middle of its period and SHALL mark the age "about". An age SHALL never be below zero, and zero SHALL read as "under 1".
 
 #### Scenario: Only the year is known
 - **WHEN** a page has `birth_date: 1990` and it is read on 1 March 2026
@@ -60,11 +76,15 @@ The earliest and the latest possible birth SHALL each be counted, and the latest
 - **THEN** the age is given as under 1
 
 ### Requirement: An Age Stops At Death
-When a page has a death date, the age SHALL be the age at death, from the earliest and the latest possible day of each date. When the death is known only by an upper bound, there SHALL be no age.
+When a page has a death date, the age SHALL be the age at death, from the earliest and the latest possible day of each date, and the latest death SHALL NOT be after the day of the read. When the death is known only by an upper bound, there SHALL be no age.
 
 #### Scenario: A known death date
 - **WHEN** a page has `birth_date: 1930-02-01` and `death_date: 2010-05-01`
 - **THEN** a read in any later year gives the age at death as 80
+
+#### Scenario: A death in the current year
+- **WHEN** a page has `birth_date: 1950-06-01` and `death_date: 2026`, and it is read on 1 March 2026
+- **THEN** the age at death is given as 75
 
 #### Scenario: A death known only by an upper bound
 - **WHEN** a page has a birth date and `death_date: ../2026-12-26`
