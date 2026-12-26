@@ -195,6 +195,7 @@ def select_store_moves(
     observations: dict[str, ClusterObservation],
     rollout: RolloutRow,
     named: tuple[str, ...],
+    cell_image: str | None,
     *,
     now: datetime,
     busy: bool,
@@ -203,7 +204,8 @@ def select_store_moves(
     exporting: frozenset[str] = frozenset(),
 ) -> list[str]:
     """hosted-tenant-cell: the named cells that may start their store move on the image they run, in the order the
-    operator named them. The caller starts at most one. A move starts only while the cell is due in its own upgrade
+    operator named them. The caller starts at most one. A cell that waits for another image gets its move inside that
+    upgrade's hold, on an image that can do it. A move starts only while the cell is due in its own upgrade
     window, so with windows off none starts, and never beside another cell's hold or while the rollout is paused."""
 
     if busy or rollout.paused or not due:
@@ -214,6 +216,7 @@ def select_store_moves(
         if cell_id in due and (row := by_id.get(cell_id)) is not None
         and row.desired_state in ("running", "read_only")
         and current_image(row, observations[cell_id]) is not None
+        and not is_candidate(row, observations[cell_id], cell_image)
         and _may_start(row, rollout, observations[cell_id], now=now, refused=cell_id in refused,
                        exporting=cell_id in exporting)
     ]
