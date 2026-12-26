@@ -349,7 +349,7 @@ key watcher; the key custodian limits the locked backups.
 
 ## Backups
 
-**Claim.** Backups are encrypted. Backblaze holds them in its EU region.
+**Claim.** Backups are encrypted. Backblaze holds them. The privacy page names the region of each kind.
 
 **Public code.** The key custodian limits each cell's backup key to that cell's prefix in the backup bucket
 (`create_prefix_key` in [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). So a key
@@ -357,7 +357,7 @@ that the custodian made cannot read another cell's backups.
 
 **Operator's statement.** Each cell's restic repository has its own backup password, wrapped under the cell's
 root key. The backup bucket adds provider encryption and a compliance Object Lock of 30 days by default. The
-bucket's region is a deployment value. No public policy limits these statements.
+region of each bucket is a deployment value. No public policy limits these statements.
 
 **Check.** No check is independent of the operator.
 
@@ -433,5 +433,5 @@ No code proves these claims from the privacy page.
 
 - "Hetzner for the servers in Germany" rests on a deployment value. The platform's default location is in
   Germany, and the platform also accepts one in Finland.
-- "Backblaze for encrypted backups, held in its EU region" rests on a deployment value: the bucket region.
+- The regions in which Backblaze holds each kind of file rest on deployment values: the region of each bucket.
 - "Paddle handles payment-card details" rests on a third party, Paddle.
