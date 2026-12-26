@@ -23,7 +23,7 @@ An alias would fix the miss and break exact search, which must stay. What helps 
   - The complete list, `total`, paging and `more` stay, and the reply counts each tier.
   - Once the near-categories change has shipped, an accepted tie is the first source of near categories.
 - **Test 1 decides each tie.** It runs in the day before the merge.
-  - It uses a frozen copy of the vault, the hard cases and ten real tasks.
+  - It uses a frozen copy of the vault, the hard cases and ten realistic tasks.
   - It has four arms: exact search, the complete list, the complete list plus ties, and file search with five searches allowed.
   - Its pass rules are: 90% of the right lines found, 80% of returned lines right, exact search with no miss and no extra, every total correct, and the list finding 15 points more than file search.
   - An agent marks about 20 questions and the owner checks 10.

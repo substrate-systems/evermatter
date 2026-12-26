@@ -29,7 +29,7 @@
 Widened search is built whatever test 1 finds. Test 1 runs in the day before the merge and decides, for each proposed tie, whether it is accepted. If test 1 is late, the change merges with no accepted tie, and widened search returns exact hits only until a tie is accepted.
 
 - **The frozen copy.** Test 1 runs on a read-only copy of the vault taken once (`vault-read-only-mode`), so the marks stay valid for every arm and every rerun.
-- **Questions.** The set holds hard cases and ten real tasks of the owner's work.
+- **Questions.** The set holds hard cases and ten realistic tasks.
   - Hard cases include: a line filed under a word other than the asked one; a line with several categories; a question with more than 100 matching lines; a question scoped to one project.
   - An agent marks the right lines of about 20 questions, and the owner checks 10 of them. Where the owner's mark differs, the owner's mark wins.
   - Questions and marks are kept privately, outside the repository.
@@ -48,7 +48,7 @@ Widened search is built whatever test 1 finds. Test 1 runs in the day before the
   - **Marks and data.** A miss or extra caused by a mark or by the data is recorded and reported, not counted as a defect. An example is a line filed under the asked category but marked wrong.
   - **Defects.** A miss or extra of exact search or the complete list that the search itself causes is a defect, fixed before the merge. With no accepted tie, the recall and file-search rules apply to the arm without ties under its own denominator, so they cannot fail by construction.
 - **No new code for the test.** The harness is a private script over the existing tool surface. It reads proposed ties through `schema.inspect` and writes nothing to the vault.
-- **Models and cost.** The file-search arm and the real tasks use a model, and so does the marking. Before any metered run, the test plan names its cost and who pays it.
+- **Models and cost.** The file-search arm and the realistic tasks use a model, and so does the marking. Before any metered run, the test plan names its cost and who pays it.
   - Agent runs and agent marking on the subscription are not metered.
   - Metered would be: a run through a paid API, such as repeating the arms on another provider's model or a paid judge.
   - Embeddings are local.
