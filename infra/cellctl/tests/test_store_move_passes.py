@@ -1,0 +1,196 @@
+"""Named store moves through whole reconcile passes: what starts, what waits, and how a move runs to its end."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import asyncpg
+import pytest
+import urllib3
+
+from cellctl import reconcile
+from cellctl.catalogue_build import BuildJob
+from cellctl.decide import ReconcileConfig
+from cellctl.manifests import (
+    HOLD_ANNOTATION,
+    STORE_MIGRATION_ANNOTATION,
+    STORE_MOVE_ANNOTATION,
+    UPGRADE_TARGET_ANNOTATION,
+    namespace_name,
+)
+from cellctl.state import MOVE
+
+from .test_store_migration import (
+    CANARY,
+    CELL,
+    IMAGE_B,
+    NOW,
+    OTHER,
+    POINT,
+    FakeClusterGateway,
+    FakeHetznerVolumeProvider,
+    WindowConfig,
+    _observed_from_applied,
+    _secrets_config,
+    _seed_cell,
+    store_config,
+)
+
+WINDOW = WindowConfig(enabled=True, lookback_days=7, min_coverage=0.5, default_hour_start=2, default_hour_end=5,
+                      idle_minutes=15, force_minutes=15)
+NIGHT = NOW.replace(hour=3, minute=46) + timedelta(days=1)
+FILES = {"mode": "file", "last_outcome": None}
+FAILED = {"mode": "file", "last_outcome": "CELL_STORE_SPACE_SHORT", "retry_after": POINT}
+
+
+class Fleet:
+    """Three serving cells on three nodes in their quiet hour. The first is the owner's, which no test names."""
+
+    def __init__(self, database, connection, named, **states):
+        self.database, self.connection = database, connection
+        self.config = store_config(store_migration_cell_ids=named)
+        self.cluster, self.memory = FakeClusterGateway(), reconcile.LoopMemory()
+        self.secrets, self.provider = _secrets_config(), FakeHetznerVolumeProvider()
+        self.seen: dict[str, dict] = {cell: {"statefulset_upgrade_window": "3 default"} for cell in (CANARY, CELL, OTHER)}
+        self.states = {cell: states.get(name, FILES) for name, cell in (("canary", CANARY), ("cell", CELL), ("other", OTHER))}
+
+    async def settle(self):
+        for number, cell in enumerate(self.seen):
+            await _seed_cell(self.database, cell, f"tenant-{number}")
+        for minute in (0, 1, 15):
+            await self.run(NOW + timedelta(minutes=minute))
+        await self.sql("UPDATE exomem_cloud_cells SET last_backup_at = $1", NIGHT)
+        return self
+
+    async def sql(self, statement, *arguments):
+        owner = await asyncpg.connect(self.database.dsn(role="substrate_owner"))
+        try:
+            await owner.execute(statement, *arguments)
+        finally:
+            await owner.close()
+
+    async def update(self, cell):
+        await self.sql("UPDATE exomem_cloud_cells SET desired_image = $1 WHERE cell_id = $2", IMAGE_B, cell)
+
+    def look(self):
+        for number, (cell, seen) in enumerate(self.seen.items()):
+            self.cluster.observations[cell] = _observed_from_applied(
+                self.cluster, cell, ready_pod_ip=f"10.42.0.{number + 1}", pv_node=f"node-{number}", **seen)
+            self.cluster.readiness[cell] = json.dumps({"vault_store": self.states[cell]}).encode()
+
+    async def run(self, now):
+        if self.cluster.applied:
+            self.look()
+        await reconcile.reconcile_once(self.connection, self.cluster, self.provider, self.secrets, self.config, now=now,
+                                       memory=self.memory, config=ReconcileConfig(upgrade_window=WINDOW))
+
+    def statefulset(self, cell):
+        return self.cluster.applied[(namespace_name(cell), "StatefulSet", "cell")]
+
+    def notes(self, cell):
+        return self.statefulset(cell)["metadata"]["annotations"]
+
+    def moving(self):
+        return [cell for cell in self.seen if STORE_MIGRATION_ANNOTATION in self.notes(cell)]
+
+    async def record(self, cell):
+        value = await self.connection.fetchval(
+            "SELECT custody_observation::text FROM exomem_cloud_cells WHERE cell_id = $1", cell)
+        return json.loads(value)["store_move"]
+
+
+@pytest.fixture
+async def connection(cell_db):
+    opened = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    try:
+        yield opened
+    finally:
+        await opened.close()
+
+
+async def test_a_move_that_starts_by_patch_runs_to_its_end_while_another_cells_update_waits(cell_db, connection):
+    """Defects: the mark is lost at the patch or at the apply, so the cell stays stopped without a restore point; or
+    an image update of another cell starts beside the move."""
+    fleet = await Fleet(cell_db, connection, (CELL,)).settle()
+    await fleet.update(OTHER)
+    fleet.seen[CELL]["catalogue_builds"] = (BuildJob("build", IMAGE_B, "node-1", NIGHT, succeeded=True),)
+    await fleet.run(NIGHT)
+    assert fleet.notes(CELL)[STORE_MOVE_ANNOTATION] == "true" and fleet.statefulset(CELL)["spec"]["replicas"] == 1
+
+    del fleet.seen[CELL]["catalogue_builds"]
+    states, marks = [], []
+    for number in range(1, 12):
+        notes = fleet.notes(CELL)
+        if HOLD_ANNOTATION not in notes:
+            break
+        assert HOLD_ANNOTATION not in fleet.notes(OTHER), "another cell's update started beside the move"
+        fleet.seen[CELL].pop("backup_job_succeeded", None)
+        if number >= 3 and "exomem.io/pre-upgrade-snapshot" not in notes:
+            fleet.seen[CELL].update(backup_job_succeeded=True, backup_job_snapshot_id=POINT,
+                                    backup_job_retention="restore-point")
+        if "exomem.io/target-applied-at" in notes:
+            fleet.states[CELL] = {"mode": "store", "last_outcome": "CELL_STORE_MIGRATED"}
+        await fleet.run(NIGHT + timedelta(seconds=30 * number))
+        states.append((fleet.notes(CELL).get(HOLD_ANNOTATION), fleet.statefulset(CELL)["spec"]["replicas"]))
+        marks.append(STORE_MOVE_ANNOTATION in fleet.notes(CELL))
+    assert states[0] == ("upgrade", 0) and states[-1] == (None, 1)
+    assert {kind for kind, _replicas in states} == {"upgrade", None}, "a restore hold means that the mark was lost"
+    assert marks == [kind == "upgrade" for kind, _replicas in states]
+
+    for minute in (8, 21, 22):
+        await fleet.run(NIGHT + timedelta(minutes=minute))
+    assert (await fleet.record(CELL))["state"] == "moved"
+    assert fleet.notes(OTHER)[UPGRADE_TARGET_ANNOTATION] == IMAGE_B, "the waiting update never started"
+
+
+@pytest.mark.parametrize("beside", ["an upgrade", "a volume move"])
+async def test_an_update_beside_another_cells_hold_goes_on_without_the_action(cell_db, connection, beside):
+    """Defect: the store action of an update starts while another cell is down."""
+    fleet = await Fleet(cell_db, connection, (CELL,), other=FILES).settle()
+    if beside == "an upgrade":
+        fleet.config = store_config()
+        await fleet.update(OTHER)
+        await fleet.run(NIGHT)
+        assert fleet.notes(OTHER)[HOLD_ANNOTATION] == "upgrade"
+        fleet.config = store_config(store_migration_cell_ids=(CELL,))
+    else:
+        fleet.seen[OTHER].update(statefulset_hold_kind=MOVE, statefulset_hold_started_at=NIGHT)
+    await fleet.update(CELL)
+    await fleet.run(NIGHT + timedelta(minutes=1))
+    assert fleet.notes(CELL)[UPGRADE_TARGET_ANNOTATION] == IMAGE_B
+    assert fleet.moving() == []
+
+
+async def test_a_move_waits_beside_another_cells_hold(cell_db, connection):
+    fleet = await Fleet(cell_db, connection, (CELL,)).settle()
+    fleet.seen[OTHER].update(statefulset_hold_kind=MOVE, statefulset_hold_started_at=NIGHT)
+    await fleet.run(NIGHT)
+    assert fleet.moving() == []
+
+
+@pytest.mark.parametrize(("named", "moving"), [((CELL, OTHER), []), ((OTHER,), [OTHER])])
+async def test_the_next_cell_waits_until_the_operator_takes_a_failed_one_off_the_list(
+    cell_db, connection, named, moving,
+):
+    """Defect: one fault takes every named cell away in turn; or a failed cell blocks the others for ever."""
+    fleet = await Fleet(cell_db, connection, (CELL, OTHER), cell=FAILED).settle()
+    assert (await fleet.record(CELL))["state"] == "failed"
+    fleet.config = store_config(store_migration_cell_ids=named)
+    await fleet.run(NIGHT)
+    assert fleet.moving() == moving
+
+
+async def test_a_move_that_admission_cannot_answer_for_stops_no_cell(cell_db, connection, monkeypatch):
+    """Defect: a cell is stopped for its move while admission is away, and cannot start again."""
+    fleet = await Fleet(cell_db, connection, (CELL,)).settle()
+
+    def away(*_arguments):
+        raise urllib3.exceptions.ProtocolError("admission is away")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(fleet.cluster, "probe_image_admission", away)
+        await fleet.run(NIGHT)
+        assert fleet.moving() == []
+    await fleet.run(NIGHT + timedelta(minutes=1))
+    assert fleet.moving() == [CELL]

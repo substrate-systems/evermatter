@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -23,6 +24,8 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 #: The cell-init key, delivered in one Secret field to cell-init alone (env_compat maps the `EXOMEM_` name).
 KEY_ENV = "EVERMATTER_CLOUD_STORE_MIGRATION"
@@ -162,6 +165,7 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     Every refusal keeps the vault in the mode it had and is the attempt's outcome code. None means no key
     was ever acted on.
     """
+    _finish_interrupted(vault_root, host_root)
     try:
         record = read_record(vault_root)
     except RecordUnreadable:
@@ -297,6 +301,55 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     if retry := _retry_after(record, vault_root):
         block["retry_after"] = retry
     return block
+
+
+def _unfinished(vault_root: Path) -> str | None:
+    """What a mode change that died left behind in a file-mode vault: its records, or the vault's marker."""
+    from .collection_store import connection
+    from .vault_store import marker, mode
+
+    current = mode.state(vault_root)
+    if current == mode.STORE_MODE:
+        return None
+    if current != mode.FILE_MODE:
+        return current
+    published = marker.read_replica(vault_root)
+    if published.state != marker.STORE:
+        return None
+    here = marker.order(marker.read_store_meta(connection.store_path(vault_root)) or {})
+    # This store decided file after the published claim: only the hand-back that publishes it is owed.
+    return "unpublished" if not here.bit and here.n > published.order.n else None
+
+
+def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
+    """Return a vault whose mode change died between its records to plain file mode.
+
+    The leftover store id fails the backup check, and without a backup no restore point can admit a retry.
+    A failure here keeps the cell serving its files, as it did before, and the next start tries again.
+    """
+    left = _unfinished(vault_root)
+    if left is None:
+        return
+    try:
+        from . import cell_lease, cloud_cell
+        from .collection_store import admission
+        from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+        from .vault_store import rollback
+
+        principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
+                                     issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
+        with request_scope(principal):
+            cell_lease.embed("init", vault_root, operator=True)
+            if left == "unpublished":
+                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
+                return
+            # The store holds no page here, so the route clears the records and writes no export. It keeps the
+            # collections, whose only current rows may already live in this store.
+            rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
+                                 why="cell-init clears an interrupted mode change", rebuild=False)
+    except Exception as error:  # noqa: BLE001 - the vault serves from its files in either case
+        log.warning("cell-init could not clear an interrupted mode change (%s)",
+                    getattr(error, "code", type(error).__name__))
 
 
 def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
