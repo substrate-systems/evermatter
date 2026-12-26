@@ -564,10 +564,11 @@ class StoreMove:
 
         ctx, b = self.ctx, self.ctx.b
         await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
+        # The window can wait for the next hour, longer than the search for the process lasts.
+        await self.open_window(b, record)
         killer = asyncio.create_task(asyncio.to_thread(
             run, ["sudo", "python3", "-I", "-c", KILL_THE_MOVE, str(HOLD_TIMEOUT)], check=False, timeout=HOLD_TIMEOUT + 30))
         try:
-            await self.open_window(b, record)
             await self.one_hold(record, b, 3, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         finally:
             killed = await killer
