@@ -6054,7 +6054,11 @@ class TierSeek:
     cursor: unit_listing.Cursor | None
     prefer_active: bool
     require_owned: bool
+    #: False when only the number of candidates is asked for.
+    seek: bool = True
     counts: tuple[int, int, int] | None = None
+    #: Set without `counts`: the list has more candidates than may be read whole.
+    too_long: bool = False
 
 
 _UNIT_AFTER = (
@@ -16909,22 +16913,32 @@ class LexicalStore:
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
         if tier_seek is not None:
-            if plans is None or filter_plan is not None or ranked or registry_scope is not None:
-                return []
             released_bound, released_params = _released_bound(parents, released_parent_paths)
-            rows = self._tiered_unit_rows(
-                conn, view, tier_seek, k, plans, [*clauses, *released_bound], [*params, *released_params],
+            bounds, bound_params = [*clauses, *released_bound], [*params, *released_params]
+            seekable = (
+                tier_seek.seek and plans is not None and filter_plan is None and not ranked and registry_scope is None
             )
-            if rows is None:
-                return []
-            hits = [
-                _unit_hit(row, unit, None) for row, unit in view.candidates(rows)
-                if view.matches(plans, str(row[1]), unit)
-            ]
-            view.require_complete()
-            if len(hits) != len(rows):
+            rows = self._tiered_unit_rows(conn, view, tier_seek, k, plans, bounds, bound_params) if seekable else None
+            if rows is not None:
+                hits = [
+                    _unit_hit(row, unit, None) for row, unit in view.candidates(rows)
+                    if view.matches(plans, str(row[1]), unit)
+                ]
+                view.require_complete()
+                if len(hits) == len(rows):
+                    return hits
                 tier_seek.counts = None
-            return hits
+            from . import unit_listing
+
+            # The caller must read the list whole, so say whether it is too long for that. The count stops at the bound.
+            most = unit_listing.WIDENED_WHOLE_MAX
+            tier_seek.too_long = conn.execute(
+                f"SELECT COUNT(*) FROM (SELECT 1 FROM {lexical_source(conn, 'semantic_units')} u "
+                f"JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path "
+                f"WHERE {' AND '.join([*bounds, predicate])} LIMIT ?)",
+                [*bound_params, *predicate_params, most + 1],
+            ).fetchone()[0] > most
+            return []
         clauses.insert(1, predicate)
         params[:0] = predicate_params
         if count_out is not None:

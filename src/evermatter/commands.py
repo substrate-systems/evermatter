@@ -3609,7 +3609,15 @@ def op_find(
                         released_out=None if pack else released_to_words,
                     )
 
-            hits = run_find(categories if widening is None else list(widening.categories))
+            unlisted = "this search has no complete list"
+            try:
+                hits = run_find(categories if widening is None else list(widening.categories))
+            except unit_listing_module.WidenedListTooLong:
+                hits = []
+                unlisted = (
+                    f"the search would have to check more than {unit_listing_module.WIDENED_WHOLE_MAX:,} matches; "
+                    "narrow it with a project, a page type or fewer categories"
+                )
             if (
                 widening is not None and unit_listing is not None
                 and unit_listing.cursor is None and not unit_listing.applied
@@ -3618,7 +3626,7 @@ def op_find(
                 # so no tier can order the related hits: serve the exact search instead, say so, and
                 # report the timings and trace of that search alone.
                 widening, unit_listing.tiering, unit_listing.tiers = None, None, None
-                widening_note = "Related categories were not added because this search has no complete list."
+                widening_note = f"Related categories were not added because {unlisted}."
                 for collected in (degraded, failed, partial_coverage, dimension_groups):
                     collected.clear()
                 released_to_words.clear()
@@ -3638,8 +3646,9 @@ def op_find(
                 # Only an owner's complete list counts: a caller that may be withheld pages has none.
                 if unit_listing is not None and unit_listing.applied:
                     counting.applied = True
-                    # A widened search already holds the categories its ties add, so it names no near ones.
-                    if widening is None:
+                    # A widened search already holds the categories its ties add, and one that was not widened
+                    # says why, so neither names near ones.
+                    if not widen:
                         with (
                             principal_module.declared_purpose_scope(purpose),
                             find_module.reading_within_budget(),

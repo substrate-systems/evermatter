@@ -493,7 +493,7 @@ def _paging(_surface: Any) -> dict[str, Any]:
     A step is a JSON text, or None when the surface cannot call the search. The text of a ranked page's next one is cut
     where the count of the hits stands.
     """
-    from . import commands, ranked_paging, read_next_action
+    from . import commands, ranked_paging, read_next_action, unit_listing
 
     asked = inspect.signature(commands.op_ask_memory).parameters
     defaults = {name: asked[name].default for name in _DIGESTED}
@@ -529,6 +529,7 @@ def _paging(_surface: Any) -> dict[str, Any]:
         "list_more": step(**listed, continuation=""),
         "list_more_changed": step(**listed, continuation="", list_changed=True),
         "list_changed": step(**listed, list_changed=True),
+        "list_changed_summary": unit_listing.CHANGED_SUMMARY,
     }
 
 

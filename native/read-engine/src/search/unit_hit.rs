@@ -794,7 +794,7 @@ mod tests {
         }))
         .unwrap();
         let passages = serde_json::from_value(json!({
-            "heading": "", "readings": ["", ""], "low_confidence": "", "boundaries": [],
+            "heading": "", "readings": ["", ""], "low_confidence": "", "boundaries": ["", ""],
             "legacy_artifact": "", "legacy_notes": "", "confidence": "", "origin": "",
             "chunk_words": 1, "locate_words": 1, "context": 1, "most": 1,
         }))

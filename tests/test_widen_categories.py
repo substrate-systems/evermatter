@@ -31,7 +31,14 @@ from test_category_ties import (
 from test_vault_store_migration import build_indexes, coordinator_url, migrate_apply  # noqa: F401
 from test_vault_store_migration import vault as migration_vault  # noqa: F401
 
-from evermatter import category_ties, commands, freshness, lexstore, semantic_language_registry
+from evermatter import (
+    category_ties,
+    commands,
+    freshness,
+    lexstore,
+    semantic_language_registry,
+    unit_listing,
+)
 from evermatter import find as find_module
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import request_scope
@@ -420,3 +427,74 @@ def test_a_guest_is_never_served_a_tie(kitchen: Path) -> None:
     assert reply["user_summary"] == (
         "Found 1 match. Related categories were not added because this connection cannot use category ties."
     )
+
+
+# --- A list the store cannot page is read whole only up to a bound -------------------------------
+
+
+def _mixed_pages(tmp_path: Path) -> Path:
+    """Two asked statements, one of them a heading, and 24 related ones, half of them in the project `bakery`."""
+    vault = new_vault(tmp_path, {
+        "g": [("goal", "a compact goal")],
+        "v": [("vision", f"vision {n}") for n in range(12)],
+        "w": [("vision", f"bakery vision {n}") for n in range(12)],
+    })
+    notes = vault / "Knowledge Base" / "Notes"
+    rich = (notes / "g.md").read_text(encoding="utf-8").replace("# g\n", "# g\n\n## Decision\n- category: goal\n\nA goal told at length.\n\n## Lines\n")
+    (notes / "g.md").write_text(rich, encoding="utf-8")
+    for name in ("g", "w"):
+        page = notes / f"{name}.md"
+        page.write_text(page.read_text(encoding="utf-8").replace("status: active", "project: bakery\nstatus: active"), encoding="utf-8")
+    refresh(vault)
+    propose_and_accept(vault, {"vision-goal": ("related", "vision", "goal")})
+    return vault
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    real, reads = lexstore.search_semantic_units_result, []
+
+    def measured(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        reads.append(len(result.value or ()))
+        return result
+
+    monkeypatch.setattr(lexstore, "search_semantic_units_result", measured)
+    return reads
+
+
+def test_a_short_list_with_a_heading_statement_stays_widened(tmp_path: Path) -> None:
+    reply = search(_mixed_pages(tmp_path), ["goal"], widen=True, limit=3)
+
+    assert (reply["total"], reply["tiers"]) == (26, {"exact": 2, "related": 24})
+
+
+def test_a_long_list_the_store_cannot_seek_is_served_exactly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches one heading statement that makes every page of a long widened list read the whole of it."""
+    vault = _mixed_pages(tmp_path)
+    monkeypatch.setattr(unit_listing, "WIDENED_WHOLE_MAX", 20)
+    reads = _reads(monkeypatch)
+
+    reply = search(vault, ["goal"], widen=True, limit=1)
+
+    assert (len(reply["hits"]), reply["total"]) == (1, 2)
+    assert "tiers" not in reply
+    assert reply["user_summary"].endswith(
+        "Related categories were not added because the search would have to check more than 20 matches; "
+        "narrow it with a project, a page type or fewer categories."
+    )
+    assert max(reads) <= 8
+
+
+@pytest.mark.parametrize("narrow", [{"projects": ["bakery"]}, {"filters": {"page.project": {"$contains": "bakery"}}}])
+def test_a_page_filter_narrows_the_list_before_the_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, narrow: dict[str, Any],
+) -> None:
+    """Catches advice to name a project that does not help, because the bound counts the other projects too."""
+    vault = _mixed_pages(tmp_path)
+    monkeypatch.setattr(unit_listing, "WIDENED_WHOLE_MAX", 20)
+    reads = _reads(monkeypatch)
+
+    reply = search(vault, ["goal"], widen=True, limit=3, **narrow)
+
+    assert (reply["total"], reply["tiers"]) == (14, {"exact": 2, "related": 12})
+    assert max(reads) == 14

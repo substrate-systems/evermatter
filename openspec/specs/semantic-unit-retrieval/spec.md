@@ -329,6 +329,24 @@ Where the complete list of a unit filter search runs, a widened search SHALL kee
 - **WHEN** a tie is saved between the first and second page of a widened search and adds matches
 - **THEN** the second page carries `list_changed` and says that matches may repeat or be missing
 
+### Requirement: A Widened List Is Read Within A Bound
+A widened search SHALL count and seek its two tiers in the store where the stored rows decide them. Where they do not, as when a matching page holds a statement written as a heading, it SHALL first count its candidates, after the page filters that the store can apply, and SHALL stop that count at 1,001. With 1,000 candidates or fewer it SHALL read the list whole and keep the complete list.
+
+#### Scenario: A short list with a heading statement stays widened
+- **WHEN** a widened search has 26 candidates and one of their pages holds a statement written as a heading
+- **THEN** both tiers are served with their counts
+
+#### Scenario: A page filter narrows the list before the bound
+- **WHEN** a widened search names a project, the vault has more than 1,000 candidates and the project has 20
+- **THEN** both tiers of the project's statements are served
+
+### Requirement: A Widened List Past The Bound Is Served Exactly
+A widened search whose candidates pass the bound SHALL run once as an exact search. Its first line SHALL say that related categories were not added, name the bound and say what narrows the search.
+
+#### Scenario: A long list that the store cannot seek
+- **WHEN** a widened search has more than 1,000 candidates and one of their pages holds a statement written as a heading
+- **THEN** it returns the exact hits, and its first line says that the search would have to check more than 1,000 matches and how to narrow it
+
 ### Requirement: A Widened Reply Counts Each Tier
 A widened reply SHALL add `tiers` with the `exact` and `related` counts, whose sum is `total`, and its first line SHALL state both counts.
 

@@ -149,6 +149,8 @@ struct Paging {
     list_more: Option<String>,
     list_more_changed: Option<String>,
     list_changed: Option<String>,
+    /// What the first line of a changed list adds (`unit_listing.CHANGED_SUMMARY`).
+    list_changed_summary: String,
 }
 
 impl Paging {
@@ -697,7 +699,7 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
         None if placed.shown == 0 && placed.offset == 0 && !placed.changed => Some(Moves::step(&search.moves.miss)?),
         step => step,
     };
-    let mut reply = vec![("user_summary".to_owned(), J::Str(placed.summary())), ("hits".to_owned(), J::Arr(hits))];
+    let mut reply = vec![("user_summary".to_owned(), J::Str(placed.summary(&search.paging.list_changed_summary))), ("hits".to_owned(), J::Arr(hits))];
     reply.extend(placed.fields(&asked.request));
     reply.extend(step.map(|step| ("next_action".to_owned(), step)));
     let logged = logged_search(

@@ -374,7 +374,7 @@ impl Listing<'_> {
 
 impl Placed {
     /// `commands._agent_search_reply`: the first line of a page, which counts the list when there is anything to say of it.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, changed_summary: &str) -> String {
         let Placed { shown, total, exact, offset, changed, .. } = *self;
         if shown == 0 && offset == 0 && !changed {
             return "Found no matches.".to_owned();
@@ -389,7 +389,7 @@ impl Placed {
             _ => format!("Showing matches {} to {} of {of}.", offset + 1, offset + shown as i64),
         };
         if changed {
-            summary += " The memory changed since the first page, so a match saved or edited since then may be missing.";
+            summary = format!("{summary} {changed_summary}");
         }
         summary
     }
@@ -683,7 +683,7 @@ mod tests {
         let place = |cursor: Option<&Cursor>, keys: &[Key], count: i64, exhausted: bool| {
             let listing = Listing { size: 2, cursor, revision: "now".to_owned() };
             let placed = listing.place(keys, count, exhausted);
-            let summary = placed.summary();
+            let summary = placed.summary("The list changed.");
             (placed, summary)
         };
         let after = |position: i64, revision: &str, changed: bool| cursor(position, revision, keys[0].clone(), changed);
@@ -691,7 +691,7 @@ mod tests {
             let next = placed.next.map(|next| (next.position, next.after.source_order, next.changed));
             ((placed.first, placed.shown, placed.total, placed.exact, placed.offset), next, summary)
         };
-        let changed = "The memory changed since the first page, so a match saved or edited since then may be missing.";
+        let changed = "The list changed.";
         for (found, wanted) in [
             (place(None, &[], 0, true), ((0, 0, 0, true, 0), None, "Found no matches.".to_owned())),
             (place(None, &keys[..1], 1, true), ((0, 1, 1, true, 0), None, "Found 1 match.".to_owned())),

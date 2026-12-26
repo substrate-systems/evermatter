@@ -4837,13 +4837,22 @@ def _find_semantic_units(
                 # predicates and other canonical filters run after
                 # hydration, so limiting this seed before post-evaluation
                 # can false-empty when the first window is ineligible.
+                read_plan = plan if indexed_dimensions else None
+                if listing is not None and listing.tiering is not None and algebra.post_filter_required:
+                    # The page filters narrow a widened list in the store, so its bound counts what they leave.
+                    narrowing = structured_filters.plan_index_eligibility(plan)
+                    if narrowing.status == "resolvable" and not (
+                        narrowing.requires_row_keys or narrowing.requires_edge_families
+                    ):
+                        read_plan = plan
+
                 def read_exact(k: int, tier_seek: lexstore.TierSeek | None = None) -> list:
                     catalog_result = lexstore.search_semantic_units_result(
                         vault_root,
                         query,
                         k=k,
                         clauses=dnf_clauses,
-                        filter_plan=plan if indexed_dimensions else None,
+                        filter_plan=read_plan,
                         scope=scope,
                         freshness=exact_freshness,
                         recall_checkpoint=exact_checkpoint,
@@ -4863,25 +4872,27 @@ def _find_semantic_units(
                         _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                     return list(catalog_result.value or [])
 
-                if (
-                    listing is not None and listing.tiering is not None and not listing.whole
-                    and not algebra.post_filter_required and not indexed_dimensions
-                ):
+                if listing is not None and listing.tiering is not None and not listing.whole:
                     from .vault_store import read as store_read
 
                     # The store gives an unfiltered caller no cut. It proves release only for
                     # owned pages, so the seek must leave any matching file to the exact path.
                     require_owned = released_parent_paths is None
-                    if not require_owned or store_read.caller_unfiltered(vault_root):
-                        tier_seek = lexstore.TierSeek(
-                            listing.tiering.asked, listing.cursor, bool(query.strip()) and prefer_active,
-                            require_owned=require_owned,
-                        )
-                        indexed = read_exact(listing.page_size + 1, tier_seek)
-                        if tier_seek.counts is not None:
-                            records = select(indexed)
-                            if len(records) == len(indexed):
-                                tier_counts = tier_seek.counts
+                    tier_seek = lexstore.TierSeek(
+                        listing.tiering.asked, listing.cursor, bool(query.strip()) and prefer_active,
+                        require_owned=require_owned,
+                        seek=not algebra.post_filter_required and not indexed_dimensions
+                        and (not require_owned or store_read.caller_unfiltered(vault_root)),
+                    )
+                    indexed = read_exact(listing.page_size + 1, tier_seek)
+                    if tier_seek.counts is not None:
+                        records = select(indexed)
+                        if len(records) == len(indexed):
+                            tier_counts = tier_seek.counts
+                        else:
+                            tier_seek.too_long = sum(tier_seek.counts[:2]) > unit_listing_module.WIDENED_WHOLE_MAX
+                    if tier_counts is None and tier_seek.too_long:
+                        raise unit_listing_module.WidenedListTooLong
                 if tier_counts is None:
                     indexed = read_exact(2_147_483_647)
                     records = {} if mode == "vector" else select(indexed)

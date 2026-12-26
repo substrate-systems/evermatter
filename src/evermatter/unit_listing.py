@@ -35,6 +35,8 @@ from . import cli_ops
 PAGE_CAP = 100
 #: The date a page without one sorts under, as the catalogue stores it.
 UNDATED = "0000-00-00"
+#: The most candidates of a widened list that are read whole where the store cannot count and seek its tiers.
+WIDENED_WHOLE_MAX = 1000
 _VERSION = 1
 _PREFIX = "ul1."
 #: A payload holds a digest, a revision, a position and one key, or (a ranked page's, in
@@ -47,6 +49,10 @@ _DIGEST_CHARS = 16
 #: `(demoted, updated, parent_path, source_order)`; a widened list puts the tier in front.
 Key = tuple[int, str, str, int]
 _Item = TypeVar("_Item")
+
+
+class WidenedListTooLong(RuntimeError):
+    """The store cannot page this widened list, and it has more than `WIDENED_WHOLE_MAX` candidates."""
 
 
 class Tiering(Protocol):

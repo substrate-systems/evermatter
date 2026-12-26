@@ -89,13 +89,7 @@ def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str],
     is made only when nothing was saved since ``before``, the ``commits`` that were the last ones when the engine was
     asked, and it leaves only when nothing was saved until it was made."""
     if not arguments.get("deep"):
-        reply = answer.reply
-        if reply.get("list_changed") and "total" in reply:
-            from .commands import _listing_summary
-
-            # The next action comes from the frame. Use the same first line for both engines too.
-            return {**reply, "user_summary": _listing_summary(len(reply["hits"]), reply)}
-        return reply
+        return answer.reply
     if not answer.reply.keys().isdisjoint(("more_may_match", "total")):
         # The worker pages no deep search: it packs the first hits and says nothing of the rest.
         raise Pass("deep_paging")

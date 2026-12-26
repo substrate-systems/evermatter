@@ -559,7 +559,7 @@ def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tm
 
 @needs_fts5
 def test_a_backdated_match_can_repeat_and_the_new_search_gives_the_whole_list(tmp_path: Path) -> None:
-    from evermatter import read_door_search, read_engine_client, read_engine_search_state
+    from evermatter import read_engine_search_state
 
     vault = _listing_vault(tmp_path, pages=3, units=1)
     first = _search_page(vault, limit=1)
@@ -579,10 +579,8 @@ def test_a_backdated_match_can_repeat_and_the_new_search_gives_the_whole_list(tm
 
     frame = read_engine_search_state._paging(None)
     assert json.loads(frame["list_changed"]) == last["next_action"]
-    engine_reply = read_engine_client.EngineReply(
-        status="served", reason=None, reply={**last, "user_summary": "The worker's first line."},
-    )
-    assert read_door_search.packed(vault, engine_reply, [], {}, None) == last
+    # The engine ends its own first line with this sentence of the frame.
+    assert last["user_summary"].endswith(f" {frame['list_changed_summary']}")
 
 
 @needs_fts5
