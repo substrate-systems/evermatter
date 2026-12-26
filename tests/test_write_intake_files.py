@@ -144,6 +144,14 @@ def _keep_before_stage(vault, monkeypatch, command, arguments, *, who=_OWNER, in
     return caught.value
 
 
+def _allow_cancellation(monkeypatch):
+    """Cancelling a hold needs a launcher that knows its marker, as a standalone server does."""
+    from evermatter import artifact_lifecycle
+
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    monkeypatch.setattr(artifact_lifecycle, "_activated", set())
+
+
 def _photo_call(*handles):
     return {"scope": "Clinic", "category": "Appointments", "files": list(handles)}
 
@@ -164,6 +172,7 @@ def test_unstaged_hold_can_be_redeemed_in_a_later_session(vault, managers, monke
         with _local_session("session-a"):
             assert held_uploads.live(vault, handle["download_url"]) is None
     elif hold_end == "cancelled":
+        _allow_cancellation(monkeypatch)
         with _local_session("session-a"):
             assert held_uploads.cancel(vault, handle["download_url"]) == len(_PHOTO)
     with _local_session("session-b"):
@@ -206,6 +215,7 @@ def test_unstaged_batch_names_only_the_file_to_attach_again(vault, managers, mon
                                    content_type="image/png", max_bytes=1024 * 1024)["file"]
         held = None
         if unavailable == "gone":
+            _allow_cancellation(monkeypatch)
             held_uploads.cancel(vault, second["download_url"])
         elif unavailable == "claimed":
             held = held_uploads.redeem(vault, second["download_url"], lane="evidence")
@@ -234,7 +244,7 @@ def test_unstaged_protected_source_resend_and_redeem_use_one_row(
     with _local_session("session-a"):
         handle = held_uploads.hold(vault, io.BytesIO(_PHOTO), lane="source", filename="sample.png",
                                    content_type="image/png", max_bytes=1024 * 1024)["file"]
-        fields = {"title": "Sample attachment", "raw_protection": True, "files": [handle]}
+        fields = {"title": "Sample attachment", "source_kind": "app-note", "raw_protection": True, "files": [handle]}
         error = _keep_before_stage(vault, monkeypatch, command, fields, injected=(source_schema,))
     ref = error.kept["ref"]
     assert _kept_row(vault, ref)["pinned_bytes"] == len(_PHOTO)
