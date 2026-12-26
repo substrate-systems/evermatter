@@ -243,7 +243,7 @@ def test_a_navigation_page_holds_no_hit_when_stored_metadata_is_unusable(
     )
 
     assert fallbacks
-    assert {hit.path for hit in hits} == {
+    assert {hit.parent_path for hit in hits} == {
         "Knowledge Base/Notes/lamp.md",
         "Knowledge Base/Notes/odd.md",
     }
