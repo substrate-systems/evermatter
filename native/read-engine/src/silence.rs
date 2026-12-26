@@ -110,20 +110,19 @@ pub struct Silence {
     folders: HashSet<String>,
     /// How the name of a part folder ends. A page below any other dot-named folder is silent.
     parts: String,
+    managed: String,
 }
 
 impl Silence {
     pub fn read(reader: &Reader) -> Result<Silence, Reason> {
         let state = reader.state;
         let identities = identities(&state.sources.corrections, &state.vault.managed)?;
-        if identities.is_empty() {
-            return Ok(Silence::of(BTreeSet::new(), identities, &state.sources));
-        }
-        Ok(Silence::of(reader.holding(&identities)?, identities, &state.sources))
+        let pages = if identities.is_empty() { BTreeSet::new() } else { reader.holding(&identities)? };
+        Ok(Silence::of(pages, identities, &state.sources, state.vault.managed_prefix.trim_end_matches('/')))
     }
 
     /// `source_corrections._folders_of`.
-    fn of(pages: BTreeSet<String>, identities: Identities, sources: &Sources) -> Silence {
+    fn of(pages: BTreeSet<String>, identities: Identities, sources: &Sources, managed: &str) -> Silence {
         let mut folders = HashSet::new();
         for page in &pages {
             let (above, name) = page.split_at(page.rfind('/').map_or(0, |at| at + 1));
@@ -136,14 +135,14 @@ impl Silence {
             let bare = name.rfind('.').filter(|&at| at > 0 && at + 1 < name.len()).map_or(name, |at| &name[..at]);
             folders.insert(format!("{above}{bare}{}", sources.frames));
         }
-        Silence { identities, pages, folders, parts: sources.parts.clone() }
+        Silence { identities, pages, folders, parts: sources.parts.clone(), managed: managed.to_owned() }
     }
 
     /// Whether the page at `path` is a replaced Source, or a part or a frame of one, or lies below a hidden folder.
     pub fn covers(&self, path: &str) -> bool {
         self.pages.contains(path)
             || path.rsplit_once('/').is_some_and(|(folder, _)| self.folders.contains(folder))
-            || loose::in_hidden(path, &self.parts)
+            || loose::in_hidden(path, &self.parts, &self.managed)
     }
 
     /// Refuses a page whose own front matter holds a replaced identity. The rows that name a page by its identity can
@@ -197,7 +196,7 @@ mod tests {
     }
 
     fn silent(page: &str) -> Silence {
-        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources())
+        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources(), "")
     }
 
     /// A person takes words back, and the receipt says so. One that is damaged, spelled in another way or hidden by a
@@ -283,13 +282,21 @@ mod tests {
     fn an_old_row_below_a_hidden_folder_is_silent_and_a_part_page_speaks() {
         let old = ["Base/Skills/.tool-backups/tides/SKILL.md", "Base/Notes/.parts/odd.md", ".tool-backups/tides.md"];
         let pages = ["Base/Skills/tides/SKILL.md", "Base/Sources/.scan.pdf.parts/part-02.md", "Base/Notes/.draft.md"];
-        for silence in [silent("a/talk.md"), Silence::of(BTreeSet::new(), Identities::default(), &sources())] {
+        for silence in [silent("a/talk.md"), Silence::of(BTreeSet::new(), Identities::default(), &sources(), "Base")] {
             assert!(old.iter().all(|path| silence.covers(path)));
             assert!(!pages.iter().any(|path| silence.covers(path)));
             let ranked =
                 |depth: usize| Ok(old.iter().chain(&pages).take(depth).map(|path| (*path).to_owned()).collect());
             assert_eq!(silence.refill(1, ranked), Ok(vec![pages[0].to_owned()]));
         }
+    }
+
+    #[test]
+    fn the_managed_wrapper_is_not_a_hidden_folder() {
+        let silence = Silence::of(BTreeSet::new(), Identities::default(), &sources(), ".brain");
+        assert!(!silence.covers(".brain/Notes/Plan.md"));
+        assert!(silence.covers(".brain/Notes/.brain/Copy.md"));
+        assert!(silence.covers(".backup/Notes/Copy.md"));
     }
 
     /// The successor names the old identity in its own front matter, and it is the page that must answer.

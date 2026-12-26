@@ -409,9 +409,14 @@ def is_hidden_folder_name(name: str) -> bool:
     return name.startswith(".") and not is_part_folder_name(name)
 
 
-def in_hidden_folder(rel_path: str) -> bool:
-    """Whether the file at a vault-relative path lies in a folder that `is_hidden_folder_name` names."""
-    return any(is_hidden_folder_name(name) for name in rel_path.replace("\\", "/").split("/")[:-1])
+def _below_scan_root(segments: list[str]) -> list[str]:
+    return segments[1:] if is_managed_root_name(segments[0]) else segments
+
+
+def in_hidden_folder(rel_path: str, *, folder: bool = False) -> bool:
+    """Whether a vault-relative path enters a hidden folder below the scan root."""
+    segments = _below_scan_root(rel_path.replace("\\", "/").split("/"))
+    return any(is_hidden_folder_name(name) for name in (segments if folder else segments[:-1]))
 
 
 #: What a reply says about a page that it saved below a hidden folder: the save holds, and no search finds the page.
@@ -545,10 +550,11 @@ def in_excluded_scan_dir(rel_path: str, *, folder: bool = False) -> bool:
         and is_graph_reset_runtime_dir_name(segments[1])
     ):
         return True
-    for segment in segments:
+    below = _below_scan_root(segments)
+    for segment in below:
         if segment in VAULT_SCAN_SKIP_DIRS or is_scan_skipped_runtime_name(segment):
             return True
-    return in_hidden_folder(rel_path) or (folder and is_hidden_folder_name(segments[-1]))
+    return any(is_hidden_folder_name(name) for name in (below if folder else below[:-1]))
 
 
 # `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.

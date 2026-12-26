@@ -83,8 +83,9 @@ fn hidden(name: &str, parts: &str) -> bool {
 }
 
 /// Whether the file at `path` lies below such a folder (`vault.in_hidden_folder`).
-pub(crate) fn in_hidden(path: &str, parts: &str) -> bool {
-    path.rsplit('/').skip(1).any(|folder| hidden(folder, parts))
+pub(crate) fn in_hidden(path: &str, parts: &str, managed: &str) -> bool {
+    let below = path.split_once('/').filter(|(head, _)| *head == managed).map_or(path, |(_, tail)| tail);
+    below.rsplit('/').skip(1).any(|folder| hidden(folder, parts))
 }
 
 impl Rule<'_> {
@@ -213,9 +214,13 @@ pub fn walk(rule: &Rule, deadline: Instant, read: Read) -> Result<Vec<String>, R
         let names = read(&folder)?;
         let path = |name: &str| if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
         let outside = |name: &str| loose && !(folder.is_empty() && name == rule.managed);
-        for name in names.folders.iter().filter(|name| !rule.closed(name)) {
+        for name in names.folders.iter() {
+            let wrapper = folder.is_empty() && name.as_ref() == rule.managed;
+            if !wrapper && rule.closed(name) {
+                continue;
+            }
             let path = path(name);
-            let loose = outside(name) || name.starts_with('.') || layered(&path);
+            let loose = !wrapper && (loose || name.starts_with('.') || layered(&path));
             folders.push((path, loose));
         }
         found.extend(names.pages.iter().filter(|name| outside(name) || name.starts_with('.')).map(|name| path(name)));
@@ -310,6 +315,32 @@ pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loose_part_below_a_dot_named_managed_wrapper_is_found() {
+        let rule = Rule {
+            root: Path::new("/"),
+            managed: ".brain",
+            layers: &[],
+            skipped: &[],
+            parts: ".parts",
+            append_only: &[],
+        };
+        let mut read = |folder: &str| {
+            let (folders, pages): (&[&str], &[&str]) = match folder {
+                "" => (&[".brain", ".backup"], &[]),
+                ".brain" => (&[".scan.parts", ".backup"], &["stored.md"]),
+                ".brain/.scan.parts" => (&[], &["part-02.md"]),
+                other => panic!("walk entered {other}"),
+            };
+            Ok(Arc::new(crate::listing::Folder {
+                folders: folders.iter().map(|name| Box::<str>::from(*name)).collect(),
+                pages: pages.iter().map(|name| Box::<str>::from(*name)).collect(),
+            }))
+        };
+        let paths = walk(&rule, Instant::now() + Duration::from_secs(5), &mut read).unwrap();
+        assert_eq!(paths, [".brain/.scan.parts/part-02.md"]);
+    }
 
     /// Catches a header that is read to its end after the deadline, and a title that is kept although nobody finished
     /// reading it.

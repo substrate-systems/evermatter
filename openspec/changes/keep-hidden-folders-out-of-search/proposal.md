@@ -15,7 +15,9 @@ One kind of dot-named folder must stay searchable. `.<page>.parts` holds the fur
 - Search and recall refuse a row of a hidden folder at once, in Python and in the read engine, so a row of the release before is no answer.
 - The running service removes those rows itself, in both modes, without an operation. The file watcher's periodic pass asks each index once for paths below a hidden folder, drops what it finds, and stops asking after a pass that finds nothing. No folder is walked for this. In store mode the watcher's comparison with the disk drops the store's own rows, and the same pass drops the vectors, which lie beside the store. Until that pass, an id that such a copy shares stays ambiguous, and the real page's hit may lack its `ref`.
 - Where no such pass runs, the rows stay, unserved. That is the case with `EVERMATTER_DISABLE_FILE_WATCHER` set, and in file mode also with `EVERMATTER_DISABLE_EVENT_INDEXES` set. In file mode a reconcile then drops them. In store mode a reconcile drops the vectors, and the store's own rows wait until the watcher runs.
-- The rule adds no refusal to a save or a move. When one into a hidden folder succeeds, its reply says in one sentence that search does not find the page there. Refusals for other reasons stay. In store mode `move_file` refuses to move a stored page there (`VAULT_STORE_PATH_UNOWNED`), as before, because the store holds no page in a dot-named folder.
+- A successful save or move into a hidden folder says in one sentence that search leaves the page out. In file mode, a person can move that page out with `move_file`. In store mode, the existing ownership boundary requires a filesystem move followed by the import sweep.
+- The folder rule starts below the configured managed folder, even when its own name starts with a dot.
+- Audit fixes, reconciliation and media and artifact backfills leave the content of hidden folders alone.
 - In file mode the watcher no longer sends a media file in a hidden folder to media processing. Before, it queued one whenever an event named it, although the periodic media pass skips every dot-named folder.
 - The files stay where they are. Listing a folder and opening a file by its path work as before.
 
@@ -24,7 +26,7 @@ One kind of dot-named folder must stay searchable. `.<page>.parts` holds the fur
 - **By form, not by owner.** A marker inside the folder would prove who made it, but then each check of a deleted path would need the disk. So a tool's folder that is itself named `.<something>.parts` is still searched.
 - **Evermatter's other dot-named folders hold no searchable text.** Trash, staging, write batches, receipts and the settings folder are working state. The rule leaves all of them out.
 - **A dot-named file in an ordinary folder is unchanged.** It is still searched.
-- **Custody walks are unchanged.** The integrity check, the backup and the media originals still cover files in hidden folders, because they look after files and answer no search.
+- **Custody walks still cover hidden files.** Backups and integrity checks can preserve and verify their bytes. Automatic fixity repairs leave those files in place.
 - **The working-set index is unchanged.** It keeps leaving out part folders too, which `attachment-source-ingestion` requires.
 
 ## Capabilities

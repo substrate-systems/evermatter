@@ -2,7 +2,7 @@
 
 ### Requirement: Indexes Leave Out Hidden Folders
 
-A hidden folder is a dot-named folder other than an extraction's part folder, `.<page>.parts`. No walk or path check that feeds search, the page list, identities, references, skills or the id backfill SHALL admit a file below a hidden folder. A part folder SHALL be admitted like any folder. All of them MUST use one rule that reads the form of the folder's name, in file mode and in store mode.
+A dot-named folder is hidden except for an extraction's part folder, `.<page>.parts`. Search, the page index, identities, references, skills and ID backfill SHALL use this rule to leave out files below hidden folders in both modes. The managed folder itself is always admitted. Part folders are admitted like other folders.
 
 #### Scenario: A tool's backup copy of a skill is not searched
 
@@ -13,6 +13,20 @@ A hidden folder is a dot-named folder other than an extraction's part folder, `.
 
 - **WHEN** the Source page `Harbour Survey.md` lists two parts, `.Harbour Survey.parts/part-02.md` holds the second, and search asks for words that only that part holds
 - **THEN** search returns one hit, on `Harbour Survey.md`, with part 2 as its matched passage
+
+#### Scenario: The managed folder starts with a dot
+
+- **WHEN** the configured managed folder is `.brain` and it holds an ordinary page and a copy below a hidden subfolder
+- **THEN** search can return the ordinary page and leaves out the copy
+
+### Requirement: Upkeep Leaves Hidden Folders Alone
+
+Audit fixes, reconciliation and media and artifact backfills SHALL leave the files in hidden folders untouched and SHALL create no pages there. Custody walks may still check and copy the original bytes for safekeeping.
+
+#### Scenario: Upkeep runs beside hidden copies
+
+- **WHEN** a hidden folder holds a page needing a fix, an artifact without a page, and a frame picture and its page without a parent video
+- **THEN** audit fixes leave the page intact, backfill creates no page there, and reconcile leaves the picture and its page intact
 
 ### Requirement: File Events Below A Hidden Folder Index Nothing
 
@@ -25,12 +39,17 @@ A file event or a write below a hidden folder SHALL add no row to the word index
 
 ### Requirement: A Save Into A Hidden Folder Says That Search Leaves It Out
 
-The folder rule SHALL add no refusal to a save or a move. When one into a hidden folder succeeds, its reply's warnings SHALL say in one plain sentence that search does not find pages in a hidden folder and finds this page in a folder without the dot. A page in any other folder SHALL NOT get that sentence. Refusals for other reasons stay: in store mode `move_file` refuses to move a stored page there (`VAULT_STORE_PATH_UNOWNED`).
+When a save or move into a hidden folder succeeds, its reply SHALL say that search leaves the page out and can find it in an ordinary folder. A page in any other folder SHALL NOT get that sentence. An authorized file-mode move out of a hidden folder SHALL work. In store mode a person can move the file in the filesystem and the next import sweep adopts it.
 
 #### Scenario: A page is saved into a hidden folder
 
 - **WHEN** a client creates a page in `Notes/.tool-backups/` and nothing else refuses the save
 - **THEN** the page is on the disk, and the reply's warnings say that search does not find it there and does find it in a folder without the dot
+
+#### Scenario: A person moves a page out of a hidden folder
+
+- **WHEN** a file-mode client moves a page from `Notes/.tool-backups/` to an ordinary folder
+- **THEN** the page leaves its old path and search can find it at its new path
 
 ### Requirement: The Watcher Drops Rows That The Folder Rule Leaves Out
 

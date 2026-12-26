@@ -4819,7 +4819,16 @@ def preflight_move(
             root, before_corpus, old_path=old_path, new_path=new_path, source=source,
             registry=registry, language=language, status_basis=status_basis,
         )
+    activation_census = before_corpus.activation_census
     before_moved = before_corpus.pages.get(old_path)
+    if before_moved is None and vault.in_hidden_folder(old_path):
+        # Add the exact guarded source to this move's before view only. It stays
+        # out of the activation baseline and the shared corpus.
+        before_moved = semantic_contract.build_page_state(
+            root, old_path, source, relation_registry=registry, language_registry=language,
+            status_basis=status_basis,
+        )
+        before_corpus = before_corpus.with_pages({old_path: before_moved}, prior_claims=before_corpus.prior_claims)
     if before_moved is None or before_moved.source_hash != vault.content_hash(source):
         raise SemanticWriteError(
             "STALE_SEMANTIC_WRITE", "move source changed during semantic preflight"
@@ -4847,7 +4856,7 @@ def preflight_move(
     )
     manifest = activation_manifest.load_manifest(root)
     boundary = activation_manifest.plan_activation_boundary(
-        before_corpus.activation_census, manifest=manifest, vault_root=root
+        activation_census, manifest=manifest, vault_root=root
     )
     pairs = _move_evaluation_pairs(
         old_path=old_path,
@@ -4875,7 +4884,7 @@ def preflight_move(
         tuple(evaluations),
         before_corpus,
         after_corpus,
-        before_corpus.activation_census,
+        activation_census,
         boundary.manifest,
         boundary.install_required,
         source_guard,

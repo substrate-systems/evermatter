@@ -51,6 +51,7 @@ from . import (
 from .cli_ops import OpError
 from .governance.principal import owner_local_thread
 from .import_stage import Identity
+from .vault import in_hidden_folder
 
 log = logging.getLogger(__name__)
 
@@ -697,6 +698,9 @@ def _absent(vault: Path, row: Row, result: PassResult, pace: _Pace, reads: _Read
         route = _copies(vault, row, reads)
         _record(vault, row, state=MISSING, identity=row.identity, route=route)
         row = replace(row, state=MISSING, route=route)
+    if in_hidden_folder(row.path):
+        _count(result, MISSING)
+        return
     offered = _offer(row, reads)
     if offered is None:
         if reads.offers().get(row.sha256) is None:
@@ -1190,6 +1194,11 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
             reads: _Reads) -> None:
     """Restore a damaged original from the first copy that verifies, or record that none does."""
     copies = _copies(vault, row, reads)
+    if in_hidden_folder(row.path):
+        _record(vault, row, state=CORRUPT_NO_COPY, identity=hashed.identity, cause=cause,
+                route=copies, verified=True)
+        _count(result, CORRUPT_NO_COPY)
+        return
     install = _install
     if row.kind == FILE and originals.pooled(vault, row.path) is not None:
         # The damaged bytes are the shared pool object, which the pool's owner replaces; the logical path keeps no file.

@@ -54,6 +54,7 @@ from .vault import (
     PathGuardError,
     PlannedWrite,
     in_append_only_tree,
+    in_hidden_folder,
     parse_frontmatter,
     post_commit_batch_fanout,
     read_frontmatter_header,
@@ -104,6 +105,8 @@ def _iter_media_files(vault_root: Path, root: Path):
 
     shared = (item.path for item in media_processing.unplaced_originals(vault_root) if item.local_path is not None)
     for f in chain(iter_kb_files(root), shared):
+        if f.is_relative_to(vault_root) and in_hidden_folder(f.relative_to(vault_root).as_posix()):
+            continue
         if extract.media_type_for(f):
             yield f
 
@@ -255,10 +258,8 @@ def _iter_unpaged_artifacts(vault_root: Path, root: Path):
     `<stem>-notes.md`, and the latter is handled by the same helper.
     """
     for candidate in iter_kb_files(root):
-        if extract.media_type_for(candidate):
-            continue
         rel = candidate.relative_to(vault_root).as_posix()
-        if in_append_only_tree(rel) is None:
+        if in_hidden_folder(rel) or in_append_only_tree(rel) is None or extract.media_type_for(candidate):
             continue
         if candidate.name.lower().endswith(".md"):
             continue
