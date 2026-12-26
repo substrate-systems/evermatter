@@ -157,6 +157,33 @@ def vault_store_state(body: bytes) -> tuple[str, str]:
     return mode, outcome
 
 
+STORE_SUCCESS = ("CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BACK", "CELL_STORE_ALREADY_STORE", "CELL_STORE_ALREADY_FILE")
+
+
+def store_retry_after(body: bytes) -> str | None:
+    """The reference that the cell asks for before another attempt; None when it asks for none it can name."""
+    block = (_payload(body) or {}).get(VAULT_STORE_BLOCK)
+    reference = block.get("retry_after") if isinstance(block, dict) else None
+    return reference if isinstance(reference, str) and re.fullmatch(r"[0-9a-f]{64}", reference) else None
+
+
+def store_attempt_allowed(body: bytes, outcome: str, retry: str | None, recorded: str | None = None) -> bool:
+    """Only the failure the operator named may buy a fresh restore point.
+
+    `recorded` is the reference of an attempt that the row still holds as open. It outlives the cell's own record,
+    which a new volume does not have. The success codes are the closed cell-init protocol. Every other code
+    requires a reference from the cell, including a refusal that this controller predates.
+    """
+    if outcome == VAULT_UNKNOWN:
+        return False
+    own = store_retry_after(body)
+    if own is None and outcome not in (VAULT_NO_OUTCOME, *STORE_SUCCESS):
+        return False
+    needed = recorded or own
+    # After a success nothing is left to retry, so an entry that the operator left behind asks for nothing.
+    return retry == needed or (needed is None and outcome in STORE_SUCCESS)
+
+
 def _payload(body: bytes) -> dict | None:
     try:
         payload = json.loads(body)

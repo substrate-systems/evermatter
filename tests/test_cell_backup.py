@@ -378,3 +378,211 @@ def test_bad_vault_is_different_from_a_vault_check_that_could_not_run(job, monke
     code = "BACKUP_VAULT_CHECK_FAILED" if check_fails else "BACKUP_SOURCE_NOT_A_VAULT"
     assert (job / "report").read_text() == code
     assert not (job / "calls").exists()
+
+
+def store_volume(job, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from evermatter import cell_lease, state_migration, state_paths
+    from evermatter.collection_store import connection, derived_rows, schema
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    key = state_paths.vault_state_key(job / "data/vault")
+    directory = job / "data/host/.local/state/evermatter/state" / key
+    directory.mkdir(parents=True)
+    (directory / state_migration.MANIFEST_NAME).write_text(json.dumps({
+        "version": 1, "vault_identity": key, "descriptors": [state_migration.VAULT_STORE_COMPATIBILITY_ID],
+        "state": "complete", "families": {},
+    }))
+    with closing(sqlite3.connect(directory / connection.STORE_FILENAME)) as db, db:
+        db.execute("CREATE TABLE store_meta(key TEXT, value TEXT)")
+        db.execute("INSERT INTO store_meta VALUES (?, ?)", (schema.META_SCHEMA_VERSION, schema.VAULT_STORE_SCHEMA_VERSION))
+        db.execute("CREATE TABLE store_mode(id INTEGER, mode TEXT)")
+        db.execute("INSERT INTO store_mode VALUES (1, 'store')")
+    with closing(sqlite3.connect(directory / cell_lease.DATABASE_NAME)) as db, db:
+        db.execute("CREATE TABLE leases(name TEXT)")
+    (directory / derived_rows.FILENAME).write_bytes(b"derived")
+    return directory
+
+
+@pytest.mark.parametrize("missing", ["collections.sqlite", "collections-derived.sqlite", "writer-leases.sqlite"])
+def test_a_snapshot_missing_a_store_member_cannot_replace_the_last_backup(job, repository, monkeypatch, missing):
+    directory = store_volume(job, monkeypatch)
+    good = backed_up(job, "none")
+    # A same-named file elsewhere in the snapshot is no substitute for the cell's state.
+    (job / "data/vault" / missing).write_bytes((directory / missing).read_bytes())
+    monkeypatch.setattr(cell_backup, "STATE_EXCLUDES", (*cell_backup.STATE_EXCLUDES, missing))
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
+    assert [snapshot["id"] for snapshot in restic_snapshots()] == [good]
+
+
+@pytest.mark.parametrize("retention", ["restore-point", "daily", "none"])
+def test_an_incomplete_snapshot_is_forgotten_and_no_other(job, monkeypatch, retention):
+    """Defect: a refused snapshot keeps its restore-point tag for the whole window and takes retention slots."""
+    store_volume(job, monkeypatch)
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
+    # The listing of the stand-in restic is empty, so no member is in the snapshot.
+    assert [entry["argv"] for entry in calls(job) if entry["argv"][0] == "forget"] == [["forget", SNAPSHOT]]
+
+
+def test_a_snapshot_that_cannot_be_listed_is_kept(job, monkeypatch):
+    """Defect: a listing that failed on the network counted as an incomplete snapshot, and a good one was forgotten."""
+    store_volume(job, monkeypatch)
+    monkeypatch.setenv("RESTIC_FAIL", "ls")
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_FAILED"
+    assert all(entry["argv"][0] != "forget" for entry in calls(job))
+
+
+def fill(path):
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE sample(body TEXT)")
+        db.executemany("INSERT INTO sample VALUES (?)", [("text" * 500,)] * 50)
+
+
+def break_last_page(path):
+    with path.open("r+b") as raw:
+        raw.seek(path.stat().st_size - 4096)
+        raw.write(b"\xff" * 4096)
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite"])
+def test_a_damaged_store_stops_the_prune_and_keeps_its_snapshot(job, monkeypatch, name):
+    """Defect: one readable row and the right size pass a store with a broken page, and the prune drops good copies."""
+    path = store_volume(job, monkeypatch) / name
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    fill(path)
+    assert backed_up(job, "daily") == SNAPSHOT
+    break_last_page(path)
+    (job / "calls").unlink()
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
+    # The refused snapshot is the only copy of the newest saves outside the cell, so it stays.
+    assert all(entry["argv"][0] != "forget" for entry in calls(job))
+
+
+@pytest.mark.parametrize("retention", ["none", "restore-point"])
+def test_a_damaged_store_fails_the_backup_before_an_upgrade_or_a_move(job, monkeypatch, retention):
+    """Defect: the backup passes, the volume is given up, and then the restore of the same bytes is refused."""
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    fill(path)
+    break_last_page(path)
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
+
+
+@pytest.mark.parametrize("retention", ["daily", "none"])
+def test_a_store_that_cannot_be_read_keeps_its_snapshot(job, monkeypatch, retention):
+    """Defect: a broken page among the first that the check reads counted as a missing store, and the snapshot with
+    the newest saves was forgotten."""
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    with path.open("r+b") as raw:
+        raw.seek(4096)
+        raw.write(b"\xff" * (path.stat().st_size - 4096))
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
+    assert all(entry["argv"][0] != "forget" for entry in calls(job))
+
+
+def test_a_word_index_behind_its_text_is_no_damage(job, monkeypatch):
+    """Defect: a fault that the cell can rebuild stops its backups, its upgrades and its restores."""
+    import sqlite3
+    from contextlib import closing
+
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE VIRTUAL TABLE words USING fts5(body)")
+        db.execute("INSERT INTO words VALUES ('first')")
+        db.execute("UPDATE words_content SET c0 = 'second'")
+        db.commit()
+        assert db.execute("PRAGMA quick_check").fetchall() != [("ok",)]
+    assert backed_up(job, "daily") == SNAPSHOT
+    fill(path)
+    break_last_page(path)
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
+
+
+def test_the_coordinators_log_is_read_with_it(job, monkeypatch):
+    """Defect: a coordinator that a killed cell left with its log would fail each daily backup on a read-only mount."""
+    import sqlite3
+    from contextlib import closing
+
+    from evermatter import cell_backup_store
+
+    path = store_volume(job, monkeypatch) / "writer-leases.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("INSERT INTO leases VALUES ('sample')")
+        db.commit()
+        killed = job / "killed" / path.name
+        killed.parent.mkdir()
+        for suffix in ("", "-wal"):
+            (killed.parent / (killed.name + suffix)).write_bytes((path.parent / (path.name + suffix)).read_bytes())
+    before = sorted(killed.parent.iterdir())
+    assert not cell_backup_store.damaged({str(killed): 1, str(killed) + "-wal": 1})
+    assert sorted(killed.parent.iterdir()) == before
+
+
+def test_a_store_manifest_without_its_store_fails_a_restic_restore(job, repository, monkeypatch):
+    directory = store_volume(job, monkeypatch)
+    (directory / "collections.sqlite").unlink()
+    monkeypatch.delenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS")
+    snapshot = backed_up(job, "none")
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    assert main(["cell-restore", "--snapshot", snapshot]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
+def test_an_incomplete_store_clone_leaves_the_destination_alone(job, monkeypatch, name):
+    path = store_volume(job, monkeypatch) / name
+    path.unlink()
+    (job / "data").rename(job / "clone")
+    (job / "data/host").mkdir(parents=True)
+    (job / "data/vault").mkdir()
+    prior = job / "data/vault/prior"
+    prior.touch()
+    assert main(["cell-restore", "--from-clone"]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+    assert prior.exists()
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite"])
+def test_an_attempts_own_clone_goes_back_with_the_damage_that_it_had(job, monkeypatch, name):
+    """Defect: a cell on local storage upgrades beside its backup. The target fails, the clone is refused for a page
+    that was broken before, and a cell that served stays down."""
+    path = store_volume(job, monkeypatch) / name
+    fill(path)
+    break_last_page(path)
+    before = path.read_bytes()
+    (job / "data").rename(job / "clone")
+    (job / "data/host").mkdir(parents=True)
+    (job / "data/vault").mkdir()
+    assert main(["cell-restore", "--from-clone"]) == 0
+    assert path.read_bytes() == before
+    # The same bytes from the repository are refused: an older copy can be whole.
+    assert main(["cell-restore", "--snapshot", SNAPSHOT]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
+def test_a_volume_that_lost_a_part_is_incomplete_and_not_damaged(job, monkeypatch, name):
+    """Defect: a lost coordinator reports damage, and that runbook stops a cell whose process may hold the only copy."""
+    (store_volume(job, monkeypatch) / name).unlink()
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    assert main(["cell-backup", "--retention", "none", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
+
+
+def test_a_file_cell_needs_no_store_listing(job, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_STORE_BACKUP_CHECKS", "1")
+    assert backed_up(job, "none") == SNAPSHOT
+    assert all(call["argv"][0] != "ls" for call in calls(job))

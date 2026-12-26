@@ -366,6 +366,15 @@ def fence():
     return {"fence_generation": held.get("generation"),
             "marker_generation": (marker or {}).get("collection_store_fence", {}).get("generation")}
 
+def page(path):
+    # Whether the store itself holds the page, whatever the service answers about it.
+    connection = __import__(name + ".collection_store.connection", fromlist=["x"])
+    conn = __import__("sqlite3").connect("file:" + str(connection.store_path(vault)) + "?mode=ro", uri=True)
+    try:
+        return {"rows": conn.execute("SELECT count(*) FROM store_pages WHERE path = ?", (path,)).fetchone()[0]}
+    finally:
+        conn.close()
+
 def drop(stem):
     kb = vault / "Knowledge Base" / "Notes"
     kb.mkdir(parents=True, exist_ok=True)
@@ -377,7 +386,7 @@ for line in sys.stdin:
     try:
         op = request["op"]
         reply = (state() if op == "state" else holds() if op == "holds"
-                 else fence() if op == "fence" else drop(request["stem"]))
+                 else fence() if op == "fence" else page(request["path"]) if op == "page" else drop(request["stem"]))
     except Exception as error:
         reply = {"error": type(error).__name__}
     print(json.dumps(reply, default=str), flush=True)
