@@ -1872,18 +1872,6 @@ def current_revision(vault_root: Path) -> int:
         return view.revision
 
 
-def newest_log_entry(reader) -> str:
-    """The newest entry of the change log that an open graph reader's store snapshot sees; "" for a file's reader.
-
-    Beside a revision it tells apart the two histories that a store put back from a copy can have at one number, as
-    `log_entry_at` does for a recorded key.
-    """
-    if not isinstance(reader, _Lend):
-        return ""
-    row = reader.execute(f"SELECT {_LOG_ENTRY} FROM store_audit ORDER BY seq DESC LIMIT 1").fetchone()
-    return row[0] if row is not None else ""
-
-
 def snapshot_identity(reader, keys: tuple[str, ...]) -> dict[str, str]:
     """The open graph reader's identity: its store revision, or file mode's graph metadata.
 

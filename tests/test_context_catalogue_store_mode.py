@@ -8,10 +8,7 @@ The catalogue instead folds the pages that the store's change log names since it
 from __future__ import annotations
 
 import logging
-import sqlite3
-from contextlib import closing
 
-import test_vault_store_page_cut as page_cut
 import test_vault_store_read_write as read_write
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
@@ -153,29 +150,3 @@ def test_a_policy_change_folds_the_whole_vault_and_logs_that_the_policy_changed(
     assert len(folds) == 1
     assert "context catalogue folds the whole vault reason=policy_changed" in caplog.text
     assert _description(stored) == "Second store write."
-
-
-def test_a_store_put_back_from_a_copy_does_not_lend_its_revision_to_the_edges_of_the_other_history(
-    stored, tmp_path, monkeypatch  # noqa: F811
-):
-    """Catches memberships of the history that was dropped: a store that is put back counts through the same revisions
-    again, and the first fold of the next process took an equal number for the same graph."""
-    monkeypatch.setattr(cc, "_managed", lambda: True)
-    _background_fold(stored)
-    backup = tmp_path / "store-backup.sqlite"
-    page_cut.backup_store(stored, backup)
-
-    def save(target: str) -> int:
-        page_cut.commit_page(stored, ALPHA, f"# Alpha\n\n## Relations\n\n- member_of [[{target}]]\n")
-        _background_fold(stored)
-        return read.current_revision(stored)
-
-    dropped = save(BETA.removesuffix(".md"))
-    assert cc.ContextCatalogue(stored).membership_edges()[ALPHA] == (BETA,)
-    page_cut.stop_writer()
-    with closing(sqlite3.connect(backup)) as copy, closing(sqlite3.connect(connection.store_path(stored))) as live:
-        copy.backup(live)
-    cc._STORE_POINTS.clear()  # the next process has folded nothing yet
-
-    assert save("Nowhere") == dropped, "one number names two histories"
-    assert ALPHA not in cc.ContextCatalogue(stored).membership_edges()

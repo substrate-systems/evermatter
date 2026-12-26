@@ -9,7 +9,6 @@ command shows whether the old entry went.
 from __future__ import annotations
 
 import sqlite3
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,7 +24,6 @@ from evermatter import (
     derived_drain,
     derived_receipts,
     epistemic_graph,
-    freshness,
     lexstore,
     pending_recall,
     planning,
@@ -220,13 +218,14 @@ def test_a_request_path_fold_does_not_wait_for_another_readers_graph_proof(
     catalogue = _built(vault)
     page = f"{NOTES}/dock-log.md"
     _write(vault, page, "---\nstatus: active\n---\n\n# Dock log\n\nEdited.\n\n## Relations\n\n" + f"- member_of [[{NOTES}/berth-hub]]\n")
+    real = epistemic_graph.cache_token
     epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()  # the graph moved, so the next fold must pull
-    epistemic_graph.clear_publication_memos()
-    freshness.clear()  # another process published it, so a reader proves it from the page bytes
-    sidecar = epistemic_graph._sidecar_registry_key(epistemic_graph.EpistemicGraphIndex(vault).path)
-    with monkeypatch.context() as proving:
-        proving.setitem(epistemic_graph._PROOFS_IN_FLIGHT, sidecar, (threading.Event(), -1))  # another reader's
-        catalogue.update([page], prove=epistemic_graph.SINGLE_FLIGHT)
+    monkeypatch.setattr(
+        epistemic_graph, "cache_token",
+        lambda root, prove=True: epistemic_graph.UNPROVEN_TOKEN if prove == epistemic_graph.SINGLE_FLIGHT else real(root, prove=prove),
+    )
+
+    catalogue.update([page], prove=epistemic_graph.SINGLE_FLIGHT)
 
     assert catalogue.graph_state() == cc.EDGES_WARMING
     assert catalogue.membership_edges()[page] == (f"{NOTES}/berth-hub.md",)  # the stored edges stay
@@ -242,13 +241,7 @@ def test_the_graph_is_not_pulled_again_while_it_has_not_moved(
     catalogue = _built(vault)
     pulls: list[str] = []
     pull = cc._membership_edges
-
-    def counted(*args):
-        pulled = pull(*args)
-        pulls.extend(() if pulled.unmoved else ("pull",))
-        return pulled
-
-    monkeypatch.setattr(cc, "_membership_edges", counted)
+    monkeypatch.setattr(cc, "_membership_edges", lambda root, prove=True: pulls.append("pull") or pull(root, prove))
     page = f"{NOTES}/dock-log.md"
     _write(vault, page, "---\nstatus: active\n---\n\n# Dock log\n\nEdited, relation kept.\n\n## Relations\n\n" + f"- member_of [[{NOTES}/berth-hub]]\n")
 
