@@ -1,0 +1,10 @@
+cd "$W"
+export EVERMATTER_DISABLE_WARMUP=1 EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 EVERMATTER_DISABLE_CLIP=1
+bash scripts/ci-install-restic.sh || echo "restic step failed"
+export PATH="$RUNNER_TEMP/restic:$PATH"; command -v restic || true
+python -m pytest -q -n 4 --dist worksteal --timeout 900 --basetemp /tmp/nv tests/test_vault_store_default_migration.py tests/test_vault_backup.py tests/test_unattended_install.py tests/test_service_manager.py tests/test_init.py tests/test_init_root.py tests/test_setup_wizard.py tests/test_unattended_recovery.py tests/test_upgrade_guard.py tests/test_upgrade_second_service.py tests/test_service_upgrade.py tests/test_platform_upgrade.py tests/test_managed_service_e2e.py tests/test_managed_install_rehearsal.py tests/test_deploy_restart_gate.py tests/test_install_name_move.py tests/test_install_names.py tests/test_service_installers.py tests/test_service_python.py tests/test_standby_promotion.py tests/test_backup_vault_check.py tests/test_container_distribution.py tests/test_source_erasure_policy.py tests/test_vault_store_migration.py tests/test_vault_store_mode.py tests/test_cell_store.py tests/test_setting_names_in_step.py tests/test_scaffold_no_leak.py tests/test_lazy_imports.py tests/test_repository_docs_reads.py tests/test_preferred_command_names.py > $T/run.log 2>&1; R=$?
+echo "== NEW CODE"; grep -E '^FAILED|^ERROR|^E  | passed| failed' $T/run.log | cut -c1-400 | tail -60
+git checkout -q HEAD^ -- src scripts
+python -m pytest -q -n 4 --timeout 900 --basetemp /tmp/nv2 tests/test_vault_store_default_migration.py tests/test_vault_backup.py tests/test_unattended_install.py -k "says_what_happened_to_the_vault or failed_after_the_move_names or needs_a_recent_complete_backup or stays_locked_refuses or refused_before_the_walk or counts_the_pages_in_the_walk or may_not_move_says_so or nothing_serves_goes_back or plan_refuses_while_the_worker" > $T/old.log 2>&1
+echo "== OLD CODE, new tests: failures are expected"; grep -E '^FAILED|^ERROR| passed| failed' $T/old.log | cut -c1-260 | tail -60
+exit $R

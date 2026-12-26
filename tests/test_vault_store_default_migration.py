@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sqlite3
+import sys
 from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
@@ -20,6 +23,7 @@ from test_collection_store_migration import (
     stop_writer,
 )
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
+from test_service_manager import _store_default_supervisor
 
 from evermatter import memory_refs, record_formats, records, source_custody, vault_backup
 from evermatter import structured_collections as collections
@@ -83,7 +87,8 @@ def _backup_result():
 
 
 def _ready_backup(monkeypatch):
-    """A configured backup target that answers, for a test of the checks after it."""
+    """A configured, recent backup whose target answers, for a test of the checks after it."""
+    monkeypatch.setattr(vault_backup, "require_recent", lambda vault: None, raising=False)
     monkeypatch.setattr(vault_backup, "require_ready", lambda vault: None, raising=False)
 
 
@@ -124,6 +129,7 @@ def test_the_default_migration_backs_up_then_moves_collections_and_pages(vault_r
     assert result["collection_store"]["created"] is True
     assert result["collections"]["status"] == "marker_admitted"
     assert result["migration"]["status"] == "migrated"
+    assert result["in_store"] == default_migration.in_store(root) and result["in_store"]["collections"] >= 3
     assert result["downtime"]["expected_seconds"] > 0
     assert mode.store_mode_active(root)
 
@@ -736,6 +742,16 @@ def _unconfigured_backup(root, monkeypatch):
     monkeypatch.delenv(vault_backup.CONFIG_ENV, raising=False)
 
 
+def _no_recorded_backup(root, monkeypatch):
+    secret = root.parent / "backup-password"
+    secret.write_text("an invented repository password\n", encoding="utf-8")
+    config = root.parent / "backup.json"
+    config.write_text(json.dumps({"vaults": {str(root.resolve()): {
+        "repository": str(root.parent / "repository"), "password_file": str(secret)}}}), encoding="utf-8")
+    monkeypatch.setenv(vault_backup.CONFIG_ENV, str(config))
+    monkeypatch.setattr(vault_backup, "require_ready", lambda vault: None)
+
+
 def _unsupported_platform(root, monkeypatch):
     _ready_backup(monkeypatch)
     monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="win32"))
@@ -811,6 +827,7 @@ ERASURE_CASES = [_erasure_enabled, _erasure_policy_unreadable, _erasure_unfinish
 
 @pytest.mark.parametrize(("prepare", "code"), [
     (_unconfigured_backup, vault_backup.NOT_CONFIGURED),
+    (_no_recorded_backup, "backup_not_recent"),
     (_unsupported_platform, "VAULT_STORE_WINDOWS_UNSUPPORTED"),
     (_no_lease, collection_admission.COORDINATION_REQUIRED),
     (_coordinator_down, "WRITER_COORDINATOR_UNAVAILABLE"),
@@ -829,6 +846,26 @@ def test_the_plan_refuses_while_the_worker_serves_what_the_move_would_refuse(vau
 
     assert getattr(caught.value, "code", None) == code
     assert not connection.store_path(vault_root).exists()
+
+
+def test_a_vault_without_a_backup_is_refused_before_the_walk(vault_root, monkeypatch):
+    """Requests wait during the plan, and a missing backup is one file read away."""
+    init_vault(vault_root)
+    _unconfigured_backup(vault_root, monkeypatch)
+    walked = []
+    monkeypatch.setattr(vault_migrate, "preflight", lambda root, **_kwargs: walked.append(root))
+
+    with pytest.raises(vault_backup.BackupError) as caught:
+        default_migration.downtime_estimate(vault_root)
+    assert caught.value.code == vault_backup.NOT_CONFIGURED and walked == []
+
+
+def test_the_plan_counts_the_pages_in_the_walk_that_checks_them(vault_root, monkeypatch):
+    init_vault(vault_root)
+    _ready_backup(monkeypatch)
+    counted = default_migration._page_count(vault_root)
+    monkeypatch.setattr(default_migration, "_page_count", lambda root: pytest.fail("the plan walked the vault again"))
+    assert default_migration.downtime_estimate(vault_root)["pages"] == counted > 0
 
 
 def test_the_plan_of_a_vault_that_can_move_is_its_estimate(vault_root, monkeypatch):
@@ -952,6 +989,92 @@ def test_init_that_cannot_move_leaves_a_working_file_mode_vault(vault_root, monk
     assert mode.state(vault_root) == mode.FILE_MODE
     assert not connection.store_path(vault_root).exists()
     assert managed_root(vault_root).is_dir()
+
+
+def _no_operator_credential(root, monkeypatch):
+    monkeypatch.delenv(OPERATOR)
+
+
+@pytest.mark.parametrize(("prepare", "named"), [
+    (_no_lease, "EVERMATTER_WRITER_LEASE_URL"),
+    (_no_operator_credential, "operator credential"),
+    (_unsupported_platform, "platform"),
+])
+def test_init_that_may_not_move_says_so(vault_root, monkeypatch, capsys, prepare, named):
+    """Defect: on a machine without the preconditions `init` made a file-mode vault and said nothing."""
+    from evermatter import __main__ as cli
+
+    prepare(vault_root, monkeypatch)
+    with monkeypatch.context() as before_the_flip:
+        before_the_flip.setattr(capability, "RELEASED", RELEASED)
+        assert cli._dispatch_main(["init", "--vault", str(vault_root.with_name("earlier"))]) == 0
+        assert "file mode" not in capsys.readouterr().out
+
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    assert cli._dispatch_main(["init", "--vault", str(vault_root)]) == 0
+
+    shown = capsys.readouterr().out
+    assert "file mode" in shown and named in shown
+    assert mode.state(vault_root) == mode.FILE_MODE
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Managed lifecycle is Linux-only")
+@pytest.mark.parametrize("interrupted", ["the_worker_never_becomes_ready", "the_supervisor_dies"])
+def test_a_committed_move_that_nothing_serves_goes_back_to_files_and_resumes(
+    vault_root, monkeypatch, tmp_path, interrupted
+):
+    """The worst moment: the pages are in the store and no worker is. The way out is a rollback, then a resume."""
+    init_vault(vault_root)
+    _recording_backup(monkeypatch, [])
+    _ready_backup(monkeypatch)
+
+    def through_the_vault(manager, runtime):
+        """Give a scripted supervisor the real plan, move and records of this vault."""
+        async def plan(target):
+            runtime.events.append("store-plan")
+            return default_migration.downtime_estimate(vault_root)
+
+        async def migrate(target, timeout):
+            runtime.events.append("store-migrate")
+            moved = default_migration.migrate_by_default(vault_root, why="the managed upgrade")
+            stop_writer()
+            if interrupted == "the_supervisor_dies":
+                raise asyncio.CancelledError
+            runtime.failure = "start"
+            return moved
+
+        runtime.store_default_plan, runtime.migrate_store_default = plan, migrate
+        return manager
+
+    async def scenario():
+        manager, _ingress, runtime, target = _store_default_supervisor(tmp_path)
+        through_the_vault(manager, runtime)
+        if interrupted == "the_supervisor_dies":
+            with pytest.raises(asyncio.CancelledError):
+                await manager.upgrade(target)
+            # The unit starts a new supervisor over the same records; it serves nothing by itself.
+            manager, _ingress, runtime, target = _store_default_supervisor(tmp_path)
+            through_the_vault(manager, runtime)
+            await manager.start()
+            assert "start" not in runtime.events
+        else:
+            assert (await manager.upgrade(target))["ok"] is False
+        assert manager.phase == "recovery-required"
+        assert mode.store_mode_active(vault_root)
+
+        rollback.apply_route(vault_root, export_to=tmp_path / "audit", why="the store did not start")
+        stop_writer()
+        runtime.failure = None
+        runtime.events.clear()
+        resumed = await manager.upgrade(None, resume=True)
+
+        assert resumed["ok"] is True, resumed
+        assert "store-migrate" not in runtime.events
+        assert resumed["handoff"]["vault_store"]["state"] == "refused"
+        assert default_migration.ROLLED_BACK in resumed["handoff"]["vault_store"]["reason"]
+        assert mode.state(vault_root) == mode.FILE_MODE
+
+    asyncio.run(scenario())
 
 
 def test_what_lives_in_the_store_is_read_from_the_records(vault_root, monkeypatch):

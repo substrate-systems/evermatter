@@ -2864,7 +2864,7 @@ class WorkerRuntime:
     async def store_default_plan(self, target: dict[str, Any]) -> dict[str, Any]:
         """Read the target release's upfront downtime estimate, or its refusal, without changing the vault.
 
-        The verified worker serves meanwhile, so whatever would refuse the move refuses here, before a stop.
+        The verified worker keeps running meanwhile, so whatever would refuse the move refuses here, before a stop.
         """
         token, problem = self._operator_credential()
         if problem is not None:

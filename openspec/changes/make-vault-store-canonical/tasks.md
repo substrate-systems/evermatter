@@ -461,6 +461,7 @@ Moved to the change `adopt-root-vault-layout`, which never gates 7.4.
 - [x] 10.13 Moved to `retire-file-mode-sync` (D15 step 2)
 - [ ] 10.14 Release D15 step 1: add `VAULT_STORE_DEFAULT_V1` to `RELEASED` in `src/evermatter/collection_store/capability.py`, so `init` creates a new vault in store mode (10.2) and a managed upgrade migrates a file-mode vault (10.3). Make the change only after the safety gates of D15 step 1 hold and the installed rollback and re-migration of the acceptance run (7.6) pass. Latency does not gate this release: the read comparison of 7.6 and a `main` dispatch of `.github/workflows/store-load-drill.yml`, with the class layouts of `derive-sensitivity-lineage` (its task 6.2), are reported, and a cell over its bar stays open work.
 - [x] 10.15 Bring `recall_context` within its bar at the load target for every caller, or record the owner's ruling on whether it gates 10.14. The owner ruled on 2026-12-25 that it does not gate 10.14. The bar for a restricted caller stays open work.
+- [ ] 10.16 Give cell-init the host's source-erasure policy, so that the preflight of a cell's move sees it. Until then, a cell with source erasure may not be named for a move.
 
 ## 11. Sensitivity selection in a store vault
 

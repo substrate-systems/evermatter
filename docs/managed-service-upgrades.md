@@ -427,6 +427,8 @@ nothing resumes on its own. The report's `next_step` names the step to take befo
 - For the collections migrator outcome `timed_out`, wait for the writer lease time-to-live.
 - For the outcome `unsafe`, rename the superseded store, as "A migrator that timed out or
   left the store unsafe" describes.
+- For a failure after a move into the store, the report also names the way back to files, as
+  "When no worker starts after the move" describes.
 - For any other failure, the report names the step that failed. Fix its cause first.
 
 A later unattended run that finds the transition still waiting writes the same report and
@@ -1418,6 +1420,10 @@ is ready, the supervisor asks the target whether this vault can move. The target
 runs the checks of the move itself and changes nothing. Only when every check
 passes does the supervisor stop the worker once more, take a backup and move the vault.
 
+Nobody is served during these checks. The ingress holds each request, and refuses a
+request that it held for 45 seconds. The checks end after at most 60 seconds, and
+running out of time counts as a refusal.
+
 A refusal costs no second stop. The release serves the vault from its files, and
 `handoff.vault_store` holds `"state": "refused"` with the reason. The next managed
 upgrade asks again. The move needs:
@@ -1427,19 +1433,31 @@ upgrade asks again. The move needs:
 - The operator credential in `operator.env`, as "The operator credential file" describes.
 - A configured backup target that answers (`docs/personal-vault-backup.md`). A vault
   with no configured backup stays in files.
+- A last backup that is complete and no older than two of the backup's own intervals,
+  48 hours by default. The backup in the stop then copies only what changed since. Run
+  `evermatter backup run` when the reason says `backup_not_recent`.
 - A vault that passes `evermatter store-mode migrate --dry-run`.
 - No source erasure. Store mode cannot erase a captured Source yet, so
   `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
   enables a system or cannot be read, or while an admitted erasure is unfinished.
 - No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
   `VAULT_STORE_ROLLED_BACK` until its owner runs `evermatter store-mode migrate --apply`.
+  The record is in the vault's state directory, so a vault that starts with a new state
+  directory has none.
 
 To keep a vault in files for one upgrade, run
 `bash scripts/upgrade.sh --decline-store-migration`. The record then says
 `"state": "declined"`. The next upgrade asks again unless you pass the option again.
 
 The stop takes only the backup and the move. Retention, the repository check and
-the sampled restore wait for the backup's own schedule.
+the sampled restore wait for the backup's own schedule. The expected time is 30 s plus
+0.02 s a page, which is a planning rate. The supervisor ends the backup and the move
+after 3600 s together. When another process has locked the backup repository, the move
+tries three times, 30 s apart, then refuses.
+
+`scripts/upgrade.sh` prints a line that starts with `Vault:`. It says whether the vault
+moved, stayed in files and why, was declined, or is unknown, and what is in the store.
+The report of an unattended run holds the same text in `vault_store`.
 
 After a failure or a timeout, the supervisor reads the vault's records again.
 `handoff.vault_store.in_store` then says whether the pages are in the store and how
@@ -1452,6 +1470,28 @@ reason, and it looks for the operator credential only after the second stop.
 
 To undo the move, use `evermatter store-mode rollback`. To return to the backup
 instead, follow "Restore the backup from before the move" in `docs/deployment.md`.
+
+#### When no worker starts after the move
+
+The move can finish and the worker can then fail to become ready, or the supervisor
+can die during the move. The supervisor then reports `recovery-required`, and nothing
+serves the vault until you act.
+
+1. Fix the cause that the journal names, and run `bash scripts/upgrade.sh --resume`. It
+   starts the worker on what the records show: the store when the move finished, the
+   files when it did not. When it did not, the resume also tries the move again.
+2. If the worker still does not start on the store, wait for the lease time-to-live,
+   30 s by default. Then go back to files, from a directory outside the vault. Use the
+   interpreter of the staged release, which `--status` shows as `pending.target.python`:
+
+   ```bash
+   (set -a; . ~/.config/evermatter/operator.env; <python> -m evermatter store-mode rollback \
+     --vault <vault> --apply --export-to ./store-mode-export --why 'The store did not start')
+   ```
+
+   `VAULT_STORE_NOT_ACTIVE` means that the pages are not in the store. Go on with step 3.
+3. Run `bash scripts/upgrade.sh --resume`. After a rollback, the release serves the vault
+   from its files, and no upgrade moves it again until you do.
 
 ### The service environment file
 

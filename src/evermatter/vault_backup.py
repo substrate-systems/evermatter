@@ -68,6 +68,7 @@ _ACTIVITIES = ("backup", "check", "sample")
 
 # State values are this status protocol's own, not vault vocabulary.
 NOT_CONFIGURED = "not_configured"
+BACKUP_NOT_RECENT = "backup_not_recent"
 INVALID_CONFIG = "invalid_config"
 RESTIC_NOT_FOUND = "restic_not_found"
 CONFIGURED = "configured"
@@ -1125,10 +1126,34 @@ def run_now(vault: Path, *, init_repository: bool = False, wait: float | None = 
     return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting, only_backup=only_backup)
 
 
+def require_recent(vault: Path) -> None:
+    """Owner operation: refuse unless a backup is configured and the last one is complete and recent.
+
+    It reads two local files and asks no repository. An outage that takes its own backup calls it first: after a
+    complete, recent backup only the changes since then are left to copy. The bound is two of the backup's own
+    intervals, so one late or failed run that the schedule has made good refuses nothing, and a schedule that
+    stopped does."""
+    vault = Path(vault).resolve()
+    _require_owner(vault)
+    config = load_config(vault)
+    if config is None:
+        raise BackupError(NOT_CONFIGURED)
+    backup = (_read_record(vault) or {}).get("backup")
+    state = backup.get("state") if isinstance(backup, dict) else None
+    if state != COMPLETE:
+        found = "no backup is recorded" if state is None else f"the last backup is {state}"
+    elif time.time() - (backup.get("at") or 0) > 2 * config.interval_hours * 3600:
+        found = f"the last complete backup is older than two backup intervals ({2 * config.interval_hours:g} hours)"
+    else:
+        return
+    raise BackupError(BACKUP_NOT_RECENT, f"{found}; run `evermatter backup run`, then try again")
+
+
 def require_ready(vault: Path) -> None:
     """Owner operation: refuse as `run_now` would before its backup starts, within seconds and without a backup.
 
-    A repository that another flight holds answers, so it is ready."""
+    A repository that another restic process has locked passes, because the service's own flight can hold the lock
+    and ends with the service. A lock that stays refuses the backup itself."""
     vault = Path(vault).resolve()
     _require_owner(vault)
     config = load_config(vault)

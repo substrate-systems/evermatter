@@ -61,19 +61,24 @@ def _refuse_after_rollback(root: Path) -> None:
 def downtime_estimate(vault_root: Path) -> dict:
     """The page count and expected downtime of a move that can succeed, or the refusal that it would meet.
 
-    A managed upgrade asks this while the new worker serves, and stops that worker again only for an answer. So
-    it runs the move's own checks, which change nothing, and raises what they raise. A supervisor of an earlier
-    release calls it by this name too and reads a failed call as a refusal.
+    A managed upgrade asks this while the new worker runs, and stops that worker again only for an answer. So
+    it runs the move's own checks, which change nothing, and raises what they raise. Requests wait meanwhile, so
+    the backup's configuration and record, which are local reads, come before the walk, and the repository, which
+    can be remote, comes last. A supervisor of an earlier release calls it by this name too and reads a failed
+    call as a refusal.
     """
     root = Path(vault_root).resolve()
     with library_scope():
-        if not mode.store_mode_active(root):
-            _refuse_after_rollback(root)
-            vault_backup.require_ready(root)
-            vault_migrate.preflight(root, creates_store=True)
-            preflight.candidates(root)
-            preflight.coordinator_capability()
-        return _estimate(root)
+        if mode.store_mode_active(root):
+            return _estimate(root)
+        # First, so that nobody configures a backup only to learn that the vault stays on files anyway.
+        _refuse_after_rollback(root)
+        vault_backup.require_recent(root)
+        pages = vault_migrate.preflight(root, creates_store=True)["pages"]
+        preflight.candidates(root)
+        preflight.coordinator_capability()
+        vault_backup.require_ready(root)
+        return _estimate(root, pages=pages)
 
 
 def in_store(vault_root: Path) -> dict:
@@ -87,11 +92,11 @@ def in_store(vault_root: Path) -> dict:
         }
 
 
-def _estimate(root: Path) -> dict:
-    """The page count and expected downtime, without the migration preflight's audit scan."""
+def _estimate(root: Path, *, pages: int | None = None) -> dict:
+    """The page count and expected downtime; it walks the vault only when the caller has not counted the pages."""
     if mode.store_mode_active(root):
         return {"pages": 0, "store_mode": True, "downtime": {"expected_seconds": 0.0}}
-    pages = _page_count(root)
+    pages = _page_count(root) if pages is None else pages
     return {
         "pages": pages,
         "store_mode": False,
@@ -122,21 +127,21 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
-def new_vault_admitted() -> bool:
-    """Whether this process sits in the environment in which store-mode migration admits a new vault."""
-    if (
-        not capability.vault_store_enabled()
-        or capability.vault_store_migration_platform_refusal() is not None
-        or cloud_cell.cloud_mode_enabled()
-    ):
-        return False
+def new_vault_refusal() -> str | None:
+    """Why this process cannot put a new vault in the store, or None when it can."""
+    if not capability.vault_store_enabled():
+        return f"this release has not enabled {capability.VAULT_STORE_V1}"
+    if capability.vault_store_migration_platform_refusal() is not None:
+        return "store mode is not yet supported on this platform"
+    if cloud_cell.cloud_mode_enabled():
+        return "a Cloud cell moves only when its operator starts the move"
     try:
         availability.require_supported_lease()
         # Creating the store sets the coordinator's fence, which only the operator credential may do.
         writer_lease.configured_schema_fence_operator_client()
-    except (connection.CollectionStoreError, OpError):
-        return False
-    return True
+    except (connection.CollectionStoreError, OpError) as error:
+        return str(error)
+    return None
 
 
 def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: bool = False) -> dict:
@@ -166,6 +171,7 @@ def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: 
             "collections_migrated": collections_migrated,
         },
         "migration": migration,
+        "in_store": in_store(root),
     }
 
 
