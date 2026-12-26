@@ -613,8 +613,6 @@ class Gate:
                     at_once = sampled or first is not None or not let_in or command in ("read_memory", "record_memory")
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=again, at_once=at_once)
-                    if marks is None and compared.verdict == "differs":
-                        compared = dataclasses.replace(compared, classes=(*compared.classes, "not_compared:marks"))
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
             confirmed = first is not None and attempt.served and bool(wrong) and not moved

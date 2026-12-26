@@ -961,6 +961,7 @@ def test_unknown_marks_take_away_an_equal_reply_and_never_a_difference(shadow):
     assert equal.verdict == "marks_unknown"
     shadow.keep(reads("same", 1000) + [Read("read_memory", compared=wrong, input=str(n)) for n in range(111)], [])
     assert shadow.summary()["read_memory"]["this_release"]["blocks_a_switch"][0] == "truth"
+    assert shadow.summary()["read_memory"]["this_release"]["not_wholly_compared"]["count"] == 111
 
 
 ROWS = {"rows": [{"id": 1}, {"id": 2}], "total": 2}
@@ -1344,6 +1345,9 @@ def test_two_replies_that_differ_beside_a_commit_are_read_once_more(halves, monk
     assert found["reads"] == 1 and len(halves.asked) == asked
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert ("governance" in found["blocks_a_switch"]) is (A_PAGE_TOO_MANY in door)
+    if changes[0] and door[0] == WRONG:
+        assert found["compared"] == found["distinct_inputs"] == 0
+        assert found["not_wholly_compared"]["count"] == 1
     ((_, marked),) = halves.repeats[0] if halves.repeats else ((None, b" again"),)
     assert marked.endswith(b" again") and len(halves.repeats) == asked - 1
     assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
@@ -1536,6 +1540,9 @@ def test_a_read_is_repeated_once_for_its_notice_of_failed_saves(halves, worker, 
     assert found["reads"] == 1 and len(halves.asked) == asked
     assert {name: found[name]["count"] for name in ("same", "differs") if found[name]["count"]} | found["not_compared"] == counts
     assert ("notice" in found["blocks_a_switch"]) is (door == [UNTOLD, UNTOLD])
+    if door == [WRONG]:
+        assert found["parts_not_compared"] == {"save_notice": 1}
+        assert found["not_wholly_compared"]["count"] == 1
 
 
 def test_a_read_whose_marks_the_worker_no_longer_has_is_not_compared(halves, monkeypatch):
@@ -1966,6 +1973,10 @@ def test_a_cold_worker_checks_the_first_link_against_its_own_titles(halves, monk
                                       if len(halves.asked) == 1 else halves.again[1])
     asyncio.run(halves.read(reply=mcp({**REPLY, "body": STORED})))
     assert "truth" in halves.counted()["blocks_a_switch"]
+    assert halves.counted()["not_wholly_compared"]["count"] == 1
+    first, second = halves.shadow._connection.execute(
+        "SELECT copy, retry_of, first_verdict, verdict FROM reads ORDER BY id")
+    assert first[0] == second[1] and first[2:] == ("titles_unverified", "differs") and second[3] == "differs"
 
 
 @pytest.mark.parametrize("reason", ["cold", "partial", "busy", "late", "lost"])

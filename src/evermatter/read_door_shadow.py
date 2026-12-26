@@ -4,7 +4,7 @@ For a command in ``shadow`` the worker answers every request, as if no door exis
 request, and the worker's reply once that is whole. It runs the whole served flow on the copy, except that it writes no
 receipt and nothing leaves, and it compares the two replies here with the judge of the conformance scoreboard.
 
-One row per read of the owner's says what became of it, in a private store beside the vault's other state. For two
+One row per attempt says what became of it, in a private store beside the vault's other state. For two
 replies that differ the row names the classes, which are JSON paths, and holds the request, so that somebody can look into
 it. Of a turn, a conversation and the people of a search it holds only the length (``named``). No row holds a value from a
 reply, nor a name that its owner gave a field. Every other request leaves no row,
@@ -18,10 +18,9 @@ rest of this release (``Shadow.withdrawn``), so that a door that starts again st
 which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
-between them, which each process tells the caller of. Both then read once more. Keep both observations but count the
-request only once, with its original timings. A governance difference counts at once in a reply that a caller got, and in a second read. In
-the first read of a shadow, a change of the store or of a rule has both read once more: a page that was closed to the
-caller between the two reads looks like one that the engine should have kept back.
+between them, which each process tells the caller of. Both then read once more. Keep both observations and count the
+request only once, with its original timings. A governance difference counts at once in a page read, a records query,
+a reply that a caller got or a second read.
 
 After a save the worker serves the map of an earlier build until its next one is ready, and the engine reads the rows as
 they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
@@ -767,13 +766,17 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     no comparison, however often, and neither is a summary that nobody could compare beside such saves (``SUMMARY_UNKNOWN``).
     Unknown marks explain no difference: they only keep equal replies from counting as equal.
 
-    A page that the caller may not see counts ``at_once`` in a reply that a caller got, and in a second read. In the first
-    read of a shadow it may be a page that was saved, or closed to the caller, between the two reads. So after a change
-    both read once more there, too, and then it counts, whatever changed again.
+    A page that the caller may not see counts ``at_once`` for page reads, records queries, served replies and repeats.
+    A first search or recall in shadow can wait for a second read beside a change.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
+    missing = () if marked else (_NOT_COMPARED + "marks",)
+    if notice == NOTICE_UNKNOWN or notice and not again:
+        missing += (_NOT_COMPARED + NOTICE_KEY,)
     if reply_judge.GOVERNANCE in classes:
-        return compared if at_once or not moved else Compared(STORE_MOVED, classes)
+        if not at_once and moved:
+            return Compared(STORE_MOVED, classes)
+        return Compared(verdict, (*classes, *missing), notice, compared.let_go)
     if verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
@@ -785,6 +788,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
+    if verdict == "differs":
+        classes = (*classes, *missing)
     return Compared(MARKS_UNKNOWN if verdict == "same" and not marked else verdict, classes)
 
 
@@ -1061,12 +1066,13 @@ class Shadow:
         ) for read in reads]
         with self._lock, self._connection:
             if retry_of is not None and decision is not None:
-                # The decision lives on the first row. Keep its original observation even when a retry confirms a fault.
+                # Only a full match against the original packet can complete an incomplete comparison.
+                # A fault on a new packet blocks the switch without giving the first packet comparison credit.
                 self._connection.execute(
                     "UPDATE reads SET first_verdict = verdict, first_classes = classes,"
-                    " verdict = ?, classes = ?, blocks = ?, whole = ?"
+                    " verdict = ?, classes = ?, blocks = ?, whole = ? AND (whole OR ?)"
                     " WHERE copy = ? AND retry_of IS NULL AND judge = ? AND release = ? AND first_verdict IS NULL",
-                    (*_outcome(decision, None), retry_of, JUDGE, __version__))
+                    (*_outcome(decision, None), decision.verdict == "same", retry_of, JUDGE, __version__))
             self._connection.executemany(
                 "INSERT INTO reads (at, release, command, copy, canary, reason, moved, request, input,"
                 " worker_ms, door_ms, timings, cut, judge, retry_of, verdict, classes, blocks, whole)"
