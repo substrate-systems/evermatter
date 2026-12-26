@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import uuid
 from collections.abc import Callable, Iterator, Sequence
@@ -420,6 +421,24 @@ def retire(root: Path, reference: str, fence: RetirementFence) -> None:
         publish(root, PlannedCustody((_write(root, manifest_path(root, reference), updated, guard, MAX_MANIFEST_BYTES),)))
     # The eraser's caches component advances again once derived rows are gone and reports a refusal there.
     advance_retirement_generation(root)
+
+
+def unfinished_retirement(root: Path) -> bool:
+    """Whether a Source's cutoff is written and its erasure is not complete. An unreadable record counts."""
+    if not available():
+        return False
+    directory = manifest_root(root)
+    try:
+        names = sorted(entry.name for entry in os.scandir(directory) if entry.name.endswith(".json"))
+        for name in names:
+            manifest, _guard = _read(root, directory / name, Manifest, MAX_MANIFEST_BYTES)
+            if manifest is not None and manifest.retirement is not None and not manifest.retirement.complete:
+                return True
+    except FileNotFoundError:
+        return False
+    except (OpError, OSError, ValueError):
+        return True
+    return False
 
 
 def erase_refusal(root: Path, markdown: str) -> tuple[str, str] | None:

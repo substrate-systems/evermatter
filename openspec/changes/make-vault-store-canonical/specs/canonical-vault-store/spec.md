@@ -697,7 +697,7 @@ With worker writes and caching enabled the structural key SHALL include access r
 - **AND** the next edit uses the prepared interpretation after checking its dependencies
 
 ### Requirement: Store-mode graph and link reads answer at the request's snapshot
-In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend those answers in store mode after Stage 2 activates. For inbound links, an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
+In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend the graph answers in store mode after Stage 2 activates. An inbound list SHALL not count them: it SHALL hold the links of the page text, the same in both modes, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.
 
 #### Scenario: A graph read never touches the sidecar or a projected file
 - **WHEN** a store-mode vault's graph sidecar is replaced by unreadable bytes and every projected page is damaged
@@ -969,12 +969,31 @@ Once the owner's vault has switched, the restricted-caller read budgets pass, st
 - **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
 - **THEN** the vault stays in file mode with `VAULT_STORE_GOVERNANCE_CATALOG`, and the refusal names `governance-schema downmigrate`
 
+#### Scenario: A new vault works when its move to the store fails
+- **WHEN** `exomem init` runs with a configured coordinator that does not answer
+- **THEN** it creates a working file-mode vault and exits 0
+- **AND** it reports file mode and the reason
+
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
 - **THEN** it creates a file-mode vault
 
 ### Requirement: A managed upgrade migrates a file-mode vault
-From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot. Without a reachable backup target it SHALL NOT migrate. A refusal at any step, preflight included, or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline. Rollback SHALL remain until file mode retires.
+From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot to a reachable target. It SHALL find a knowable refusal while the new worker serves, without a second stop. A refusal or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline. Rollback SHALL remain until file mode retires.
+
+#### Scenario: A move that cannot succeed costs no second stop
+- **WHEN** the new worker serves and the vault has no configured backup, or another check of the move refuses
+- **THEN** the upgrade records `refused` with the reason
+- **AND** the worker is not stopped again
+
+#### Scenario: The second stop holds only the backup and the move
+- **WHEN** the upgrade moves a vault whose backup check, retention and sampled restore are due
+- **THEN** it takes the snapshot and leaves the other work to the backup's own schedule
+
+#### Scenario: A failed move reports what really moved
+- **WHEN** the migrator fails or runs out of time
+- **THEN** the upgrade reads the vault's records and reports whether the pages are in the store and how many collections are
+- **AND** it reports unknown when they cannot be read
 
 #### Scenario: A failed verification at upgrade keeps file mode
 - **WHEN** a managed upgrade migrates a vault and the staged store differs from a fresh derivation
@@ -985,6 +1004,22 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **WHEN** a managed upgrade finds `Notes/Research food` beside `Notes/Research Food`
 - **THEN** the migration preflight refuses with `CASE_COLLISION`, naming the pair and the path-variants merge
 - **AND** the vault stays in file mode
+
+### Requirement: A rolled-back vault stays in file mode
+After a completed `store-mode rollback`, no default step SHALL move the vault again. The step SHALL refuse with `VAULT_STORE_ROLLED_BACK` and name the owner's command. An explicit `store-mode migrate` SHALL still move the vault and SHALL end that state.
+
+#### Scenario: The next upgrade leaves a rolled-back vault alone
+- **WHEN** a managed upgrade finds a vault whose last mode change was a rollback
+- **THEN** it takes no backup and moves nothing
+- **AND** the reason names `store-mode migrate`
+
+### Requirement: A vault that needs source erasure does not enter store mode
+While store mode cannot erase a captured Source, every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` when the host's erasure policy enables a system or cannot be read, or when an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves.
+
+#### Scenario: Enabled erasure keeps the files
+- **WHEN** the policy enables a system and the owner's command, `init`, an upgrade or a Cloud cell starts the move
+- **THEN** it refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE`
+- **AND** neither pages nor collections move
 
 ### Requirement: An outside-edit import gets name advice, not a hold
 When an outside-edit import runs, Exomem SHALL run the vocabulary and folder steps on it as advice. After the file's bytes have been stable for 2 s, a folder name those steps would steer, or a term that needs a vocabulary decision, SHALL raise one review item per path and suggested spelling, naming the registered spelling. The import SHALL keep the person's bytes. Exomem SHALL NOT hold an outside edit only for a name.

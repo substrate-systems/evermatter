@@ -1065,6 +1065,19 @@ class Supervisor:
             return False
         return True
 
+    async def _store_default_left(self, target: dict[str, Any], error: Exception) -> dict[str, Any]:
+        """The outcome of a store move that failed or ran out of time, read from the vault's own records.
+
+        The migrator can commit and then fail, or stop between the collections and the pages, so its error does
+        not say what moved. Records that cannot be read are unknown, never a refusal.
+        """
+        try:
+            left = await self.runtime.store_default_outcome(target)
+            state = "migrated" if left["pages"] else "refused"
+        except Exception as unread:  # noqa: BLE001 - the worker starts either way; the record says what is unknown
+            return {"state": "unknown", "in_store": None, "reason": f"{error}; what moved is unknown: {unread}"}
+        return {"state": state, "in_store": left, "reason": str(error)}
+
     def _collections_note(self, handoff: dict[str, Any]) -> None:
         """Record the collections step a target that declares one was given, or why it was not.
 
@@ -1677,10 +1690,8 @@ class Supervisor:
                                     migration = await self.runtime.migrate_store_default(
                                         target, timeout=STORE_DEFAULT_MIGRATION_SECONDS
                                     )
-                                except Exception as error:  # noqa: BLE001 - file mode remains the upgrade outcome
-                                    handoff["vault_store"] = {
-                                        **handoff["vault_store"], "state": "refused", "reason": str(error),
-                                    }
+                                except Exception as error:  # noqa: BLE001 - the vault serves in the mode it is in
+                                    handoff["vault_store"].update(await self._store_default_left(target, error))
                                 else:
                                     handoff["vault_store"] = {
                                         **handoff["vault_store"], "state": "migrated", "migration": migration,
@@ -2335,7 +2346,7 @@ class WorkerRuntime:
 
         The file is ``OPERATOR_ENV_FILE`` beside the unit's first service environment file,
         and only ``OPERATOR_TOKEN_ENV`` is read from it. The supervisor reads it for the
-        migrator child alone, at the moment it needs it; no worker or standby ever gets it.
+        migrator child and the plan check before it, at the moment each needs it; no worker or standby ever gets it.
 
         The file must be a regular file of this user that no other user can read or write.
         That prevents a credential another local user could have read, replaced or pointed
@@ -2851,27 +2862,54 @@ class WorkerRuntime:
         await self.stop(timeout=deadline.remaining(timeout))
 
     async def store_default_plan(self, target: dict[str, Any]) -> dict[str, Any]:
-        """Read the target release's upfront downtime estimate without changing the vault."""
+        """Read the target release's upfront downtime estimate, or its refusal, without changing the vault.
+
+        The verified worker serves meanwhile, so whatever would refuse the move refuses here, before a stop.
+        """
+        token, problem = self._operator_credential()
+        if problem is not None:
+            raise RuntimeError(problem)
         code = (
             "import json\n"
             # Release boundary: the estimate comes from the target release under the managed placement.
             "from exomem.server_runtime import resolve_managed_placement\n"
             "from exomem.vault_store.default_migration import downtime_estimate\n"
-            "print(json.dumps(downtime_estimate(resolve_managed_placement()[0])))"
+            "from exomem.writer_lease import configured_schema_fence_operator_client\n"
+            "try:\n"
+            "    configured_schema_fence_operator_client()\n"
+            "    plan = downtime_estimate(resolve_managed_placement()[0])\n"
+            "except Exception as error:\n"
+            "    plan = {'refused': str(error) or type(error).__name__}\n"
+            "print(json.dumps(plan))"
         )
-        output = await self._interpreter_probe(
-            target["python"], code, env=self._transition_environment, timeout=60
-        )
+        environment = {**(self._transition_environment or os.environ), OPERATOR_TOKEN_ENV: token}
+        output = await self._interpreter_probe(target["python"], code, env=environment, timeout=60)
         if output is None:
             raise RuntimeError("the target could not estimate the store migration downtime")
         try:
             plan = json.loads(output)
+            if "refused" in plan:
+                raise RuntimeError(plan["refused"])
             seconds = plan["downtime"]["expected_seconds"]
         except (TypeError, ValueError, KeyError) as error:
             raise RuntimeError("the target reported no store migration downtime estimate") from error
         if not isinstance(seconds, (int, float)) or seconds < 0:
             raise RuntimeError("the target reported an invalid store migration downtime estimate")
         return plan
+
+    async def store_default_outcome(self, target: dict[str, Any]) -> dict[str, Any]:
+        """What the vault's records say is in the store, read by the target release after its migrator stopped."""
+        code = (
+            "import json\n"
+            # Release boundary: the target release reads the records that its own migrator wrote.
+            "from exomem.server_runtime import resolve_managed_placement\n"
+            "from exomem.vault_store.default_migration import in_store\n"
+            "print(json.dumps(in_store(resolve_managed_placement()[0])))"
+        )
+        output = await self._interpreter_probe(target["python"], code, env=self._transition_environment, timeout=60)
+        if output is None:
+            raise RuntimeError("the target could not read the vault's records")
+        return json.loads(output)
 
     async def migrate_store_default(self, target: dict[str, Any], timeout: float) -> dict[str, Any]:
         """Run the backup-first store migration under the verified target, outside the handoff migrator."""

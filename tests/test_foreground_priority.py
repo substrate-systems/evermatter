@@ -29,6 +29,7 @@ from evermatter import (
     foreground_priority,
     mutation_lock,
     request_budget,
+    warmup,
 )
 
 
@@ -199,6 +200,28 @@ def test_a_keyed_wait_releases_only_the_awaited_pass_beside_another_request() ->
         finish.set()
         for thread in threads:
             thread.join(5)
+
+
+def test_the_warm_up_collects_only_after_the_request_in_flight(monkeypatch) -> None:
+    """Defect: the collection that ends a warm-up stopped a search in the middle."""
+    order: list[str] = []
+    monkeypatch.setattr(warmup.gc, "collect", lambda: order.append("collected"))
+    monkeypatch.setattr(warmup.gc, "freeze", lambda: None)
+    entered = threading.Event()
+
+    def request() -> None:
+        with foreground_priority.foreground():
+            entered.set()
+            time.sleep(0.2)
+            order.append("answered")
+
+    reader = threading.Thread(target=request)
+    reader.start()
+    assert entered.wait(5)
+    warmup._settle_heap()
+    reader.join()
+
+    assert order == ["answered", "collected"]
 
 
 def test_a_request_never_waits_on_itself() -> None:

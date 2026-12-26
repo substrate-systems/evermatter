@@ -493,12 +493,24 @@ def _against_plan(
 
 
 def _media_present(vault_root: Path, path: Path | str) -> bool:
-    """Whether the archive still holds a media file's bytes, so its derived rows keep an owner."""
+    """Whether a media file still exists somewhere, so its derived rows keep an owner.
+
+    A companion that names a stored copy proves that it does, also when this process has no media store,
+    another one, or a configuration it cannot read: a vault restored without that configuration has no file
+    for any offloaded original, and healing "orphans" there would delete their frames and rows.
+    """
+    absolute = path if isinstance(path, Path) and path.is_absolute() else vault_root / path
     try:
-        return originals.available(vault_root, path)
+        if originals.available(vault_root, path):
+            return True
     except (ValueError, reserved_paths.ReservedPathLeafError):
         # A key that names no filing is judged as before: one odd row must not end the whole sweep.
-        return (vault_root / path).exists()
+        if absolute.exists():
+            return True
+    try:
+        return originals.names_stored_copy(vault_root, absolute.relative_to(vault_root).as_posix())
+    except (ValueError, reserved_paths.ReservedPathLeafError):
+        return False
 
 
 def _rel(path: Path, vault_root: Path) -> str:

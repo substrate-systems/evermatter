@@ -676,6 +676,40 @@ def test_a_restore_is_repeated_only_when_a_lock_stopped_it_before_it_wrote(
     assert calls.read_text().count("x") == 2
 
 
+def test_a_backup_that_holds_an_outage_open_leaves_the_upkeep_due(
+    vault: Path, tmp_path: Path, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the copy before a store move also pruned, checked and sampled the repository while nothing served."""
+    configured()
+    calls = tmp_path / "restic-calls"
+    _fake_restic(tmp_path, monkeypatch, f'echo "$1" >> "{calls}"\n'
+                 '[ "$1" = backup ] && echo \'{"message_type": "summary", "snapshot_id": "aaaa1111"}\'\nexit 0')
+
+    vault_backup.require_ready(vault)
+    assert calls.read_text().split() == ["cat"], "the readiness check takes no backup"
+    outcome = vault_backup.run_now(vault, wait=0, only_backup=True)
+
+    assert outcome["ran"] == ["backup"] and outcome["backup"]["state"] == vault_backup.COMPLETE
+    assert calls.read_text().split() == ["cat", "cat", "backup"]
+    status = vault_backup.status(vault)
+    assert status["last_check"]["state"] == status["last_sampled_restore"]["state"] == "never"
+
+
+@pytest.mark.parametrize(("status", "code"), [(10, "repository_missing"), (12, "wrong_password"), (11, None)])
+def test_the_readiness_check_refuses_what_a_backup_would_refuse(
+    vault: Path, tmp_path: Path, configured, monkeypatch: pytest.MonkeyPatch, status: int, code: str | None
+) -> None:
+    """A repository that another flight holds answered, so only that refusal is not one."""
+    configured()
+    _fake_restic(tmp_path, monkeypatch, f"exit {status}")
+    if code is None:
+        vault_backup.require_ready(vault)
+        return
+    with pytest.raises(vault_backup.BackupError) as refused:
+        vault_backup.require_ready(vault)
+    assert refused.value.code == code
+
+
 def test_a_config_file_inside_the_vault_is_refused(vault: Path, tmp_path: Path, configured, monkeypatch) -> None:
     configured()
     inside = vault / "backup.json"

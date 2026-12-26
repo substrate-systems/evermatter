@@ -678,9 +678,10 @@ def digest_addressed(vault: Path, path: str | Path, *, snapshot: OriginalSnapsho
 
 def evicted(vault: Path, path: str | Path) -> bool:
     """Whether a path names an evicted original; an unbound vault and a note never do."""
-    if binding_for(vault) is None:
+    # The note first: removing one must not depend on a media store configuration that can be read.
+    if is_note_path(Path(path).as_posix()) or binding_for(vault) is None:
         return False
-    return not is_note_path(Path(path).as_posix()) and original_state(vault, path).state == "evicted"
+    return original_state(vault, path).state == "evicted"
 
 
 def names_stored_copy(vault: Path, relative: str) -> bool:

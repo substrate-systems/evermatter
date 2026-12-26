@@ -864,6 +864,20 @@ def test_an_explicit_refresh_that_names_a_release_stages_it_after_the_refresh(tm
     assert trace.index("systemctl --user start exomem") < trace.index("managed operator")
 
 
+def test_declining_the_store_migration_reaches_the_managed_operator(tmp_path: Path) -> None:
+    """Defect: the documented command refused the option, so a person could not keep their files with it."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    result = world.run("--unattended", "--decline-store-migration")
+    assert result.returncode == 0, result.stderr + result.stdout
+    (stage,) = world.lines("managed operator")
+    assert "--decline-store-migration" in stage.split()
+
+    refused = world.run("--resume", "--decline-store-migration")
+    assert refused.returncode != 0 and "keeps the choice of the failed run" in refused.stderr
+    assert len(world.lines("managed operator")) == 1
+
+
 def test_the_upgrade_without_the_opt_in_names_the_option_and_stops_nothing(tmp_path: Path) -> None:
     """A plain upgrade against a launcher older than the vault's state is refused, so it must say how to proceed.
 
