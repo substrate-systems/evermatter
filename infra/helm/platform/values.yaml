@@ -210,7 +210,9 @@ cellctl:
   facesHostedCellIds: []
   # A named cell starts the native read engine, even with an empty map. Each command defaults to off.
   # For example: {"<cell id>": {read_memory: shadow, record_memory: "off"}}. Quote "off" and "on" in YAML.
-  # A change restarts only the cells whose settings change. A cell without a store ignores the setting.
+  # A change restarts only the cells whose settings change. A cell without a store, or with an image that
+  # has no engine, keeps answering without it. Change this while no cell upgrade runs: until cellctl and
+  # the admission policy hold the same values, the API server refuses the named cell and cellctl retries.
   readEngineCells: {}
   # Store migration admission (hosted-tenant-cell). Each upgrade hold pins it at its start: an admitted cell
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
