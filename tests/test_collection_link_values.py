@@ -18,7 +18,13 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from evermatter import context_refs, memory_refs, record_governance, record_history, semantic_contract
+from evermatter import (
+    context_refs,
+    memory_refs,
+    record_governance,
+    record_history,
+    semantic_contract,
+)
 from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, reference_index, typed_storage
 from evermatter.collection_store.preview import preview_store
