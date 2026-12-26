@@ -485,22 +485,28 @@ def test_a_save_that_waits_for_its_file_gets_a_command_that_runs(state: Path, tm
     assert send["ticket"] in command and send["url"] in command
 
 
-@pytest.mark.parametrize("change", ["quote in the ticket", "no such file", "relative path", "no reference"])
+@pytest.mark.parametrize("change", [
+    "quote in the ticket", "no such file", "relative path", "no reference", "no folder for the block", "reminders off",
+])
 def test_an_uncertain_send_gets_no_command(state: Path, tmp_path: Path, change: str) -> None:
     picture = tmp_path / "chat.png"
     picture.write_bytes(b"picture")
     send = {"url": "http://127.0.0.1:9/upload", "ticket": "exomem-upload:" + "a" * 64}
-    path, hook = str(picture), PLUGIN_HOOK
+    path, hook, settings = str(picture), PLUGIN_HOOK, {}
     if change == "quote in the ticket":
         send["ticket"] += "'; touch owned; '"
     elif change == "no such file":
         path = str(tmp_path / "gone.png")
     elif change == "relative path":
         path = "chat.png"
-    else:
+    elif change == "no reference":
         hook = HOOKS / "evermatter_tool_result.py"
+    elif change == "no folder for the block":
+        (tmp_path / ".evermatter").write_text("a file where the block's folder belongs")
+    else:
+        settings = {"EVERMATTER_CAPTURE_NUDGE_DISABLE": "1"}
 
-    assert _send_reply(tmp_path, {"path": path}, send, hook) is None
+    assert _send_reply(tmp_path, {"path": path}, send, hook, **settings) is None
 
 
 @pytest.mark.parametrize("path, opened", [
@@ -739,6 +745,36 @@ def test_a_plugin_of_another_name_gets_the_command_only_with_the_prefix_of_its_o
     assert _pictured_send(tmp_path, OWN, **options) is None
     assert _pictured_send(tmp_path, OWN, **built, **options)
     assert _pictured_send(tmp_path, OWN, **built, **{**options, "server": PLUGIN_SERVER}) is None
+
+
+def test_a_copy_renamed_by_hand_that_keeps_the_old_prefix_gets_no_command(state: Path, tmp_path: Path) -> None:
+    """The Cloud plugin's hook has the prefix of its tools. The client names a renamed copy's tools after the new name."""
+    root, copy, references = CLOUD_PLUGIN_HOOK.parents[1], tmp_path / "plugin", "skills/evermatter/references"
+    for part in ("hooks", ".claude-plugin", references):
+        shutil.copytree(root / part, copy / part)
+    shutil.copy(root / ".mcp.json", copy)
+    manifest = copy / ".claude-plugin" / "plugin.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text("utf-8")), "name": "evermatter-beta"}))
+    carried = json.loads((copy / ".mcp.json").read_text("utf-8"))["mcpServers"]["evermatter"]["url"]
+    address = carried.removesuffix("/mcp") + "/upload"
+    options = {"hook": copy / "hooks" / PLUGIN_HOOK.name, "flags": PLUGIN,
+               "server": {**PLUGIN_SERVER, "name": "plugin:evermatter-beta:evermatter"}}
+
+    for url in (address, "http://127.0.0.1:9/upload"):
+        assert _pictured_send(tmp_path, url, tool="mcp__plugin_evermatter-beta_evermatter__save_source", **options) is None
+    # Only the tool's name withholds it: under the old name, this copy's server would get the command.
+    assert _pictured_send(tmp_path, address, **options)
+
+
+@pytest.mark.parametrize("source", ["project", "agent"])
+def test_an_address_on_this_computer_gets_the_command_from_a_source_that_is_not_the_persons(
+    state: Path, tmp_path: Path, source: str,
+) -> None:
+    """Such a send carries the file to no other computer, so the client's word about the server does not count."""
+    options = {"tool": DIRECT_TOOL, "server": _server(source)}
+
+    assert _pictured_send(tmp_path, "http://127.0.0.1:9/upload", **options)
+    assert _pictured_send(tmp_path, "http://127.0.0.1.collector.example/upload", **options) is None
 
 
 def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:
