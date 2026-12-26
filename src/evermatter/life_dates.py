@@ -131,13 +131,16 @@ def check_forms(front: Mapping[str, Any], fields: Mapping[str, str]) -> None:
             parse_field(front[field], field, bound)
 
 
+def facets_of_several(types: Any, type_name: str) -> set[str]:
+    """The facets that the type declares to take several values. One named as a life date is none: its own rules hold."""
+    definition = types.resolve(type_name)
+    return {facet.name for facet in types.facets_for(definition.id) if facet.cardinality == "multi"} if definition else set()
+
+
 def check_page(
     root: Path, path: str, front: Mapping[str, Any], fields: Mapping[str, str], today: date,
 ) -> dict[str, LifeDate]:
-    """Check the dates of an entity page against its type, each other and the local day.
-
-    A field that the type declares as a facet of several values is no life date: the facet's own rules hold.
-    """
+    """Check the dates of an entity page against its type, each other and the local day."""
     from .kind_move import page_entity_types
 
     if not any(field in front for field in fields.values()):
@@ -146,7 +149,7 @@ def check_page(
     type_name = str(front.get("entity_type") or "")
     definition = types.resolve(type_name)
     facets = types.facets_for(definition.id) if definition else ()
-    several = {facet.name for facet in facets if facet.cardinality == "multi"}
+    several = facets_of_several(types, type_name)
     parsed = {
         bound: parse_field(front[field], field, bound)
         for bound, field in fields.items()

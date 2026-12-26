@@ -211,6 +211,11 @@ def _facet_error(reason: str) -> LinkError:
     return LinkError("INVALID_ENTITY_FACET", ["facets"], reason)
 
 
+def check_facets(registry: EntityTypeRegistry, entity_type: str, facets: Mapping[str, Any]) -> None:
+    """Refuse values that the type's own declarations of these facets do not take."""
+    _validated_facets(registry, entity_definition(registry, entity_type), dict(facets), date_fields={})
+
+
 def _validated_facets(
     registry: EntityTypeRegistry,
     definition: EntityTypeDefinition,

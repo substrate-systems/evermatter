@@ -14795,7 +14795,7 @@ def op_connect_memory(
         identity_decision: create-entity only. When the name already denotes
             active entities, `{outcome: "distinct", candidate_fingerprint}` from
             the preparation or refusal commits a separate identity.
-        facets: create-entity only. Registry-declared facet values.
+        facets: create-entity only. Registry-declared facet values, and life dates.
         entity_family: Registry family: resolve-entity matches its leaf types;
             context and graph-context keep only its entity neighbours.
         registry_scope: create-entity instance selector; public or a canonical private Scope ID.

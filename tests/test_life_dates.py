@@ -165,7 +165,7 @@ def _front(page: Path) -> dict:
     return vault_module.parse_frontmatter(page.read_text(encoding="utf-8"))[0]
 
 
-def _edit_field(vault: Path, path: str, field: str, value: str) -> dict:
+def _edit_field(vault: Path, path: str, field: str, value: object) -> dict:
     return commands.op_edit_memory(
         vault, path=path, why="Correct the date.",
         operation={"kind": "patch_frontmatter", "field": field, "value": value},
@@ -285,6 +285,14 @@ def test_a_facet_of_several_values_keeps_its_own_rules_and_gives_no_age(vault: P
     assert _front(vault / page["path"])["birth_date"] == ["2011-01-02", "2012-01-02"]
     read = commands.op_read_memory(vault, path=page["path"])
     assert not {"age", "life_dates", "life_date_warning"} & set(read)
+
+    # An edit is held to the same rules as the creation.
+    _edit_field(vault, page["path"], "birth_date", ["2011-01-03"])
+    assert _front(vault / page["path"])["birth_date"] == ["2011-01-03"]
+    for refused in (["spring 2011"], ["2011-01-03", ""], "2011-01-03"):
+        with pytest.raises(Exception, match="facet 'birth_date' takes|facet 'birth_date' values"):
+            _edit_field(vault, page["path"], "birth_date", refused)
+    assert _front(vault / page["path"])["birth_date"] == ["2011-01-03"]
 
 
 def test_a_retired_death_date_stops_the_age(vault: Path) -> None:

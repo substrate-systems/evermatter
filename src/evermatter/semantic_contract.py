@@ -9043,6 +9043,35 @@ def _life_date_findings(
             governed_element_identity=("frontmatter", error.field),
             resolved_rule=("semantic_contract", error.field, page_fields.LIFE_DATE_ROLE),
         )]
+    return _several_date_findings(page, root, before, fields)
+
+
+def _several_date_findings(
+    page: SemanticPageState, root: Path, before: SemanticPageState | None, fields: Mapping[str, str],
+) -> list[ContractFinding]:
+    """Hold a changed life-date field that the type declares as a facet of several values to the facet's own rules."""
+    from datetime import date
+
+    from . import kind_move, link
+
+    types = kind_move.page_entity_types(root, page.path, page.frontmatter)
+    type_name = str(page.frontmatter.get("entity_type") or "")
+    for name in sorted(life_dates.facets_of_several(types, type_name) & set(fields.values()) & set(page.frontmatter)):
+        value = page.frontmatter[name]
+        if before is not None and before.frontmatter.get(name) == value:
+            continue
+        # The page state holds a list as a tuple, and YAML reads an unquoted day as a date.
+        several = isinstance(value, (list, tuple))
+        given = [day.isoformat() if isinstance(day, date) else day for day in value] if several else value
+        try:
+            link.check_facets(types, type_name, {name: given})
+        except link.LinkError as error:
+            return [ContractFinding(
+                code=error.code, severity="error", path=page.path, span=None, detail=error.reason,
+                remediation=f"Give {name} the values that its facet declaration takes.",
+                governed_element_identity=("frontmatter", name),
+                resolved_rule=("semantic_contract", name, page_fields.LIFE_DATE_ROLE),
+            )]
     return []
 
 
