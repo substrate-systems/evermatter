@@ -314,11 +314,11 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 ### Requirement: The status names every reason that forbids a switch
 
-The shadow's status SHALL name every reason that forbids a command's switch, and do so apart for the running release, which decides:
+The shadow's status SHALL name every reason that forbids a command's switch, apart for the running release, which decides:
 - a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain
 - fewer than 1,000 full comparisons or 100 different requests among them
 - less than 99.9% equal among the full comparisons and all differences
-- more than one in ten of the core's answers without a full comparison, for whatever reason.
+- more than one in ten of the core's answers without a full comparison.
 
 #### Scenario: Every reply says something else
 
