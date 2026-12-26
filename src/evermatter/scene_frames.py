@@ -39,6 +39,7 @@ from .vault import (
     PreparedBinaryContent,
     batch_atomic_write,
     content_hash,
+    in_hidden_folder,
     read_guarded_bytes,
     read_guarded_text,
 )
@@ -205,6 +206,13 @@ def clear_scene_frames(vault_root: Path, video_path: Path) -> int:
     embedding index so stale rows don't linger. Returns the number of files removed.
     """
     d = frames_dir_for(video_path)
+    try:
+        rel = d.relative_to(vault_root).as_posix()
+        physical = d.resolve().relative_to(vault_root.resolve()).as_posix()
+    except (OSError, RuntimeError, ValueError):
+        return 0
+    if in_hidden_folder(rel, folder=True) or in_hidden_folder(physical, folder=True):
+        return 0
     frames_rel = stored_frames_folder(vault_root, d)
     if frames_rel is not None:
         return _clear_in_store(vault_root, d, frames_rel)

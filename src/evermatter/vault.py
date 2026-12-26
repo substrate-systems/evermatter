@@ -385,6 +385,53 @@ def is_scan_skipped_runtime_name(name: str) -> bool:
     managed root. `reserved_paths` refuses writes under the probe's names.
     """
     return name.startswith(VAULT_SCAN_SKIP_DIR_PREFIXES) or held_fs.is_probe_entry(name)
+
+
+#: How the name of an extraction's part folder ends (`extraction_parts.folder_for`).
+PART_FOLDER_SUFFIX = ".parts"
+
+
+def is_part_folder_name(name: str) -> bool:
+    """Whether a dot-named folder is one that holds the further parts of an extraction: ``.<page>.parts``.
+
+    It is the one dot-named folder that Evermatter writes searchable text into. The name alone decides, so a
+    path whose files are gone is judged as it was before.
+    """
+    return name.startswith(".") and name.endswith(PART_FOLDER_SUFFIX) and len(name) > len(PART_FOLDER_SUFFIX) + 1
+
+
+def is_hidden_folder_name(name: str) -> bool:
+    """Whether no content walk enters a folder of this name: it is dot-named and no part folder.
+
+    A dot in front marks a folder as another tool's, or as Evermatter's own working state. A copy of a page in
+    there is no knowledge, and can hold the identity of the page that it copies.
+    """
+    return name.startswith(".") and not is_part_folder_name(name)
+
+
+def _below_scan_root(segments: list[str]) -> list[str]:
+    return segments[1:] if is_managed_root_name(segments[0]) else segments
+
+
+def in_hidden_folder(rel_path: str, *, folder: bool = False) -> bool:
+    """Whether a vault-relative path enters a hidden folder below the scan root."""
+    segments = _below_scan_root(rel_path.replace("\\", "/").split("/"))
+    return any(is_hidden_folder_name(name) for name in (segments if folder else segments[:-1]))
+
+
+#: What a reply says about a page that it saved below a hidden folder: the save holds, and no search finds the page.
+HIDDEN_FOLDER_NOTICE = (
+    "Search does not find pages in a hidden folder, whose name starts with a dot; "
+    "it finds this page in a folder without the dot."
+)
+
+
+def hidden_folder_notices(rel_path: str) -> tuple[str, ...]:
+    """`HIDDEN_FOLDER_NOTICE` for a page at `rel_path` that no search finds because of its folder; else nothing."""
+    hidden = rel_path.casefold().endswith(".md") and in_hidden_folder(rel_path)
+    return (HIDDEN_FOLDER_NOTICE,) if hidden else ()
+
+
 _GRAPH_RESET_RUNTIME_DIR_NAME = re.compile(r"^\.graph-reset-[0-9a-f]{24}$", re.ASCII)
 _GRAPH_REBUILD_RUNTIME_FILE_NAME = re.compile(
     r"^\.graph-rebuild-[0-9a-f]{64}-[0-9a-f]{24}\.sqlite"
@@ -480,8 +527,9 @@ def in_import_stage(rel_path: str) -> bool:
     return len(segments) >= 2 and segments[0] == IMPORT_STAGE_DIRNAME and is_import_id(segments[1])
 
 
-def in_excluded_scan_dir(rel_path: str) -> bool:
-    """True when any segment of `rel_path` is a reserved scan directory.
+def in_excluded_scan_dir(rel_path: str, *, folder: bool = False) -> bool:
+    """True when any segment of `rel_path` is a reserved scan directory, or any folder of it is hidden
+    (`is_hidden_folder_name`). `folder` says that the path names a folder, so its last name is one too.
 
     The incremental-path counterpart of the exclusion every FULL walk applies
     (walk_vault_md, find's walker, the inbound scan): event-driven patchers
@@ -502,10 +550,11 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
         and is_graph_reset_runtime_dir_name(segments[1])
     ):
         return True
-    for segment in segments:
+    below = _below_scan_root(segments)
+    for segment in below:
         if segment in VAULT_SCAN_SKIP_DIRS or is_scan_skipped_runtime_name(segment):
             return True
-    return False
+    return any(is_hidden_folder_name(name) for name in (below if folder else below[:-1]))
 
 
 # `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.
@@ -9697,7 +9746,7 @@ def is_markdown_name(name: str) -> bool:
 def _vault_walk_name(folder, name: str, directory: bool) -> bool:
     """`walk_vault_md`'s name rule: a folder that no scan skips, or a Markdown file that is no sync conflict copy."""
     if directory:
-        return not in_excluded_scan_dir(folder.below + name)
+        return not in_excluded_scan_dir(folder.below + name, folder=True)
     # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
     return is_markdown_name(name) and ".sync-conflict-" not in name
 

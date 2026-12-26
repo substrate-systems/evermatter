@@ -2278,6 +2278,67 @@ def _deferred_sidecar_signature(vault_root: Path, path: Path) -> str | None:
         binding.close()
 
 
+def _page_columns(vault_root: Path) -> tuple[tuple[str, Path, str, str, bool], ...]:
+    """Where each search index names the page of a row: component, sidecar, table and column.
+
+    The last item says that the store holds a table of this name, which is read through its trusted source.
+    """
+    from . import claims, deferred_index, epistemic_graph, index_paths, lexstore
+
+    lexical, vectors = lexstore.lexical_path(vault_root), index_paths.sidecar_path(vault_root)
+    return (
+        ("lexical", lexical, "pages", "path", True),
+        ("lexical_units", lexical, "semantic_units", "parent_path", True),
+        ("vector", vectors, "chunks", "file_path", False),
+        ("vector_units", vectors, "semantic_unit_vectors", "parent_path", False),
+        ("graph", epistemic_graph.sidecar_path(vault_root), "graph_nodes", "path", True),
+        ("claims", claims.sidecar_path(vault_root), "claims", "file_path", False),
+        ("deferred_semantic", deferred_index.store_path(vault_root), "semantic_upserts", "rel_path", False),
+    )
+
+
+def _pages_after(table: str, column: str, trusted: bool, only: str = "") -> str:
+    """The query of `_sidecar_rows` for the pages that `column` names."""
+    source = "{source}" if trusted else table
+    return f"SELECT DISTINCT {column} FROM {source} WHERE {column} > ?{only} ORDER BY {column}"
+
+
+def hidden_folder_pages(vault_root: Path) -> tuple[list[str], bool]:
+    """The pages below a hidden folder that an index of this vault still names, and whether every index answered.
+
+    A release before `vault.is_hidden_folder_name` entered those folders. One query per index finds the rows by the
+    form of the path: no folder is walked and no page is read. The tables that the canonical store holds are not
+    asked, because the store's own comparison drops their rows.
+    """
+    from . import index_paths, memory_refs
+    from .vault_store import mode
+
+    columns = _page_columns(vault_root)
+    if mode.store_mode_for_reads(vault_root):
+        columns = tuple(item for item in columns if not _store_census(vault_root, item[1]))
+    else:
+        references = memory_refs.ReferenceIndex(vault_root).path
+        columns = (*columns, ("memory_refs", references, "identities", "path", False))
+    pages: dict[str, None] = {}
+    complete = True
+    for component, sidecar, table, column, trusted in (
+        *columns, ("clip", index_paths.clip_sidecar_path(vault_root), "images", "file_path", False)
+    ):
+        query = _pages_after(table, column, trusted, f" AND instr('/' || {column}, '/.') > 0")
+        cursor: str | None = ""
+        while cursor is not None:
+            rows, more, last, failure = _sidecar_rows(
+                vault_root, sidecar, query, after=cursor, limit=_SEMANTIC_ISOLATION_CENSUS_LIMIT,
+                trusted_table=table if trusted else None,
+            )
+            complete = complete and failure is None
+            # A picture's row names the picture; its page has the same name with `.md` behind it.
+            named = (f"{value}.md" if component == "clip" else value for (value,) in rows if isinstance(value, str))
+            pages.update(dict.fromkeys(page for page in named if vault_module.in_hidden_folder(page)))
+            cursor = last if more else None
+    return list(pages), complete
+
+
 def semantic_recall_isolation_census(
     vault_root: Path,
     *,
@@ -2290,58 +2351,14 @@ def semantic_recall_isolation_census(
     APIs: those APIs correctly fail closed, while reconcile needs a complete
     maintenance census even with embeddings, graph, claims, or CLIP disabled.
     """
-    from . import claims, deferred_index, epistemic_graph, index_paths, lexstore
+    from . import epistemic_graph, index_paths
 
     cursors = after or {}
-    sources = (
-        (
-            "lexical",
-            lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
-            "pages",
-        ),
-        (
-            "lexical_units",
-            lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT parent_path FROM {source} WHERE parent_path > ? ORDER BY parent_path",
-            "semantic_units",
-        ),
-        (
-            "vector",
-            index_paths.sidecar_path(vault_root),
-            "SELECT DISTINCT file_path FROM chunks WHERE file_path > ? ORDER BY file_path",
-            None,
-        ),
-        (
-            "vector_units",
-            index_paths.sidecar_path(vault_root),
-            "SELECT DISTINCT parent_path FROM semantic_unit_vectors WHERE parent_path > ? ORDER BY parent_path",
-            None,
-        ),
-        (
-            "graph",
-            epistemic_graph.sidecar_path(vault_root),
-            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
-            "graph_nodes",
-        ),
-        (
-            "claims",
-            claims.sidecar_path(vault_root),
-            "SELECT DISTINCT file_path FROM claims WHERE file_path > ? ORDER BY file_path",
-            None,
-        ),
-        (
-            "deferred_semantic",
-            deferred_index.store_path(vault_root),
-            "SELECT DISTINCT rel_path FROM semantic_upserts WHERE rel_path > ? ORDER BY rel_path",
-            None,
-        ),
-    )
     rows: list[_SemanticIsolationRow] = []
     truncation: dict[str, int] = {}
     continuation: dict[str, dict[str, str]] = {}
     incomplete: dict[str, str] = {}
-    for component, sidecar, query, trusted_table in sources:
+    for component, sidecar, table, column, trusted in _page_columns(vault_root):
         signature = (
             _deferred_sidecar_signature(vault_root, sidecar)
             if component == "deferred_semantic"
@@ -2350,7 +2367,8 @@ def semantic_recall_isolation_census(
         stored = cursors.get(component, {})
         cursor = stored.get("cursor", "") if stored.get("signature") == signature else ""
         values, truncated, last, failure = _sidecar_rows(
-            vault_root, sidecar, query, after=cursor, limit=limit, trusted_table=trusted_table
+            vault_root, sidecar, _pages_after(table, column, trusted), after=cursor, limit=limit,
+            trusted_table=table if trusted else None,
         )
         truncation[component] = truncated
         if failure is not None:

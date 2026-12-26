@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
 
-from .. import extraction_parts, kbdir, layout, relayout_record
+from .. import kbdir, layout, relayout_record, vault
 from ..cli_ops import OpError
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
 from ..vault_store import mode, ownership, read
@@ -238,11 +238,6 @@ _KIND_REASON = {
 }
 
 
-def _is_part_folder(name: str) -> bool:
-    """Whether a hidden folder name is an extraction part folder, whose pages move with their source page."""
-    return name.endswith(extraction_parts.FOLDER_SUFFIX)
-
-
 def _walk_managed(
     directory: Path,
     rel_dir: str,
@@ -272,7 +267,7 @@ def _walk_managed(
             continue
         kind = entry_kind(info)
         if entry.name.startswith(".") and not in_part_folder:
-            if kind is EntryKind.DIRECTORY and _is_part_folder(entry.name):
+            if kind is EntryKind.DIRECTORY and vault.is_part_folder_name(entry.name):
                 yield from _walk_managed(
                     Path(entry.path), rel, skipped, hidden, selected, in_part_folder=True
                 )
