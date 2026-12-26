@@ -210,6 +210,8 @@ def initialize_runtime(
     if cloud_cell.cloud_mode_enabled():
         from . import cell_store
 
+        # A cell that was created in the store never serves files or an unknown mode.
+        cell_store.require_created_store(vault_root)
         cell_store.embed_for_serving(vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
