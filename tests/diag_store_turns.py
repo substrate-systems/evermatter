@@ -45,6 +45,7 @@ PAGES = int(os.environ.get("DIAG_PAGES", "6000"))
 ROUNDS = int(os.environ.get("DIAG_ROUNDS", "3"))
 LINKERS = int(os.environ.get("DIAG_LINKERS", "300"))
 BUSY = [int(n) for n in os.environ.get("DIAG_BUSY", "1,4").split(",") if n]
+TREES = os.environ.get("DIAG_TREES", "1") == "1"
 KB = "Knowledge Base"
 WORDS = (
     "lantern harbour tide keeper ledger beacon rope ferry signal chart mooring gull current survey anchor "
@@ -264,13 +265,11 @@ class Bench:
         _, _, statements = self.once(changes[-1], count=True)
         biggest = sorted((max(b, key=lambda x: x["wall"]) for b, _ in runs), key=lambda x: x["wall"])
         middle = biggest[len(biggest) // 2]
-        print(f"KIND {prefix}{name} | batches {len(runs[0][0])} turns {len(runs[0][1])}"
-              f" | all batches wall {sum(b['wall'] for b in runs[0][0]):.3f}"
-              f" cpu {sum(b['cpu'] for b in runs[0][0]):.3f}"
-              f" | largest batch wall/cpu {[(round(b['wall'], 3), round(b['cpu'], 3)) for b in biggest]}"
-              f" pages {middle['pages']} | longest turn {max(max(t) for _, t in runs):.3f}"
-              f" | sql {statements} | gc2 {middle['gc'][0]} gc {middle['gc'][1]:.3f}"
-              f" | corpus {self.resident()}", flush=True)
+        print(f"K {prefix}{name}|b{len(runs[0][0])} t{len(runs[0][1])}"
+              f"|sum {sum(b['wall'] for b in runs[0][0]):.2f}/{sum(b['cpu'] for b in runs[0][0]):.2f}"
+              f"|max " + " ".join(f"{b['wall']:.3f}/{b['cpu']:.3f}" for b in biggest)
+              + f"|p{middle['pages']}|turn {max(max(t) for _, t in runs):.2f}|sql {statements}"
+              f"|gc {middle['gc'][0]},{middle['gc'][1]:.3f}|{self.resident()}", flush=True)
         if show:
             self.show(middle)
         return middle
@@ -279,30 +278,34 @@ class Bench:
         held = semantic_contract.borrow_published_corpus(self.root)
         return "resident" if held is not None else "gone"
 
-    def show(self, batch, share=0.02):
+    def show(self, batch, share=0.04):
+        """One line a call path: its depth, name, calls, wall, thread time and own wall, in ms."""
         total = batch["wall"]
         rows = batch["rows"]
         for key in sorted(rows):
             calls, wall, cpu = rows[key]
-            if wall < max(share * total, 0.002):
+            if not TREES or wall < max(share * total, 0.0015):
                 continue
             inner = sum(rows[k][1] for k in rows if len(k) == len(key) + 1 and k[:len(key)] == key)
-            print(f"  {'  ' * (len(key) - 1)}{key[-1]:<34} calls {calls:>5} wall {wall * 1000:>9.1f} cpu {cpu * 1000:>9.1f}"
-                  f" own {(wall - inner) * 1000:>9.1f} ms")
+            print(f"{'.' * len(key)}{key[-1]} {calls} {wall * 1000:.0f} {cpu * 1000:.0f} {(wall - inner) * 1000:.0f}")
         top = sum(value[1] for key, value in rows.items() if len(key) == 1)
-        print(f"  {'(rest of the batch)':<34} {'':>11} wall {(total - top) * 1000:>9.1f}", flush=True)
+        print(f".rest {(total - top) * 1000:.0f}", flush=True)
 
-    def profile(self, name, change, lines=28):
+    def profile(self, name, change, lines=16):
+        if not TREES:
+            return
         commit_undrained(self.writer, self.patch, **change)
         profiler = cProfile.Profile()
         profiler.enable()
         self.drain()
         profiler.disable()
-        for order in ("cumulative", "tottime"):
-            out = io.StringIO()
-            pstats.Stats(profiler, stream=out).strip_dirs().sort_stats(order).print_stats(lines)
-            print(f"PROFILE {name} by {order}")
-            print("\n".join(line[:150] for line in out.getvalue().splitlines()[6:]), flush=True)
+        out = io.StringIO()
+        pstats.Stats(profiler, stream=out).strip_dirs().sort_stats("tottime").print_stats(lines)
+        print(f"P {name}")
+        for line in out.getvalue().splitlines()[7:]:
+            if parts := line.split(None, 5):
+                print(" ".join((parts[0], parts[1], parts[3], parts[-1][:70])) if len(parts) == 6 else line[:80])
+        sys.stdout.flush()
 
 
 class Busy:
