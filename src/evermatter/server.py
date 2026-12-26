@@ -1868,8 +1868,9 @@ def local_http_allowed(bind_host: str) -> bool:
 
     `/api/*` keeps its own independent bearer check (`server_rest._rest_gate`)
     and is unaffected by this. What this actually relaxes is the MCP endpoints,
-    which become reachable by any local process — the boundary a local stdio
-    server already has.
+    which become reachable by any local process that presents that same key —
+    the boundary a local stdio server already has. `run` serves this mode only
+    to a loopback `Host` and, when a request has one, a loopback `Origin`.
     """
     if bind_host.strip() not in _LOOPBACK_HOSTS:
         return False
@@ -1965,8 +1966,10 @@ def run(
             log.warning(
                 "evermatter starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
                 "the bind host is loopback, EVERMATTER_BASE_URL is unset, and "
-                "EVERMATTER_REST_API_KEY is set. /api/* still requires that bearer key. "
-                "The MCP endpoints are reachable by any local process — the same "
+                "EVERMATTER_REST_API_KEY is set. /api/* and the MCP endpoints take that key as "
+                "the bearer token. Every address answers only a request sent to 127.0.0.1, "
+                "[::1] or localhost, and only a page from one of them. The MCP endpoints "
+                "are reachable by any local process that has the key — the same "
                 "boundary a local stdio server already has, but wider than a "
                 "single-parent stdio pipe on a shared machine. Set EVERMATTER_BASE_URL "
                 "and the GitHub OAuth block for a remote connector.",
@@ -2012,6 +2015,9 @@ def run(
                 uvicorn_config["uds"] = str(worker_socket)
                 uvicorn_config["timeout_keep_alive"] = WORKER_KEEP_ALIVE_SECONDS
             worker_options: dict[str, object] = {"uvicorn_config": uvicorn_config}
+            if not require_auth:
+                # FastMCP's own check, ahead of every route: a loopback Host, and a loopback Origin when there is one.
+                worker_options["host_origin_protection"] = True
             if read_door.in_door():
                 worker_options["show_banner"] = False  # Its version check is one request to the package index per start.
             else:

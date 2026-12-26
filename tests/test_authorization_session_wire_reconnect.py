@@ -371,16 +371,19 @@ def _request(
     # The carrier is not a field of any tool: spell the call without it, then present it beside the call.
     carrier = {key: value for key, value in arguments.items() if key == "authorization_session_credential"}
     name, wire = public_call(tool_name, {key: value for key, value in arguments.items() if key not in carrier})
-    return client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": {**wire, **carrier}},
-        },
-        headers=headers,
-    )
+    with pytest.MonkeyPatch.context() as service:
+        # A server without sign-in knows one caller, the holder of its key: another caller is a server with another key.
+        service.setenv("EVERMATTER_REST_API_KEY", service_bearer)
+        return client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": {**wire, **carrier}},
+            },
+            headers=headers,
+        )
 
 
 def _call(
