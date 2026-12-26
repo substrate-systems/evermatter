@@ -8760,6 +8760,10 @@ def postfilter(
 
             # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
             value = attach_coverage(value)
+        if command_name in {"record_memory", "plan_memory"}:
+            from ..save_rebuild import with_notice
+
+            value = with_notice(vault_root, command_name, (request_kwargs or {}).get("action"), value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
