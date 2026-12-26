@@ -77,7 +77,7 @@ _WIKILINK_PATTERNS = (
     artifact_role_state._WIKILINK,
     bridges._WIKILINK_RE,
 )
-_MARKDOWN_LINK_PATTERNS = (entity_recurrence._MARKDOWN_LINK, bridges._MARKDOWN_LINK_RE)
+_MARKDOWN_LINK_PATTERNS = (entity_recurrence._MARKDOWN_LINK, bridges._MARKDOWN_LINK_RE, overview._MD_LINK)
 
 
 def test_address_spans_are_linkify_its_own() -> None:
@@ -144,7 +144,7 @@ def _reads_over_openers(pattern: str) -> bool:
     compiled = re.compile(pattern)
     return any(
         (match := compiled.search("a" + text)) is not None and match.span() == (1, 1 + len(text))
-        for text in ("[[a[[b]]", "[a[b](c)", "[a[b]")
+        for text in ("[[a[[b]]", "[a[b](c)", "[a[b]", "[a](b[a](c)")
     )
 
 
