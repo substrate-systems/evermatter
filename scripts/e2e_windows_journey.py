@@ -133,6 +133,7 @@ def _kill_tree(process: subprocess.Popen) -> None:
 def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -> None:
     # Output goes to files, not pipes, so a descendant that keeps a pipe open cannot hold the journey.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        journey.remaining()  # raises before anything starts once the budget is spent
         process = subprocess.Popen(
             command,
             cwd=cwd,
@@ -143,12 +144,15 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], journey: Journey) -
             start_new_session=os.name != "nt",
         )
         try:
-            returncode = process.wait(timeout=journey.remaining())
+            returncode = process.wait(timeout=max(0.0, journey.deadline - time.monotonic()))
         except subprocess.TimeoutExpired as expired:
             _kill_tree(process)
             out.seek(0)
             err.seek(0)
             raise subprocess.TimeoutExpired(command, expired.timeout, out.read(), err.read()) from None
+        except BaseException:
+            _kill_tree(process)
+            raise
         out.seek(0)
         err.seek(0)
         stdout = out.read().decode("utf-8", "replace")

@@ -148,6 +148,22 @@ def test_a_system_that_reports_no_allocated_blocks_leaves_state_and_backups_unkn
     assert figures["categories"]["backups"] is None
     assert figures["backups_unknown_reason"]
     assert figures["categories"]["state"] is None
+    assert figures["categories"]["other"] is None
+
+
+def test_without_allocated_blocks_and_with_no_backup_the_rest_of_the_disk_is_unknown(vault, monkeypatch):  # noqa: F811
+    """Catches a report that adds the originals to an unmeasured state on the vault's volume and fails, where no
+    backup is configured to stop the sum earlier."""
+    monkeypatch.delenv("EVERMATTER_VAULT_BACKUP_CONFIG", raising=False)
+    state_paths.vault_state_dir(vault).mkdir(parents=True, exist_ok=True)
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_REPORTS_ALLOCATION", False)
+
+    figures = disk_report.report(vault)
+
+    assert figures["categories"]["state"] is None
+    assert figures["categories"]["other"] is None
 
 
 @pytest.mark.parametrize(("repository", "reason"), [

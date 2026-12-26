@@ -410,7 +410,11 @@ def report(vault: Path) -> dict[str, object]:
     except (media_store.MediaStoreError, OSError, TimeoutError):
         cached = None
     originals = None if recorded is None else recorded["bytes"]
-    if used is None or originals is None or state.on_vault_volume is None or backups.on_vault_volume is None:
+    if (
+        used is None or originals is None or state.on_vault_volume is None or backups.on_vault_volume is None
+        # An on-volume part that could not be measured leaves the rest unknown too.
+        or (state.on_vault_volume and state.state is None) or (backups.on_vault_volume and backups.bytes is None)
+    ):
         other = None
     else:
         counted = originals + (state.state if state.on_vault_volume else 0) + (backups.bytes or 0)
