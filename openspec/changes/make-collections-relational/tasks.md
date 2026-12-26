@@ -4,6 +4,7 @@
 
 - [x] 1.1 Red: `add_record` `new_collection.references` creates a child linked to a readable store parent; a withheld and a missing target refuse alike; a reference field does not count toward `MAX_FIELDS`; `options.references` with `new_fields` adds a linked field.
 - [x] 1.2 Implement in `automatic_collection.py` and `record_memory.py`; extend `NewCollection` in `public_tools.py`; regenerate `tool_surface_contract.json`.
+- [x] 1.3 Red, then implement: a silent create and `new_fields` link to a parent whose natural key has several fields, and a target named without its whole key is refused with the mapping to send.
 
 ## 2. Measurement units
 

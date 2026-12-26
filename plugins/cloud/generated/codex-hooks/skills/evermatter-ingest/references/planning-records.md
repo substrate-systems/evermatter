@@ -312,7 +312,10 @@ to collections that already exist, and no saved views or rollups. You author no 
   row. Write a measurement as `{"value": 3.92, "unit": "kg"}`: its field becomes a number in that unit, and
   `{"value": null, "unit": "g"}` declares a measurement that is still to come. When a row belongs to a row of an
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
-  `new_collection`, and give the parent row's key as the field's value.
+  `new_collection`, and give the parent row's key as the field's value. When several fields together identify the
+  parent row, such as a fruit and a batch, name the field of your row that holds each:
+  `"references": {"batch": {"collection": <title>, "key": {"fruit": "fruit", "batch": "batch"}}}`. A title alone is
+  then refused, nothing is saved, and the refusal gives the `references` to send.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.

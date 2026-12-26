@@ -78,6 +78,12 @@ receipt that names the created collection. A title that names a collection makes
 plain append. A refusal creates nothing and returns the create call, with the manifest it
 would have made, for the agent to make after you confirm.
 
+`new_collection` can also link the row to a row of an existing collection:
+`"references": {"batch": "Batches"}` says that `batch` names a row of Batches. When several
+fields together identify that row, the link names the field of the new row that holds each one:
+`"references": {"batch": {"collection": "Batches", "key": {"fruit": "fruit", "batch": "batch"}}}`.
+`options.references`, for a field that `new_fields` adds, takes both forms.
+
 A collection is rarely complete at its first row. When a later fact has no field, such as a
 claim from an outside source, the agent adds the field in the same call that writes the row:
 `add_record` or `edit_record` with `options: {"new_fields": [...]}`, which names the fields of

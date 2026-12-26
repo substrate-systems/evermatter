@@ -36,7 +36,9 @@
   - Not passing: the two evaluation cases. Agents now create the collection and, with `new_fields`, often give an outside claim its own field, but they key a recurring item on the item alone. Four rounds of creation-time wording left one row per dated trial at 0 to 1 of 4. The durable fix is automatic re-keying when the second trial arrives, which `let-agents-manage-structure` specifies.
 - [x] 4.4 Only if the hooked arm still misses agreed decisions after 4.3, widen the client capture reminder's trigger as design.md decision 4 describes. Keep it only if an ablation shows it pays.
   - Not needed: the agreed-decision case was right on 3 of 3 hooked draws and on both hookless arms, so the reminder's trigger stays as it is.
-- [ ] 4.5 Run the Codex arm of the release acceptance (the client without hooks, on its own model) when its quota returns, on the same cases at one draw against base, and record it.
+- [x] 4.5 Run the Codex arm of the release acceptance (the client without hooks, on its own model) when its quota returns, on the same cases at one draw against base, and record it.
+  - Native hookless Codex completed one draw with the same fixtures on released base `6f276df5cf70d9c1645d5d1433ed6bcbf9ae5a2b` and PR review head `5b9864a0efdbaf21ef1429371e231a03d19d9db1`. The original experiment revision was unavailable.
+  - The review head handled ambiguous identity and equipment records better. Recurring evaluation still failed the collection check. Native permission refusals left correction and interrupted-write behaviour unverified.
 
 ## 5. Delivery
 

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext, suppress
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from functools import cache
 from pathlib import Path
 from typing import Any, Literal, Never
@@ -833,14 +834,15 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         first = automatic_collection.FirstRow(manifest.path, CollectionWriter.append_arguments(
             **_plain_append(append)), request_id)
     try:
-        with writer_lease.mutation_step("create"), automatic_collection.carrying(first):
+        with (
+            _naming_the_key(declared.get("references"), manifest.schema.fields, "new_collection.references"),
+            writer_lease.mutation_step("create"), automatic_collection.carrying(first),
+        ):
             created = record_memory(
                 vault_root, "create", manifest_path=draft.manifest_path, manifest_text=draft.manifest_text,
                 why=values["why"], automatic=True,
             )
     except OpError as refusal:
-        if refusal.code == "UNSUPPORTED_REFERENCE_TARGET" and targets:
-            raise _with_key_mapping(refusal, declared["references"], manifest, "new_collection.references") from refusal
         if refusal.code != "AUTOMATIC_CREATION_REFUSED":
             raise
         # The confirmed create is the call that can succeed: it carries the manifest this call would have created.
@@ -933,10 +935,25 @@ def _named_target(target: Any) -> tuple[str, dict[str, str]] | None:
     return title, dict(key)
 
 
+@contextmanager
+def _naming_the_key(named: Mapping[str, Any] | None, fields: Collection[str], where: str) -> Iterator[None]:
+    """Run a write that declares the references `named`, and give the refusal of an unmapped key its mapping."""
+    try:
+        yield
+    except (OpError, CollectionError) as refusal:
+        mapped = (_with_key_mapping(refusal, named, fields, where)
+                  if named and refusal.code == "UNSUPPORTED_REFERENCE_TARGET" else None)
+        if mapped is None:
+            raise
+        raise mapped from refusal
+
+
 def _with_key_mapping(
-    refusal: OpError, named: Mapping[str, Any], manifest: structured_collections.CollectionManifest, where: str,
-) -> OpError:
+    refusal: OpError | CollectionError, named: Mapping[str, Any], fields: Collection[str], where: str,
+) -> OpError | None:
     """The refusal of a target whose natural key the call does not map in full, with the mapping to send instead.
+
+    None when the refusal is not about key fields that the call leaves out.
 
     Only a target that the caller may read is refused with its key fields, so naming them here shows nothing new. A
     key field takes the field of the row that has its name. The caller knows which field holds any other one, so that
@@ -948,20 +965,19 @@ def _with_key_mapping(
     target = _named_target(named[field]) if field is not None else None
     parts = details.get("key_fields") or []
     if target is None or not set(parts) - set(target[1]):
-        return refusal
+        return None
     title, sent = target
-    fields = manifest.schema.fields
     key = {part: sent.get(part) or (part if part in fields else "<field of the row>") for part in parts}
     ready = field in key.values() and set(key.values()) <= set(fields)
     whole = {**named, field: {"collection": title, "key": key}}
     missing = ", ".join(repr(part) for part in parts if key[part] == "<field of the row>")
     says = (f"{title!r} identifies a row by {', '.join(parts)} together, so the link must say which field of your row "
-            f"holds each. Nothing was saved. Send the same call again with `{where}` {json.dumps(whole, ensure_ascii=False)}")
+            f"holds each. Send the same call again with `{where}` {json.dumps(whole, ensure_ascii=False)}")
     if missing:
         says += f", with the field of your row that holds {missing}; add that field to the row when it has none"
     elif not ready:
         says += f", with {field!r} as the field of one key part"
-    return OpError(refusal.code, says, refusal.remediation,
+    return OpError(refusal.code, says,
                    details={**details, **({"send_instead": {where: whole}} if ready else {})})
 
 
@@ -1271,15 +1287,10 @@ def _with_new_fields(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
-        revision = _field_revision(vault_root, manifest, text, added, values["why"])
-        try:
+        with _naming_the_key(references, {*manifest.schema.fields, *added}, "references"):
+            revision = _field_revision(vault_root, manifest, text, added, values["why"])
             with writer_lease.mutation_step("fields", preparatory=True):
                 revised = record_memory(vault_root, "revise", **revision)
-        except OpError as refusal:
-            if refusal.code != "UNSUPPORTED_REFERENCE_TARGET" or not targets:
-                raise
-            declared = _declared_with(vault_root, manifest, text, added) or manifest
-            raise _with_key_mapping(refusal, references, declared, "references") from refusal
         # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
         if values["expected_container_hash"] == revision["expected_container_hash"]:
