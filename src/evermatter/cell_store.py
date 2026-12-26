@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -23,6 +24,8 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 #: The cell-init key, delivered in one Secret field to cell-init alone (env_compat maps the `EXOMEM_` name).
 KEY_ENV = "EVERMATTER_CLOUD_STORE_MIGRATION"
@@ -200,7 +203,8 @@ def _act(vault_root: Path, host_root: Path, key: Key) -> str:
     from .collection_store.connection import CollectionStoreError
     from .vault_store import mode
 
-    if not capability.vault_store_cloud_enabled():
+    # A build without the release still takes a moved cell back.
+    if key.action == MIGRATE and not capability.vault_store_cloud_enabled():
         return NOT_RELEASED
     try:
         active = mode.store_mode_active(vault_root)
@@ -217,7 +221,9 @@ def _act(vault_root: Path, host_root: Path, key: Key) -> str:
         return error.code
     except CollectionStoreError as error:
         return error.code
-    except Exception:  # noqa: BLE001 - a named code, never a crash that blocks the cell's start
+    except Exception as error:  # noqa: BLE001 - a named code, never a crash that blocks the cell's start
+        # The class alone: a message can carry a page's name.
+        log.error("cell-init: the store step failed with %s", type(error).__name__)
         return FAILED
 
 
@@ -244,11 +250,12 @@ def _rollback(vault_root: Path, host_root: Path, key: Key) -> str:
 
 
 def required_bytes(vault_root: Path) -> int:
-    """What a migration stages in the state directory: two databases and a full projection.
+    """What a migration adds to the state directory at its peak.
 
-    The staged store holds every page and the copied sidecar rows; the derivation it verifies against holds
-    the derived rows again; the verification projects every page. So twice the pages and sidecars, plus the
-    pages once more. An estimate that errs high: a shortfall keeps file mode, which costs only a later hold.
+    The staged store, the live store and the live store's write-ahead log each hold every page and the copied
+    sidecar rows, because the install is one transaction. The verification projects every page once more. The
+    derivation it verifies against is gone before the install. An estimate that errs high: a shortfall keeps
+    file mode, which costs only a later hold.
     """
     from . import epistemic_graph, lexstore, memory_refs
     from .vault_store import ownership
@@ -265,7 +272,7 @@ def required_bytes(vault_root: Path) -> int:
                 sidecars += os.stat(f"{path}{suffix}").st_size
             except OSError:
                 pass
-    return 2 * (pages + sidecars) + pages
+    return 3 * (pages + sidecars) + pages
 
 
 def free_bytes(vault_root: Path) -> int:
@@ -300,11 +307,12 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
 
 
 def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
-    """cell-init's store step, as the cell's owner: act on the key, then open a store-mode vault's store.
+    """cell-init's store step, as the cell's owner: act on the key, then open the vault's store when it has one.
 
-    A store-mode volume opens its store under cell-init's own coordinator, which holds the operator
+    A volume with a store opens it under cell-init's own coordinator, which holds the operator
     credential, so the first fence cut after a restore onto a fresh coordinator database is an operator's.
-    A store that cannot open refuses the start with its own code, as the service would.
+    A store-mode vault whose store cannot open refuses the start with its own code, as the service would. A
+    file-mode vault starts all the same: its pages are in files, and only its store collections stay refused.
     """
     from . import cell_lease, cloud_cell
     from .collection_store import admission
@@ -312,7 +320,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
     from .vault_store import cli_fence, mode
 
-    if not (key and key.strip()) and not mode.store_mode_active(vault_root):
+    if not (key and key.strip()) and not cell_lease.holds_store(vault_root):
         # Nothing acts and no store opens, so the start needs no owner identity (nor the cell id it names).
         run(vault_root, host_root=host_root, key=key)
         return readiness_block(vault_root)
@@ -320,10 +328,13 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
                                  issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
     with request_scope(principal):
         run(vault_root, host_root=host_root, key=key)
-        if mode.store_mode_active(vault_root):
+        if cell_lease.holds_store(vault_root):
             cell_lease.embed("init", vault_root, operator=True)
             try:
                 admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
             except CollectionStoreError as refused:
+                if not mode.store_mode_active(vault_root):
+                    log.error("cell-init: the collection store of a file-mode vault did not open: %s", refused.code)
+                    return readiness_block(vault_root)
                 raise cli_fence.StoreFenceRefusal(refused.code, refused.reason) from None
     return readiness_block(vault_root)
