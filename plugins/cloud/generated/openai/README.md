@@ -27,7 +27,7 @@ MCP tool arguments, including user turns sent to `recall_context`, reach the aut
 Most Evermatter tools only read your memory. These tools change something in your account. Each line says what the tool does and where it can reach:
 
 - `create_note` (Create note): Save a conclusion as a note, or a method assistants should follow as type skill.
-- `add_observation` (Add observation): Add one line (an observation) to an existing note.
+- `add_observation` (Add observation): Add one observation to an existing page.
 - `edit_note` (Edit note): Change a note with one action; can overwrite, supersede or delete saved content.
 - `supersede_note` (Supersede note): Replace a changed conclusion, keeping the old note linked and readable; can overwrite, supersede or delete saved content.
 - `save_source` (Save source): Keep original material unchanged; while silent saving is on, also keep each file that you show, without being asked; can send data to or fetch data from outside your memory.

@@ -204,11 +204,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-TOTAL_BUDGET = 43_460
+# `add_observation` says to store a stated relationship in the same call and to keep who saw or said a thing
+# (store-stated-relationships-in-one-save), 459 B: a client that has only the tool list saved the sentence and no
+# relation. The merged wire is 43,917 B. Round the total and the add_observation ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_920
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2140,
+    "add_observation": 2600,
     "add_plan_item": 770,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
