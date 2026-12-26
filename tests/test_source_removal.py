@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import html
 import io
+import json
 import os
 import re
 import time
@@ -415,7 +416,7 @@ def test_a_closed_folder_is_absent_from_the_reply_and_shown_to_the_person(servic
     assert reply["state"] == "removed" and "left out of this answer" in reply["user_summary"]
     assert REVIEW not in json.dumps(reply) and reply["name_stays"]["cited_by"]["without_a_reference"] is None
 
-    # A removed file that comes back in a folder that was closed since is not told, and nothing calls it gone unasked.
+    # A removed file that comes back in a folder that was closed since is not told.
     plant(service, {COMMENTS: pages()[COMMENTS]})
     importer.Importer(service).sweep()
     assert COMMENTS not in json.dumps(ask(service, f"evermatter://memory/{FILM_ID}"))
