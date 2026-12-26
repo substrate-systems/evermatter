@@ -34,6 +34,7 @@ from test_vault_store_projector import NOTES
 
 from evermatter import (
     artifact_lifecycle,
+    commands,
     delete_file,
     list_trash,
     media_bindings,
@@ -45,7 +46,7 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import importer, projector, read
+from evermatter.vault_store import importer, projector, read, relationships, write
 from evermatter.vault_store import media as store_media
 from evermatter.vault_store import targets as store_targets
 
@@ -122,23 +123,43 @@ def test_a_trashed_pooled_filing_in_store_mode_lists_as_one_original_and_recover
     page = originals.sidecar_path(Path(rel)).as_posix()
     assert media_bindings.rebuild(vault)
 
-    trashed = on_store_thread(thread, lambda: delete_file.delete_file(
-        vault, path=page if named == "page" else rel, confirm=True))
+    origin = f"{NOTES}/Chart.md"
+    thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Keep a reading of the chart.",
+        puts=(write.PagePut(origin, b"# Chart\n\n- [rule] Use the marked page. ^mark\n"),),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("mark", origin, "mark"),),
+            added=(relationships.Relationship("chart-link", "mark", "supports", target_page_path=page),),
+        ),
+    )))
+    with library_scope():
+        by_original = commands.op_list_inbound_links(vault, target=rel)
+        by_page = commands.op_list_inbound_links(vault, target=page)
+    assert by_original["stored_links"] == by_page["stored_links"]
+    def trash():
+        with library_scope():
+            return commands.op_delete(vault, path=page if named == "page" else rel, confirm=True)
 
-    assert not store_targets.holds(vault, page) and not (vault / trashed.trash_path).exists()
+    trashed = on_store_thread(thread, trash)
+    [stored_link] = trashed["stored_links"]["incoming"]["items"]
+    assert (stored_link["source_path"], stored_link["target_path"]) == (origin, page)
+    trash_path = trashed["trash_path"]
+
+    assert not store_targets.holds(vault, page) and not (vault / trash_path).exists()
     listed = list_trash.list_trash(vault)
     assert [(entry.trash_path, entry.original_path, entry.kind) for entry in listed.entries] == [
-        (trashed.trash_path, rel, "file")]
+        (trash_path, rel, "file")]
     assert listed.orphan_files == [] and listed.orphan_sidecars == []
     assert media_bindings.follow_store(vault)
     complete, rows = _rows(vault)
-    assert complete and rows == {(f"{trashed.trash_path}.md", trashed.trash_path)}
+    assert complete and rows == {(f"{trash_path}.md", trash_path)}
 
     recovered = on_store_thread(thread, lambda: recover_from_trash.recover_from_trash(
-        vault, trash_path=trashed.trash_path))
+        vault, trash_path=trash_path))
 
     assert recovered.restored_path == rel and _bound(vault, page) == rel
-    assert not store_targets.holds(vault, f"{trashed.trash_path}.md")
+    assert not store_targets.holds(vault, f"{trash_path}.md")
     projector.Projector(vault, run=thread.run).run_pass()
     assert list_trash.list_trash(vault).as_dict() == {
         "entries": [], "count": 0, "orphan_sidecars": [], "orphan_files": []}

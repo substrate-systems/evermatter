@@ -15,6 +15,9 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import migrate_apply
+from test_vault_store_migration import vault as suggestion_vault  # noqa: F401
 
 from evermatter import add as add_module
 from evermatter import corpus_aware, embeddings
@@ -811,3 +814,34 @@ def test_service_pack_pairwise_uses_exact_selected_rows_without_corpus_matrix(va
     assert actual[1] == expected[1] == {'a.md', 'b.md'}
     assert actual[0] == pytest.approx(expected[0])
     assert idx.cache_status()['loaded'] is False
+
+
+def test_suggestions_exclude_every_stored_target_even_beyond_the_page_limit(suggestion_vault, monkeypatch):  # noqa: F811
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links
+
+    from evermatter import commands
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import connection, preview
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance.principal import library_scope
+    from evermatter.vault_store import read
+
+    assert migrate_apply(suggestion_vault) == 0
+    with connection.open_writer(connection.store_path(suggestion_vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(suggestion_vault, handle)
+        with preview.offline_owner(suggestion_vault, writer, production=False):
+            _claim_with_stored_links(suggestion_vault, writer, 12)
+    linked = "Knowledge Base/Notes/Observations/Pier 11.md"
+    fresh = "Knowledge Base/Notes/Alpha.md"
+    monkeypatch.setattr(find_module, "find", lambda *_args, **_kwargs: [_hit(linked), _hit(fresh)])
+    with library_scope():
+        suggested = commands.op_suggest_links(suggestion_vault, path=SIGNAL)
+    assert [item["path"] for item in suggested] == [fresh]
+
+    def behind(*_args, **_kwargs):
+        raise OpError(read.DERIVED_BEHIND, "The parser is catching up.", "Wait.")
+
+    monkeypatch.setattr(read, "require_current_parser", behind)
+    with library_scope():
+        suggestions = commands.op_suggest_links(suggestion_vault, path=SIGNAL)
+    assert {item["path"] for item in suggestions} == {linked, fresh}

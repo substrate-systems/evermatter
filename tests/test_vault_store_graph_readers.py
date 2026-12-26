@@ -4182,3 +4182,47 @@ def test_dimension_membership_follows_both_stored_unit_endpoints_across_a_warm_e
     for search_mode in ("keyword", "hybrid", "vector"):
         assert query(search_mode, selected) == {(path, "point") for path in paths}
         assert query(search_mode, {"$not": selected}) == {(path, "noise") for path in paths}
+
+
+def test_graph_context_serves_a_stored_link_from_both_ends(served, writer):  # noqa: F811
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links
+
+    unit_ref = _claim_with_stored_links(served, writer, 1)
+    target = "Knowledge Base/Notes/Observations/Pier 00.md"
+    with library_scope():
+        replies = (
+            commands.op_graph_context(served, path=SIGNAL, unit_ref=unit_ref),
+            commands.op_graph_context(served, path=target),
+        )
+    for reply in replies:
+        edges = [edge for edge in reply["edges"] if edge.get("metadata", {}).get("stored_relationship")]
+        [edge] = edges
+        assert edge["source_path"] == SIGNAL
+        assert edge["relation_type"] == "supports"
+        assert edge["metadata"]["bound_target_path"] == target
+
+
+def test_rederiving_written_links_keeps_visible_stored_links(served, writer, monkeypatch):  # noqa: F811
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links, stored_body
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 2, secret=(1,))
+    withheld = "Knowledge Base/Notes/Observations/Pier 01.md"
+    visible = "Knowledge Base/Notes/Observations/Pier 00.md"
+    text = stored_body(served, SIGNAL) + f"\nSee [[{withheld.removesuffix('.md')}]].\n".encode()
+    write.commit(writer, put(SIGNAL, text))
+
+    original = epistemic_graph.GraphView._derive
+    rederived = []
+
+    def derive(view, path, **options):
+        rederived.append(path)
+        return original(view, path, **options)
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "_derive", derive)
+    with request_scope(EXTERNAL):
+        reply = commands.op_graph_context(served, path=SIGNAL)
+    assert SIGNAL in rederived
+    assert withheld not in json.dumps(reply)
+    links = [edge for edge in reply["edges"] if edge.get("metadata", {}).get("stored_relationship")]
+    assert [edge["metadata"]["bound_target_path"] for edge in links] == [visible]
