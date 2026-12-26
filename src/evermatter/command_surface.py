@@ -1272,7 +1272,7 @@ def bind_vault(
                 # uncovered selector before its leaf. This preliminary result
                 # exists only to keep retry/admission metadata conservative.
                 invocation_read_only = False
-            from . import call_ledger
+            from . import call_ledger, read_engine_client
 
             call_ledger.note_call_access(
                 invocation_read_only and not invocation_writes_outside_writer(command, kwargs)
@@ -1312,14 +1312,22 @@ def bind_vault(
                         owed.clear()
                         call_spans.mark("command.leaf_start")
                         leaf_cpu_ns = time.thread_time_ns()
-                        result = invoke_command(
-                            command,
-                            *injected,
-                            mutation_request_id=request_id,
-                            implicit_idempotency_scope=retry_scope if explicit_key is None else None,
-                            **retry_options,
-                            **kwargs,
-                        )
+                        cell_reply = None
+                        if invocation_read_only and injected and read_engine_client.cell_client is not None:
+                            from . import cell_read_engine
+
+                            cell_reply = cell_read_engine.offer(command, injected[0], kwargs)
+                        if cell_reply is None:
+                            result = invoke_command(
+                                command,
+                                *injected,
+                                mutation_request_id=request_id,
+                                implicit_idempotency_scope=retry_scope if explicit_key is None else None,
+                                **retry_options,
+                                **kwargs,
+                            )
+                        else:
+                            result = cell_reply
                         returned_from_invoke = True
                     except _StaleQueryHistoryProjection:
                         if not invocation_read_only:
@@ -1367,7 +1375,7 @@ def bind_vault(
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
                 # The read door's reply is the engine's, which already speaks this surface's names.
-                rendered_here = isinstance(result, dict) and not in_door()
+                rendered_here = isinstance(result, dict) and cell_reply is None and not in_door()
                 if rendered_here:
                     if (
                         serves_no_rendered()

@@ -28,6 +28,16 @@ PREVIOUS_TOKEN = "previous-bearer-token-value-for-tests-32"  # noqa: S105
 LEGACY_VERSION = "2025-11-25"
 
 
+def test_native_reads_require_an_explicit_cell_opt_in() -> None:
+    enabled = {cloud_cell.READ_ENGINE_ENV: "on"}
+    cell = {cloud_cell.CLOUD_MODE_ENV: "1"}
+    assert not cloud_cell.read_engine_enabled(enabled)
+    assert not cloud_cell.read_engine_enabled(cell)
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "off"})
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "unknown"})
+    assert cloud_cell.read_engine_enabled({**cell, **enabled})
+
+
 def _spy_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     calls: list[tuple] = []
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: calls.append((a, k)))
