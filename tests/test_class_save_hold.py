@@ -158,9 +158,10 @@ def test_a_save_prepares_before_it_takes_the_boundary(writer, recorder, boundary
 
 
 def test_a_caller_with_an_authorization_session_prepares_only_under_the_boundary(
-    writer, recorder, boundary,  # noqa: F811
+    writer, recorder, boundary, monkeypatch,  # noqa: F811
 ):
     """Defect: a save that waits for the boundary keeps a read transaction open on the session store."""
+    monkeypatch.setattr(policy, "_holds_session_part", lambda _stamp: True)  # an enrolled vault, so a recheck exists
     with pytest.raises(CollectionError):  # a session that nothing issued has no rights
         boundary.append(replace(recorder, verified_authorization_session=object()))
     assert "free" not in boundary.prepared
