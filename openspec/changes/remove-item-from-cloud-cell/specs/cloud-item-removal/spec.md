@@ -1,0 +1,75 @@
+## ADDED Requirements
+
+### Requirement: An operator plans one exact removal
+
+The platform SHALL admit only a hand-started operator Job with production permission for that run. `plan` SHALL read only and bind one account, cell, item reference and content hash to a digest. It SHALL show what goes, what stays and when managed copies expire. The operator SHALL check permission for that digest. `apply` SHALL recheck the plan under the hold before removal.
+
+#### Scenario: Another writer changes the item
+
+- **WHEN** the current item, owned copy set or surviving bindings differ from the approved plan
+- **THEN** apply refuses and names what needs a new plan
+
+#### Scenario: A connector attempts removal
+
+- **WHEN** a connector or serving cell attempts to start the Job
+- **THEN** it cannot plan or apply a removal
+
+### Requirement: One filing has a defined removal boundary
+
+The Job SHALL support one live note, Source or evidence file in either storage mode, including older saves, with its Trash copies. It SHALL refuse schema, settings, access rules, collections, entities, plans, Records pages or rows and service pages. It SHALL list every blocking citation and the edit that frees the item. Ordinary navigational links without a citation or embed SHALL stay. An original or replica SHALL go only after a second check proves no surviving binding at commit.
+
+#### Scenario: An old Source has provenance and a plain link
+
+- **WHEN** one page cites the Source as provenance and another merely links to it
+- **THEN** the plan refuses and names the provenance edit while preserving the plain link
+
+#### Scenario: Two filings share an original
+
+- **WHEN** the owner removes one filing and a live or Trash filing still binds those bytes
+- **THEN** the other filing and its bytes remain readable
+
+### Requirement: A record that only refers to the item stays
+
+A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds text of the item SHALL block the plan.
+
+#### Scenario: A record names the Source it came from
+
+- **WHEN** a record's current or earlier version holds the Source's reference and none of its text
+- **THEN** the plan lists that version as a place that keeps the name, and apply can run
+
+#### Scenario: A record holds a sentence of the Source
+
+- **WHEN** an earlier version of a record holds a searched phrase of the Source's text
+- **THEN** the plan refuses and names the record and the version
+
+### Requirement: Live removal preserves all other items
+
+The Job SHALL refuse a busy cell, pause an idle one and verify a fresh rollback backup. It SHALL build the new state from a closed list of carried state without the item, and drop and rebuild all other state. State on no list SHALL stop the plan. Before forgetting any snapshot, it SHALL compare all other pages and originals, verify absence in live and retired state, and verify a clean backup. A failure before forget SHALL restore the rollback point if data changed.
+
+#### Scenario: A purge changes an unrelated original
+
+- **WHEN** the post-removal check finds an unplanned change
+- **THEN** the Job restores the rollback point and stops before retiring history
+
+### Requirement: Earlier recovery points are retired
+
+After verifying the clean backup, the Job SHALL forget all other snapshots, including tagged points, and prune with `--max-unused 0`. It SHALL verify the clean restore and run the existing collector after prune. The hold SHALL have a deadline and a recovery path. Apply SHALL require a proved managed expiry bound within 40 days of acceptance. The Job SHALL report the latest expiry date and close only after verifying absence.
+
+#### Scenario: A locked version outlives prune
+
+- **WHEN** the live item is absent but a hidden version is still locked
+- **THEN** the account holder gets the verified expiry date and the case awaits a version absence check
+
+#### Scenario: Prune times out after forget starts
+
+- **WHEN** the clean tree and its backup are verified
+- **THEN** the cell can reopen within the hold budget with recovery fenced while the operator finishes prune
+
+### Requirement: Restores honour the private case record
+
+The operator SHALL retain the opaque item reference, hash, reason code, requester, dates and outcome in a private case record outside the cell. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
+
+#### Scenario: An older recovery image contains the item
+
+- **WHEN** a managed recovery would bring back a removed item
+- **THEN** the restore stays closed until replay and verification succeed
