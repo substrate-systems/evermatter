@@ -2684,6 +2684,7 @@ def parent_rows_from_source(
     preparation: Any,
     reuse_from: Sequence[str] = (),
     statements_only: bool = False,
+    reuse_current: bool = True,
 ) -> ParentRows:
     """The chunk and unit vectors of a parent whose exact bytes the caller already holds.
 
@@ -2714,9 +2715,11 @@ def parent_rows_from_source(
     )
     preparation.check_projections(chunks or [], state.occurrences, vector_dim=width)
     share = preparation.reuse_allowance // (1 + len(reuse_from))
-    stored_chunks, stored_units = _stored_text_vectors(
-        index, rel_path, max_bytes=share, units_only=statements_only
-    )
+    stored_chunks, stored_units = {}, {}
+    if reuse_current:
+        stored_chunks, stored_units = _stored_text_vectors(
+            index, rel_path, max_bytes=share, units_only=statements_only
+        )
     for other in reuse_from:
         other_chunks, other_units = _stored_text_vectors(index, other, max_bytes=share)
         # A text has one vector, so which path it came from does not matter.

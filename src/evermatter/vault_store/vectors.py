@@ -369,6 +369,8 @@ class _Plan:
     retry_full: bool = False
     #: The renewal of rows of another parser version, when this turn goes on with it.
     renewal: _Renewal | None = None
+    #: A withdrawal must encode again even if the old vector has the right text.
+    reuse_current: bool = True
 
 
 def needs_vectors(stamp: StoreStamp | None, sha256: str) -> bool:
@@ -395,7 +397,7 @@ def drain(
     whose rows carry the stamp of the store's bytes is skipped, and a batch's rows commit with their
     stamps. Nothing here reads the projected Markdown: each page's bytes come from a store snapshot.
     """
-    from .. import embeddings, foreground_priority
+    from .. import embeddings, foreground_priority, save_rebuild_vectors
 
     with (
         foreground_priority.bulk(stop=stop),
@@ -405,6 +407,9 @@ def drain(
         if blocked is not None:
             return Drained(blocked=blocked)
         index = embeddings.get_embedding_index(vault_root)
+        repair = save_rebuild_vectors.turn(vault_root, index, stop, pages, publication)
+        if repair is not None:
+            return repair
         plan = _plan(vault_root, index, audit_rows)
         # The model loads only for pages to embed: an idle poll must not reload one that the reaper unloaded.
         blocked = embeddings.backend_unavailable() if plan.work else None
@@ -577,7 +582,9 @@ def _carry_out(
                 break
             reached = rel
         handled += 1
-        result = _prepare(vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel))
+        result = _prepare(
+            vault_root, index, rel, plan.reuse.get(rel, ()), renewing.get(rel), reuse_current=plan.reuse_current
+        )
         if result is None:
             gone.append(rel)
             continue
@@ -633,6 +640,8 @@ def _prepare(
     rel: str,
     reuse_from: Sequence[str],
     stamped: str | None = None,
+    *,
+    reuse_current: bool = True,
 ) -> tuple[StoreStamp, ParentRows | None] | None:
     """One page's rows from its stored bytes, and the stamp that goes with them.
 
@@ -672,6 +681,7 @@ def _prepare(
                 preparation=preparation,
                 reuse_from=reuse_from,
                 statements_only=stamp.sha256 == stamped,
+                reuse_current=reuse_current,
             )
     except runtime_resources.PreparationBudgetExceeded:
         # These bytes can never fit the bulk budget, so a retry would fail the same way on every turn.

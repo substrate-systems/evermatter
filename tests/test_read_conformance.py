@@ -407,6 +407,27 @@ def test_a_fixture_write_is_resent_only_when_the_store_could_not_take_it_yet() -
     assert len(sent) == 1
 
 
+def test_a_commit_of_rules_that_a_late_file_made_stale_is_proposed_again() -> None:
+    """The proposal records the files that stood at its time, so its commit alone would be refused at each resend."""
+    asked: list[tuple[str, Any]] = []
+
+    async def call(_tool: str, arguments: dict[str, Any]) -> serve.Outcome:
+        proposal = arguments.get("arguments", {}).get("proposal_id")
+        asked.append((arguments.get("operation"), proposal))
+        if proposal == "first":
+            return serve.Outcome(False, {"error": {"code": "STALE_GOVERNANCE_POLICY"}})
+        proposed = sum(operation == "governance.propose" for operation, _ in asked)
+        return serve.Outcome(False, {"diagnostics": {"proposal_id": "first" if proposed == 1 else "second"}})
+
+    replies = asyncio.run(fixtures.build(call, "governed"))
+
+    assert len(replies) == len(fixtures.steps("governed"))
+    assert [step for step in asked if str(step[0]).startswith("governance.")] == [
+        ("governance.propose", None), ("governance.commit", "first"),
+        ("governance.propose", None), ("governance.commit", "second"),
+    ]
+
+
 # An engine that takes every connection and every grant, and refuses each read, as one does whose frame has drifted.
 _REFUSES_ALL = """#!{python}
 import json, socket, struct, sys, threading

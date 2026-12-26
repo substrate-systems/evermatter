@@ -456,7 +456,7 @@ def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared
 
 
 STORED = "See [[Knowledge Base/Notes/Retry policy#Limits|the limits]], `[[code]]` and [[Knowledge Base/Notes/Cap]]."
-SHOWN = "See [[Retries#Limits|the limits]], `[[code]]` and [[Cap]]."
+SHOWN = "See [[Retry budget page#Limits|the limits]], `[[code]]` and [[Cap]]."
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [

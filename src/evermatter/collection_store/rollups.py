@@ -172,6 +172,22 @@ def prepare(conn, manifest, data: Mapping) -> None:
                          (cid, name, "ready" if empty else "building", rollup.encoded()))
 
 
+def restart_build(conn, collection_id: str) -> None:
+    """Regive the collection's rollups to their existing backfill, keeping the declared definitions."""
+    conn.execute(
+        "DELETE FROM rollup_members WHERE rollup_id IN "
+        "(SELECT rollup_id FROM rollup_definitions WHERE collection_id=?)", (collection_id,)
+    )
+    conn.execute(
+        "DELETE FROM rollup_buckets WHERE rollup_id IN "
+        "(SELECT rollup_id FROM rollup_definitions WHERE collection_id=?)", (collection_id,)
+    )
+    conn.execute(
+        "UPDATE rollup_definitions SET state='building', last_row_id=0, flagged=0 WHERE collection_id=?",
+        (collection_id,),
+    )
+
+
 def group_text(values: Mapping, names) -> str:
     """A bucket's group identity: exact stored values, so 1, 1.0 and true stay apart."""
     return json.dumps(group_key(values, names), separators=(",", ":"))
