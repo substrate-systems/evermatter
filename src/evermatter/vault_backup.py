@@ -39,7 +39,15 @@ from urllib.parse import quote, unquote_to_bytes
 
 from filelock import FileLock, Timeout
 
-from . import foreground_priority, originals, private_state, reserved_paths, state_paths
+from . import (
+    embedded_lease,
+    foreground_priority,
+    originals,
+    private_state,
+    reserved_paths,
+    state_migration,
+    state_paths,
+)
 from .backup_repository import require_external_repository
 
 log = logging.getLogger(__name__)
@@ -618,7 +626,9 @@ def stage_state(vault: Path, stage: Path, stop: threading.Event | None = None) -
 
     def visit(relative: str) -> int:
         try:
-            names = sorted(os.listdir(state_dir / relative))
+            # A store may be ahead of the head that its own coordinator recorded, never behind it, so the coordinator's
+            # copy is the older one of the two.
+            names = sorted(os.listdir(state_dir / relative), key=lambda name: (name != embedded_lease.DATABASE_NAME, name))
         except FileNotFoundError:
             return 0
         staged = 0
@@ -632,6 +642,11 @@ def stage_state(vault: Path, stage: Path, stop: threading.Event | None = None) -
         return staged
 
     staged = visit("")
+    # The coordinator and store still cannot serve a restored vault without their placement proof.
+    # The manifest binds the state to this vault and records whether the store owns its pages.
+    if (stage / embedded_lease.DATABASE_NAME).is_file():
+        manifest = state_migration.MANIFEST_NAME
+        staged += _stage_tree(state_dir / manifest, stage / manifest, findings, stopping, plain)
     return staged + _copy_plain(plain, findings, stopping), findings
 
 

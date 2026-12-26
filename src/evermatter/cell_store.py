@@ -183,19 +183,19 @@ def _act(vault_root: Path, host_root: Path, key: Key) -> str:
 
 
 def _migrate(vault_root: Path, key: Key) -> str:
-    from . import cell_lease
+    from . import embedded_lease
     from .vault_store import default_migration
 
-    cell_lease.embed("init", vault_root, operator=True)
+    embedded_lease.embed("init", vault_root, operator=True)
     default_migration.migrate_on_cell(vault_root, why=f"cell upgrade hold, restore point {key.id}")
     return MIGRATED
 
 
 def _rollback(vault_root: Path, host_root: Path, key: Key) -> str:
-    from . import cell_lease
+    from . import embedded_lease
     from .vault_store import rollback
 
-    cell_lease.embed("init", vault_root, operator=True)
+    embedded_lease.embed("init", vault_root, operator=True)
     # Under the host root, so the next backup carries the audit trail and the canonicity records.
     rollback.apply_route(
         vault_root, export_to=host_root / "store-rollback" / key.id,
@@ -264,7 +264,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     credential, so the first fence cut after a restore onto a fresh coordinator database is an operator's.
     A store that cannot open refuses the start with its own code, as the service would.
     """
-    from . import cell_lease, cloud_cell
+    from . import cloud_cell, embedded_lease
     from .collection_store import admission
     from .collection_store.connection import CollectionStoreError
     from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
@@ -279,7 +279,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     with request_scope(principal):
         run(vault_root, host_root=host_root, key=key)
         if mode.store_mode_active(vault_root):
-            cell_lease.embed("init", vault_root, operator=True)
+            embedded_lease.embed("init", vault_root, operator=True)
             try:
                 admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
             except CollectionStoreError as refused:

@@ -19,7 +19,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, queue_writes, vault  # noqa: F401
 
 from evermatter import __main__ as cli
-from evermatter import cell_init, cell_lease, cell_store, lexstore, warmup
+from evermatter import cell_init, cell_store, embedded_lease, lexstore, warmup
 from evermatter.collection_store import capability, custody
 from evermatter.vault_store import availability, mode
 
@@ -42,7 +42,7 @@ def cell(vault, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     monkeypatch.setattr(capability, "RELEASED", CELL_RELEASED)
     host = tmp_path / "host"
     host.mkdir()
@@ -51,7 +51,7 @@ def cell(vault, tmp_path, monkeypatch):  # noqa: F811
 
 def step(root: Path, host: Path, key: str | None, monkeypatch) -> dict:
     """One cell start's store step, in a process whose embedded coordinator is its own."""
-    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(embedded_lease, "_EMBEDDED", None)
     for name in LEASE_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     return cell_store.run_in_cell(root, host_root=host, key=key)

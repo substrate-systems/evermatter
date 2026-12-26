@@ -1270,6 +1270,9 @@ def _offline_owner(
     answer at hand-back is reported on that result, never raised over it, and so is a held publication
     when ``report_held_publication`` says the step does not need the published head.
     """
+    from .. import embedded_lease
+
+    embedded_lease.embed_local(root, operator=operator)
     config = writer_lease.LeaseConfig.from_env()
     fence_client = (writer_lease.configured_schema_fence_operator_client() if operator
                     else writer_lease.LeaseCoordinatorClient(config) if config.enabled else None)

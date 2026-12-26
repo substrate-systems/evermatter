@@ -312,11 +312,11 @@ def run_import(
                 from . import cloud_import_envelope
 
                 envelope = cloud_import_envelope.read(staging)
-                from . import cell_lease
+                from . import embedded_lease
                 from .writer_lease import LeaseConfig, LeaseManager
 
                 # A store-mode vault commits the members through its store, under the import's own lease.
-                cell_lease.embed_in_store_mode("import", vault_root, operator=True)
+                embedded_lease.embed_in_store_mode("import", vault_root, operator=True)
                 manager = LeaseManager(LeaseConfig.from_env())
                 with (staging / cloud_import_envelope.ARCHIVE_NAME).open("rb") as archive:
                     saved, _created = archive_members.preserve_members(

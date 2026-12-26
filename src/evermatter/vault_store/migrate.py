@@ -24,6 +24,7 @@ from .. import (
     __version__,
     cloud_cell,
     deferred_index,
+    embedded_lease,
     epistemic_graph,
     freshness,
     index_sync,
@@ -506,6 +507,7 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
         raise OpError(
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
+    embedded_lease.embed_local(vault_root, operator=True)
     availability.require_supported_lease()
     if not connection.store_path(vault_root).is_file():
         raise OpError(

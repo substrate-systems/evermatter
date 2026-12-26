@@ -1859,6 +1859,7 @@ def start(
     _refuse_pending_renames(root, "start", under=_clean(path))
     run_date = _today(today)
     kb = managed_root(root)
+    created_on_files = None
     if not kb.is_dir():
         if not initialize_kb:
             raise AdoptionRunError(
@@ -1868,7 +1869,8 @@ def start(
         from . import init as init_module
 
         try:
-            init_module.init_vault(root)
+            # This process may already serve the vault, so it cannot give it a coordinator of its own as `init` does.
+            created_on_files = init_module.file_mode_note(init_module.init_vault(root))
         except FileExistsError:
             pass
 
@@ -1976,7 +1978,9 @@ def start(
                     raise
             else:
                 break
-    return _present(root, run)
+    if created_on_files is None:
+        return _present(root, run)
+    return _present(root, run, warnings=[created_on_files, *_plan_warning_lines(run)])
 
 
 def _pending(run: dict) -> list[dict]:

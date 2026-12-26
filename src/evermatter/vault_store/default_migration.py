@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup
+from .. import cloud_cell, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
 from ..collection_store import capability, connection, preflight
@@ -82,19 +82,28 @@ def migration_plan(vault_root: Path) -> dict:
     }
 
 
-def new_vault_admitted() -> bool:
-    """Whether this process sits in the environment in which store-mode migration admits a new vault."""
-    if (
-        not capability.vault_store_enabled()
-        or capability.vault_store_migration_platform_refusal() is not None
-        or cloud_cell.cloud_mode_enabled()
-    ):
-        return False
+def new_vault_refusal() -> str | None:
+    """Why a new vault stays on files in this process's environment, as the end of a sentence, or None."""
+    if not capability.vault_store_enabled():
+        return "this version does not support the store"
+    if capability.vault_store_migration_platform_refusal() is not None:
+        return "the store does not support Windows yet"
+    if cloud_cell.cloud_mode_enabled():
+        return "a Cloud cell starts its store in its own step"
     try:
         availability.require_supported_lease()
-    except connection.CollectionStoreError:
-        return False
-    return True
+        # A writer can use an existing store, but only the operator can set a new store's fence.
+        writer_lease.configured_schema_fence_operator_client()
+    except connection.CollectionStoreError as refused:
+        if refused.code == writer_lease.MULTI_HOST_UNSUPPORTED:
+            return "the writer lease settings are for several machines, which Evermatter no longer supports"
+        # The commands that create a vault bring a coordinator, so only an import inside a running process gets here.
+        return "it was created during an import"
+    except OpError:
+        return "the configured coordinator needs a separate operator credential to create the store"
+    except ValueError as error:
+        return f"the writer lease settings are not valid: {str(error).removeprefix('WRITER_LEASE_CONFIG: ')}"
+    return None
 
 
 def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: bool = False) -> dict:
