@@ -323,7 +323,34 @@ The release publishes the package in jobs that no other job needs. A wheel on th
 
 Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
-The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
+The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. The Cloud image builds the same binary from its own release (D12).
+
+### D12. A Cloud cell keeps its HTTP worker and runs the engine as a child
+
+The cell serves one vault in one container. The worker keeps the listener, sign-in, writer lease and save queue.
+A separate door would keep another Python runtime and copies of the vault's file names and pending saves.
+A read can wait for the worker's interpreter lock. Reconsider that trade if overlapping requests miss the warm budget.
+
+The image builds the locked engine for its target architecture and includes its dependency notices.
+Only the serving worker in store mode reads `EVERMATTER_CLOUD_READ_ENGINE=on` at start.
+It grants the engine 256 MiB including the request reserve, and keeps the socket and writer gate in a private directory under `/tmp`.
+This route needs no second copy of the models. The child receives no service credentials.
+
+The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
+The process switch alone serves nothing natively. Each command follows its own switch,
+`EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
+In `shadow` Python answers. Only `on` may release a native reply. A rollback can withdraw either command independently.
+The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
+It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
+an unsupported read, a timeout or a change of authority leaves the whole command to Python.
+Search and recall stay in Python. The cell switch does not turn on the managed installation's switches.
+Before a rollout, qualify the commands under D10 with private comparison and memory evidence.
+
+The worker probes and replaces a failed child with growing delays. Readiness reports the child separately.
+An engine failure leaves a capable worker ready, so that a restart never cuts off saves or Python reads.
+The HTTP lifespan stops the child and drains the worker on shutdown.
+Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.
+No choice changes the store format or enrols a vault in store mode.
 
 ## Risks / Trade-offs
 
