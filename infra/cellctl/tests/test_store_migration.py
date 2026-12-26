@@ -733,6 +733,29 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
     assert durable.custody["store_creation"] == {"pending": False}
 
 
+@pytest.mark.parametrize("wrong", [(), (IMAGE_A,)])
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_a_waiting_new_cell_starts_once_the_image_list_is_right_again(monkeypatch, wrong, claimed) -> None:
+    right = store_config(store_creation_images=(IMAGE_B,))
+    durable = DurableRow(monkeypatch, fresh(), right)
+    cluster, advance = durable.cluster, durable.advance
+    await advance(ClusterObservation())
+    seen = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_exists=False)
+    if claimed:
+        assert await advance(seen) == (1, "1")
+        seen = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_init_completed=False)
+    durable.config = store_config(store_creation_images=wrong)
+    for _ in range(2):
+        await advance(seen)
+        assert durable.row.last_error_code == "STORE_CREATION_IMAGE_REQUIRED"
+    durable.config = right
+    assert await advance(seen) == (1, "1")
+    cluster.readiness = {CELL: readiness("store")}
+    await advance(_observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True,
+                                         ready_pod_ip="10.42.0.9"))
+    assert durable.row.ready and durable.row.last_error_code is None
+
+
 async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog) -> None:
     """Defect: the API server refuses the creation key, the cell starts on files and nobody ever hears of it."""
     config = store_config(store_creation_images=(IMAGE_B,))
