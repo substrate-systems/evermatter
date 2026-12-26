@@ -202,7 +202,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
 # The media link description in `save_source` (ingest-media-links) adds to that: the merged wire is 43,304 bytes
 # and save_source 3,012. Round both up to the next 10 bytes.
-TOTAL_BUDGET = 43_310
+# Both save tools ask which pages the file belongs to.
+TOTAL_BUDGET = 43_907
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -252,10 +253,10 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
     "save_episode": 1700,
-    "save_evidence": 2720,
+    "save_evidence": 2994,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 3020,
+    "save_source": 3335,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

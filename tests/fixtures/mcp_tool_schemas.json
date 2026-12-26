@@ -1581,6 +1581,14 @@
           "type": "array",
           "description": "Attached files, up to eight."
         },
+        "belongs_to": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "description": "Pages this file belongs to, such as the person or job it is about: titles or ids from recall_context or search_memory. Counts for every file in the call. Leave out what has no page; never guess."
+        },
         "upload": {
           "additionalProperties": false,
           "description": "One file on your disk to keep with this save: {path[, filename]}. Evermatter measures and hashes it, so you do not. Send it with the upload block and the reply's `send` values; it saves on arrival. Excludes files, text and the options passages, adoption, archive and transcriptions.",
@@ -1641,7 +1649,7 @@
     }
   },
   "save_source": {
-    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document); never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
+    "description": "When proactive capture is silent, keep unasked each file the user shows you (screenshot, attachment, document) and name its people and work in belongs_to; never a repository file you work on, nor one holding a secret such as a key, token or card code. Keep original material unchanged: attach files in files, or upload={path} for a file on disk. Never retype. To fetch a web page, document or audio file, or to save a video's captions and comments, send only title and its https url. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
       "properties": {
         "title": {
@@ -1698,6 +1706,14 @@
           },
           "type": "array",
           "description": "Attached files, up to eight."
+        },
+        "belongs_to": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "description": "Pages this file belongs to, such as the person or job it is about: titles or ids from recall_context or search_memory. Counts for every file in the call. Leave out what has no page; never guess."
         },
         "upload": {
           "additionalProperties": false,
