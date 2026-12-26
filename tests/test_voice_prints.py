@@ -384,3 +384,47 @@ def test_the_store_refuses_a_newer_schema_instead_of_writing_over_it(prints_on: 
 
     with pytest.raises(sqlite3.DatabaseError):
         voice_prints.voices(prints_on)
+
+
+def test_many_recordings_cost_one_census_and_a_few_transcripts(prints_on: Path, policy, monkeypatch) -> None:
+    """Defect: each sweep and each review pass reads every recording of a voice, however often it was heard."""
+    refs = [_recording(prints_on, f"day-{day}") for day in range(5)]
+    for index, ref in enumerate(refs):
+        _heard(prints_on, ref, axis=3, seed=1 + 50 * index, policy=policy)
+    read = []
+    whole_text = voice_print_review.extraction_parts.whole_text
+    monkeypatch.setattr(voice_print_review.extraction_parts, "whole_text",
+                        lambda root, page, content: read.append(page) or whole_text(root, page, content))
+
+    def one_by_one(*_args):
+        raise AssertionError("a ref was resolved alone")
+
+    monkeypatch.setattr(memory_refs, "resolve_identifier_read_only", one_by_one)
+
+    assert voice_prints.sweep(prints_on, policy=policy) == {"prints": 0, "voices": 0}
+    [voice] = voice_print_review.recurring(prints_on, policy=policy)
+
+    assert len(voice.recordings) == 5
+    assert [bool(recording.lines) for recording in voice.recordings] == [True] * 3 + [False] * 2
+    assert len(read) == voice_print_review.QUOTED_RECORDINGS
+
+
+def test_a_store_turned_off_during_a_recording_is_not_made_again(prints_on: Path, policy, monkeypatch) -> None:
+    """Defect: prints turned off between the question and the write come back without consent."""
+    ref = _recording(prints_on, "monday")
+    voice_prints.turn_off(prints_on)
+    monkeypatch.setattr(voice_prints, "wanted", lambda *_args: True)
+
+    assert _heard(prints_on, ref, axis=3, seed=1, policy=policy) == []
+    assert not voice_prints.store_path(prints_on).exists()
+
+
+def test_an_unread_print_store_leaves_the_rest_of_the_audit(prints_on: Path, policy) -> None:
+    """Defect: a print store of a newer release fails the whole audit."""
+    with sqlite3.connect(voice_prints.store_path(prints_on)) as connection:
+        connection.execute("PRAGMA user_version=99")
+
+    report = audit.audit(prints_on, categories=["recurring_unknown_voice"])
+
+    assert report.findings == []
+    assert report.metadata["coverage"]["recurring_unknown_voice"] == "unknown"

@@ -17,6 +17,8 @@ from .semantic_segments import TIMED_LINE_RE, ts_from_match
 from .vault import read_guarded_text
 
 CATEGORY = "recurring_unknown_voice"
+#: How many recordings of one voice are read for quoted lines: enough to know a voice by, however often it is heard.
+QUOTED_RECORDINGS = 3
 #: The owner's action that names a voice, as the terminal Home and `enroll-speaker --voice` show it.
 KEEP_ACTION = 'the owner\'s "Keep a voice" action (`evermatter enroll-speaker --voice <id> <name>` or the terminal Home)'
 #: The answers an agent may relay; the closed set of the operation's schema.
@@ -26,7 +28,7 @@ ANSWERS = ("not_now", "ignore", "forget")
 @dataclass(frozen=True)
 class Recording:
     path: str
-    #: Lines of the voice quoted from the recording's transcript, each with its start time.
+    #: Lines of the voice quoted from the recording's transcript, each with its start time; none past the quoted ones.
     lines: tuple[str, ...]
 
 
@@ -65,14 +67,17 @@ def sample_lines(text: str, samples: tuple[tuple[float, float], ...]) -> tuple[s
     return tuple(chosen[start] for start in sorted(chosen))
 
 
-def _recording(vault_root: Path, ref: str, samples, keep: Callable[[str], bool] | None) -> Recording | None:
-    """The recording `ref` names, as the caller may see it; None when it is gone, unreadable or withheld."""
+def _visible_path(resolve: Callable[[str], str], ref: str, keep: Callable[[str], bool] | None) -> str | None:
+    """Where the recording `ref` names is, or None when it is gone or withheld from the caller."""
     try:
-        path = memory_refs.resolve_identifier_read_only(vault_root, ref)
+        path = resolve(ref)
     except (memory_refs.ReferenceError, OSError, ValueError, RuntimeError):
         return None
-    if keep is not None and not keep(path):
-        return None
+    return path if keep is None or keep(path) else None
+
+
+def _quoted(vault_root: Path, path: str, samples) -> Recording | None:
+    """The recording at `path` with its sample lines; None when its page cannot be read."""
     page = vault_root / path
     try:
         content, _guard = read_guarded_text(vault_root, page)
@@ -93,24 +98,47 @@ def recurring(vault_root: Path, *, keep: Callable[[str], bool] | None = None, po
     if not policy.join_on:
         return []
     found = []
-    for voice in voice_prints.voices(vault_root):
-        if voice.state != voice_prints.OPEN or len(voice.recordings) < policy.recurring_after:
-            continue
-        recordings = heard_in(vault_root, voice, keep=keep)
+    voices = [voice for voice in voice_prints.voices(vault_root)
+              if voice.state == voice_prints.OPEN and len(voice.recordings) >= policy.recurring_after]
+    resolve = _resolver(vault_root, voices)
+    for voice in voices:
+        recordings = heard_in(vault_root, voice, keep=keep, resolve=resolve)
         if len(recordings) >= policy.recurring_after:
             found.append(Recurring(voice.id, recordings))
     return found
 
 
-def heard_in(vault_root: Path, voice, *, keep: Callable[[str], bool] | None = None) -> tuple[Recording, ...]:
-    """The recordings of `voice` that `keep` lets the caller see, oldest first, each with its quoted sample lines."""
+def _resolver(vault_root: Path, voices) -> Callable[[str], str]:
+    """Resolves the Source ref of every recording of `voices` over one identity census."""
+    refs = [ref for voice in voices for ref in voice.recordings]
+    try:
+        return memory_refs.identifier_resolver_read_only(vault_root, refs)
+    except (memory_refs.ReferenceError, OSError, ValueError, RuntimeError) as error:
+        unread = error
+
+        def refuse(_ref: str) -> str:  # each ref then counts as unresolved, and none is read alone
+            raise unread
+
+        return refuse
+
+
+def heard_in(
+    vault_root: Path, voice, *, keep: Callable[[str], bool] | None = None, resolve: Callable[[str], str] | None = None,
+) -> tuple[Recording, ...]:
+    """The recordings of `voice` that `keep` lets the caller see, oldest first. The first few quote their lines."""
     samples: dict[str, list[tuple[float, float]]] = {}
     for item in voice.prints:
         samples.setdefault(item.source_ref, []).extend(item.samples)
-    return tuple(
-        recording for ref in voice.recordings
-        if (recording := _recording(vault_root, ref, tuple(samples[ref]), keep)) is not None
-    )
+    resolve = resolve or _resolver(vault_root, [voice])
+    heard: list[Recording] = []
+    for ref in voice.recordings:
+        path = _visible_path(resolve, ref, keep)
+        if path is None:
+            continue
+        recording = _quoted(vault_root, path, tuple(samples[ref])) if len(heard) < QUOTED_RECORDINGS else Recording(path, ())
+        if recording is not None:
+            heard.append(recording)
+    return tuple(heard)
 
 
 def owner_only() -> OpError:

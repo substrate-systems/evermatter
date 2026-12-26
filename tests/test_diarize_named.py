@@ -366,3 +366,18 @@ def test_a_line_with_word_timings_is_split_by_its_words_without_a_second_decode(
 
     assert r.text == "[Speaker A]: so the plan\n[Speaker B]: yes exactly\n[Speaker A]: and then"
     assert not [o for o in clips if "clip_timestamps" in o]
+
+
+@pytest.mark.parametrize("enrolled, stored", [(True, 0), (False, 1)])
+def test_a_voice_that_no_profile_was_compared_with_is_no_stranger(monkeypatch, enrolled: bool, stored: int) -> None:
+    """Defect: an enrolled voice is kept as an unknown one, because another speaker was too short to embed."""
+    owner = np.eye(1, 192, dtype=np.float32)[0]
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", owner)} if enrolled else {}, embed=None)
+    monkeypatch.setattr(voice_embed, "embed_turns", lambda _path, _spans: {"SPEAKER_00": [owner], "SPEAKER_01": [None]})
+    prints: dict = {}
+
+    named = extract._resolve_named_labels(
+        Path("x.wav"), [(0.0, 12.0, "SPEAKER_00"), (12.0, 12.2, "SPEAKER_01")], vault_root=Path("/vault"), prints=prints)
+
+    assert named is None
+    assert len(prints.get("found", ())) == stored

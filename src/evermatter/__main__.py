@@ -2556,10 +2556,10 @@ def _enroll_speaker_main(argv: list[str]) -> int:
 
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
-    if args.audio is None and args.recording is None and (args.person is not None or args.no_person):
+    if args.voice is None and args.audio is None and args.recording is None and (args.person is not None or args.no_person):
         return _link_person_main(args)
     if args.no_person:
-        parser.error("--no-person takes no audio sample or recording")
+        parser.error("--no-person takes no audio sample, recording or voice")
     if args.voice is not None:
         if args.audio is not None or args.recording is not None or args.cloud:
             parser.error("--voice takes no audio sample or recording")

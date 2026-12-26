@@ -140,3 +140,17 @@ def test_enrolling_with_a_person_links_the_new_profile(vault: Path, tmp_path: Pa
     rec = enroll_speaker.enroll_speaker(sample, "Alice", person="Alice Rivera", vault_root=vault)
 
     assert speaker_links.linked_page(vault, rec["entity"]).path == path
+
+
+def test_a_kept_voice_takes_its_person_in_one_command(vault: Path, monkeypatch) -> None:
+    """Defect: `--voice` with `--person` links a profile and never keeps the voice."""
+    kept = []
+
+    def keep_voice(voice, name, **options):
+        kept.append((voice, name, options["person"]))
+        return {"samples": 1, "relabelled": [], "not_relabelled": []}
+
+    monkeypatch.setattr(enroll_speaker, "keep_voice", keep_voice)
+    assert cli._enroll_speaker_main(
+        ["--voice", "voice-1", "--name", "Alice", "--person", "Alice Rivera", "--yes", "--vault", str(vault)]) == 0
+    assert kept == [("voice-1", "Alice", "Alice Rivera")]

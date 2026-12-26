@@ -2037,3 +2037,28 @@ def test_the_bare_multilingual_mode_still_detects_per_window_without_a_set(recor
     ((_audio, options),) = model.calls
     assert (options["language"], options["multilingual"]) == (None, True) and vad_calls == []
     assert result.asr.languages is None and result.asr.language_mode == "multilingual"
+
+
+def test_a_split_line_is_read_again_in_its_own_language(recording, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: a line of the second language that spans a speaker change is replaced by a text in the first."""
+    read, _batched, _vad = recording
+    monkeypatch.setattr(extract, "_run_diarization", lambda _path: [
+        (0.0, 30.0, "SPEAKER_00"), (30.0, 45.0, "SPEAKER_01"), (45.0, 60.0, "SPEAKER_00")])
+
+    result = read(_SetModel(_SWITCHING_HEARD), _SWITCHING_SPEECH, language="et,en", diarize=True)
+
+    assert (result.asr.lines_split, result.asr.lines_left_whole) == (1, 0)
+    assert [word.split("@")[0] for word in result.text.split() if "@" in word] == ["et", "en", "en", "et"]
+
+
+def test_a_line_whose_language_is_unknown_stays_whole(recording, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In the bare multilingual mode the recording's main language says nothing about one line."""
+    read, _batched, _vad = recording
+    monkeypatch.setattr(extract, "_run_diarization", lambda _path: [(0.0, 5.0, "SPEAKER_00"), (5.0, 10.0, "SPEAKER_01")])
+    model = _FakeWhisper([_FakeSeg("tere and hello", 0.0, 10.0)], info=SimpleNamespace(
+        language="et", language_probability=0.7, duration=60.0, duration_after_vad=10.0))
+
+    result = read(model, [(0.0, 10.0)], multilingual=True, diarize=True)
+
+    assert "tere and hello" in result.text and len(model.calls) == 1
+    assert (result.asr.lines_split, result.asr.lines_left_whole) == (0, 1)

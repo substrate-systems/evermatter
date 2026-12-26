@@ -121,6 +121,7 @@ import logging
 import math
 import os
 import re
+import sqlite3
 import stat
 import sys
 import threading
@@ -953,7 +954,11 @@ def audit(
             findings.extend(_check_outside_name_advice(vault_root))
     with stage(RECURRING_UNKNOWN_VOICE) as run:
         if run:
-            findings.extend(recurring_voice_findings(vault_root))
+            try:
+                findings.extend(recurring_voice_findings(vault_root))
+            except sqlite3.Error:  # a locked or newer print store says nothing about the vault's other findings
+                log.warning("the voice-print store could not be read; recurring voices are unknown", exc_info=True)
+                metadata.setdefault("coverage", {})[RECURRING_UNKNOWN_VOICE] = "unknown"
     with stage('owner_identity') as run:
         if run:
             owner_findings, owner_coverage = _check_owner_identity(vault_root)

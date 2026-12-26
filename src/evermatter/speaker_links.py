@@ -8,7 +8,7 @@ matches nothing.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,13 +112,26 @@ def with_linked_names(vault_root: Path, speakers: Sequence[str]) -> list[str]:
 
 def ref_gone(vault_root: Path, ref: str) -> bool:
     """Whether `ref` names no page: not found, or a page in the trash. Any other failure is not proof."""
+    return _gone(lambda value: memory_refs.resolve_identifier_read_only(vault_root, value), ref)
+
+
+def _gone(resolve: Callable[[str], str], ref: str) -> bool:
     try:
-        path = memory_refs.resolve_identifier_read_only(vault_root, ref)
+        path = resolve(ref)
     except memory_refs.ReferenceError as error:
         return error.code == "REFERENCE_NOT_FOUND"
     except (OSError, ValueError, RuntimeError):
         return False
     return reserved_paths.classify_logical(path).blocked
+
+
+def refs_gone(vault_root: Path, refs: Sequence[str]) -> frozenset[str]:
+    """Those of `refs` that name no page (`ref_gone`), over one identity census."""
+    try:
+        resolve = memory_refs.identifier_resolver_read_only(vault_root, refs)
+    except (memory_refs.ReferenceError, OSError, ValueError, RuntimeError):
+        return frozenset()  # an unread census proves nothing gone
+    return frozenset(ref for ref in refs if _gone(resolve, ref))
 
 
 def drop_gone(vault_root: Path) -> list[str]:

@@ -37,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -810,6 +810,20 @@ class _SetDecoding:
     voting_windows: int = 0
 
 
+@dataclass
+class _ReadLine:
+    """A line of a recording that declares a set of languages, with the language it was read in."""
+
+    text: str
+    start: float
+    end: float
+    language: str
+
+
+def _read_in(language: str, segments: Iterable[TranscriptionSegment]) -> Iterator[_ReadLine]:
+    return (_ReadLine(segment.text, segment.start, segment.end, language) for segment in segments)
+
+
 def _decode_in_set(
     model, policy: dict, audio, languages: tuple[str, ...], *, unbatched: bool = False
 ) -> _SetDecoding:
@@ -847,7 +861,7 @@ def _decode_in_set(
             segments, _info, path, reason = _start_decoding(
                 model, policy, audio, language=language, multilingual=False, clips=clips, unbatched=unbatched,
             )
-            lines.extend(segments)
+            lines.extend(_read_in(language, segments))
             paths.add(path)
             reasons.update(() if reason is None else (reason,))
         lines.sort(key=lambda segment: (segment.start, segment.end))
@@ -864,7 +878,7 @@ def _decode_in_set(
     segments, _info, path, reason = _start_decoding(
         model, policy, audio, language=language, multilingual=False, unbatched=unbatched
     )
-    return _SetDecoding(segments, language, seconds, speech, duration, path, reason, **decided)
+    return _SetDecoding(_read_in(language, segments), language, seconds, speech, duration, path, reason, **decided)
 
 
 class FasterWhisperBackend:
@@ -1759,8 +1773,11 @@ def _resolve_named_labels(
                 prints["found"] = [candidate.payload() for candidate in found]
 
         if any(vec is None for vec in centroids.values()):
-            keep_prints({}, (), ())
-            return None  # a cluster too short to embed → wholly anonymous (never partially name)
+            # A cluster too short to embed → wholly anonymous (never partially name). No cluster was compared with
+            # the profiles either, so with one enrolled no voice here is known to be a stranger's.
+            if not profiles:
+                keep_prints({}, (), ())
+            return None
 
         attributions = attribute_clusters(centroids, first_onset, profiles, policy=policy)
         named_turns = match_turns(timed_vectors, attributions, profiles, policy=policy) if profiles else {}
@@ -1868,12 +1885,15 @@ def _diarize(
         if index in turn_labels:
             names[key] = turn_labels[index]
         labelled_turns.append(Turn(t_start, t_end, key))
+    # In the bare multilingual mode no line says which language it was read in, and the recording's main one would
+    # replace a line of another language with a wrong text. So such a line stays whole.
+    mixed = asr is not None and asr.language_mode == LANGUAGE_MODE_MULTILINGUAL and asr.languages is None
     splits = split_lines(
         seg_list,
         labelled_turns,
         speaker_of=lambda turn: names.get(turn.label, turn.label),
         min_split_seconds=speaker_policy.current().min_split_seconds,
-        decode_parts=_part_decoder(path),
+        decode_parts=None if mixed else _part_decoder(path),
         language=asr.language if asr is not None else None,
     )
     if asr is not None:

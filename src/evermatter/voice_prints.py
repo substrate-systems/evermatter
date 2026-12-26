@@ -399,7 +399,14 @@ def record(
         return []
     at = _now(now).isoformat(timespec="seconds")
     ids: list[str] = []
-    with closing(_connect(vault_root, create=True)) as connection, connection:
+    # The consent row is in the store, so a store that `turn_off` deleted meanwhile is not made again.
+    store = _connect(vault_root, create=False)
+    if store is None:
+        return []
+    with closing(store) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")  # consent is read under the write that depends on it
+        if connection.execute("SELECT 1 FROM consent WHERE id = 1").fetchone() is None:
+            return []
         old = connection.execute(
             "SELECT voice_id, turns, created_at FROM prints WHERE source_ref = ?", (source_ref,)
         ).fetchall()
@@ -457,7 +464,7 @@ def sweep(
     """Delete the prints of recordings that no longer resolve, expired one-recording voices and empty voices.
 
     `gone` says whether a Source ref no longer names a page; by default a ref that resolves to nothing or to
-    the trash. It reads one ref per recording in the store.
+    the trash, all of them over one identity census.
     """
     from . import speaker_links, speaker_policy
 
@@ -465,11 +472,11 @@ def sweep(
     if connection is None:
         return {"prints": 0, "voices": 0}
     policy = policy or speaker_policy.current()
-    gone = gone or (lambda ref: speaker_links.ref_gone(vault_root, ref))
     cutoff = (_now(now) - timedelta(days=policy.single_recording_days)).isoformat(timespec="seconds")
     with closing(connection), connection:
         refs = [row[0] for row in connection.execute("SELECT DISTINCT source_ref FROM prints")]
-        removed = [ref for ref in refs if gone(ref)]
+        missing = speaker_links.refs_gone(vault_root, refs) if gone is None else frozenset(filter(gone, refs))
+        removed = [ref for ref in refs if ref in missing]
         prints = 0
         for ref in removed:
             prints += connection.execute("DELETE FROM prints WHERE source_ref = ?", (ref,)).rowcount
