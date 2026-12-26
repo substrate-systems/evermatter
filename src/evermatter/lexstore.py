@@ -15543,6 +15543,13 @@ class LexicalStore:
             else:
                 yield conn
 
+    def _open_pages(self, conn: sqlite3.Connection, column: str = "path") -> str:
+        """` AND` the condition that leaves out the rows of pages in `excluded` folders, or nothing."""
+        from . import access
+
+        kept = access.open_rows(conn, self.vault_root, column)
+        return f" AND {kept}" if kept else ""
+
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
         """Each managed page's stored `page.tags` members, by path.
 
@@ -15557,7 +15564,7 @@ class LexicalStore:
                     return None
                 rows = conn.execute(
                     f"SELECT path, tags_json FROM {lexical_source(conn, 'pages')} "
-                    "WHERE in_kb = 1 AND tags_json IS NOT NULL AND tags_json != '[]'"
+                    f"WHERE in_kb = 1 AND tags_json IS NOT NULL AND tags_json != '[]'{self._open_pages(conn)}"
                 ).fetchall()
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical tag-usage probe declined (%s)")
@@ -15619,7 +15626,7 @@ class LexicalStore:
                 return {}
             rows = conn.execute(
                 f"SELECT {column}, COUNT(*) FROM {lexical_source(conn, 'pages')} "  # noqa: S608 — closed column set above
-                f"WHERE in_kb = 1 AND {column} IS NOT NULL GROUP BY {column}"
+                f"WHERE in_kb = 1 AND {column} IS NOT NULL{self._open_pages(conn)} GROUP BY {column}"
             ).fetchall()
             return {str(value): int(count) for value, count in rows}
 
@@ -15657,7 +15664,7 @@ class LexicalStore:
             _require_current_parser(conn, exact=True)
             selection = (
                 f"FROM {lexical_source(conn, 'semantic_units')} r WHERE r.form = 'rich' AND r.in_vault = 1 "
-                "AND r.kind IN (SELECT value FROM json_each(?)) "
+                f"AND r.kind IN (SELECT value FROM json_each(?)){self._open_pages(conn, 'r.parent_path')} "
             )
             if example_limit:
                 rows = conn.execute(
@@ -15704,7 +15711,7 @@ class LexicalStore:
         sql = (
             "WITH kept AS (SELECT path, tags_json FROM {pages} "
             "WHERE in_kb = 1 AND tags_json IS NOT NULL AND tags_json != '[]' "
-            f"AND NOT ({owned}) AND NOT (('/' || path) GLOB '*/.*/*')), "
+            f"AND NOT ({owned}) AND NOT (('/' || path) GLOB '*/.*/*'){{opened}}), "
             "members AS (SELECT DISTINCT kept.path AS path, member.value AS value "
             "FROM kept, json_each(kept.tags_json) AS member "
             "WHERE member.type = 'text' AND trim(member.value, ?) != '') "
@@ -15718,7 +15725,8 @@ class LexicalStore:
                 if conn is None:
                     return None
                 rows = conn.execute(
-                    sql.format(pages=lexical_source(conn, "pages")), [*names, whitespace, whitespace],
+                    sql.format(pages=lexical_source(conn, "pages"), opened=self._open_pages(conn)),
+                    [*names, whitespace, whitespace],
                 ).fetchall()
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical tag-usage probe declined (%s)")
