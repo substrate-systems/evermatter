@@ -1183,7 +1183,7 @@ def prepare_refusal_retry() -> None:
 def mark_replay_reached_commit() -> None:
     """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
 
-    The commit gates call this; outside a replay it does nothing. The first call of an attempt
+    The commit gates call this; a redeem only notes it, and outside both it does nothing. The first call of an attempt
     writes `commit_reached` for the row's current replay identity. A marker that cannot be
     written refuses the attempt as `MUTATION_BUSY` with `committed: false`, so nothing commits
     and the drainer tries again: an unmarked commit could be replayed under a fresh identity
@@ -1191,6 +1191,8 @@ def mark_replay_reached_commit() -> None:
     """
     replay = _REPLAY.get()
     if replay is None:
+        if (redeem := _REDEEM.get()) is not None:
+            redeem.commit_reached = True
         return
     with replay.lock:
         # A late worker can commit only if its replay recorded the marker before closing.
@@ -2379,15 +2381,35 @@ def _incomplete_save(
             "unapplied": unapplied}
 
 
-def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
+#: The refusal of a Source whose every file failed before any commit: nothing of it is stored.
+NO_FILE_STORED = "SOURCE_ATTACHMENTS_FAILED"
+
+
+def all_source_files_failed(command: str, arguments: Mapping[str, Any], result: Any) -> bool:
     """Only a complete per-file refusal proves that this Source saved no supplied file."""
-    if claim.command != "capture_source" or not isinstance(result, Mapping):
+    if command != "capture_source" or not isinstance(result, Mapping):
         return False
-    requested, files, summary = claim.arguments.get("files"), result.get("files"), result.get("summary")
+    requested, files, summary = arguments.get("files"), result.get("files"), result.get("summary")
     return (isinstance(requested, list) and isinstance(files, list) and isinstance(summary, Mapping)
             and 0 < len(requested) == len(files) == summary.get("failed")
             and summary.get("stored") == 0 and not summary.get("already_stored")
             and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
+
+
+def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) -> dict[str, Any]:
+    """The refusal of a Source whose every file failed, for the queue and for a redeem of a kept save alike."""
+    from .write_intake_inputs import compact_source_outcome
+
+    code = "MUTATION_OUTCOME_UNKNOWN" if commit_reached else NO_FILE_STORED
+    return {
+        "code": code,
+        "message": ("the service could not prove which attachments were stored" if commit_reached
+                    else "no supplied attachment was stored"),
+        "remediation": ("Check the saved Source before retrying." if commit_reached else
+                        "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
+        "committed": None if commit_reached else False,
+        **compact_source_outcome(result),
+    }
 
 
 def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
@@ -2470,19 +2492,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         )
         if (undecided := _awaits_vocabulary_decision(result)) is not None:
             return (FAILED, undecided["code"], undecided)
-        if _all_source_files_failed(claim, result):
-            from .write_intake_inputs import compact_source_outcome
-
-            code = "MUTATION_OUTCOME_UNKNOWN" if replay.commit_reached else "SOURCE_ATTACHMENTS_FAILED"
-            return (FAILED, code, {
-                "code": code,
-                "message": ("the service could not prove which attachments were stored" if replay.commit_reached
-                            else "no supplied attachment was stored"),
-                "remediation": ("Check the saved Source before retrying." if replay.commit_reached else
-                                "Check the file refusals before retrying. For an expired link, obtain a fresh one."),
-                "committed": None if replay.commit_reached else False,
-                **compact_source_outcome(result),
-            })
+        if all_source_files_failed(claim.command, claim.arguments, result):
+            refusal = no_source_file_stored(result, commit_reached=replay.commit_reached)
+            return (FAILED, refusal["code"], refusal)
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         if result_lost(error):
             # The claim recorded the commit after its result was lost; no retry can recover that result.

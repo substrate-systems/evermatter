@@ -1,10 +1,12 @@
 """An old queued Source keeps its file failures when its raw download expires."""
 
+import pytest
 import test_write_intake
 from test_client_artifacts import _Connection, _Response
-from test_write_intake import _command, _hold_and_queue, _send, _wait_for_state
+from test_write_intake import _command, _Hold, _hold_and_queue, _send, _wait_for_state
 
-from evermatter import client_artifacts
+from evermatter import client_artifacts, write_intake, write_intake_pins, writer_lease
+from evermatter.cli_ops import OpError
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -67,3 +69,98 @@ def test_old_source_receipt_with_one_expired_handle_fails_naming_it_and_keeps_it
     assert [(file["file_id"], file["outcome"]) for file in settled["error"]["files"]] == [
         ("fresh-file", "stored"), ("expired-file", "failed")]
     assert [file["file_id"] for file in settled["arguments"]["files"]] == ["fresh-file", "expired-file"]
+
+
+def _answering(monkeypatch, *statuses: int) -> None:
+    """Every download gets the next status, and the last one again after that."""
+    left = list(statuses)
+
+    def connect(*_args, **_kwargs):
+        status = left.pop(0) if len(left) > 1 else left[0]
+        body = b"figures\n" if status == 200 else b""
+        response = _Response(content_length=str(len(body)), blocks=[body, b""] if body else [b""],
+                             content_type="text/plain")
+        response.status = status
+        return _Connection(response)
+
+    monkeypatch.setattr(client_artifacts, "resolve_public_addresses", lambda *_args, **_kwargs: ("8.8.8.8",))
+    monkeypatch.setattr(client_artifacts, "_PinnedHTTPSConnection", connect)
+
+
+def _kept_source(vault, source_schema, holder, monkeypatch, *names: str) -> str:
+    """A Source that a busy vault refused, kept with its links and without the bytes, as when no file could be pinned."""
+    _answering(monkeypatch, 200)
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
+    arguments = {"title": "Kept fixture Source", "source_kind": "session", "files": [
+        {"file_id": name, "file_name": f"{name}.txt", "download_url": f"https://files.example/{name}"}
+        for name in names]}
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    with monkeypatch.context() as unpinned, _Hold(holder, vault), pytest.raises(OpError) as refused:
+        unpinned.setattr(write_intake_pins, "plan", lambda *_args: None)
+        _send(_command("capture_source"), vault, arguments, injected=(source_schema,))
+    return refused.value.kept["ref"]
+
+
+def _redeem(vault, ref: str) -> dict:
+    return _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"})
+
+
+def test_a_redeem_whose_only_link_expired_returns_the_save_to_kept_and_says_that_no_file_was_stored(
+    vault, source_schema, managers, monkeypatch,
+):
+    """Defect: the redeem ended the row as MUTATION_OUTCOME_UNKNOWN, so the person read that the file may have landed
+    although every file of the call had failed."""
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "expired")
+    _answering(monkeypatch, 403)
+
+    with pytest.raises(OpError) as refused:
+        _redeem(vault, ref)
+
+    error = refused.value
+    assert error.code == "SOURCE_ATTACHMENTS_FAILED"
+    assert error.details["committed"] is False
+    assert [(file["file_id"], file["code"]) for file in error.details["files"]] == [("expired", "SAFE_FETCH_FAILED")]
+    assert "obtain a fresh one" in error.remediation
+    assert error.kept["ref"] == ref
+    assert write_intake.read(vault, ref)["queued_write"]["state"] == "kept"
+    assert not list((vault / "Knowledge Base" / "Sources").rglob("*kept-fixture-source*"))
+
+    _answering(monkeypatch, 200)
+    landed = _redeem(vault, ref)
+    assert landed["redeemed"] == {"ref": ref, "state": "applied"}
+
+
+def test_a_redeem_that_stored_one_of_two_files_still_ends_incomplete(
+    vault, source_schema, managers, monkeypatch,
+):
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired")
+    _answering(monkeypatch, 200, 403)
+
+    reply = _redeem(vault, ref)
+
+    assert reply["redeemed"] == {"ref": ref, "state": "failed"}
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert (row["state"], row["error"]["code"]) == ("failed", write_intake.INCOMPLETE_SAVE)
+    assert row["error"]["unapplied"] == {"count": 1, "positions": [1]}
+
+
+def test_a_redeem_that_reached_its_commit_never_says_that_nothing_was_stored(
+    vault, source_schema, managers, monkeypatch,
+):
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "expired")
+    _answering(monkeypatch, 403)
+    invoke = writer_lease.invoke_command
+
+    def note_running(command, *args, **kwargs):
+        if (current := write_intake._REDEEM.get()) is not None:
+            write_intake.mark_replay_reached_commit()
+            assert current.commit_reached
+        return invoke(command, *args, **kwargs)
+
+    monkeypatch.setattr(writer_lease, "invoke_command", note_running)
+
+    with pytest.raises(OpError) as refused:
+        _redeem(vault, ref)
+
+    assert refused.value.code == "MUTATION_OUTCOME_UNKNOWN"
+    assert write_intake.read(vault, ref)["queued_write"]["state"] == "failed"

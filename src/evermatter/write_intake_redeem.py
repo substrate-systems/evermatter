@@ -97,6 +97,8 @@ class Running:
     finds_copies: bool = True
     #: Whether the reply has a row for each file (`mutation_terminal.answers_for_its_files`).
     answered: bool = False
+    #: Whether the merged call reached a commit gate (`write_intake.mark_replay_reached_commit`).
+    commit_reached: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -127,7 +129,7 @@ def idempotency_key(ref: str, overrides: Mapping[str, Any] | None, generation: i
     """The merged call's key, from the reference and a digest of the canonical overrides.
 
     The same redeem sent twice is one call, whichever scheme its reference carries. The row's `generation` counts the
-    redeems that landed without an answer for their files, so the next one runs again and finds those files stored.
+    redeems that landed without an answer for their files, or stored none of them, so the next one runs again.
     """
     from . import context_refs
 
@@ -289,6 +291,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         if not same_row and not running.detached:
             _finish(vault_root, intake_id, running.claim, restore=taken.state,
                     request_claim=running.request_claim)
+    if (same_row and running.effect is writer_lease.WriteEffect.UNKNOWN and not running.commit_reached
+            and write_intake.all_source_files_failed(command.name, leaf, result)):
+        failed = _no_file_stored(write_intake.no_source_file_stored(result, commit_reached=False))
+        _finish(vault_root, intake_id, claim, _returned(failed, taken, overrides), restore=taken.state, committed=False)
+        raise _kept(failed, intake_id, taken, overrides)
     wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
     running.unsent = same_row and not _sent_every_file(running, taken, leaf, original_leaf, declared)
     if same_row and not running.unsent and running.already_stored == len(write_intake_pins.files_sent(leaf, declared)):
@@ -340,6 +347,12 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True,
             origin=_resend_origin(command, injected, resend_leaf))
     return result
+
+
+def _no_file_stored(refusal: Mapping[str, Any]) -> OpError:
+    """The refusal of a redeem whose every file failed. It names each file, and the kept save can be sent again."""
+    details = {name: value for name, value in refusal.items() if name not in ("code", "message", "remediation")}
+    return OpError(refusal["code"], refusal["message"], refusal["remediation"], details=details)
 
 
 def _unanswered(vault_root: Path, intake_id: str, claim: str | None, reply: Mapping[str, Any],
@@ -989,7 +1002,8 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
     `unknown_row`: the row is one this redeem's claim left failed with an unknown outcome, which the sweep settles.
     `origin`: an applied row is filed under the identity of the caller's fresh call of the merged save, as a queued
     row is filed under its call's, so that call is answered with this save.
-    A row whose save landed without its answer moves to its next generation (`_lost_reply`).
+    A row whose save landed without its answer moves to its next generation (`_lost_reply`), and so does a row whose
+    every file failed: under the same key its next redeem would read that failure again instead of the files.
     """
     from . import write_intake, write_intake_kept
 
@@ -998,7 +1012,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
     now = time.time()
     applied = state == write_intake.APPLIED
     returned = state == write_intake_kept.KEPT
-    unanswered = error is not None and error.get("reply_recorded") is False
+    runs_again = code == write_intake.NO_FILE_STORED or (error is not None and error.get("reply_recorded") is False)
     resend = origin if applied else None
     pins: tuple[str, ...] = ()
     with write_intake._write(vault_root) as conn:  # noqa: SLF001
@@ -1018,7 +1032,7 @@ def _end(vault_root: Path, intake_id: str, claim: str | None, ending: _Ending, *
                 now,
                 None if returned else now,
                 int(returned),
-                int(unanswered),
+                int(runs_again),
                 applied,
                 returned,
                 resend.intake_key if resend is not None else None,
