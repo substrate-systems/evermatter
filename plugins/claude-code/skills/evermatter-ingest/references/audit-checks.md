@@ -98,6 +98,20 @@ item closes by itself when the page is gone, or when the page no longer uses the
 3. If the advice is `vocabulary`, ask the owner to decide the term: use the registered spelling, or register the new term.
 4. If the owner keeps their own spelling, dismiss the item and leave the page as it is.
 
+## Recurring unknown voices
+
+`recurring_unknown_voice` lists a voice that no profile names and that the owner's voice prints have heard in a
+second recording. Voice prints exist only after the owner turns them on at a terminal. Each finding is `info` and
+carries `meta.voice`, the recordings that hold the voice and sample lines with their times. A caller sees only the
+recordings it can see, and gets no item when it sees too few. The category is part of the default review surface.
+
+1. Show the owner the sample lines and the recordings.
+2. If the owner wants to name the voice, point them to "Keep a voice": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home. No tool takes the name.
+3. If the owner answers not now, ignore or forget, relay it with `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`, or `"ignore"` or `"forget"`.
+
+The item returns after not now when the voice is heard in one more recording. Ignore raises no item for that voice
+again. Forget deletes its voice prints.
+
 ## Collection import gaps
 
 `collection_import_gaps` lists held files that the service's import of a file collection did not take. Only a
