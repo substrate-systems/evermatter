@@ -39,6 +39,169 @@ def enable_preview_worker(monkeypatch):
     monkeypatch.delenv("KB_MCP_DISABLE_MEDIA_EXTRACTION", raising=False)
 
 
+def _capture_preview_original(vault, filename, data, *, protected=False):
+    from evermatter import preserve
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        return preserve.preserve_stream(
+            vault, scope="Archive", category="Documents", filename=filename,
+            stream=io.BytesIO(data), text="A stored document.", raw_protection=protected,
+        )
+
+
+@pytest.mark.parametrize("pages", [1, 3])
+def test_pdf_preview_draws_only_the_first_page_in_the_child(vault, served, monkeypatch, pages):
+    import sys
+
+    from PIL import Image
+
+    from evermatter.media_preview_child import MAX_SIDE
+
+    pytest.importorskip("pypdfium2")
+    mcp, _ = served
+    original = io.BytesIO()
+    with Image.new("RGB", (640, 800), "red") as first, Image.new("RGB", (800, 640), "blue") as later:
+        first.save(original, "PDF", save_all=True, append_images=[later] * (pages - 1))
+    captured = _capture_preview_original(vault, "report.pdf", original.getvalue())
+    monkeypatch.setitem(sys.modules, "pypdfium2", None)
+
+    result = _call(mcp, {"kind": "preview", "path": captured.path})
+    assert result.structured_content["status"] == "available"
+    assert [block.type for block in result.content] == ["text", "image"]
+    image = result.content[1]
+    assert image.mime_type == "image/jpeg"
+    assert len(image.data) < media_previews.MAX_RECORD_BYTES
+    with Image.open(io.BytesIO(base64.b64decode(image.data))) as shown:
+        assert 0 < shown.width < shown.height <= MAX_SIDE
+        red, green, blue = shown.getpixel((shown.width // 2, shown.height // 2))
+        assert red > 200 and green < 50 and blue < 50
+
+    alias = _call(mcp, {"kind": "preview", "path": captured.sidecar_path})
+    assert alias.structured_content == result.structured_content
+    assert alias.content[1].data == image.data
+
+
+@pytest.mark.parametrize("case", ["encrypted", "damaged", "empty", "oversized", "missing library"])
+def test_pdf_preview_reports_why_it_is_unavailable(vault, served, tmp_path, monkeypatch, case):
+    from _identity_pdf import make_pdf
+
+    from evermatter import image_view
+
+    if case != "missing library":
+        pytest.importorskip("pypdfium2")
+    reason = case
+    if case == "damaged":
+        original = b"%PDF-1.7 invalid contents"
+    elif case == "empty":
+        original = make_pdf(tmp_path / "empty.pdf", []).read_bytes()
+        reason = "no pages"
+    elif case == "encrypted":
+        pytest.importorskip("pypdf")
+        original = make_pdf(tmp_path / "locked.pdf", password="secret").read_bytes()
+    else:
+        original = make_pdf(tmp_path / "report.pdf").read_bytes()
+    if case == "oversized":
+        monkeypatch.setattr(image_view, "MAX_ORIGINAL_BYTES", len(original) - 1)
+        reason = "too large"
+    if case == "missing library":
+        (tmp_path / "pypdfium2.py").write_text(
+            "import resource, signal\n"
+            "for limit in (resource.RLIMIT_DATA, resource.RLIMIT_AS, resource.RLIMIT_FSIZE):\n"
+            "    assert resource.getrlimit(limit)[0] != resource.RLIM_INFINITY\n"
+            "assert signal.getitimer(signal.ITIMER_REAL)[0] > 0\n"
+            "raise ImportError('PDF support is absent')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
+        reason = "this server cannot draw PDFs"
+
+    mcp, _ = served
+    captured = _capture_preview_original(vault, "document.pdf", original)
+    result = _call(mcp, {"kind": "preview", "path": captured.path})
+    assert result.structured_content["status"] == "unavailable"
+    assert reason.lower() in result.structured_content["reason"].lower()
+    assert [block.type for block in result.content] == ["text"]
+
+
+def test_pdf_preview_does_not_disclose_a_tombstone_or_text_only_release(vault, monkeypatch):
+    from test_governance_egress import _external, write_rule, write_scope
+
+    from evermatter import commands
+    from evermatter.governance import egress, lifecycle
+    from evermatter.governance.principal import request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    write_scope(vault, paths="Knowledge Base/Evidence/**")
+    write_rule(vault, ceiling=egress.LEVEL_EXCERPT)
+    reader = _external()
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a withheld original reached a preview codec")
+
+    monkeypatch.setattr(media_previews, "_decode", unexpected)
+    with request_scope(reader), pytest.raises(artifact_recovery.RecoveryUnavailable) as missing:
+        commands.op_read_media(vault, media="preview", path="Knowledge Base/Evidence/missing.pdf")
+    with request_scope(reader):
+        assert egress.release_level_for(vault, captured.path) == egress.LEVEL_EXCERPT
+        for path in (captured.path, captured.sidecar_path):
+            with pytest.raises(artifact_recovery.RecoveryUnavailable) as refused:
+                commands.op_read_media(vault, media="preview", path=path)
+            assert str(refused.value) == str(missing.value)
+
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
+    with request_scope(reader):
+        assert egress.release_allows_download(vault, captured.path)
+    lifecycle.begin_deletion(vault, source_rel=captured.path, trash_rel="Knowledge Base/_trash/report.pdf")
+    assert lifecycle.is_tombstoned(vault, captured.path)
+    with request_scope(reader):
+        for path in (captured.path, captured.sidecar_path):
+            with pytest.raises(artifact_recovery.RecoveryUnavailable) as refused:
+                commands.op_read_media(vault, media="preview", path=path)
+            assert str(refused.value) == str(missing.value)
+
+
+@pytest.mark.parametrize("suffix", ["wav", "txt", "docx"])
+def test_formats_without_a_preview_name_the_format_and_offer_download(vault, served, suffix):
+    mcp, _ = served
+    captured = _capture_preview_original(vault, f"attachment.{suffix}", b"Stored attachment")
+    result = _call(mcp, {"kind": "preview", "path": captured.path})
+    assert result.structured_content["status"] == "unavailable"
+    assert suffix in result.structured_content["reason"].lower()
+    assert "download_files" in result.structured_content["reason"]
+    assert [block.type for block in result.content] == ["text"]
+
+
+@pytest.mark.parametrize("suffix", ["pdf", "txt"])
+def test_preview_does_not_disclose_a_protected_format_to_a_restricted_caller(vault, monkeypatch, suffix):
+    from test_shared_original_custody_workflow import _grant, _stream
+
+    from evermatter import commands
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    original = b"Stored attachment"
+    captured = _capture_preview_original(vault, f"protected.{suffix}", original, protected=True)
+    reader = RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a restricted caller reached a preview codec")
+
+    monkeypatch.setattr(media_previews, "_decode", unexpected)
+    with request_scope(reader), pytest.raises(artifact_recovery.RecoveryUnavailable) as missing:
+        commands.op_read_media(vault, media="preview", path=f"Knowledge Base/Evidence/missing.{suffix}")
+    for grant_download in (False, True):
+        if grant_download:
+            _grant(vault, "01ARZ3NDEKTSV4RRFFQ69G5FD0", captured.path, reader)
+        with request_scope(reader):
+            if grant_download:
+                assert _stream(vault, captured.path, reader) == original
+            for path in (captured.path, captured.sidecar_path):
+                with pytest.raises(artifact_recovery.RecoveryUnavailable) as refused:
+                    commands.op_read_media(vault, media="preview", path=path)
+                assert type(refused.value) is type(missing.value)
+                assert str(refused.value) == str(missing.value)
+
+
 @pytest.mark.parametrize("kind", ["image", "video"])
 def test_a_worker_persists_one_preview_and_mcp_shows_it_without_decoding(
     vault, served, request, monkeypatch, kind,
@@ -75,13 +238,15 @@ def test_a_worker_persists_one_preview_and_mcp_shows_it_without_decoding(
     assert (vault / path).read_bytes() == original
 
     monkeypatch.setattr(media_previews, "_decode", unexpected)
-    monkeypatch.setattr(artifact_recovery, "_resolve", unexpected)
-    result = _call(mcp, {"kind": "preview", "path": path})
-    refusal = _call(mcp, {"kind": "preview", "path": claimed.sidecar_path.relative_to(vault).as_posix()})
-    assert refusal.structured_content["error"]["code"] == "ORIGINAL_UNAVAILABLE"
+    with monkeypatch.context() as direct_path:
+        direct_path.setattr(artifact_recovery, "_resolve", unexpected)
+        result = _call(mcp, {"kind": "preview", "path": path})
+    alias = _call(mcp, {"kind": "preview", "path": claimed.sidecar_path.relative_to(vault).as_posix()})
     [image] = [item for item in result.content if item.type == "image"]
     assert image.mime_type == "image/jpeg"
     assert base64.b64decode(image.data) == jpeg
+    assert alias.structured_content == result.structured_content
+    assert alias.content[1].data == image.data
     with Image.open(io.BytesIO(jpeg)) as shown:
         assert max(shown.size) <= 512
         assert not shown.getexif()

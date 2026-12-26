@@ -13080,7 +13080,7 @@ def op_read_media(
     tile_side: int | None = None,
     at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
+    """Show images, sampled video frames or a preview inline, or measure audio (MCP only).
 
     Args:
         path: Image, video or audio path.
@@ -13198,12 +13198,19 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
 
 
 def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult:
-    from . import media_previews
+    from . import media_previews, media_types
 
     descriptor, jpeg = media_previews.show(vault_root, path)
-    outcome = "Showing the stored preview." if jpeg is not None else "No current preview is available."
+    reason = descriptor.get("reason")
+    outcome = "Showing the stored preview." if jpeg is not None else reason or "No current preview is available."
+    if jpeg is not None and media_types.media_type_for(descriptor["path"]) == "pdf":
+        outcome = "Showing the first page of the PDF."
     meta = {"outcome": outcome, "status": "available" if jpeg is not None else "unavailable",
             "path": descriptor["path"]}
+    if reason:
+        from .image_view import _download_call
+
+        meta["reason"] = f"{reason} Download the original with {_download_call(descriptor['path'])}."
     content = [fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
     if jpeg is not None:
         content.append(fastmcp_types.Image(data=jpeg, format="jpeg").to_image_content())

@@ -425,7 +425,7 @@ def stage(
     materialize: bool = True,
     canonical: bool = False,
     strict_exit: bool = False,
-    preflight: Callable[[], bool] | None = None,
+    preflight: Callable[[str], bool] | None = None,
     additional_release: Callable[[reserved_paths.GenericFileCopy], bool] | None = None,
     restore: str = media_store.RESTORE_INLINE,
     delivery_deadline: float | None = None,
@@ -452,10 +452,12 @@ def stage(
                     return (selected, _companion(root, selected)[1]) if canonical else _resolve(root, selected)
 
                 bound = None
-                if preflight is not None and not Context().run(preflight):
+                if preflight is not None and not Context().run(preflight, selected):
                     raise RecoveryUnavailable
                 bound = binding()
                 path, metadata = bound
+                if preflight is not None and path != selected and not Context().run(preflight, path):
+                    raise RecoveryUnavailable
                 # A background hold pins through `open_original`, which answers restoring instead of fetching here.
                 if materialize and not background:
                     fetching = time.monotonic()

@@ -1,7 +1,7 @@
 # media-previews Specification
 
 ## Purpose
-Keep a compact visual output from governed media processing so a caller can read the current image or video poster without decoding the original again.
+Show compact, governed previews of stored images, videos and PDFs. Image and video previews are generated during media processing.
 
 ## Requirements
 
@@ -111,7 +111,7 @@ An unmarked historical filing and a marked digest with a terminal failure SHALL 
 
 ### Requirement: Preview reads use the original's live access rules
 
-Where `read_media` is offered, its preview action SHALL accept the canonical original path. Within the existing recovery slot, it SHALL check provable access-tier, cold-blocked, RAW derived-pixel and path-only disclosure and connector denials before hydration. It SHALL require current full release and derived-pixel access, including lifecycle checks and byte-bound grants, before returning the held preview. A video poster SHALL also satisfy the video frame boundary. An allowed caller whose current preview is missing SHALL receive a distinct unavailable result. The read SHALL use the existing read budget.
+Where `read_media` is offered, its preview action SHALL accept the canonical original path or an authorized companion page that resolves to it. Within the existing recovery slot, it SHALL check provable access-tier, cold-blocked, RAW derived-pixel and path-only disclosure and connector denials before hydration. It SHALL require current full release and derived-pixel access, including lifecycle checks and byte-bound grants, before returning a preview. A video poster SHALL also satisfy the video frame boundary. An allowed caller whose current preview is missing SHALL receive a distinct unavailable result. The read SHALL use the existing read budget.
 
 #### Scenario: A caller requests a stored preview
 
@@ -144,6 +144,20 @@ Where `read_media` is offered, its preview action SHALL accept the canonical ori
 
 - **WHEN** a file or directory appears at the logical path while a preview holds the pooled original
 - **THEN** the held proof refuses release or publication for the previous original
+
+### Requirement: Preview reads can draw the first page of a PDF
+
+After the live original and pixel checks pass, the preview action SHALL render page one of a stored PDF as one JPEG in the existing bounded decoder child, with the same output byte and pixel limits as an image preview. The action SHALL return an unavailable status and the reason when the renderer is absent or the PDF is encrypted, empty, damaged or oversized. For an authorized original of a format without a preview, it SHALL name the format and point to `download_files` in the unavailable result.
+
+#### Scenario: An authorized original has several PDF pages
+
+- **WHEN** the caller selects a stored multipage PDF by its original or companion path
+- **THEN** the reply contains one JPEG showing its first page
+
+#### Scenario: The caller cannot see the original or its pixels
+
+- **WHEN** a caller requests a PDF or a file of a format without a preview and fails the live release checks
+- **THEN** the reply is the same refusal as for a missing original
 
 ### Requirement: Removal retires the filing's preview
 

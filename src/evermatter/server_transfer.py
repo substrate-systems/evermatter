@@ -1312,8 +1312,7 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
     def allows_pixels(copy: reserved_paths.GenericFileCopy) -> bool:
         return artifact_recovery.permits_pixels(vault_root, who, copy)
 
-    def possible() -> bool:
-        path = descriptor["path"]
+    def possible(path: str) -> bool:
         with principal_module.request_scope(who):
             return (egress.preview_may_materialize(vault_root, path, who)
                     and egress.release_allows_download(vault_root, path, principal=who))
@@ -1472,11 +1471,11 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
         # The audio read's own gate: audio, like frames, is a direct representation of the original.
         return egress.release_allows_frames(vault_root, copy.relative_path, principal=who, artifact_copy=copy)
 
-    def possible() -> bool:
+    def possible(path: str) -> bool:
         # Before any restore starts: a holder who lost release must not set a restore of the original going.
         with principal_module.request_scope(who):
-            return (egress.release_allows_download(vault_root, descriptor["path"], principal=who)
-                    and egress.release_allows_frames(vault_root, descriptor["path"], principal=who))
+            return (egress.release_allows_download(vault_root, path, principal=who)
+                    and egress.release_allows_frames(vault_root, path, principal=who))
 
     def refusal(status: int, body: dict, retry_after: int | None = None) -> JSONResponse:
         headers = dict(_RECOVERY_HEADERS)
