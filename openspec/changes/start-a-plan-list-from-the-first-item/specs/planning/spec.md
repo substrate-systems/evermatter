@@ -43,26 +43,26 @@ An empty plan inventory SHALL give the hint for the first plan collection, with 
 
 ### Requirement: A committed inbox item is readable before any text asks for it
 
-The first release that accepts a committed inbox item without a parent SHALL change no served text, except the one refusal named below. A served text SHALL ask for such an item only in a later release, after the first one has been live. The first one is the rollback floor: it SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name that floor. No release SHALL rewrite stored items for a rollback.
+No served text SHALL ask for a committed inbox item before a release after the floor. The rollback floor is the first release that accepts both such an item and a completed item with any commitment and horizon. It SHALL query, complete and cancel every item that the later release saves. `docs/release.md` SHALL name the floor and both kinds of item. No release SHALL rewrite stored items for a rollback.
 
 #### Scenario: A rollback to the floor keeps the plan usable
 - **WHEN** a later release saved a committed inbox item without a parent, and the service returns to the floor
 - **THEN** every query of that plan answers, the agenda counts the item, and one status change completes or cancels it
 
-#### Scenario: The floor changes no other served text
-- **WHEN** an agent reads the capture rule, the delegation envelope, the inventory hint or the text of a Planning refusal at the floor
-- **THEN** each has the same bytes as in the release before it, except the refusal of a completed inbox item, which no longer asks for a horizon
+#### Scenario: The floor asks for no committed inbox item
+- **WHEN** an agent reads the capture rule, the delegation envelope or the inventory hint at the floor
+- **THEN** none of them asks for a committed item in the inbox, and a Planning refusal names it at most as one of the accepted values
 
 #### Scenario: An operator plans a rollback below the floor
 - **WHEN** an operator reads `docs/release.md` before a rollback below the floor
-- **THEN** it says that queries of a plan with such an item fail there, and that the remedy is to upgrade the service again
+- **THEN** it says that queries of a plan with a committed inbox item, or with a completed item that is uncommitted or in the inbox, fail there, and that the remedy is to upgrade the service again
 
 ## MODIFIED Requirements
 
 ### Requirement: Explicit lifecycle and horizon semantics
 Horizon SHALL be an authored planning bucket, not an automatically moving time calculation. Named horizon views SHALL select exact authored values and SHALL label that provenance; `week` SHALL NOT claim calendar freshness. Optional `window_start` and `window_end` SHALL be ISO dates and SHALL be independently filterable; when both exist, start SHALL NOT be after end.
 
-An area SHALL use lifecycle alone and MAY be archived directly. A candidate deliverable SHALL be active-lifecycle, uncommitted or committed, and inbox. A planned deliverable SHALL be active-lifecycle, considering or committed, and outside inbox. An active or blocked deliverable SHALL be active-lifecycle, committed, and outside inbox. Only deliverables whose status has planning class `done` or `dropped` MAY be archived; shipped `completed` is `done` and shipped `cancelled` is `dropped`. A completed deliverable SHALL be committed. A cancelled deliverable MAY use any declared priority, commitment, and horizon combination, including uncommitted inbox cancellation, because those fields are explicit final state rather than inferred prior state. Reopening or changing any state SHALL be explicit and SHALL validate the complete final combination. The candidate, planned, active, blocked, and completed rules name shipped statuses; a vault status takes only its planning-class rule. No automatic transition exists.
+An area SHALL use lifecycle alone and MAY be archived directly. A candidate deliverable SHALL be active-lifecycle, uncommitted or committed, and inbox. A planned deliverable SHALL be active-lifecycle, considering or committed, and outside inbox. An active or blocked deliverable SHALL be active-lifecycle, committed, and outside inbox. Only deliverables whose status has planning class `done` or `dropped` MAY be archived; shipped `completed` is `done` and shipped `cancelled` is `dropped`. A completed or cancelled deliverable MAY use any declared priority, commitment, and horizon combination, including an uncommitted item in inbox, because those fields are explicit final state rather than inferred prior state. Reopening or changing any state SHALL be explicit and SHALL validate the complete final combination. The candidate, planned, active, and blocked rules name shipped statuses; a vault status takes only its planning-class rule. No automatic transition exists.
 
 #### Scenario: Time passage does not rebucket intent
 - **WHEN** an item remains in the `week` horizon after the authored week passes
@@ -95,6 +95,10 @@ An area SHALL use lifecycle alone and MAY be archived directly. A candidate deli
 #### Scenario: A promise in the inbox is done
 - **WHEN** an update sets a committed inbox candidate to `completed` and changes no other field
 - **THEN** the update succeeds and the horizon stays `inbox`
+
+#### Scenario: A finished inbox item closes in one call
+- **WHEN** an uncommitted inbox item without a parent is updated with status `completed` and lifecycle `archived`
+- **THEN** the update commits and its commitment and horizon remain as authored
 
 ### Requirement: Outcomes above initiatives and work items
 Planning SHALL keep ongoing area membership separate from the desired-outcome hierarchy. A kind's registered `parents` SHALL name the kinds its parent may have; an empty list SHALL mean the kind takes no parent. Writes SHALL enforce registered `parents` as the `planning-values` requirement states; stored items otherwise keep the shipped kind rules. Shipped outcomes SHALL take no parent, an initiative MAY name exactly one outcome parent, and a work item MAY name exactly one initiative parent. A committed item of a kind with parents must have one while active-lifecycle and outside inbox; archived deliverables MAY retain their last valid hierarchy. An area SHALL NOT have a parent and MAY be referenced by an outcome, initiative, or work item through the separate `area` property. Inbox and considering items MAY omit parent and area. Parent and area values SHALL be canonical same-collection `exomem://plan/<collection-uuid>/<plan-uuid>` references to authorized items of the required kind. An active-lifecycle source item SHALL reference only active-lifecycle targets; an archived source item MAY retain correctly typed links to active or archived targets. Missing, withheld, or structurally invalid targets SHALL refuse with the same bounded relation error. If child and parent both declare area, both references SHALL match; absent area SHALL stay absent, never copied or inferred.

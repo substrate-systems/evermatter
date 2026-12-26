@@ -113,7 +113,7 @@
           "type": "string"
         },
         "item": {
-          "description": "Values and parents: read_instructions(topic='add_plan_item').",
+          "description": "Fields by name; kind is area, outcome, initiative, work-item, and work-item when left out. Values and parents: read_instructions(topic='add_plan_item').",
           "type": "object"
         },
         "why": {
@@ -196,7 +196,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Classes this row adds to its collection's; the item schema needs a `sensitivity` array field."
+          "description": "Sensitivity classes you judge the row to carry, such as identity, health or financial."
         },
         "options": {
           "type": "object",
@@ -294,7 +294,7 @@
         },
         "unlinked_reason": {
           "type": "string",
-          "description": "Why no link fits; not added to the note."
+          "description": "Why no link leads to an existing page; not added to the note."
         },
         "vocabulary_decision": {
           "additionalProperties": false,
@@ -680,7 +680,7 @@
         },
         "status": {
           "type": "string",
-          "description": "New status. See the same help."
+          "description": "New status: candidate, planned, active, blocked, waiting, completed, cancelled."
         },
         "body": {
           "type": "string"

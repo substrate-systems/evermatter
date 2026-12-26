@@ -384,6 +384,9 @@ class FixedPackAdapter:
         return typed.findings
 
     def put(self, document: dict[str, Any], key: str, entry: Entry, *, existing: bool) -> None:
+        if self.shadows(document, key):
+            raise RegistryError(f"PACK_ENTRY_FIXED: this vault's own row {key} keeps the key of a shipped entry and stays "
+                                f"as it is; remove {key} to use the shipped entry, or save the change under another key")
         if key in self._shipped():
             raise RegistryError("PACK_ENTRY_FIXED: shipped entries cannot be changed")
         row = entry.as_dict()
@@ -393,6 +396,10 @@ class FixedPackAdapter:
 
     def remove(self, document: dict[str, Any], key: str) -> None:
         document["entries"].pop(key, None)
+
+    def shadows(self, document: Mapping[str, Any], key: str) -> bool:
+        """Whether the overlay document has a row for a shipped `key`, in force or not."""
+        return key in document["entries"] and key in self._shipped()
 
     def render(self, document: Mapping[str, Any]) -> str:
         return yaml.safe_dump(dict(document), allow_unicode=True, sort_keys=True)
@@ -826,7 +833,8 @@ def apply_delta(
     `remove` names vault keys to undo. A registry with a usage check counts it: a key
     nothing uses leaves the overlay, and a used key is deprecated instead so the pages
     that carry it keep resolving. A registry without one deprecates every key it names,
-    without counting. A removed key is returned as the entry it had.
+    without counting. An overlay row under a shipped key leaves the overlay in every
+    registry whose adapter has `shadows`, and the shipped entry applies. A removed key is returned as the entry it had.
     """
     if not isinstance(delta, Mapping) or not delta or set(delta) - _DELTA_VERBS:
         raise RegistryError(
@@ -887,6 +895,7 @@ def apply_delta(
         usage,
         canonical,
         named=set(upserts) | set(aliases) | set(deprecations),
+        shadows=lambda key: getattr(spec.adapter, "shadows", lambda *_: False)(document, key),
     )
     for raw_key, replacement in deprecations.items():
         key = canonical(raw_key, "deprecate")
@@ -941,6 +950,7 @@ def _split_removals(
     canonical: Callable[[object, str], str],
     *,
     named: set[str],
+    shadows: Callable[[str], bool],
 ) -> tuple[list[str], Mapping[str, Any], set[str]]:
     """The keys a `remove` verb takes out, the deprecations it turns into, and the keys it reverts.
 
@@ -967,6 +977,9 @@ def _split_removals(
             raise RegistryError(
                 f"UNKNOWN_REGISTRY_KEY: remove names {key!r}, which is not registered"
             )
+        if shadows(key):
+            removals.append(key)
+            continue
         if base.origin != "vault":
             raise RegistryError(f"PACK_ENTRY_FIXED: {key!r} ships with Evermatter and cannot be removed")
         if spec.usage is None:

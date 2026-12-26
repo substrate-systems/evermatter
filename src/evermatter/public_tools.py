@@ -23,6 +23,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 from pydantic_core import PydanticCustomError
 
 from . import (
+    planning_values,
     prominence,
     semantic_language_registry,
     sensitivity_classes,
@@ -505,7 +506,10 @@ class CreateNote(Wire):
         default=None, max_length=MAX_DOMAIN_CHARS,
         description="The subject domain, an open key such as meals; it joins the page's topics.")
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
-    unlinked_reason: str | None = _UNLINKED
+    unlinked_reason: str | None = Field(
+        default=None,
+        description="Why no link leads to an existing page; not added to the note.",
+    )
     vocabulary_decision: VocabularyDecision | None = Field(
         default=None,
         description="Your answer when a reply asked you to name a new category or relation.",
@@ -1341,7 +1345,7 @@ class AddRecord(Wire):
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,
-        description="Classes this row adds to its collection's; the item schema needs a `sensitivity` array field.",
+        description="Sensitivity classes you judge the row to carry, such as identity, health or financial.",
     )
     options: dict[str, Any] | None = Field(
         default=None, description="Rare settings: delivery, item_key, new_fields, references (as in new_collection, "
@@ -1408,9 +1412,15 @@ class QueryPlanItems(Wire):
     options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
 
 
+#: The shipped kinds and statuses, read from their registry pack. A vault adds its own, which a refusal and the help list.
+_PLAN_KINDS, _PLAN_STATUSES = (", ".join(planning_values.PlanningValues(None).values(name)) for name in ("kind", "status"))
+
+
 class AddPlanItem(Wire):
     collection: str
-    item: dict[str, Any] = Field(description="Values and parents: read_instructions(topic='add_plan_item').")
+    item: dict[str, Any] = Field(
+        description=f"Fields by name; kind is {_PLAN_KINDS}, and work-item when left out. "
+                    "Values and parents: read_instructions(topic='add_plan_item').")
     why: str
     body: str | None = None
     detail: Detail | None = _DETAIL
@@ -1431,7 +1441,7 @@ class EditPlanItem(Wire):
     changes: dict[str, Any] | None = Field(
         default=None, description="Values and parents: read_instructions(topic='edit_plan_item').",
     )
-    status: str | None = Field(default=None, description="New status. See the same help.")
+    status: str | None = Field(default=None, description=f"New status: {_PLAN_STATUSES}.")
     body: str | None = None
     detail: Detail | None = _DETAIL
 
