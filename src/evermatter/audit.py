@@ -130,7 +130,7 @@ import unicodedata
 import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
 from pathlib import Path, PurePosixPath
@@ -689,6 +689,7 @@ def audit(
     role_state = None
     backfill_cursors: dict[str, str] = {}
     completed: list[str] = []
+    pending = set(selected)
 
     @contextmanager
     def stage(names):
@@ -696,6 +697,7 @@ def audit(
         if not names:
             yield False
             return
+        pending.difference_update(names)
         runnable = corpus_complete
         if runnable:
             try:
@@ -714,9 +716,16 @@ def audit(
         previous_metadata = dict(metadata)
         if "coverage" in metadata:
             previous_metadata["coverage"] = dict(metadata["coverage"])
+        # A check may use half of the time left while others wait, so a slow one ends as unfinished and they still run.
+        allowance = request_budget.current() if budget is not None and pending else None
+        reserve = allowance.remaining() / 2 if allowance else 0.0
         try:
-            yield True
-            request_budget.checkpoint()
+            with (
+                request_budget.leaving(reserve) if allowance else nullcontext(),
+                request_budget.checking(request_budget.nearest_checkpoint()) if allowance else nullcontext(),
+            ):
+                yield True
+                request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
             del findings[before:]
             metadata.clear()
@@ -749,6 +758,8 @@ def audit(
                     )
                 findings.extend(f for f in role_findings if f.category in role_families)
                 metadata["coverage"] = {key: coverage[key] for key in sorted(role_families)}
+            except request_budget.ReadBudgetExhausted:
+                raise
             except Exception:  # noqa: BLE001 - measurement failure is explicit, never a write failure
                 log.debug("artifact role audit unavailable", exc_info=True)
                 metadata["coverage"] = dict.fromkeys(sorted(role_families), "unknown")
