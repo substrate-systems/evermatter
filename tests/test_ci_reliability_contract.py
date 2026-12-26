@@ -1319,7 +1319,11 @@ def test_native_held_filesystem_has_a_required_ntfs_gate() -> None:
     job = workflow["jobs"]["windows-held-filesystem"]
 
     assert job["runs-on"] == "windows-latest"
-    assert job["timeout-minutes"] == 12
+    assert job["timeout-minutes"] == 18
+    # Every test module must load on Windows, or the cross-platform run stops at collection.
+    collection = next(step for step in job["steps"] if step.get("name") == "Every test module loads on Windows")
+    assert "--collect-only" in collection["run"] and collection["run"].rstrip().endswith(" tests")
+    assert collection["timeout-minutes"] < job["timeout-minutes"]
     preparation = next(
         step for step in job["steps"] if step.get("name") == "Require NTFS and 8.3 aliases"
     )["run"]
