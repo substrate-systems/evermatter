@@ -6,11 +6,8 @@
 //! the pack, or what it must first change or accept.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write as _};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
@@ -23,14 +20,16 @@ use super::symbols::{split_target, uuid, Places, Schemes, METHOD};
 use super::{archive, yaml_text};
 use crate::derive::unicode::{casefold, require_assigned, strip, Version};
 use crate::derive::value::{self, Loaded, V};
-use crate::held::{path_of, Root};
+use crate::held::Root;
 use crate::json::J;
+use crate::model::PageRef;
 use crate::note::page::stored;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, DerivationBehind, Governance, PageUnported};
 use crate::read::{plain_text, split_frontmatter};
-use crate::save::plan::{Plan, Stage};
+use crate::save::plan::{Bytes, Plan, Write};
 use crate::save::{terminal, Decision, Refusal, Request};
+use crate::sha256::hex_digest;
 
 /// `format.MAX_PART_BYTES`.
 const MAX_PART_BYTES: usize = 256 * 1024;
@@ -133,6 +132,8 @@ struct Facts {
     captured: Vec<String>,
     /// The folder of the exported zips.
     exports: String,
+    /// The private folder where a file waits for its name (`upload_stage.stage_root`).
+    stage: PathBuf,
     format: format::Rules,
     not_covered: Vec<String>,
     /// Each selected collection, or none for one that the store does not own.
@@ -221,9 +222,10 @@ pub fn export(request: &Request, store: &Connection) -> Result<Decision, Refusal
     findings.extend(relations_outside(&parts, &facts.relations));
     let Facts { names, roots, .. } = facts;
     let facts = Kept { names: NameCheck::new(names, &texts(&parts, &manifest))?, roots, operation: facts.operation,
-        not_covered: facts.not_covered, is_local: facts.is_local, exports: facts.exports, format: facts.format };
+        not_covered: facts.not_covered, is_local: facts.is_local, exports: facts.exports, stage: facts.stage,
+        format: facts.format };
     findings.extend(checked(&parts, &manifest, &facts)?);
-    decided(request, &asked, facts, root, &parts, &manifest, &findings)
+    decided(request, &asked, facts, &root, &parts, &manifest, &findings)
 }
 
 /// What is left of the stated facts once the parts are read.
@@ -234,12 +236,13 @@ struct Kept {
     not_covered: Vec<String>,
     is_local: bool,
     exports: String,
+    stage: PathBuf,
     format: format::Rules,
 }
 
 /// The status of the export, and the write of one that nothing holds back.
 fn decided(
-    request: &Request, asked: &Asked, facts: Kept, root: Root, parts: &[Part], manifest: &V, findings: &[Finding],
+    request: &Request, asked: &Asked, facts: Kept, root: &Root, parts: &[Part], manifest: &V, findings: &[Finding],
 ) -> Result<Decision, Refusal> {
     let answer = |status: &str, outcome: String| {
         let shown = Shown::of(&facts, findings, parts);
@@ -269,8 +272,9 @@ fn decided(
              again with accept set to the ids the user accepts.", plural(waiting)));
     }
     let (title, version) = (&asked.selection.title, &asked.selection.version);
-    let place = Place::of(&root, &facts.exports, format!("{}-{version}.zip", asked.pack), &request.store.root)?;
-    let path = format!("{}/{}", facts.exports, place.name);
+    let name = format!("{}-{version}.zip", asked.pack);
+    unused(root, &facts.exports, &name)?;
+    let path = format!("{}/{name}", facts.exports);
     let sizes = files.iter().map(|(name, bytes)| (name.clone(), J::Int(bytes.len() as i64))).collect();
     let shown = Shown::of(&facts, findings, parts);
     let given = request.given.clone();
@@ -280,30 +284,22 @@ fn decided(
     let fetched = if facts.is_local { String::new() } else {
         format!(" On a self-hosted vault, fetch it with GET /download?path={path} using the vault's own credential.")
     };
-    let publish: Stage = Box::new(move |_, _| Ok(J::Bool(place.publish(&root, &zip, &settled)?)));
+    let (page, sha256, size) = (PageRef::new(&path).ok_or_else(|| back(PageUnported))?, hex_digest(&zip), zip.len() as u64);
     Ok(Decision::Commit(Box::new(Plan {
         operation: facts.operation,
-        writes: Vec::new(),
+        // Python gives the zip its name with the last question before the commit. Without a commit it takes the file back.
+        writes: vec![Write::Beside { page, stage: facts.stage, bytes: Bytes::Made(zip), sha256, size }],
         reads: Vec::new(),
         relations: None,
         landings: Vec::new(),
         entities: String::new(),
         meta: Vec::new(),
-        records: Some(publish),
+        records: None,
         derived: None,
-        // The zip stands beside the store.
         collection_free: true,
         intents: Vec::new(),
-        finish: Box::new(move |committed| {
-            let mut place = vec![("path", J::str(&path))];
-            let (status, outcome) = if committed.records == J::Bool(true) {
-                ("written", written)
-            } else {
-                place.push(("durability", J::str("unknown")));
-                let outcome = format!("The new zip is readable at {path}. Its durability could not be verified.");
-                ("publication_uncertain", outcome)
-            };
-            let leaf = shown.result(status, outcome + &fetched, place, Some(J::Obj(sizes)));
+        finish: Box::new(move |_| {
+            let leaf = shown.result("written", written + &fetched, vec![("path", J::str(&path))], Some(J::Obj(sizes)));
             terminal::committed(&given, ("path", J::str(&path)), 0, leaf, &[])
         }),
     })))
@@ -693,147 +689,38 @@ fn checked(parts: &[Part], manifest: &V, facts: &Kept) -> Result<Vec<Finding>, R
     Ok(found)
 }
 
-/// Which file a name led to: its device, its number and when it was written.
-type Identity = (u64, u64, i64, i64);
-
-/// Where the zip goes.
-struct Place {
-    folder: String,
-    name: String,
-    /// The earlier zip of the same version, which the new one replaces.
-    earlier: Option<Identity>,
-    /// The engine's own folder outside the vault, for a zip that is not whole yet.
-    private: PathBuf,
-}
-
-impl Place {
-    fn of(root: &Root, folder: &str, name: String, state: &Path) -> Result<Place, Refusal> {
-        let place = Place { folder: folder.to_owned(), name, earlier: None, private: state.join("save-core") };
-        Ok(Place { earlier: place.held(root)?, ..place })
-    }
-
-    /// The file that has the name now. A name that differs from it only in its letters' case is Python's to judge.
-    fn held(&self, root: &Root) -> Result<Option<Identity>, Refusal> {
-        let entries = match root.list(&self.folder) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(back(PageUnported)),
-        };
-        let folded = casefold(&self.name);
-        for entry in entries {
-            let entry = entry.map_err(|_| back(PageUnported))?.file_name();
-            let is_twin = entry.to_str().is_none_or(|entry| entry != self.name && casefold(entry) == folded);
-            if is_twin {
-                return Err(Refusal::CaseTwin);
-            }
-        }
-        match root.look(&format!("{}/{}", self.folder, self.name)) {
-            Ok(file) if file.is_file() && file.nlink() == 1 => {
-                Ok(Some((file.dev(), file.ino(), file.mtime(), file.mtime_nsec())))
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            _ => Err(back(PageUnported)),
+/// Refuse a name in `folder` that a file has. Python replaces an earlier zip of the same version, for a file is placed
+/// only where none is (`save_place.py`), and judges a name that differs from another only in its letters' case.
+fn unused(root: &Root, folder: &str, name: &str) -> Result<(), Refusal> {
+    let entries = match root.list(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(back(PageUnported)),
+    };
+    let folded = casefold(name);
+    let mut is_taken = false;
+    for entry in entries {
+        let entry = entry.map_err(|_| back(PageUnported))?.file_name();
+        is_taken |= entry == name;
+        if entry != name && entry.to_str().is_none_or(|entry| casefold(entry) == folded) {
+            return Err(Refusal::CaseTwin);
         }
     }
-
-    /// Give the whole zip its name (`export._write`), and say whether it surely stays there. Before the name, a kill
-    /// leaves the vault's files as they were: a new zip has no name until then, and one that replaces another waits
-    /// outside the vault. `settle` is asked for the whole file before it has the name, and for the folder after.
-    fn publish(&self, root: &Root, zip: &[u8], settle: &dyn Fn(&File) -> io::Result<()>) -> Result<bool, Refusal> {
-        let failed = |_| back(PageUnported);
-        if self.held(root)? != self.earlier {
-            return Err(Refusal::Conflict);
-        }
-        let folder = self.made(root).map_err(failed)?;
-        let target = format!("{}/{}", path_of(&folder), self.name);
-        if self.earlier.is_some() {
-            DirBuilder::new().recursive(true).mode(0o700).create(&self.private).map_err(failed)?;
-            // One save commits at a time, so a file of this name is what a killed one left.
-            let waiting = self.private.join("pack-export.zip");
-            let staged = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&waiting);
-            let whole = staged.and_then(|mut file| file.write_all(zip).and_then(|()| settle(&file)));
-            // Another file system refuses the rename, and Python then writes the zip.
-            if let Err(error) = whole.and_then(|()| fs::rename(&waiting, &target)) {
-                let _ = fs::remove_file(&waiting);
-                return Err(failed(error));
-            }
-        } else {
-            let unnamed = OpenOptions::new().write(true).custom_flags(libc::O_TMPFILE).mode(0o600).open(path_of(&folder));
-            let mut file = unnamed.map_err(failed)?;
-            file.write_all(zip).and_then(|()| settle(&file)).map_err(failed)?;
-            named(&file, &target).map_err(|_| Refusal::Conflict)?;
-        }
-        if settle(&folder).is_ok() {
-            return Ok(true);
-        }
-        let mut found = Vec::new();
-        let read = root.file(&format!("{}/{}", self.folder, self.name), libc::O_NONBLOCK);
-        let is_whole = read.and_then(|mut file| file.read_to_end(&mut found)).is_ok() && found == zip;
-        // Another writer has the name by now, so what this call wrote is gone.
-        if is_whole { Ok(false) } else { Err(Refusal::Conflict) }
-    }
-
-    /// The open folder of the exports, which only the owner may enter where this makes it.
-    fn made(&self, root: &Root) -> io::Result<File> {
-        let mut at = String::new();
-        let mut above = root.file(".", libc::O_DIRECTORY)?;
-        for name in self.folder.split('/') {
-            at = if at.is_empty() { name.to_owned() } else { format!("{at}/{name}") };
-            above = match root.file(&at, libc::O_DIRECTORY) {
-                Err(error) if error.kind() == ErrorKind::NotFound => {
-                    DirBuilder::new().mode(0o700).create(format!("{}/{name}", path_of(&above)))?;
-                    above.sync_all()?;
-                    root.file(&at, libc::O_DIRECTORY)?
-                }
-                found => found?,
-            };
-        }
-        Ok(above)
-    }
-}
-
-#[cfg(not(test))]
-fn settled(file: &File) -> io::Result<()> {
-    file.sync_all()
-}
-#[cfg(test)]
-use proof::settled;
-
-/// Give an open file without a name this one, unless another file has it.
-fn named(file: &File, target: &str) -> io::Result<()> {
-    let from = std::ffi::CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-    let to = std::ffi::CString::new(target)?;
-    // SAFETY: both paths are strings that end with a zero and outlive the call.
-    let linked =
-        unsafe { libc::linkat(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::AT_SYMLINK_FOLLOW) };
-    if linked == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    require(!is_taken, PageUnported)
 }
 
 /// The proof that `native/test_pack_export.py` runs on what Python itself answered.
 #[cfg(test)]
 mod proof {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::fs;
+    use std::path::Path;
 
     use rusqlite::params;
     use serde_json::json;
 
     use super::*;
     use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
-    use crate::save::plan::{Committed, Turn};
-    use crate::sha256::hex_digest;
-
-    static SETTLED: AtomicUsize = AtomicUsize::new(0);
-
-    /// Settle the file, or do at this call what the proof asks for: `<call>:die` or `<call>:fail`.
-    pub fn settled(file: &File) -> io::Result<()> {
-        let at = SETTLED.fetch_add(1, Ordering::SeqCst);
-        let asked = std::env::var("EVERMATTER_EXPORT_FAULT").unwrap_or_default();
-        if asked == format!("{at}:die") {
-            // SAFETY: the process ends itself, with no cleanup, as a crash would.
-            unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
-        }
-        if asked == format!("{at}:fail") { Err(io::Error::other("the fault of the proof")) } else { file.sync_all() }
-    }
+    use crate::save::plan::Committed;
 
     /// The tables that an export reads, with the pages of the vault's files.
     fn opened(vault: &Value) -> Connection {
@@ -881,11 +768,15 @@ mod proof {
         match export(&request, store)? {
             Decision::Answer(answer) => Ok(answer),
             Decision::Commit(plan) => {
-                if let Some(page) = call["taken"].as_str() {
-                    fs::write(page, "Another writer's file.").expect("another writer's file");
-                }
-                let records = plan.records.expect("the write")(store, &Turn { revision: 2, at_ns: 0 })?;
-                let terminal = (plan.finish)(&Committed { revision: 2, records });
+                let [Write::Beside { page, bytes: Bytes::Made(zip), sha256, size, .. }] = &plan.writes[..] else {
+                    panic!("an export writes one file and no page")
+                };
+                assert_eq!((sha256, *size), (&hex_digest(zip), zip.len() as u64));
+                // `tests/test_save_place.py` proves the step that gives the file its name.
+                let place = Path::new(call["state"]["facts"]["vault"].as_str().expect("the vault")).join(page.as_str());
+                fs::create_dir_all(place.parent().expect("a folder")).expect("the folder of the exports");
+                fs::write(place, zip).expect("the zip");
+                let terminal = (plan.finish)(&Committed { revision: 2, records: J::Null });
                 let J::Obj(fields) = terminal else { panic!("a terminal is an object") };
                 Ok(fields.into_iter().find(|(name, _)| name == "leaf_result").expect("the answer").1)
             }

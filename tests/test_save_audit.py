@@ -577,9 +577,12 @@ def test_an_exported_pack_is_no_page_and_no_row_to_judge(stored, writer):  # noq
     exported(writer, ALPHA)
     (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
     path = "Knowledge Base/_Packs/exports/tide-tables-1.0.0.zip"
-    keep(stored, writer, "manage_packs", {
+    token = keep(stored, writer, "manage_packs", {
         "terminal": {"path": path, "leaf_result": {"operation": "manage_packs", "status": "written", "path": path}},
         "intents": [{"wrote": [], "created": []}], "revision": revision})
+    # The journal names the zip as every file that Python placed for the save, and the store has no row of it.
+    with (connection.store_path(stored).with_name(save_audit.JOURNAL_DIRNAME) / f"{token}.jsonl").open("a", encoding="utf-8") as journal:
+        journal.write(json.dumps({"original": path, "sha256": "0" * 64, "inode": 1}) + "\n")
     made = audited(stored)
     assert (made["state"], made["saves"], made["commands"]) == (save_audit.NO_SAVES, {"manage_packs": 1}, {})
     assert (made["kept"]["checked"], made["kept"]["different"], made["examples"]) == (0, 0, [])

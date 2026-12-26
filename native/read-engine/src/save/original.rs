@@ -1,5 +1,5 @@
 //! A file of a save that is no page, such as the text that a person hands over as evidence: its bytes stand in the vault
-//! itself, and the store keeps their hash.
+//! itself, and the store keeps their hash. The zip of an exported pack goes the same way, and the store knows nothing of it.
 //!
 //! The bytes are written and synced before the turn, in the private stage where Python's uploads wait
 //! (`upload_stage.py`). A core that dies leaves a part there whose lock is free, and Python's next start removes it.
@@ -69,7 +69,11 @@ impl<'a> Stages<'a> {
     pub fn fill(&mut self, plan: &Plan) -> Result<(), Refusal> {
         let mut spare = std::mem::take(&mut self.made);
         for write in &plan.writes {
-            let Write::Original { stage, bytes, sha256, size, .. } = write else { continue };
+            let (Write::Original { stage, bytes, sha256, size, .. } | Write::Beside { stage, bytes, sha256, size, .. }) =
+                write
+            else {
+                continue;
+            };
             let same = |made: &Stage| made.folder == *stage && made.sha256 == *sha256 && made.size == *size;
             let staged = match spare.iter().position(same) {
                 Some(at) => spare.swap_remove(at),
@@ -104,6 +108,7 @@ impl<'a> Stages<'a> {
         let mut file = private(&stage.part).map_err(failed)?;
         let found = match bytes {
             Bytes::Here(body) => copied(&mut body.bytes(), &mut file, size)?,
+            Bytes::Made(made) => copied(&mut made.as_slice(), &mut file, size)?,
             Bytes::Staged(path) => copied(&mut opened(path)?, &mut file, size)?,
         };
         if found != (size, sha256.to_owned()) {
@@ -120,7 +125,7 @@ impl<'a> Stages<'a> {
 
     /// Each file of `writes`, which are those of the last plan, with its page's path.
     fn named<'s>(&'s self, writes: &'s [Write]) -> impl Iterator<Item = (&'s PageRef, &'s Stage)> {
-        let pages = writes.iter().filter(|write| matches!(write, Write::Original { .. })).map(Write::page);
+        let pages = writes.iter().filter(|write| write.is_file()).map(Write::page);
         pages.zip(&self.made)
     }
 
@@ -216,6 +221,25 @@ mod tests {
         assert_eq!((&moved["to"], &moved["over"]), (&json!("Evidence/Pier/Tide.txt"), &Value::Null));
         drop(stages);
         assert_eq!(names(&folder), [""; 0]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The zip of a pack waits as any other file of a save does, with bytes that are no text.
+    #[test]
+    fn a_file_beside_the_store_is_placed_the_same_way() {
+        let folder = stage("beside");
+        let zip = b"PK\x03\x04\xff\x00".to_vec();
+        let (sha256, size) = (hex_digest(&zip), zip.len() as u64);
+        let page = PageRef::new("_Packs/exports/shelf-1.0.0.zip").unwrap();
+        let write = Write::Beside { page, stage: folder.clone(), bytes: Bytes::Made(zip.clone()), sha256: sha256.clone(), size };
+        let plan = super::super::canonical::tests::plan(vec![write]);
+        let token = token();
+        let mut stages = Stages::new(&token);
+        stages.fill(&plan).unwrap();
+        let [moved] = &stages.moves(&plan.writes)[..] else { panic!("one file") };
+        assert_eq!((&moved["to"], &moved["sha256"]), (&json!("_Packs/exports/shelf-1.0.0.zip"), &json!(sha256)));
+        assert_eq!(fs::read(folder.join(moved["from"]["staged"].as_str().unwrap())).unwrap(), zip);
+        drop(stages);
         fs::remove_dir_all(&folder).unwrap();
     }
 

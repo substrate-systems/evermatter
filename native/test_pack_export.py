@@ -12,7 +12,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import signal
 import subprocess
 import sys
 import unicodedata
@@ -154,24 +153,21 @@ class Bench:
         return {"root": str(self.root), "pages": self._pages(), "identities": identities, "then": self.then,
                 "collections": [pair for pair in identities if pair[1].endswith("_collection.md")]}
 
-    def made(self, binary: str, calls: Sequence[dict[str, Any]], fault: str = "") -> list[dict[str, Any]] | int:  # noqa: F811
-        """What the engine makes of the calls (`src/packs/export.rs`), or the signal that ended it."""
+    def made(self, binary: str, calls: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:  # noqa: F811
+        """What the engine makes of the calls (`src/packs/export.rs`)."""
         private = self.folder / "private"
         private.mkdir(exist_ok=True)
         (self.folder / "calls.json").write_text(
             json.dumps({"vault": self.vault(), "calls": calls, "private": str(private)}), encoding="utf-8")
         run = subprocess.run(  # noqa: S603
             [binary, "--ignored", "--exact", "packs::export::proof::answer_the_exports"], timeout=300, capture_output=True,
-            text=True, env={**os.environ, "EVERMATTER_EXPORT_CALLS": str(self.folder), "EVERMATTER_EXPORT_FAULT": fault})
-        if run.returncode < 0:
-            return run.returncode
+            text=True, env={**os.environ, "EVERMATTER_EXPORT_CALLS": str(self.folder)})
         assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
         return json.loads((self.folder / "made.json").read_text(encoding="utf-8"))
 
     def compare(self, binary: str, *, answered: int, saved: int) -> None:  # noqa: F811
         """Every call is answered as Python answered it, and ``saved`` of them leave a zip."""
         made, wrong, zips = self.made(binary, self.calls), [], 0
-        assert isinstance(made, list)
         for call, ours, (name, theirs, data) in zip(self.calls, made, self.expected, strict=True):
             arguments = call["args"]["arguments"]
             zipped = self.zipped(arguments["pack"], arguments["selection"]["version"])
@@ -588,103 +584,25 @@ def test_a_header_is_written_with_the_bytes_of_python(bench, binary):  # noqa: F
     bench.compare(binary, answered=len(made) - len(back), saved=len(made) - len(back))
 
 
-def left(bench: Bench) -> dict[str, bytes]:
-    """Every file beside the exports, and what the engine keeps of its own."""
-    folders = (bench.zipped("a").parent, bench.folder / "private/save-core")
-    return {f"{folder.name}/{file.name}": file.read_bytes() for folder in folders if folder.exists() for file in folder.iterdir()}
-
-
-def test_a_process_that_dies_leaves_the_earlier_zip_or_the_whole_new_one(bench, binary):  # noqa: F811
-    """The engine settles the file, then gives it its name, then settles the folder. It is killed at each of the two."""
-    page = bench.skill("plane")
-    first = bench.call("first", pack="shelf", skills=[page], accept="all")
-    second = bench.call("second", pack="shelf", skills=[page], accept="all", description="Keep more tools.")
-    assert first["status"] == second["status"] == "written"
-    new, later = bench.calls
-    zipped = bench.zipped("shelf")
-    name = f"exports/{zipped.name}"
-    assert zipped.parent.name == "exports" and not zipped.exists()
-
-    assert bench.made(binary, [new], "0:die") == -signal.SIGKILL
-    assert left(bench) == {}
-    assert bench.made(binary, [new], "1:die") == -signal.SIGKILL
-    whole = left(bench)
-    assert opened(whole.pop(name)) == opened(bench.expected[0][2]) and whole == {}
-    earlier = zipped.read_bytes()
-    assert bench.made(binary, [new]) == [first]  # the same call again
-    assert left(bench) == {name: earlier}
-
-    assert bench.made(binary, [later], "0:die") == -signal.SIGKILL
-    after = left(bench)
-    assert after.pop(name) == earlier
-    assert not [other for other in after if other.startswith("exports/")]  # the new one waits outside the vault
-    assert bench.made(binary, [later], "1:die") == -signal.SIGKILL
-    now = left(bench)
-    assert list(now) == [name] and opened(now[name]) == opened(bench.expected[1][2])
-    assert bench.made(binary, [later]) == [second]
-    assert left(bench) == now
-    assert zipped.stat().st_mode & 0o777 == 0o600
-
-
-def test_a_write_that_fails_goes_back_and_one_that_is_not_proven_says_so(bench, binary, monkeypatch):  # noqa: F811
-    from evermatter import _held_fs_posix
-
+def test_an_export_over_an_earlier_file_is_pythons(bench, binary):  # noqa: F811
+    """Python gives a file only a name that nothing has (`save_place.py`), so the engine hands such an export back before
+    it writes anything. `test_save_original.py` kills the engine around the step that places a file."""
     page = bench.skill("plane")
     first = bench.call("first", pack="shelf", skills=[page], accept="all")
     zipped, call = bench.zipped("shelf"), bench.calls[0]
-    assert bench.made(binary, [call], "0:fail") == [{"back": "page_unported"}]
-    assert left(bench) == {}
-    [unproven] = bench.made(binary, [call], "1:fail")
+    assert not zipped.exists()
+    assert bench.made(binary, [call]) == [first]
     earlier = zipped.read_bytes()
     assert opened(earlier) == opened(bench.expected[0][2])
-    changed = {"skills": [page], "description": "Keep more tools."}
-    accept = [item["id"] for item in first["listed"]]
-    later = bench.asked("shelf", {**call["args"]["arguments"]["selection"], **changed}, accept)
-    assert bench.made(binary, [later], "0:fail") == [{"back": "page_unported"}]
-    assert left(bench) == {f"exports/{zipped.name}": earlier}
-
-    # Python says the same when the folder cannot be settled after the new zip has its name.
-    replace, fsync, replaced = _held_fs_posix._replace, _held_fs_posix._fsync, []  # noqa: SLF001
-
-    def renaming(*arguments: Any, **more: Any) -> Any:
-        found = replace(*arguments, **more)
-        replaced.append(arguments[1] == zipped.name)
-        return found
-
-    def failing(descriptor: int) -> Any:
-        if any(replaced):
-            raise OSError(5, "the fault of the test")
-        return fsync(descriptor)
-
-    monkeypatch.setattr(_held_fs_posix, "_replace", renaming)
-    monkeypatch.setattr(_held_fs_posix, "_fsync", failing)
-    theirs = bench._python("shelf", later["args"]["arguments"]["selection"], accept)  # noqa: SLF001
-    monkeypatch.undo()
-    assert theirs["status"] == "publication_uncertain" and theirs["durability"] == "unknown"
-    [ours] = bench.made(binary, [later], "1:fail")
-    assert json.dumps(ours) == json.dumps(theirs)
-    assert (unproven["status"], unproven["outcome"]) == (theirs["status"], theirs["outcome"])
-
-
-def test_a_file_of_another_writer_is_never_replaced(bench, binary):  # noqa: F811
-    page = bench.skill("plane")
-    bench.call("first", pack="shelf", skills=[page], accept="all")
-    zipped, call = bench.zipped("shelf"), bench.calls[0]
-    taken = {**call, "taken": str(zipped)}  # it writes its file between the engine's plan and its commit
-    assert bench.made(binary, [taken]) == [{"back": "conflict"}]
-    assert zipped.read_bytes() == b"Another writer's file."
-    assert bench.made(binary, [{**call, "taken": str(zipped)}]) == [{"back": "conflict"}]
+    assert bench.made(binary, [call]) == [{"back": "page_unported"}]
+    assert [file.name for file in zipped.parent.iterdir()] == [zipped.name] and zipped.read_bytes() == earlier
     twin = zipped.with_name(zipped.name.upper())
     zipped.rename(twin)
     assert bench.made(binary, [call]) == [{"back": "case_twin"}]
-    twin.rename(zipped)
-    os.link(zipped, zipped.with_name("other.zip"))
-    assert bench.made(binary, [call]) == [{"back": "page_unported"}]
-    zipped.unlink()
-    zipped.with_name("other.zip").rename(bench.folder / "gone.zip")
+    twin.rename(bench.folder / "gone.zip")
     zipped.symlink_to(bench.folder / "gone.zip")
     assert bench.made(binary, [call]) == [{"back": "page_unported"}]
-    assert (bench.folder / "gone.zip").read_bytes() == b"Another writer's file."
+    assert (bench.folder / "gone.zip").read_bytes() == earlier
 
 
 def test_nothing_binds_the_bytes_of_an_exported_zip(bench, binary, tmp_path, monkeypatch):  # noqa: F811

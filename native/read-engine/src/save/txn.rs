@@ -128,7 +128,7 @@ fn since(began: Instant) -> f64 {
 /// Write the present bytes of every page that the plan changes to the journal, and what each of its files will be.
 fn keep(store: &Connection, plan: &Plan, stages: &Stages, journal: &mut Journal) -> Result<(), Refusal> {
     stages.note(&plan.writes, journal)?;
-    for write in plan.writes.iter().filter(|write| !matches!(write, Write::Original { .. })) {
+    for write in plan.writes.iter().filter(|write| !write.is_file()) {
         if let Some(held) = canonical::stored(store, write.held_at())? {
             journal.keep(write.held_at(), &held)?;
         }
@@ -195,7 +195,8 @@ fn turn(
     super::moved::linked(&tx, &plan, known.as_ref().map(Known::layout))?;
 
     let now = order.turn_ns.unwrap_or_else(now_ns);
-    let moves = !plan.writes.is_empty() || plan.relations.is_some();
+    let is_stored = |write: &Write| !matches!(write, Write::Beside { .. });
+    let moves = plan.writes.iter().any(is_stored) || plan.relations.is_some();
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
@@ -228,7 +229,7 @@ fn turn(
     // The record of a pack is no page, and nor is a file.
     let is_read = |write: &Write| match write {
         Write::Moved { side: Some(side), .. } => !side.is_placed(),
-        write => !matches!(write, Write::Pack(_) | Write::Original { .. }),
+        write => !matches!(write, Write::Pack(_)) && !write.is_file(),
     };
     let mut pages = vec![("wrote", named(is_read)), ("created", named(|write| matches!(write, Write::Create { .. })))];
     if let Some((from, to)) = super::moved::paths(&images) {

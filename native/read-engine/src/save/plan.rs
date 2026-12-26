@@ -35,6 +35,8 @@ pub struct Base {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bytes {
     Here(Body),
+    /// A file that the save itself makes and that is no text, such as the zip of a pack.
+    Made(Vec<u8>),
     /// A file that Python keeps for the save. The core only reads it.
     #[allow(dead_code)] // the ported command has its text in the call
     Staged(PathBuf),
@@ -104,6 +106,9 @@ pub enum Write {
     /// keeps its hash and its size, and neither its bytes nor a derived row. It stands after the plan's pages, as in
     /// Python's commit.
     Original { page: PageRef, stage: PathBuf, bytes: Bytes, sha256: String, size: u64 },
+    /// A file that waits for its name as an `Original` does, and of which the store holds nothing: the zip of an exported
+    /// pack. It changes no page, so a save of such a file alone leaves the store's revision as it is.
+    Beside { page: PageRef, stage: PathBuf, bytes: Bytes, sha256: String, size: u64 },
 }
 
 /// The record of an installed pack as a save leaves it. The store holds its hash and its size, and the disk its bytes, so
@@ -176,6 +181,7 @@ impl Write {
             | Write::State { page, .. }
             | Write::Prepared { page, .. }
             | Write::Original { page, .. }
+            | Write::Beside { page, .. }
             | Write::Registry(RegistryPage::Overlay { page, .. } | RegistryPage::Listing { page, .. }) => page,
             Write::Registry(RegistryPage::Kept(kept)) => kept.page(),
             Write::Pack(pack) => pack.page(),
@@ -189,6 +195,11 @@ impl Write {
             Write::Moved { from, .. } => from,
             write => write.page(),
         }
+    }
+
+    /// Whether the write is a file, to which Python gives its name (`super::original`).
+    pub fn is_file(&self) -> bool {
+        matches!(self, Write::Original { .. } | Write::Beside { .. })
     }
 
     /// What takes the write back, for one that has a record beside the store.
@@ -213,7 +224,8 @@ impl Write {
             Write::State { base, .. }
             | Write::Prepared { base, .. }
             | Write::Registry(RegistryPage::Overlay { base, .. }) => base.as_ref(),
-            Write::Create { .. } | Write::History(_) | Write::Shared { .. } | Write::Original { .. } => None,
+            Write::Create { .. } | Write::History(_) | Write::Shared { .. } => None,
+            Write::Original { .. } | Write::Beside { .. } => None,
             Write::Registry(RegistryPage::Kept(_)) => None,
         }
     }

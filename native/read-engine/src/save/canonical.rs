@@ -85,7 +85,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
     let mut trim = None;
     for (at, write) in first.chain(last) {
         let page = write.page();
-        if matches!(write, Write::Original { .. }) {
+        if write.is_file() {
             untaken(tx, plan, at)?;
             continue;
         }
@@ -114,7 +114,7 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body).ok();
                 held.and_then(|held| superseded::marked(held, link, second)).ok_or(Refusal::EdgeCheck)?
             }
-            Write::Original { .. } => continue,
+            Write::Original { .. } | Write::Beside { .. } => continue,
             Write::Prepared { record, .. } => {
                 let written = |page: &PageRef| images.iter().flatten().find(|image| image.page == *page);
                 record
@@ -283,7 +283,8 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
         Write::Moved { .. } => true,
         // `keeps_version` proved it, for an overlay that the store does not hold too.
         Write::Registry(RegistryPage::Overlay { .. } | RegistryPage::Listing { .. }) => true,
-        Write::Create { .. } | Write::History(_) | Write::Pack(_) | Write::Original { .. } => false,
+        Write::Create { .. } | Write::History(_) | Write::Pack(_) => false,
+        Write::Original { .. } | Write::Beside { .. } => false,
         Write::Registry(RegistryPage::Kept(_)) => false,
     };
     if proven { Ok(()) } else { Err(Refusal::BytesUnkept) }
@@ -339,8 +340,8 @@ pub fn write(
             original(tx, page, (sha256, *size as i64), stamp, &reason)?;
             continue;
         }
-        if matches!(write, Write::Pack(_)) {
-            continue; // `record` writes its rows, after those of the pages
+        if matches!(write, Write::Pack(_) | Write::Beside { .. }) {
+            continue; // `record` writes the rows of a pack after those of the pages, and a file beside the store has none
         }
         let image = images.iter().find(|image| image.page == *write.page()).ok_or(Reason::StoreError)?;
         let (path, bytes) = (image.page.as_str(), image.body.bytes());

@@ -147,7 +147,8 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
 def _files(conn: sqlite3.Connection, saves: list[Save]) -> dict[str, set[str]]:
     """The files that each save placed, by its token. Its result names only the page beside a file, so the trail and the
     stored files say which they are. Where both have lost a file, the page that the save made for it still names it."""
-    by_revision = {save.revision: save for save in saves if save.revision is not None and not save.is_row}
+    # An exported pack states the revision that the save before it made, and is none of that save's files.
+    by_revision = {save.revision: save for save in saves if save.revision is not None and save.has_pages}
     files: defaultdict[str, set[str]] = defaultdict(set)
     if by_revision:
         for revision, path in conn.execute(
