@@ -114,6 +114,8 @@ def backup_configuration(vault, monkeypatch, repository: str) -> None:  # noqa: 
     monkeypatch.setenv("EVERMATTER_VAULT_BACKUP_CONFIG", str(config))
 
 
+@pytest.mark.skipif(not disk_report._REPORTS_ALLOCATION,
+                    reason="Windows reports no allocated blocks; the next test covers the unknown figure")
 def test_backups_are_the_local_repository_that_the_backup_configuration_names(vault, monkeypatch):  # noqa: F811
     """Catches a backups figure guessed from a directory name instead of read from the configured repository."""
     repository = vault.parent / "snapshots"

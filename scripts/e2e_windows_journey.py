@@ -364,7 +364,8 @@ async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: 
 
 def _failure_text(error: BaseException) -> str:
     if isinstance(error, BaseExceptionGroup):
-        return "\n".join(_failure_text(nested) for nested in error.exceptions)
+        # The clean-up adds its own failure as a note on the group.
+        return "\n".join((*map(_failure_text, error.exceptions), *getattr(error, "__notes__", ())))
     if isinstance(error, MCPError) and error.data is not None:
         return f"{error}\n{error.data}"
     if isinstance(error, subprocess.TimeoutExpired):

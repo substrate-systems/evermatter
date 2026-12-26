@@ -40,6 +40,14 @@ def test_a_command_timeout_keeps_the_end_of_its_output():
     assert line.endswith("last line")
 
 
+def test_a_failed_step_also_reports_a_failed_clean_up():
+    error = BaseExceptionGroup("session", [TimeoutError("the save timed out")])
+    error.add_note("Server cleanup: the server had to be killed")
+    assert journey._failure_text(error).splitlines() == [
+        "the save timed out", "Server cleanup: the server had to be killed",
+    ]
+
+
 def test_one_call_never_takes_the_whole_budget():
     assert journey.Journey(420).call_limit() == journey.CALL_SECONDS
     assert journey.Journey(30).call_limit() <= 30
