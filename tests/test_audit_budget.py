@@ -864,7 +864,7 @@ def test_a_page_outside_the_managed_folder_that_cannot_be_read_leaves_the_link_c
 
 @pytest.mark.parametrize("check", [
     "unregistered_project_key", "frontmatter_compliance", "project_binding", "path_variants", "index_drift",
-    "reference_identity",
+    "reference_identity", "duplicate_content",
 ])
 def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkeypatch):
     """Each check drops what it cannot open, so its own count looks the same as a clean one."""
@@ -898,7 +898,7 @@ def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkey
     assert "could not read 1" in result["outcome"]
 
 
-def test_a_default_audit_of_a_readable_vault_can_be_complete(vault, monkeypatch):
+def test_a_sampled_review_and_a_check_that_is_off_hold_no_total_back(vault, monkeypatch):
     """The generic-share review samples a cohort by design, and a check that is off holds no total back."""
     from evermatter import relation_census
 

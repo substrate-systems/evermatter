@@ -697,7 +697,7 @@ def audit(
         elif not from_store and not selected <= projection_checks:
             pages = _parse_all(kb, vault_root, keep=release)
         if find_unreadable:
-            unreadable = _unreadable_inputs(vault_root, pages=not selected <= projection_checks)
+            unreadable = _unreadable_inputs(vault_root)
         request_budget.checkpoint()
     except request_budget.ReadBudgetExhausted:
         corpus_complete = False
@@ -970,7 +970,7 @@ def audit(
             review_findings, coverage = relation_census.generic_share_review(vault_root)
             findings.extend(review_findings)
             # The cohort is a sample by design, and the review of it is whole once every log file was read.
-            if coverage.get("files_unreadable") == 0:
+            if coverage.get("status") == "partial" and coverage.get("files_unreadable") == 0:
                 coverage = {**coverage, "count_status": "complete"}
             metadata.setdefault("coverage", {})[RELATION_GENERIC_SHARE_CATEGORY] = coverage
     with stage('missing_sources') as run:
@@ -3011,8 +3011,8 @@ def _complete_semantic_category_summary(
 _AUDIT_RELEASE_DEFAULT = object()
 
 
-@call_spans.timed("audit.parse_corpus")
-def _unreadable_inputs(vault_root: Path, *, pages: bool) -> list[str]:
+@call_spans.timed("audit.unreadable_inputs")
+def _unreadable_inputs(vault_root: Path) -> list[str]:
     """The folders, pages and schema files that the audit cannot open or decode, as sorted vault paths.
 
     A check skips an input that it cannot read, so its count alone cannot tell a clean vault from one it did not
@@ -3033,24 +3033,29 @@ def _unreadable_inputs(vault_root: Path, *, pages: bool) -> list[str]:
     for path in sorted(schema.glob("*.yaml")):
         request_budget.checkpoint()
         try:
-            yaml.safe_load(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            # The reader of the registries: it takes the store's bytes where the store owns the file.
+            yaml.safe_load(vault_module.read_bytes_without_pinning(path, vault_root).decode("utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, vault_module.PathGuardError, UnicodeDecodeError, yaml.YAMLError):
             note(path)
     if not project_keys.load_project_registry(vault_root).readable:
         found.add(project_keys.registry_relpath(vault_root))
-    if pages:
-        skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
-            vault_root) else None
-        for path in vault_module.walk_vault_md(vault_root, skip=skip, on_unreadable=note):
-            request_budget.checkpoint()
-            foreground_priority.yield_in_bulk()
-            try:
-                path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                note(path)
+    skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
+        vault_root) else None
+    for path in vault_module.walk_vault_md(vault_root, skip=skip, on_unreadable=note):
+        request_budget.checkpoint()
+        foreground_priority.yield_in_bulk()
+        try:
+            path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue  # It moved or went away after the walk listed it.
+        except (OSError, UnicodeDecodeError):
+            note(path)
     return sorted(found)
 
 
+@call_spans.timed("audit.parse_corpus")
 def _parse_all(
     kb: Path,
     vault_root: Path,

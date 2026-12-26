@@ -65,13 +65,14 @@ def _wait_for_counts(call, expected):
         time.sleep(0.05)
 
 
-def test_served_count_progress_coalesces_one_default_pass(serving_audit, monkeypatch):
+def test_served_count_progress_coalesces_one_default_pass(vault, serving_audit, monkeypatch):
     from evermatter import sensed_model, sensing
 
     call, _ = serving_audit
     parse = audit._parse_all
     entered, finish = threading.Event(), threading.Event()
     parsed = []
+    (vault / "Knowledge Base" / "Notes" / "closed.md").write_bytes(b"\xff")
 
     def slow_parse(*args, **kwargs):
         parsed.append(threading.current_thread().name)
@@ -107,6 +108,8 @@ def test_served_count_progress_coalesces_one_default_pass(serving_audit, monkeyp
     assert history["latest_attempt"]["counts"]["tag_inconsistency"] is not None
     assert history["latest_attempt"]["counts"].keys() == set(audit.ALL_CATEGORIES)
     assert _read_counts(call) == history
+    assert history["latest_attempt"]["unreadable_inputs"] == 1
+    assert "could not read 1 " in call(detail="counts")["outcome"]
     assert parsed == ["exomem-review-pass"]
 
 

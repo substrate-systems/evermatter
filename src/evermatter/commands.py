@@ -4621,6 +4621,10 @@ def op_audit(
             "partial": "The last default audit stopped before every check ran.",
             "completed": "The last default audit ran every check. A check without a count could not be measured.",
         }[progress["status"]]
+        latest = progress["latest_attempt"]
+        if latest is not None and latest["unreadable_inputs"]:
+            outcome += (f" It could not read {latest['unreadable_inputs']} pages, folders or schema files, "
+                        "so its counts leave them out.")
         result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
         if vault is not None and progress["latest_attempt"] is not None:
             return audit_counts.BoundResult(result, vault)
