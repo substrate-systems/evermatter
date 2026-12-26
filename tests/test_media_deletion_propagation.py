@@ -9,6 +9,7 @@ no fan-out at all. See openspec/changes/fix-media-deletion-propagation/.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import claims, embeddings, file_watcher, index_sync, scene_frames
+from evermatter import claims, embeddings, file_watcher, index_sync, originals, scene_frames
 from evermatter import delete_directory as delete_dir_module
 from evermatter import delete_file as delete_module
 from evermatter import reconcile as reconcile_module
@@ -488,6 +489,47 @@ def test_reconcile_heals_clip_and_frame_orphans(
     report_again = reconcile_module.reconcile(vault)
     assert report_again.clip_orphans_removed == 0
     assert report_again.frame_orphans_removed == 0
+
+
+@pytest.mark.parametrize("selection", ["no store", "another store", "unreadable"])
+def test_reconcile_keeps_the_frames_of_an_offloaded_video_whose_media_store_is_not_selected(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, selection: str
+) -> None:
+    """A vault restored without its media store configuration has no file for any offloaded video, and
+    reconcile read each one as deleted: it removed the frames and rows of all of them."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    video = _video(vault)
+    rel = video.relative_to(vault).as_posix()
+    data = video.read_bytes()
+    companion = video.with_name(video.name + ".md")
+    companion.write_text(
+        "---\ntype: source\ntitle: Demo\nmedia_type: video\n"
+        f"evidence_file: {rel}\nbinary_sha256: {hashlib.sha256(data).hexdigest()}\nbinary_size: {len(data)}\n"
+        "stored_object:\n  schema: 1\n  store: archive\n  key_version: '1'\n"
+        f"  object: {'a' * 64}\n  version: '1'\n  ciphertext_size: 64\n  ciphertext_sha256: {'b' * 64}\n"
+        "---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+    scene_frames.write_scene_frames(vault, video, [(_scene(5.0), _FakeImg())])
+    embeddings.ClipIndex(vault).upsert(rel, _unit(2), 1.0)
+    frames_dir = scene_frames.frames_dir_for(video)
+    video.unlink()
+
+    def selected(_vault):
+        if selection == "unreadable":
+            raise ValueError("media store configuration requires a stable store identity")
+        return None if selection == "no store" else originals.StoreBinding("another-store")
+
+    monkeypatch.setattr(originals, "binding_for", selected)
+
+    report = reconcile_module.reconcile(vault)
+
+    assert (report.frame_orphans_removed, report.clip_orphans_removed) == (0, 0)
+    assert list(frames_dir.glob("scene-*.jpg")) and list(frames_dir.glob("scene-*.jpg.md"))
+    assert embeddings.ClipIndex(vault).has(rel)
+
+    companion.unlink()  # its page is gone too: the video was deleted, so its frames are orphans
+    assert reconcile_module.reconcile(vault).frame_orphans_removed == 1
 
 
 def test_reconcile_missing_rows_do_not_create_clip_sidecar_when_disabled(

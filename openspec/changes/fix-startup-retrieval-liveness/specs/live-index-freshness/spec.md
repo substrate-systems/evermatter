@@ -2,7 +2,7 @@
 
 ### Requirement: Lexical Index Synchronization
 
-The system SHALL keep the lexical sidecar synchronized with the vault's Markdown through the same freshness seams that maintain the embedding sidecars—in-process writer hooks, the live file watcher, and reconcile—on lean installs as well as full ones. Lexical maintenance MUST NOT be gated behind the embeddings extra. When the sidecar is missing, stale, or was written past by a non-aware process, the system SHALL detect the mismatch without treating the catalog as authoritative empty state. A complete freshness delta containing no more than the foreground cap MAY be applied synchronously. Unknown, incomplete, or larger drift MUST schedule single-flight background repair and return the bounded typed `RETRIEVAL_INDEX_WARMING` outcome for ordinary maintained-catalog retrieval; it MUST NOT rebuild, heal, or scan the corpus on that request. The `find` hot-cache freshness key MUST incorporate lexical sidecar freshness so cached results cannot outlive a lexical reindex.
+In file mode, the system SHALL keep the lexical sidecar synchronized with the vault's Markdown through the same freshness seams that maintain the embedding sidecars—in-process writer hooks, the live file watcher, and reconcile—on lean installs as well as full ones. Lexical maintenance MUST NOT be gated behind the embeddings extra. When the sidecar is missing, stale, or was written past by a non-aware process, the system SHALL detect the mismatch without treating the catalog as authoritative empty state. A complete freshness delta containing no more than the foreground cap MAY be applied synchronously. Unknown, incomplete, or larger drift MUST schedule single-flight background repair and return the bounded typed `RETRIEVAL_INDEX_WARMING` outcome for ordinary maintained-catalog retrieval; it MUST NOT rebuild, heal, or scan the corpus on that request. The `find` hot-cache freshness key MUST incorporate lexical sidecar freshness so cached results cannot outlive a lexical reindex. In store mode, the lexical catalogue rows SHALL live in the vault's canonical store and SHALL be derived on the store thread from a derivation intent that commits in the same transaction as the page bytes, so no freshness seam, mismatch detection or rebuild from Markdown is needed for writes that Exomem commits. Outside edits reach the catalogue only through the store's outside-edit import (`canonical-vault-store`).
 
 #### Scenario: A write keeps the lexical index current
 
@@ -60,3 +60,9 @@ The system SHALL keep the lexical sidecar synchronized with the vault's Markdown
 - **WHEN** Markdown changed without the lexical sidecar being updated and the resulting drift is unknown or incomplete
 - **THEN** freshness verification detects the mismatch and schedules background repair
 - **AND** retrieval admission remains withheld until the affected state is current again
+
+#### Scenario: Store-mode lexical rows follow their page's derivation intent
+
+- **WHEN** a store-mode governed write changes a page
+- **THEN** the page bytes and its derivation intent commit in one transaction
+- **AND** a bm25- or keyword-lane query that starts after the write returns observes the change, or answers with the derived-behind notice

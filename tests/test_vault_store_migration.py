@@ -97,33 +97,44 @@ def _lease_environment(tmp_path, url):
 SHORT_LEASE_TTL = "3"
 
 
-@pytest.fixture
-def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
-    """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
+def patch_store_mode(tmp_path, monkeypatch, url):
+    """A store-mode owner's process: its state root, its single-host lease and a build that ships store mode."""
     monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
     monkeypatch.delenv(OPERATOR, raising=False)
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
-    for name, value in _lease_environment(tmp_path, coordinator_url).items():
+    for name, value in _lease_environment(tmp_path, url).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(capability, "RELEASED", RELEASED)
     if capability.vault_store_migration_platform_refusal():
         # Qualify the real NTFS migration path beyond the shipped platform refusal.
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
+
+
+def file_mode_vault(tmp_path, **shape):
+    """A file-mode vault with three linked files, its collections migrated and its indexes built."""
+    root = legacy_vault(tmp_path / "vault", **shape)
+    (root / ALPHA).write_text(
+        "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
+    )
+    (root / DIAGRAM).write_bytes(DIAGRAM_BYTES)
+    (root / BETA).write_text(
+        "---\ntitle: Beta\ntype: note\n---\n# Beta\n\nThe tide table that the lighthouse keeper reads.\n"
+    )
+    with pytest.MonkeyPatch.context() as shell:
+        shell.setenv(OPERATOR, OPERATOR_SECRET)
+        assert cli._collections_main(["migrate", "--vault", str(root), "--apply"]) == 0
+    build_indexes(root)
+    return root
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch, coordinator_url, capsys, request):  # noqa: F811
+    """A file-mode vault with built indexes, a collection store, and a single-host lease the owner can take."""
+    patch_store_mode(tmp_path, monkeypatch, coordinator_url)
     with library_scope():
-        root = legacy_vault(tmp_path / "vault", **getattr(request, "param", {}))
-        (root / ALPHA).write_text(
-            "---\ntitle: Alpha\ntype: note\n---\n# Alpha\n\nThe lighthouse keeper logs the tide in [[Beta]].\n"
-        )
-        (root / DIAGRAM).write_bytes(DIAGRAM_BYTES)
-        (root / BETA).write_text(
-            "---\ntitle: Beta\ntype: note\n---\n# Beta\n\nThe tide table that the lighthouse keeper reads.\n"
-        )
-        with pytest.MonkeyPatch.context() as shell:
-            shell.setenv(OPERATOR, OPERATOR_SECRET)
-            assert cli._collections_main(["migrate", "--vault", str(root), "--apply"]) == 0
-        build_indexes(root)
+        root = file_mode_vault(tmp_path, **getattr(request, "param", {}))
         capsys.readouterr()
         yield root
     stop_writer()

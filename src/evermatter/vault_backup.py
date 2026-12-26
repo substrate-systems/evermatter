@@ -88,7 +88,7 @@ _BACKUP_PARTIAL_EXIT = 3  # a snapshot exists, but some source files could not b
 #: one call, because restic resumes only by reusing the data it already moved. The others bound a hung connection;
 #: a sampled restore is small, so a day of silence means the connection hung.
 _TIMEOUT_SECONDS = {"backup": 7 * 86400, "check": 3 * 86400, "forget": 86400, "restore": 7 * 86400,
-                    "sample": 86400, "query": 3600}
+                    "sample": 86400, "query": 3600, "ready": 20}
 _RETRY_PAUSE_SECONDS = 30.0
 #: How often a running restic process is checked against the stop signal and its timeout.
 _POLL_PROCESS_SECONDS = 1.0
@@ -1019,11 +1019,11 @@ def _require_owner(vault: Path) -> None:
         raise BackupError("owner_only")
 
 
-def _prepare(restic: _Restic, *, init: bool) -> None:
+def _prepare(restic: _Restic, *, init: bool, kind: str = "query", retries: int = _IDEMPOTENT_RETRIES) -> None:
     """Prove the repository is reachable. It is created only when the owner asked for that."""
     restic.require_version()
     try:
-        restic.run(["cat", "config"], kind="query", retries=_IDEMPOTENT_RETRIES)
+        restic.run(["cat", "config"], kind=kind, retries=retries)
     except BackupError as error:
         if error.code != "repository_missing" or not init:
             raise
@@ -1036,10 +1036,10 @@ def _has_snapshot(backup: dict[str, Any] | None) -> bool:
 
 
 def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: threading.Event | None = None,
-              wait: float = 0, waiting: Callable[[], None] | None = None) -> dict[str, Any]:
+              wait: float = 0, waiting: Callable[[], None] | None = None, only_backup: bool = False) -> dict[str, Any]:
     """Run each due activity once, in one flight. `force` makes the backup due now. `wait` is how long to wait
     for a flight that is already running before refusing with `already_running`; `waiting` is told when that wait
-    starts. Returns what ran."""
+    starts. `only_backup` leaves the retention, the check and the sample to the next cycle. Returns what ran."""
     if wait < 0:
         # FileLock reads a negative timeout as "wait forever"; no caller may ask for that.
         raise ValueError("wait must not be negative")
@@ -1088,16 +1088,16 @@ def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: thr
             steps = []
             if force or _due(record.get("backup"), now):
                 steps.append(("backup", lambda: _backup(vault, restic, record.get("backup"))))
-            if _due(record.get("check"), now):
+            if not only_backup and _due(record.get("check"), now):
                 steps.append(("check", lambda: _check(restic, record.get("check"))))
-            if _due(record.get("sample"), now):
+            if not only_backup and _due(record.get("sample"), now):
                 steps.append(("sample", lambda: _sample(vault, restic, record.get("sample"), stop)))
             for name, step in steps:
                 if name == "sample" and not _has_snapshot(record.get("backup")):
                     continue  # a sample restores from a snapshot, and none exists yet
                 if not finished(name, step()):
                     break
-                if name == "backup" and record["backup"]["state"] == COMPLETE:
+                if name == "backup" and record["backup"]["state"] == COMPLETE and not only_backup:
                     finished("forget", _forget(restic, record.get("forget")))  # a partial or failed backup never prunes
                 _write_record(vault, record)
             return {"ran": ran, **{name: record[name] for name in ran}}
@@ -1114,15 +1114,31 @@ RUN_NOW_WAIT_SECONDS = 2 * 60 * 60
 
 
 def run_now(vault: Path, *, init_repository: bool = False, wait: float | None = None,
-            waiting: Callable[[], None] | None = None) -> dict[str, Any]:
+            waiting: Callable[[], None] | None = None, only_backup: bool = False) -> dict[str, Any]:
     """Owner operation: back up now. The check and the sampled restore stay on their own intervals.
 
     A flight that is already running finishes first, within `wait`, then this one runs: its snapshot may predate the
     request, so it does not stand in for a backup taken now. `wait` defaults to `RUN_NOW_WAIT_SECONDS`; a caller
-    with its own deadline passes a shorter one."""
+    with its own deadline passes a shorter one, and `only_backup` when it holds an outage open."""
     _require_owner(Path(vault))
     bound = RUN_NOW_WAIT_SECONDS if wait is None else wait
-    return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting)
+    return run_cycle(vault, force=True, init=init_repository, wait=bound, waiting=waiting, only_backup=only_backup)
+
+
+def require_ready(vault: Path) -> None:
+    """Owner operation: refuse as `run_now` would before its backup starts, within seconds and without a backup.
+
+    A repository that another flight holds answers, so it is ready."""
+    vault = Path(vault).resolve()
+    _require_owner(vault)
+    config = load_config(vault)
+    if config is None:
+        raise BackupError(NOT_CONFIGURED)
+    try:
+        _prepare(_Restic(vault, config), init=False, kind="ready", retries=0)
+    except BackupError as error:
+        if error.code != "repository_locked":
+            raise
 
 
 def _checked_target(vault: Path, target: Path) -> Path:

@@ -2271,18 +2271,6 @@ def _row_own(governance_json: str | None, held: frozenset[str]) -> tuple[str, ..
                        if sensitivity_classes.FIELD in data else {}, held)
 
 
-def manifest_links(text: str, schema_json: str) -> tuple[LinkDeclaration, ...] | None:
-    """All link declarations before the claim rules select them, or None for an unversioned manifest."""
-    from .. import structured_collections as collections
-    from .. import vault
-
-    data, _, _ = vault.parse_frontmatter(text, strict=True)
-    if "schema_version" not in data:
-        return None
-    schema = collections._parse_schema(data["schema_version"], json.loads(schema_json))
-    return collections.declared_links(schema)
-
-
 class _Collections:
     """Each collection's link fields that carry an inheriting relation, and the page that shows every row, read once."""
 
@@ -2355,8 +2343,14 @@ class _Collections:
         return self._editions[key]
 
     def _fields(self, text: str, schema_json: str) -> tuple[LinkDeclaration, ...]:
-        links = manifest_links(text, schema_json)
-        return tuple(link for link in links or () if self.rules.inherits(link.relation))
+        from .. import structured_collections as collections
+        from .. import vault
+
+        data, _, _ = vault.parse_frontmatter(text, strict=True)
+        if "schema_version" not in data:
+            return ()
+        schema = collections._parse_schema(data["schema_version"], json.loads(schema_json))
+        return tuple(link for link in collections.declared_links(schema) if self.rules.inherits(link.relation))
 
     def digest(self, cid: str) -> str:
         fields, shared = self.of(cid)

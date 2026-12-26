@@ -1301,7 +1301,12 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-New vaults start in file mode. An owner can opt in with `evermatter store-mode migrate`.
+On Linux and macOS a new vault starts in store mode when `evermatter init` runs with the operator credential and
+a loopback lease coordinator that answers. Otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a
+complete backup. That needs the operator credential in `operator.env` and a configured backup: without a
+configured backup, the vault stays in files. It also stays in files when another check refuses, or when you pass
+`--decline-store-migration` to `scripts/upgrade.sh`. On Windows every vault stays in file mode. An owner can
+also move a vault with `evermatter store-mode migrate`, or return with `evermatter store-mode rollback`.
 Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
 Linux. Windows migration awaits NTFS acceptance.
@@ -1327,6 +1332,48 @@ To return to files, stop the service. From a directory outside the vault, run
 Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
 Check for `mode=file` before starting the service again.
+
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while the host enables source
+erasure or an admitted erasure is unfinished, because store mode cannot erase a
+captured Source yet.
+
+A rollback also stops later managed upgrades from moving the vault. Your own
+`store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,
+what it needs and `--decline-store-migration`.
+
+#### Restore the backup from before the move
+
+A rollback keeps the changes made since the move, so prefer it. Restore the backup
+only to discard those changes or when the store is lost. The coordinator remembers
+the moved store. The restored vault therefore needs a new state root and a new coordinator
+database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
+and with the old state root the service still serves the store's newer pages and
+refuses saves with `COLLECTION_STORE_DIVERGED`.
+
+1. Stop the service and its lease coordinator. Keep the old vault, state root and coordinator
+   database until the last step passes.
+2. Find the snapshot id. The managed move reports it in the upgrade result, under
+   `handoff.vault_store.migration.backup.backup.snapshot_id`. `restic snapshots` on the
+   repository lists every snapshot with its time.
+3. Restore the vault to a new directory:
+   `evermatter backup restore --snapshot <id> --target <new-vault>`.
+   With `include_originals` set to `false`, the backup holds no copy of the originals,
+   so copy those from the old vault.
+4. Create an empty state root and point `EVERMATTER_STATE_ROOT` at it. Point
+   `EVERMATTER_VAULT_PATH` at the restored vault. The service rebuilds its indexes there.
+   Do not copy the backup's machine-local state into it: that state belongs to the old
+   vault path, and the service refuses it at another one.
+5. Start the coordinator with a new, empty database path. Other vaults that use the old
+   database need their own coordinator with it.
+6. Prepare the new state root:
+   `evermatter maintain --migrate-state --offline --vault <new-vault>`.
+7. If the vault's collections were already in the store before the move, adopt the copy that
+   the backup holds, with the operator credential set. Run
+   `evermatter collections adopt-local --vault <new-vault> --why "<reason>" --dry-run`, then
+   the same command with `--preview-id <id>` instead of `--dry-run`. Without this step those
+   collections refuse with `COLLECTION_STORE_UNAVAILABLE`.
+8. Start the service, save a test note, and check for `mode=file` in
+   `evermatter store-mode status`.
 
 If a former holder refuses with `VAULT_STORE_CLAIM_DISPLACED`, follow its
 offline rollback instructions on that state root. If it reports

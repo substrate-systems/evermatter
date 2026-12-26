@@ -22,9 +22,11 @@ added it to ``RELEASED``; the per-vault rollback narrows it too.
 
 ``vault-store-v1`` fences store mode: a vault whose pages, lexical rows and graph rows live in
 the collection store (OpenSpec make-vault-store-canonical). The capability allows a build
-to migrate and serve store-mode vaults. Only the owner's explicit ``store-mode migrate``
-command switches a vault. Builds that support the matching state compatibility id can
-roll a vault back with the capability off.
+to migrate and serve store-mode vaults, and alone it leaves the switch to the owner's explicit
+``store-mode migrate`` command. ``vault-store-default-v1`` makes store mode the default: ``init``
+creates a new vault in the store and a managed upgrade moves a file-mode vault, where the
+migration admits it and the owner neither declined nor rolled back. Builds that support the
+matching state compatibility id can roll a vault back with the capability off.
 """
 
 from __future__ import annotations
@@ -48,7 +50,7 @@ VAULT_STORE_CLOUD_V1 = "vault-store-cloud-v1"
 
 #: The store capabilities this build enables.
 RELEASED: frozenset[str] = frozenset(
-    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1}
+    {RECORDS_SUMMARY_V1, COLLECTION_VIEWS_V1, COLLECTIONS_MIGRATE_V1, VAULT_STORE_V1, VAULT_STORE_DEFAULT_V1}
 )
 # S1.8 defines one release capability and a one-way rollback, not a user vocabulary.
 DISABLED_KEY = "records_summary_disabled"

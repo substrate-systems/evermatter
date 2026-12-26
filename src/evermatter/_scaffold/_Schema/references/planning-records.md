@@ -513,7 +513,8 @@ Examples:
 - `held` resumes a held candidate on append or update, or names the one to remove through `records.discard`.
 - `records.retract` takes one store-backed summary or log row out of current state. Name the row by the `item_id`
   that `query_records` returned, and give a `why`. The row keeps its history. Appending the same natural key later
-  brings the same row back. A per-row-view or file-canonical collection refuses it.
+  brings the same row back. A per-row-view or file-canonical collection refuses it. A file-canonical refusal names
+  what removes the row there, so do that and do not call `records.retract` again.
 - `effective_at` on `add_record` or `edit_record` says when the values took effect: a date such as 2026-03-07, or
   an RFC 3339 instant with its offset, no later than now. Without it, they take effect when written. An edit
   earlier than a field's latest point records a past value and keeps the current one; an add refuses it with

@@ -1411,6 +1411,48 @@ same rerun and the same `pending` as one that failed.
 The resume runs the migrator again. The result is `migrated`, or `pending` as
 described above.
 
+### Moving the vault into the store at a handoff
+
+A target release can declare that store mode is the default. After the new worker
+is ready, the supervisor asks the target whether this vault can move. The target
+runs the checks of the move itself and changes nothing. Only when every check
+passes does the supervisor stop the worker once more, take a backup and move the vault.
+
+A refusal costs no second stop. The release serves the vault from its files, and
+`handoff.vault_store` holds `"state": "refused"` with the reason. The next managed
+upgrade asks again. The move needs:
+
+- A platform that `evermatter store-mode migrate` admits, and a loopback writer-lease
+  coordinator that answers.
+- The operator credential in `operator.env`, as "The operator credential file" describes.
+- A configured backup target that answers (`docs/personal-vault-backup.md`). A vault
+  with no configured backup stays in files.
+- A vault that passes `evermatter store-mode migrate --dry-run`.
+- No source erasure. Store mode cannot erase a captured Source yet, so
+  `VAULT_STORE_SOURCE_ERASURE_IN_USE` refuses while `EVERMATTER_SOURCE_ERASURE_POLICY`
+  enables a system or cannot be read, or while an admitted erasure is unfinished.
+- No earlier `evermatter store-mode rollback`. A vault that went back to files refuses with
+  `VAULT_STORE_ROLLED_BACK` until its owner runs `evermatter store-mode migrate --apply`.
+
+To keep a vault in files for one upgrade, run
+`bash scripts/upgrade.sh --decline-store-migration`. The record then says
+`"state": "declined"`. The next upgrade asks again unless you pass the option again.
+
+The stop takes only the backup and the move. Retention, the repository check and
+the sampled restore wait for the backup's own schedule.
+
+After a failure or a timeout, the supervisor reads the vault's records again.
+`handoff.vault_store.in_store` then says whether the pages are in the store and how
+many collections are. The state is `migrated` when the pages are in the store,
+whatever the migrator reported, and `unknown` when the records could not be read.
+
+A supervisor from before these checks shows less: it records a refusal without its
+reason, and it looks for the operator credential only after the second stop.
+`bash scripts/upgrade.sh --refresh-launcher` replaces it.
+
+To undo the move, use `evermatter store-mode rollback`. To return to the backup
+instead, follow "Restore the backup from before the move" in `docs/deployment.md`.
+
 ### The service environment file
 
 A worker child is spawned with every `EnvironmentFile=` the unit declares,

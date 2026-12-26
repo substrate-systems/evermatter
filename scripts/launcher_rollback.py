@@ -12,8 +12,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 
@@ -26,24 +24,6 @@ def flush(directory: Path) -> None:
     fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-@contextmanager
-def written(root: Path) -> Iterator[None]:
-    """Put everything below `root` on disk once the block ends, with one call for its whole filesystem.
-
-    An fsync for each of an installed launcher's many files would hold a refresh up on a busy disk, one journal
-    commit at a time. `check_mounts` keeps other filesystems out of the tree. The descriptor is open before the walk,
-    because syncfs reports the write errors that came after its open.
-    """
-    libc = ctypes.CDLL(None, use_errno=True)
-    fd = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        yield
-        if libc.syncfs(fd):
-            raise OSError(ctypes.get_errno(), "launcher filesystem sync failed")
     finally:
         os.close(fd)
 
@@ -142,7 +122,8 @@ def source_cache(path: Path) -> bool:
     return source.is_file() and not source.is_symlink()
 
 
-def digest(root: Path, *, caches: list[Path] | None = None, missing: list[Path] | None = None) -> str:
+def digest(root: Path, *, sync: bool = False, caches: list[Path] | None = None,
+           missing: list[Path] | None = None) -> str:
     installed = hashlib.sha256(str(root.stat().st_mode).encode() + b"\0")
     generated = hashlib.sha256()
     interpreter = (root / "bin/python").resolve(strict=True)
@@ -156,7 +137,12 @@ def digest(root: Path, *, caches: list[Path] | None = None, missing: list[Path] 
             if stat.S_ISREG(info.st_mode):
                 with path.open("rb") as stream:
                     record.append(hashlib.file_digest(stream, "sha256").digest())
-            elif not stat.S_ISDIR(info.st_mode):
+                    if sync:
+                        os.fsync(stream.fileno())
+            elif stat.S_ISDIR(info.st_mode):
+                if sync:
+                    flush(path)
+            else:
                 require(stat.S_ISLNK(info.st_mode), "special file in the launcher")
                 target = path.resolve(strict=True)
                 require(target.is_relative_to(root) or (relative.parent == Path("bin") and target == interpreter),
@@ -172,14 +158,16 @@ def digest(root: Path, *, caches: list[Path] | None = None, missing: list[Path] 
             caches.append(path)
         for part in record:
             result.update(part)
+    if sync:
+        flush(root)
     return installed.hexdigest() + "." + generated.hexdigest()
 
 
-def installed_digest(root: Path) -> str:
+def installed_digest(root: Path, *, sync: bool = False) -> str:
     # A serving interpreter can replace or remove bytecode during the walk. Any other vanished file is a change.
     for _ in range(2):
         missing: list[Path] = []
-        result = digest(root, missing=missing)
+        result = digest(root, sync=sync, missing=missing)
         if all(source_cache(path) for path in missing):
             return result.partition(".")[0]
     raise ValueError("launcher changed during the check")
@@ -232,8 +220,7 @@ def snapshot(root: Path, image: Path) -> str:
         subprocess.run([directory / "bin/python", "-I", "-B", "-S", __file__, "imports"], check=True)
     check_space(image.parent, size, 1)
     original = digest(root)
-    with written(image):
-        require(digest(image) == original, "launcher changed during the copy")
+    require(digest(image, sync=True) == original, "launcher changed during the copy")
     flush(image.parent)
     # Device numbers can change across a reboot. Both names must still be on the same filesystem.
     return f"{root.stat().st_ino} {image.stat().st_ino} {original}"
@@ -318,8 +305,7 @@ def main() -> None:
         sync = args[:1] == ["--sync"]
         proof, recorded, *protected = args[1:] if sync else args
         check_layout(root, image.parent, list(map(Path, protected)))
-        with written(root) if sync else nullcontext():
-            actual = installed_digest(root)
+        actual = installed_digest(root, sync=sync)
         print(actual)
         known = {proof.split()[2].partition(".")[0], *(item.partition(".")[0] for item in recorded.split())}
         sys.exit(0 if actual in known else 3)

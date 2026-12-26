@@ -20,6 +20,7 @@
 #   bash scripts/upgrade.sh --refresh-launcher          # managed: refresh the launcher now; stage no release
 #   bash scripts/upgrade.sh --refresh-launcher --package-version 0.25.4  # managed: refresh, then upgrade to it
 #   bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition  # managed: finish a refresh that stopped
+#   bash scripts/upgrade.sh --decline-store-migration   # managed: keep the vault in files during this upgrade
 #   bash scripts/upgrade.sh --unit-file ~/Library/LaunchAgents/com.exomem.http.plist
 # A managed --resume takes the --unit-file, --profile and --cli-sync of the failed run.
 # --unattended and --refresh-launcher run as a transient user unit; docs/managed-service-upgrades.md has the rest.
@@ -57,6 +58,7 @@ MANAGED_UNIT_LOCK_FD=""
 SERVICE_PYTHON_STATUS=""   # evermatter_fetch_service_python's status, once it ran
 UNATTENDED=0
 REFRESH_LAUNCHER=0
+DECLINE_STORE_MIGRATION=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
 ORIGINAL_ARGS=("$@")
 
@@ -77,8 +79,9 @@ while [[ $# -gt 0 ]]; do
         --resume)          RESUME=1; shift ;;
         --unattended)      UNATTENDED=1; shift ;;
         --refresh-launcher) REFRESH_LAUNCHER=1; shift ;;
+        --decline-store-migration) DECLINE_STORE_MIGRATION=1; shift ;;
         --skip-restart)    die "--skip-restart is unavailable during state-root migration; a target install must complete offline migration and restart or remain stopped on failure" ;;
-        -h|--help)         sed -n '2,23p' "$0"; exit 0 ;;
+        -h|--help)         sed -n '2,24p' "$0"; exit 0 ;;
         *)                 die "unknown option: $1" ;;
     esac
 done
@@ -97,6 +100,9 @@ if [[ "$RESUME" == 1 ]]; then
     [[ -z "$PACKAGE_VERSION" ]] || die "--resume finishes the recorded target; --package-version is unavailable"
     [[ "$RESUME_STOPPED_TRANSITION" == 0 ]] \
         || die "--resume is for managed units and --resume-stopped-transition for the others; pass one"
+fi
+if [[ "$RESUME" == 1 && "$DECLINE_STORE_MIGRATION" == 1 ]]; then
+    die "--resume keeps the choice of the failed run; pass --decline-store-migration when you start an upgrade"
 fi
 if [[ "$RESUME" == 1 && ( "$UNATTENDED" == 1 || "$REFRESH_LAUNCHER" == 1 ) ]]; then
     die "--resume finishes a recorded transition; --unattended and --refresh-launcher start a new run"
@@ -417,6 +423,7 @@ if evermatter_service_is_managed "$UNIT_FILE"; then
     fi
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
+    [[ "$DECLINE_STORE_MIGRATION" == 0 ]] || MANAGED_ARGS+=(--decline-store-migration)
     echo "Staging a managed release while $SERVICE_ID serves..."
     RESULT="$(managed_change_operator "${MANAGED_ARGS[@]}")" \
         || managed_failure "managed worker upgrade failed"

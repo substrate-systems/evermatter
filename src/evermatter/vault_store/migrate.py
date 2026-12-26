@@ -29,6 +29,7 @@ from .. import (
     index_sync,
     lexstore,
     memory_refs,
+    source_erasure,
     state_migration,
     state_paths,
     vault,
@@ -482,11 +483,12 @@ def verify_staged(
     return comparison, verify.projection_differences(conn, work / "projection")
 
 
-def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
+def preflight(vault_root: Path, *, cell_admitted: bool = False, creates_store: bool = False) -> dict:
     """Refuse a vault that cannot enter store mode; otherwise count what a migration would take. It takes no lease.
 
     Check platform support, the release capability, the lease, the store, the current
-    mode, the vault marker and the sidecars before staging any changes.
+    mode, the vault marker and the sidecars before staging any changes. ``creates_store`` is the default
+    move's: it creates an absent collection store before it moves the pages, so its absence is no refusal.
     """
     admission.require_owner(vault_root, "store-mode migrate")
     if platform_refusal := capability.vault_store_migration_platform_refusal():
@@ -507,7 +509,14 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
             "VAULT_STORE_CLOUD_CELL", "a Cloud cell does not enter store mode with this command"
         )
     availability.require_supported_lease()
-    if not connection.store_path(vault_root).is_file():
+    if reason := source_erasure.still_needed(vault_root):
+        raise OpError(
+            "VAULT_STORE_SOURCE_ERASURE_IN_USE",
+            f"{reason}, and store mode cannot erase a captured Source yet, so the vault stays in file mode",
+            "Finish each started erasure and leave EVERMATTER_SOURCE_ERASURE_POLICY without enabled systems, "
+            "or keep this vault in file mode.",
+        )
+    if not creates_store and not connection.store_path(vault_root).is_file():
         raise OpError(
             "VAULT_STORE_NEEDS_COLLECTION_STORE",
             "this vault has no collection store, and store mode never creates one",
@@ -521,6 +530,7 @@ def preflight(vault_root: Path, *, cell_admitted: bool = False) -> dict:
     cold_sidecars = _require_sidecars(vault_root)
     skipped: list[ownership.Skipped] = []
     listed = list(ownership.iter_owned(vault_root, on_skip=skipped.append))
+    _refuse_partial_walk(skipped)
     owned = Counter(file.ownership for file in listed)
     refuse_case_twins(
         file.rel for file in listed
@@ -836,9 +846,12 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         work = Path(scratch)
         expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
+            # Private to this run: `_install` copies the rows in one durable transaction, and
+            # `remove_stale_staging` drops what a crash leaves. Syncing each DDL statement only costs time.
+            conn.execute("PRAGMA synchronous=OFF")
             staged = stage(root, conn, expected, revision=revision)
             timings.update(staged.timings)
-            _refuse_partial_walk(staged)
+            _refuse_partial_walk(staged.skipped)
             started = time.perf_counter()
             comparison, unprojected = verify_staged(conn, expected, work)
             timings["verify_s"] = time.perf_counter() - started
@@ -906,10 +919,8 @@ def _next_revision(conn: sqlite3.Connection) -> int:
     return 1 if row is None else int(row[0]) + 1
 
 
-def _refuse_partial_walk(staged: Staged) -> None:
-    unreadable = [
-        item.rel for item in staged.skipped if item.reason is ownership.SkipReason.UNREADABLE
-    ]
+def _refuse_partial_walk(skipped: Iterable[ownership.Skipped]) -> None:
+    unreadable = [item.rel for item in skipped if item.reason is ownership.SkipReason.UNREADABLE]
     if unreadable:
         raise OpError(
             "VAULT_STORE_WALK_INCOMPLETE",

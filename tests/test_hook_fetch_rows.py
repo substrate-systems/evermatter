@@ -474,7 +474,6 @@ def test_the_lost_row_of_a_saved_receipt_leaves_a_mark_too(vault, tmp_path, monk
     monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     call_ledger.reset_chain_cache()
     queue = authorization_transport._EXACT_OBSERVATIONS
-    authorization_transport.start_exact_observation_worker()  # a service starts it, and no test before this one has to
     queue.join()
     release = lambda: server._ExactReceiptTrace({}, time.perf_counter()).finish(refusal=None)  # noqa: E731
     release()

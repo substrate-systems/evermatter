@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -19,16 +21,16 @@ from test_collection_store_migration import (
 )
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 
-from evermatter import record_formats, records, vault_backup
+from evermatter import memory_refs, record_formats, records, source_custody, vault_backup
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission as collection_admission
-from evermatter.collection_store import authority, capability, connection, custody
+from evermatter.collection_store import authority, capability, connection, custody, export
 from evermatter.collection_store.connection import CollectionStoreError
-from evermatter.governance.principal import library_scope
+from evermatter.governance.principal import library_scope, request_scope
 from evermatter.init import init_vault
-from evermatter.kbdir import Layout
-from evermatter.vault_store import default_migration, mode
+from evermatter.kbdir import Layout, managed_root
+from evermatter.vault_store import availability, default_migration, mode, rollback
 from evermatter.vault_store import migrate as vault_migrate
 
 RELEASED = MIGRATE | {capability.VAULT_STORE_V1}
@@ -80,8 +82,13 @@ def _backup_result():
     }
 
 
+def _ready_backup(monkeypatch):
+    """A configured backup target that answers, for a test of the checks after it."""
+    monkeypatch.setattr(vault_backup, "require_ready", lambda vault: None, raising=False)
+
+
 def _recording_backup(monkeypatch, calls):
-    def run_now(vault, *, wait=None):
+    def run_now(vault, *, wait=None, only_backup=False):
         # The migration runs with the worker stopped under its own deadline: it must never wait for another flight.
         assert wait == 0
         calls.append(("backup", vault))
@@ -194,11 +201,12 @@ def test_a_vault_without_its_activity_log_names_the_missing_log(vault_root, monk
     assert "Knowledge Base/log.md" in blocked["blocker"]["reason"]
 
 
-def test_a_small_vaults_downtime_estimate_includes_the_cost_that_every_upgrade_pays(vault_root):
+def test_a_small_vaults_downtime_estimate_includes_the_cost_that_every_upgrade_pays(vault_root, monkeypatch):
     """Defect that this guards: the estimate scaled the migration step by page count alone, so a small vault
     was promised about a second, while the stop, the store's creation and the restart that every upgrade
     pays took far longer. A small vault's estimate starts from that fixed cost, and its basis names it."""
     init_vault(vault_root)
+    _ready_backup(monkeypatch)
     fixed = default_migration.expected_downtime_seconds(0)
 
     downtime = default_migration.downtime_estimate(vault_root)["downtime"]
@@ -349,7 +357,7 @@ def test_a_backup_refusal_is_first_and_leaves_file_mode_untouched(vault_root, mo
     """The migration never starts without the product backup's reachable target."""
     init_vault(vault_root)
 
-    def run_now(vault, *, wait=None):
+    def run_now(vault, *, wait=None, only_backup=False):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -376,7 +384,7 @@ def test_an_incomplete_backup_refuses_and_leaves_file_mode_untouched(vault_root,
     """A backup that did not complete never lets the migration touch the vault."""
     init_vault(vault_root)
 
-    def run_now(vault, *, wait=None):
+    def run_now(vault, *, wait=None, only_backup=False):
         return {"ran": ["backup"], "backup": entry}
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -602,7 +610,7 @@ def test_first_start_refusal_names_the_refusal_and_the_last_file_mode_release(va
         RELEASED | {capability.VAULT_STORE_FIRST_START_V1},
     )
 
-    def run_now(vault, *, wait=None):
+    def run_now(vault, *, wait=None, only_backup=False):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -669,7 +677,7 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
 
     init_vault(vault_root)
 
-    def run_now(vault, *, wait=None):
+    def run_now(vault, *, wait=None, only_backup=False):
         raise vault_backup.BackupError(vault_backup.NOT_CONFIGURED)
 
     monkeypatch.setattr(vault_backup, "run_now", run_now)
@@ -722,3 +730,237 @@ def test_the_owner_keeps_referent_counts_after_the_default_migration_enrols_an_e
     answer = writer_lease.invoke_command(ask, vault_root, query="which person is Jane Zephyr", detail="full")
 
     assert answer["referents"]["reasons"]["type_mismatch"] == 2, answer["referents"]
+
+
+def _unconfigured_backup(root, monkeypatch):
+    monkeypatch.delenv(vault_backup.CONFIG_ENV, raising=False)
+
+
+def _unsupported_platform(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="win32"))
+
+
+def _no_lease(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    stop_writer()
+    for name in _lease_environment(root, ""):
+        if name.startswith("EVERMATTER_WRITER_LEASE_"):
+            monkeypatch.delenv(name)
+
+
+def _coordinator_down(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_URL", "http://127.0.0.1:1")
+
+
+def _case_twins(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    # The refusal reads names, so a filesystem that folds case can supply the pair too.
+    listed = vault_migrate.ownership.iter_owned
+
+    def twinned(vault, **kwargs):
+        for file in listed(vault, **kwargs):
+            yield file
+            if file.rel.endswith("index.md"):
+                yield replace(file, rel=file.rel.replace("index.md", "INDEX.md"))
+
+    monkeypatch.setattr(vault_migrate.ownership, "iter_owned", twinned)
+
+
+def _governance_catalog(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    from evermatter.governance import store as governance_store
+
+    monkeypatch.setattr(governance_store, "authorization_session_schema_version", lambda vault: 4)
+
+
+def _erasure_enabled(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":["archive"]}')
+
+
+def _erasure_policy_unreadable(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", "not json")
+
+
+def _custody(root, *, complete):
+    reference = memory_refs.memory_ref(memory_refs.new_id())
+    path = source_custody.manifest_path(root, reference)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(source_custody.Manifest(
+        source_ref=source_custody.context_refs.stored(reference), allocated_hash="0" * 64,
+        retirement=source_custody.RetirementFence(operation_id="erase-one", source_hash="0" * 64, complete=complete),
+    ).model_dump_json(), encoding="utf-8")
+    return path
+
+
+def _erasure_unfinished(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    _custody(root, complete=False)
+
+
+def _custody_unreadable(root, monkeypatch):
+    _ready_backup(monkeypatch)
+    _custody(root, complete=True).write_text("{", encoding="utf-8")
+
+
+ERASURE_CASES = [_erasure_enabled, _erasure_policy_unreadable, _erasure_unfinished, _custody_unreadable]
+
+
+@pytest.mark.parametrize(("prepare", "code"), [
+    (_unconfigured_backup, vault_backup.NOT_CONFIGURED),
+    (_unsupported_platform, "VAULT_STORE_WINDOWS_UNSUPPORTED"),
+    (_no_lease, collection_admission.COORDINATION_REQUIRED),
+    (_coordinator_down, "WRITER_COORDINATOR_UNAVAILABLE"),
+    (_case_twins, "CASE_COLLISION"),
+    (_governance_catalog, availability.GOVERNANCE_CATALOG),
+    *((case, "VAULT_STORE_SOURCE_ERASURE_IN_USE") for case in ERASURE_CASES),
+])
+def test_the_plan_refuses_while_the_worker_serves_what_the_move_would_refuse(vault_root, monkeypatch, prepare, code):
+    """Defect: the plan answered with an estimate alone, so a move that could never succeed still stopped the
+    verified worker a second time on every upgrade."""
+    init_vault(vault_root)
+    prepare(vault_root, monkeypatch)
+
+    with pytest.raises(Exception) as caught:
+        default_migration.downtime_estimate(vault_root)
+
+    assert getattr(caught.value, "code", None) == code
+    assert not connection.store_path(vault_root).exists()
+
+
+def test_the_plan_of_a_vault_that_can_move_is_its_estimate(vault_root, monkeypatch):
+    """A missing collection store is no refusal here, because the default move creates it. The plan binds the
+    owner itself: the supervisor asks for it outside any library scope."""
+    init_vault(vault_root)
+    _ready_backup(monkeypatch)
+    with request_scope(None):
+        plan = default_migration.downtime_estimate(vault_root)
+    assert plan["store_mode"] is False and plan["pages"] > 0
+    _recording_backup(monkeypatch, [])
+    assert default_migration.migrate_by_default(vault_root, why="planned")["status"] == "migrated"
+    monkeypatch.delattr(vault_backup, "require_ready", raising=False)
+    assert default_migration.downtime_estimate(vault_root)["store_mode"] is True
+
+
+@pytest.mark.parametrize("prepare", ERASURE_CASES)
+@pytest.mark.parametrize("move", ["explicit", "cell", "init", "default"])
+def test_no_route_moves_a_vault_that_still_needs_source_erasure(vault_root, monkeypatch, prepare, move):
+    """Store mode refuses every erasure, so a move would take away a privacy function that the host enabled or
+    strand an erasure that it admitted. Nothing moves, the collections included."""
+    root = legacy_vault(vault_root)
+    if move == "explicit":
+        assert collection_admission.migrate_route(root, step="apply")["status"] == "marker_admitted"
+    prepare(root, monkeypatch)
+    _recording_backup(monkeypatch, [])
+    run = {
+        "explicit": vault_migrate.apply_route,
+        "cell": default_migration.migrate_on_cell,
+        "init": default_migration.migrate_new_vault,
+        "default": default_migration.migrate_by_default,
+    }[move]
+
+    with pytest.raises(OpError) as caught:
+        run(root, why="a move that loses erasure")
+
+    assert caught.value.code == "VAULT_STORE_SOURCE_ERASURE_IN_USE"
+    assert "erasure" in caught.value.message
+    assert mode.state(root) == mode.FILE_MODE
+    assert connection.store_path(root).exists() is (move == "explicit")
+
+
+def test_a_finished_erasure_does_not_hold_the_move(vault_root, monkeypatch):
+    init_vault(vault_root)
+    _custody(vault_root, complete=True)
+    monkeypatch.setenv("EVERMATTER_SOURCE_ERASURE_POLICY", '{"enabled_systems":[]}')
+    _recording_backup(monkeypatch, [])
+    assert default_migration.migrate_by_default(vault_root, why="erasure is finished")["status"] == "migrated"
+
+
+def test_a_vault_that_went_back_stays_on_files_until_its_owner_moves_it(vault_root, monkeypatch, tmp_path):
+    """Defect: after `store-mode rollback` the next managed upgrade moved the vault again."""
+    init_vault(vault_root)
+    backups = []
+    _recording_backup(monkeypatch, backups)
+    _ready_backup(monkeypatch)
+    default_migration.migrate_by_default(vault_root, why="first move")
+    stop_writer()
+    rollback.apply_route(vault_root, export_to=tmp_path / "audit", why="back to files")
+    stop_writer()
+    backups.clear()
+
+    for step in (default_migration.downtime_estimate,
+                 lambda root: default_migration.migrate_by_default(root, why="the next upgrade")):
+        with pytest.raises(OpError) as caught:
+            step(vault_root)
+        assert caught.value.code == "VAULT_STORE_ROLLED_BACK"
+        assert "store-mode migrate" in str(caught.value) + (caught.value.remediation or "")
+    assert backups == [] and mode.state(vault_root) == mode.FILE_MODE
+
+    assert vault_migrate.apply_route(vault_root, why="the owner moves it")["status"] == "migrated"
+    assert mode.store_mode_active(vault_root)
+
+
+def test_a_rollback_still_counts_after_a_collections_export_set_its_store_aside(vault_root, monkeypatch, tmp_path):
+    init_vault(vault_root)
+    _recording_backup(monkeypatch, [])
+    _ready_backup(monkeypatch)
+    default_migration.migrate_by_default(vault_root, why="first move")
+    stop_writer()
+    rollback.apply_route(vault_root, export_to=tmp_path / "audit", why="back to files")
+    stop_writer()
+    live = connection.store_path(vault_root)
+    with closing(sqlite3.connect(live)) as store:
+        store.execute("PRAGMA journal_mode=DELETE")
+    # What `collections export` leaves of the live store: `export._tombstone_store` renames it beside itself.
+    live.rename(live.with_name(live.name + export.EXPORTED + "20260101T000000Z"))
+
+    with pytest.raises(OpError) as caught:
+        default_migration.downtime_estimate(vault_root)
+    assert caught.value.code == "VAULT_STORE_ROLLED_BACK"
+
+
+def test_the_safety_copy_is_the_only_backup_work_in_the_outage(vault_root, monkeypatch):
+    init_vault(vault_root)
+    asked = []
+
+    def run_now(vault, **options):
+        asked.append(options)
+        return _backup_result()
+
+    monkeypatch.setattr(vault_backup, "run_now", run_now)
+    default_migration.migrate_by_default(vault_root, why="backup only")
+    assert asked == [{"wait": 0, "only_backup": True}]
+
+
+@pytest.mark.parametrize("prepare", [_coordinator_down, _erasure_enabled])
+def test_init_that_cannot_move_leaves_a_working_file_mode_vault(vault_root, monkeypatch, capsys, prepare):
+    """Defect: `init` created the vault, then failed with an error when its coordinator did not answer."""
+    from evermatter import __main__ as cli
+
+    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    prepare(vault_root, monkeypatch)
+
+    assert cli._dispatch_main(["init", "--vault", str(vault_root)]) == 0
+
+    shown = capsys.readouterr()
+    assert "file mode" in shown.out + shown.err
+    assert ("WRITER_COORDINATOR_UNAVAILABLE" if prepare is _coordinator_down
+            else "VAULT_STORE_SOURCE_ERASURE_IN_USE") in shown.out + shown.err
+    assert mode.state(vault_root) == mode.FILE_MODE
+    assert not connection.store_path(vault_root).exists()
+    assert managed_root(vault_root).is_dir()
+
+
+def test_what_lives_in_the_store_is_read_from_the_records(vault_root, monkeypatch):
+    """A move that stopped part-way reports what the records say, never what its process reported."""
+    root = legacy_vault(vault_root)
+    assert default_migration.in_store(root) == {"pages": False, "collections": 0}
+    collection_admission.migrate_route(root, step="apply")
+    stop_writer()
+    moved = default_migration.in_store(root)
+    assert moved["pages"] is False and moved["collections"] >= 3
+    vault_migrate.apply_route(root, why="the pages")
+    assert default_migration.in_store(root) == {**moved, "pages": True}

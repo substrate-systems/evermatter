@@ -552,6 +552,7 @@
     "too-long change/make-source-reclassification-reversible/command-surface :: Reclassification preserves every reference to the source",
     "too-long change/make-source-reclassification-reversible/command-surface :: Reclassification reports what it would do before doing it",
     "too-long change/make-source-reclassification-reversible/command-surface :: The audit reports a Source pointer that does not name its bytes",
+    "too-long change/make-vault-store-canonical/canonical-vault-store :: A change to the schema overlay settles the registry state in the background",
     "too-long change/make-vault-store-canonical/canonical-vault-store :: A held item is resolved by an explicit choice",
     "too-long change/make-vault-store-canonical/canonical-vault-store :: A store-mode vault says so beside the vault",
     "too-long change/make-vault-store-canonical/canonical-vault-store :: Knowledge writes share the store's availability",
