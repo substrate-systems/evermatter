@@ -83,6 +83,7 @@ class Run:
     audit: dict[str, Any] | None = None
     #: The step of each save that the audit names.
     audited: list[At] = field(default_factory=list)
+    title_waits: list[At] = field(default_factory=list)
 
 
 def score(
@@ -126,12 +127,18 @@ def score(
         # its twin finds the index where that writer left it.
         behind = ours["titles_behind"] or leaves_behind
         leaves_behind = ours["titles_moved"] and not theirs["titles_moved"] and theirs["python_made"] is None
-        if behind != theirs["titles_behind"]:
+        # The due list may resolve a supersession before the next read. Compare the targets that read gets.
+        # A miss before a save can change its choice of filename, so keep that check even on a quiet store.
+        if ours.get("titles") != theirs.get("titles"):
+            verdict.diffs.append(Diff("title_index:targets", "the twins resolve titles to different pages"))
+        elif behind != theirs["titles_behind"] and ours.get("titles") is not None:
+            run.title_waits.append(at)
+        elif behind != theirs["titles_behind"]:
             verdict.diffs.append(Diff("title_index:behind", f"before the step: python {behind} / "
                                                             f"candidate {theirs['titles_behind']}"))
         run.steps.append(Scored(at, command, ours["says"], layout, verdict.diffs, verdict.carried, theirs["python_made"],
                                 ours["titles_behind"] and ours["says"] == SAVED,
-                                [] if theirs["python_made"] else ours["advice_left_out"], ours["tool"]))
+                                [] if theirs["python_made"] else ours["advice_left_out"], theirs.get("routed") or ours["tool"]))
         run.declared += verdict.declared
         run.minted.setdefault(ours["tool"], set()).update(ours["minted"])
     for name, twin in (("python", reference), ("candidate", candidate)):
