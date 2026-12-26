@@ -845,3 +845,15 @@ def test_audit_expiry_does_not_replace_fatal_or_cancellation_signals(vault, monk
     finally:
         request_budget.reset_current(token)
     assert caught.value is failure
+
+
+def test_a_page_outside_the_managed_folder_that_cannot_be_read_leaves_the_link_count_unknown(vault):
+    page = vault / "Reference" / "Gauge readings.md"
+    page.parent.mkdir(exist_ok=True)
+    page.write_text("---\ntitle: River gauge\n---\n")
+    measured = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
+    assert measured["broken_wikilink"]["status"] == "complete"
+
+    page.write_bytes(b"---\ntitle: River \xff\n---\n")
+    checks = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
+    assert checks == {"broken_wikilink": {"status": "unknown", "count": None}}

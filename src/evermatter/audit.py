@@ -792,7 +792,7 @@ def audit(
     link_categories = selected & {"broken_wikilink", "forward_reference"}
     with stage(link_categories, uses_pages=True) as run:
         if run:
-            findings.extend(_check_wikilinks(vault_root, pages, link_categories))
+            findings.extend(_check_wikilinks(vault_root, pages, link_categories, coverage=measured_coverage))
     with stage('orphan_entity', uses_pages=True) as run:
         if run:
             from . import epistemic_graph
@@ -828,7 +828,7 @@ def audit(
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
     with stage('unresolved_source_citation', uses_pages=True) as run:
         if run:
-            findings.extend(_check_unresolved_source_citations(vault_root, pages))
+            findings.extend(_check_unresolved_source_citations(vault_root, pages, coverage=measured_coverage))
     with stage('index_drift') as run:
         if run:
             findings.extend(_check_index_drift(vault_root, coverage=measured_coverage))
@@ -913,6 +913,7 @@ def audit(
                     retain_reflected=retain_reflected_observations,
                     cursors_out=backfill_cursors,
                     status_basis=status_basis,
+                    coverage=measured_coverage,
                 )
             )
             if collect_counts and backfill_cursors:
@@ -967,7 +968,7 @@ def audit(
             findings.extend(_check_relation_debt(vault_root, pages, status_basis=status_basis))
     with stage(RELATIONSHIP_ORPHAN) as run:
         if run:
-            findings.extend(_check_relationship_orphans(vault_root))
+            findings.extend(_check_relationship_orphans(vault_root, coverage=measured_coverage))
     with stage(RELATION_GENERIC_SHARE_CATEGORY) as run:
         if run:
             from . import relation_census
@@ -3579,8 +3580,14 @@ def _check_wikilinks(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
     selected: set[str],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
+
+    def unreadable(_path: Path) -> None:
+        # A page that cannot be read hides the title that a link may name.
+        if coverage is not None:
+            coverage.update(dict.fromkeys(selected, "unknown"))
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
     # folders outside the managed root (read-only material), plus `_Schema/`.
@@ -3593,7 +3600,8 @@ def _check_wikilinks(
     from . import find_corpus
 
     for source in find_corpus.corpus_sources(
-        vault_root, "vault", lambda **walk: vault_module.walk_vault_md(vault_root, **walk)
+        vault_root, "vault",
+        lambda **walk: vault_module.walk_vault_md(vault_root, on_unreadable=unreadable, **walk),
     ):
         md_path = source.path
         request_budget.checkpoint()
@@ -3610,6 +3618,7 @@ def _check_wikilinks(
         try:
             text = source.read_text()
         except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+            unreadable(md_path)
             continue
         fm, _, _ = parse_frontmatter(text)
         title = fm.get("title") if isinstance(fm, dict) else None
@@ -3761,6 +3770,7 @@ def _check_wikilinks(
 def _check_unresolved_source_citations(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Report explicit compiled source claims through the writer's validator."""
     from . import memory_refs, record_governance
@@ -3780,6 +3790,8 @@ def _check_unresolved_source_citations(
         try:
             markdown, _guard = vault_module.read_guarded_text(root, page.path)
         except (OSError, UnicodeError, vault_module.PathGuardError):
+            if coverage is not None:
+                coverage["unresolved_source_citation"] = "unknown"
             continue
         inspection = source_closure.inspect_source_closure(
             root,
@@ -4875,10 +4887,13 @@ def _check_embedding_drift(
     findings: list[AuditFinding] = []
     from . import index_paths
 
-    sidecar = index_paths.sidecar_path(vault_root)
-    if not sidecar.exists():
+    def unmeasured() -> None:
         if coverage is not None:
             coverage["embedding_drift"] = "unknown"
+
+    sidecar = index_paths.sidecar_path(vault_root)
+    if not sidecar.exists():
+        unmeasured()
         return findings
     import sqlite3
 
@@ -4887,8 +4902,7 @@ def _check_embedding_drift(
     try:
         conn = sqlite3.connect(sidecar)
     except sqlite3.Error:
-        if coverage is not None:
-            coverage["embedding_drift"] = "unknown"
+        unmeasured()
         return findings
     try:
         try:
@@ -4896,8 +4910,7 @@ def _check_embedding_drift(
                 "SELECT file_path, MAX(file_mtime) FROM chunks GROUP BY file_path"
             ).fetchall()
         except sqlite3.Error:
-            if coverage is not None:
-                coverage["embedding_drift"] = "unknown"
+            unmeasured()
             return findings
     finally:
         conn.close()
@@ -4914,6 +4927,7 @@ def _check_embedding_drift(
                 missing = not os.path.lexists(vault_root.joinpath(*PurePosixPath(safe_rel).parts))
             except OSError:
                 missing = False
+                unmeasured()
             if not missing:
                 continue
             # File removed in vault but still in sidecar: surface that too.
@@ -4930,6 +4944,7 @@ def _check_embedding_drift(
         try:
             disk_mtime = abs_path.stat().st_mtime
         except OSError:
+            unmeasured()
             continue
         if not recall_policy.is_recall_candidate(vault_root, abs_path):
             continue
@@ -4983,7 +4998,10 @@ def _check_embedding_drift(
         if scope == "vault" and not access.is_indexable(vault_root, rel):
             continue
         page = find_module._CACHE.get(md, vault_root)
-        if page is None or not embeddings_module.chunk_text(page.title, page.body):
+        if page is None:
+            unmeasured()
+            continue
+        if not embeddings_module.chunk_text(page.title, page.body):
             continue  # empty / no-chunk file — the embedder skips it too
         findings.append(
             AuditFinding(
@@ -5234,7 +5252,9 @@ def _unit_referrer_findings(vault_root: Path, *, owner: bool) -> Iterator[AuditF
             )
 
 
-def _check_relationship_orphans(vault_root: Path, *, stored_only: bool = False) -> Iterator[AuditFinding]:
+def _check_relationship_orphans(
+    vault_root: Path, *, stored_only: bool = False, coverage: dict[str, str] | None = None,
+) -> Iterator[AuditFinding]:
     """The owner rehearsal needs every stored endpoint before the display groups detached links."""
     from . import unit_edges
     from .governance import egress
@@ -5260,6 +5280,8 @@ def _check_relationship_orphans(vault_root: Path, *, stored_only: bool = False) 
         try:
             return unit_edges._external_endpoint(vault_root, path)
         except unit_edges._RelationshipReadUnavailable:
+            if coverage is not None:
+                coverage[RELATIONSHIP_ORPHAN] = "unknown"
             return None
 
     with read.snapshot(vault_root) as view:
@@ -6830,6 +6852,7 @@ def _check_unreflected_observations(
     retain_reflected: bool = False,
     cursors_out: dict[str, str] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Claimed compiled/Evidence observations with no reflecting record.
 
@@ -6882,6 +6905,8 @@ def _check_unreflected_observations(
                 )
             except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
                 snapshot = None
+                if coverage is not None:
+                    coverage["unreflected_observations"] = "unknown"
             cached = collection_cache[collection] = (manifest, snapshot)
         return cached
 
