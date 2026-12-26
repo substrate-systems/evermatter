@@ -14,6 +14,7 @@ and acts on no key. Readiness reports the vault's mode, read from the store, and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -59,13 +60,17 @@ class RecordUnreadable(Exception):
 class Key:
     action: str
     id: str
+    retry_after: str | None = None
 
 
 def parse_key(raw: str) -> Key | None:
-    action, _, ident = raw.strip().partition(":")
+    action, _, suffix = raw.strip().partition(":")
+    retry_after, _, ident = suffix.rpartition(":")
+    if ":" in suffix and not re.fullmatch(r"[a-f0-9]{64}", retry_after):
+        return None
     if action not in _ACTIONS or not _SNAPSHOT_ID.fullmatch(ident):
         return None
-    return Key(action, ident)
+    return Key(action, ident, retry_after or None)
 
 
 def record_path(vault_root: Path) -> Path:
@@ -89,7 +94,22 @@ def read_record(vault_root: Path) -> dict:
             or not isinstance(record.get("consumed"), list) or not isinstance(record.get("attempts"), list)
             or not (record.get("last") is None or isinstance(record.get("last"), str))):
         raise RecordUnreadable("unknown shape")
+    attempts, consumed = record["attempts"], record["consumed"]
+    if (any(not isinstance(i, str) or not _SNAPSHOT_ID.fullmatch(i) for i in consumed)
+            or len(attempts) != min(len(consumed), _ATTEMPTS_KEPT)
+            or any(not isinstance(item, dict) or item.get("id") != ident
+                   or item.get("action") not in _ACTIONS or not isinstance(item.get("outcome"), str)
+                   or not item["outcome"] for item, ident in zip(attempts, consumed[-_ATTEMPTS_KEPT:], strict=True))
+            or record["last"] != KEY_INVALID and record["last"] != (attempts[-1]["outcome"] if attempts else None)):
+        raise RecordUnreadable("inconsistent attempt record")
     return record
+
+
+def _retry_after(record: dict) -> str | None:
+    # Expose an attempt reference to the operator without publishing the restic snapshot id on readiness.
+    if not record["attempts"] or record["last"] in (MIGRATED, ROLLED_BACK, ALREADY_STORE, ALREADY_FILE):
+        return None
+    return hashlib.sha256(("cell-store-retry:" + record["attempts"][-1]["id"]).encode("ascii")).hexdigest()
 
 
 def _write_record(vault_root: Path, record: dict) -> None:
@@ -139,11 +159,13 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         return record["last"]
     parsed = parse_key(key)
     if parsed is None:
+        if _retry_after(record):
+            return record["last"]
         if record["last"] != KEY_INVALID:
             record["last"] = KEY_INVALID
             _write_record(vault_root, record)
         return KEY_INVALID
-    if parsed.id in record["consumed"]:
+    if parsed.id in record["consumed"] or parsed.retry_after != _retry_after(record):
         return record["last"]
     record["consumed"] = [*record["consumed"], parsed.id]
     _attempt(record, parsed, STARTED)
@@ -251,10 +273,13 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     except Exception:  # noqa: BLE001 - an unreadable mode is reported, never guessed
         current = UNKNOWN
     try:
-        last = read_record(vault_root)["last"] or None
+        record = read_record(vault_root)
     except RecordUnreadable:
-        last = UNKNOWN
-    return {"mode": current, "last_outcome": last}
+        return {"mode": current, "last_outcome": UNKNOWN}
+    block = {"mode": current, "last_outcome": record["last"]}
+    if retry := _retry_after(record):
+        block["retry_after"] = retry
+    return block
 
 
 def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:

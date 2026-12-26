@@ -792,6 +792,7 @@ class ClusterConfig:
     # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
     # roll back, which stay out of `migrate` while listed.
     store_backup_checks: bool = False
+    store_migration_retry_after: dict[str, str] = field(default_factory=dict)
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
@@ -931,13 +932,17 @@ class ClusterConfig:
                 or len(set(selection)) != len(selection)
             ):
                 raise ValueError("a store migration selection is a list of unique base32 cell IDs")
+        retries = self.store_migration_retry_after
+        if not isinstance(retries, dict) or len(retries) > 1024 or any(
+            not isinstance(cell, str) or not db.CELL_ID_RE.fullmatch(cell)
+            or not isinstance(attempt, str) or not SNAPSHOT_ID_RE.fullmatch(attempt)
+            for cell, attempt in retries.items()
+        ):
+            raise ValueError("store migration retries must map cell IDs to failure references")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:
-            # Every upgrade hold admits each file-mode cell again, so a fleet default would retry every failed
-            # cell across the fleet, each retry a new 14-day restore point. Lift this when 7.5 stops that.
-            raise ValueError("the store migration fleet default stays false until make-vault-store-canonical "
-                             "task 7.5 stops re-admitting a cell whose last attempt failed; list the cells instead")
+            raise ValueError("the store migration fleet default stays false; list the cells instead")
 
     @property
     def reads_media_keys(self) -> bool:
@@ -3882,12 +3887,16 @@ async def _store_migration_pins(
         return {}
     pins: dict[str, str] = {}
     for cell_id in addresses:
-        mode = cell_readiness.vault_store_state(answers[cell_id])[0] if cell_id in answers else None
-        action = cluster_config.store_migration_action(cell_id, mode) if mode is not None else None
+        body = answers.get(cell_id) or b""
+        mode, outcome = cell_readiness.vault_store_state(body)
+        action = cluster_config.store_migration_action(cell_id, mode)
+        retry = cluster_config.store_migration_retry_after.get(cell_id)
+        if action and not cell_readiness.store_attempt_allowed(body, outcome, retry):
+            action = None
         logger.info("cellctl: cell %s starts an upgrade in vault mode %s; store migration: %s", cell_id,
                     mode or cell_readiness.VAULT_UNKNOWN, action or "none")
         if action is not None:
-            pins[cell_id] = action
+            pins[cell_id] = f"{action}:{retry}" if retry else action
     return pins
 
 

@@ -45,11 +45,19 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **WHEN** the volume cannot hold the migration's staged databases and projection
 - **THEN** the cell keeps file mode and records `CELL_STORE_SPACE_SHORT`
 
-#### Scenario: A listed cell that stays in file mode is admitted again
+#### Scenario: A listed cell keeps its failure until the operator permits one retry
 
-- **WHEN** a cell listed in `storeMigrationCellIds` is in file mode at its next hold, because its last attempt failed or a restore returned file mode
-- **THEN** cellctl admits it again under a new restore point
-- **AND** the operator stops the retry by removing the cell from the list or listing it for rollback
+- **WHEN** the last migration or rollback failed, was interrupted or has an unknown outcome
+- **THEN** a later upgrade SHALL pin no store action and request no migration restore point, even after the operator removes and restores the list entry
+- **AND** an ordinary upgrade leaves the outcome intact
+- **AND** after repair the operator may map the listed cell to the failure's readiness reference `vault_store.retry_after` in `storeMigrationRetryAfter`
+- **AND** only a matching reference admits a retry and cell-init checks it again before consuming the new restore point
+- **AND** an unreadable record permits no retry and a later failure needs its own reference
+
+#### Scenario: A restore returns a successfully migrated cell to files
+
+- **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
+- **THEN** it may migrate under a new restore point
 
 ### Requirement: cell-init acts at most once on each key on one volume
 

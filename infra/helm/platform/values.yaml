@@ -214,8 +214,10 @@ cellctl:
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check.
   storeBackupChecks: false
-  # true admits every cell, including a cell created later. The chart schema and cellctl refuse true until
-  # make-vault-store-canonical task 7.5 stops re-admitting a cell whose last attempt failed.
+  # After repair, map a listed cell ID to its current vault_store.retry_after from readiness.
+  # Remove the entry after the attempt. It cannot grant another retry.
+  storeMigrationRetryAfter: {}
+  # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false
   # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
   storeMigrationRollbackCellIds: []

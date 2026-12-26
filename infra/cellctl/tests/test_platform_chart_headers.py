@@ -2368,21 +2368,22 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     for name, value in cellctl_env().items():
         monkeypatch.setenv(name, value)
     dark = main.build_cluster_config()
-    assert not dark.store_backup_checks
+    assert not dark.store_backup_checks and not dark.store_migration_retry_after
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
             dark.store_migration_rollback_cell_ids) == ((), False, ())
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
     for name, value in cellctl_env("--set", "cellctl.storeBackupChecks=true",
+                                   "--set-json", "cellctl.storeMigrationRetryAfter=" + json.dumps({canary: "c" * 64}),
                                    "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
-    assert listed.store_backup_checks
+    assert listed.store_backup_checks and listed.store_migration_retry_after == {canary: "c" * 64}
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
-    # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
+    # The fleet stays off even when a cell can retry.
     for value, bad in (("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(bad)}")

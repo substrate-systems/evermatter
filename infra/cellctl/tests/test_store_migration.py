@@ -104,12 +104,10 @@ async def test_only_listed_cells_pin_migrate() -> None:
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
 
 
-def test_the_fleet_default_is_refused_until_a_failed_cell_stops_being_readmitted() -> None:
-    """Defect: the fleet default admits every file-mode cell at each hold, so each failed cell retries across the
-    fleet with a new restore point every time."""
+def test_the_fleet_default_stays_off() -> None:
     with pytest.raises(ValueError) as refused:
         dataclasses.replace(_cluster_config(), store_migration_fleet_default=True)
-    assert "make-vault-store-canonical task 7.5" in str(refused.value)
+    assert "fleet default stays false" in str(refused.value)
 
 
 async def test_a_listed_rollback_cell_pins_rollback_and_never_migrate() -> None:
@@ -426,3 +424,32 @@ async def test_a_refused_restore_point_backup_falls_back_to_none_and_drops_the_a
         assert ("patch_annotations", namespace_name(CELL), {STORE_MIGRATION_ANNOTATION: None}) in cluster.events
     finally:
         await connection.close()
+
+
+@pytest.mark.parametrize("outcome", ["CELL_STORE_SPACE_SHORT", "CELL_STORE_INTERRUPTED", "unknown", "OTHER_REFUSAL", 9])
+async def test_a_failure_never_buys_another_restore_point_by_itself(outcome) -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": outcome}}).encode()
+    assert await pins(config, {CELL: answer}) == {}
+
+
+async def test_the_operator_can_retry_only_the_named_failure() -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL, OTHER),
+                                 store_migration_retry_after={CELL: POINT})
+
+    def failure(ref):
+        return json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_INTERRUPTED",
+                                           "retry_after": ref}}).encode()
+
+    assert await pins(config, {CELL: failure(POINT), OTHER: failure(POINT)}) == {CELL: f"migrate:{POINT}"}
+    assert await pins(config, {CELL: failure("d" * 64)}) == {}
+    assert await pins(config, {CELL: readiness("file")}) == {}
+    decision = step(restic_hold(statefulset_store_migration=f"migrate:{POINT}", backup_job_succeeded=True,
+                                backup_job_snapshot_id="a" * 64, backup_job_retention="restore-point"))
+    assert secret_data(rendered(decision))["store-migration"] == f"migrate:{POINT}:" + "a" * 64
+
+
+async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
+    assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
