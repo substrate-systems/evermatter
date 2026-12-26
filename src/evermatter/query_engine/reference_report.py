@@ -16,6 +16,7 @@ from contextlib import closing
 from .. import context_refs
 from ..collection_store import connection, reference_index, typed_storage
 from ..structured_collections import (
+    ReferenceValue,
     _profile_item_ref,
     declared_links,
     declared_references,
@@ -28,6 +29,7 @@ from .errors import QueryError
 from .reference_resolution import unresolved_values
 
 _WARN_VALUES = 5
+_EXAMPLE_VALUES = 5
 _UNAVAILABLE = {"COLLECTION_NOT_FOUND", "QUERY_FIELD_UNAVAILABLE", "QUERY_UNAVAILABLE"}
 
 
@@ -90,12 +92,10 @@ def check_collection(root, store_path, collection_id, *, handle=None) -> list:
         return [{"incomplete": error.code}]
 
 
-def _check_collection(session, collection_id, *, sample_rows=0, skip=()):
-    """Yield each finished declaration. The audit keeps earlier fields if a later scan stops."""
+def _check_collection(session, collection_id):
+    """Yield the ordinary inspection result for each reference declaration."""
     manifest = session.admit_lookup(collection_id).manifest
     for declaration in declared_references(manifest.schema):
-        if declaration.dotted in skip:
-            continue
         try:
             bound = reference_resolution.bind(session, collection_id, declaration.dotted)
         except QueryError as error:
@@ -103,41 +103,50 @@ def _check_collection(session, collection_id, *, sample_rows=0, skip=()):
                 raise
             yield {"reference": declaration.dotted, "state": "unavailable"}
             continue
-        args = session, collection_id, declaration.sources, declaration.values
-        # Rows holding the same values collapse, so the first scan keeps only distinct value sets.
-        held: Counter = Counter()
-        state_bytes = 0
-        for _, _, values in _field_rows(*args):
-            if values:
-                if sample_rows and values not in held:
-                    state_bytes += sum(len(reference_text(value).encode("utf-8")) + 64 for value in values)
-                    if state_bytes > session.limits.max_state_bytes:
-                        raise QueryError("QUERY_COST_LIMIT")
-                held[values] += 1
-        distinct = {value for values in held for value in values}
-        resolved = bound.resolve(sorted(distinct, key=reference_sort_key))
-        pairs: Counter = Counter()
-        unresolved_rows = 0
-        for values, rows in held.items():
-            failed = [value for value in values if resolved[value] is None]
-            if not sample_rows:
-                pairs.update({(declaration.dotted, value): rows for value in failed})
-            unresolved_rows += rows if failed else 0
-        with_values = sum(held.values())
-        entry = {"reference": declaration.dotted, "collection": bound.collection_id,
-                 "state": "available", "rows_with_values": with_values,
-                 "resolved_rows": with_values - unresolved_rows, "unresolved_rows": unresolved_rows}
-        if sample_rows:
-            failed_values = {value for value in resolved if resolved[value] is None}
-            entry["row_ids"], entry["rows"] = _failing_rows(
-                manifest, _field_rows(*args, with_row_id=True) if failed_values else (),
-                lambda values, missing=failed_values: [reference_text(value) for value in values if value in missing],
-                sample_rows,
-            )
-        else:
-            entry.update(distinct_values=len(distinct), unresolved_values=unresolved_values(pairs))
-        session.check()
-        yield entry
+        yield _check_reference(session, manifest, declaration, bound)
+
+
+def _check_reference(session, manifest, declaration, bound, *, sample_rows=0):
+    """Read one declared reference, with optional row examples for the audit."""
+    args = session, manifest.collection_id, declaration.sources, declaration.values
+    # Rows holding the same values collapse, so the first scan keeps only distinct value sets.
+    held: Counter = Counter()
+    state_bytes = 0
+    for _, _, values in _field_rows(*args):
+        if values:
+            if sample_rows and values not in held:
+                state_bytes += sum(
+                    64 + len(reference_text(value).encode("utf-8"))
+                    + (sum(len(key.encode("utf-8")) + len((part or "").encode("utf-8"))
+                           for key, part in value.parts) if isinstance(value, ReferenceValue) else 0)
+                    for value in values
+                )
+                if state_bytes > session.limits.max_state_bytes:
+                    raise QueryError("QUERY_COST_LIMIT")
+            held[values] += 1
+    distinct = {value for values in held for value in values}
+    resolved = bound.resolve(sorted(distinct, key=reference_sort_key))
+    pairs: Counter = Counter()
+    unresolved_rows = 0
+    for values, rows in held.items():
+        failed = [value for value in values if resolved[value] is None]
+        if not sample_rows:
+            pairs.update({(declaration.dotted, value): rows for value in failed})
+        unresolved_rows += rows if failed else 0
+    with_values = sum(held.values())
+    entry = {"reference": declaration.dotted, "collection": bound.collection_id,
+             "state": "available", "rows_with_values": with_values,
+             "resolved_rows": with_values - unresolved_rows, "unresolved_rows": unresolved_rows}
+    if sample_rows:
+        failed_values = {value for value in resolved if resolved[value] is None}
+        entry["row_ids"], entry["rows"] = _failing_rows(
+            manifest, _field_rows(*args, with_row_id=True) if failed_values else (),
+            lambda values: [value for value in values if value in failed_values], sample_rows,
+        )
+    else:
+        entry.update(distinct_values=len(distinct), unresolved_values=unresolved_values(pairs))
+    session.check()
+    return entry
 
 
 def _field_rows(session, collection_id, fields, extract, *, with_row_id=False):
@@ -169,7 +178,14 @@ def _failing_rows(manifest, rows, failed, limit):
             row_ids.add(row_id)
             if len(examples) < limit:
                 ref = _profile_item_ref(manifest.semantic_profile, manifest.collection_id, key)
-                examples.append({"row": context_refs.emitted(ref), "values": list(dict.fromkeys(bad))})
+                distinct = list(dict.fromkeys(bad))
+                example = {"row": context_refs.emitted(ref), "values": [
+                    dict(value.parts) if isinstance(value, ReferenceValue) else value
+                    for value in distinct[:_EXAMPLE_VALUES]
+                ]}
+                if len(distinct) > _EXAMPLE_VALUES:
+                    example["values_omitted"] = len(distinct) - _EXAMPLE_VALUES
+                examples.append(example)
     return row_ids, examples
 
 

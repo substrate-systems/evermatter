@@ -58,6 +58,9 @@ PROFILES = {
     # which also sets the wall bound, so a read near its row cap titles its slices on a loaded host.
     "census": {"timeout_ms": 5000, "max_row_visits": 100_000, "max_temp_bytes": 64 * _MIB,
                "max_groups": 1000, "max_state_bytes": 8 * _MIB},
+    # The row link audit admits the source rows and pays once per distinct value in each field.
+    "row_link_audit": {"timeout_ms": 10_000, "max_row_visits": 200_000, "max_temp_bytes": 64 * _MIB,
+                       "max_groups": 1000, "max_state_bytes": 32 * _MIB},
 }
 #: The default wall-clock bound on any query deadline (`wall_backstop_ms`). The budget counts the request
 #: thread's CPU, so time spent waiting for the GIL behind in-process background threads is not the query's

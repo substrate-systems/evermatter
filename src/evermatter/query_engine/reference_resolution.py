@@ -180,8 +180,9 @@ def resolve_row(session, ref: tuple[str, str, str]) -> ResolvedRow | None:
         if error.code == "COLLECTION_NOT_FOUND":
             return None
         raise
-    if (lookup.manifest.semantic_profile != profile or lookup.source is not derived_rows.STORE
-            or lookup.plan.item_key_withheld):
+    if not admits_item_keys(lookup.manifest, lookup.plan, stored=lookup.source is derived_rows.STORE):
+        return None
+    if lookup.manifest.semantic_profile != profile:
         return None
     session.check()
     row = session.connection.execute(
@@ -195,6 +196,11 @@ def resolve_row(session, ref: tuple[str, str, str]) -> ResolvedRow | None:
 def label_fields(lookup) -> tuple[str, ...]:
     """The natural-key fields that may name a row of this lookup to its caller; none when the key is withheld."""
     return key_label_fields(lookup.manifest, lookup.plan)
+
+
+def admits_item_keys(manifest, plan, *, stored=True):
+    """Whether a row ref can be resolved by item key, regardless of which fields can label it."""
+    return stored and not manifest.derived and not plan.item_key_withheld
 
 
 def key_label_fields(manifest, plan) -> tuple[str, ...]:
@@ -220,12 +226,18 @@ def row_label(session, row: ResolvedRow) -> str:
     return label_of(session.read_by_view(values), fields, session.read_by_view(row.item_key))
 
 
-def row_ids_for_keys(connection, items, collection_id, keys):
-    """Look up a collection's item keys together, without a statement per key."""
-    return dict(connection.execute(
-        f"SELECT item_key,row_id FROM {items} WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
-        (collection_id, json.dumps(keys)),
-    ).fetchall())
+def row_ids_for_keys(connection, items, collection_id, keys, *, check):
+    """Look up item keys in batches that fit the query connection's bound string size."""
+    from .runtime import _ADMISSION_BATCH
+
+    rows = {}
+    for offset in range(0, len(keys), _ADMISSION_BATCH):
+        check()
+        rows.update(connection.execute(
+            f"SELECT item_key,row_id FROM {items} WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
+            (collection_id, json.dumps(keys[offset:offset + _ADMISSION_BATCH])),
+        ).fetchall())
+    return rows
 
 
 class _RowLabeller:
@@ -233,6 +245,7 @@ class _RowLabeller:
         self.session = session
         self._rows: dict[tuple[str, str, str], ResolvedRow | None] = {}
         self._unavailable: set[str] = set()
+        self._unreadable_keys: set[str] = set()
 
     def __call__(self, ref: tuple[str, str, str]) -> Callable[[], str] | None:
         found = self._rows[ref] if ref in self._rows else resolve_row(self.session, ref)
@@ -241,14 +254,18 @@ class _RowLabeller:
     def unavailable(self, ref: tuple[str, str, str]) -> bool:
         return ref[1] in self._unavailable
 
-    def prime(self, refs: Iterable[tuple[str, str, str]]) -> None:
+    def unreadable_keys(self, ref: tuple[str, str, str]) -> bool:
+        return ref[1] in self._unreadable_keys
+
+    def prime(self, refs: Iterable[tuple[str, str, str]], *, other_visits: int = 0) -> None:
         """Resolve the distinct refs together. A withheld or absent collection is unavailable in either case."""
         grouped: dict[str, set[tuple[str, str, str]]] = {}
         for ref in refs:
             if ref not in self._rows:
                 grouped.setdefault(ref[1], set()).add(ref)
+        # Refuse the field before it takes any of the next field's visit allowance.
+        self.session.charge_visits(other_visits + sum(map(len, grouped.values())))
         for collection_id, group in grouped.items():
-            self.session.charge_visits(len(group))
             found = self._release(collection_id, group)
             self._rows.update((ref, found.get(ref)) for ref in group)
 
@@ -260,13 +277,13 @@ class _RowLabeller:
                 raise
             self._unavailable.add(collection_id)
             return {}
-        if (lookup.source is not derived_rows.STORE or lookup.plan.item_key_withheld
-                or lookup.plan.natural_key_withheld):
-            self._unavailable.add(collection_id)
+        if not admits_item_keys(lookup.manifest, lookup.plan, stored=lookup.source is derived_rows.STORE):
+            self._unreadable_keys.add(collection_id)
             return {}
         profile = lookup.manifest.semantic_profile
         keys = sorted(key for kind, _, key in refs if kind == profile)
-        rows = row_ids_for_keys(self.session.connection, lookup.source.items, collection_id, keys) if keys else {}
+        rows = row_ids_for_keys(self.session.connection, lookup.source.items, collection_id, keys,
+                                check=self.session.check)
         released = rows_released(self.session, lookup, rows.values())
         return {(profile, collection_id, key): ResolvedRow(lookup, row_id, key)
                 for key, row_id in rows.items() if row_id in released}

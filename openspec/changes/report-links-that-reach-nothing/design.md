@@ -1,17 +1,14 @@
 ## Context
 
-Collection inspection already resolves declared references by natural key. The link projector resolves page and row links, including links inside arrays and objects.
-
-## Goals / Non-Goals
-
-Give the owner one bounded audit call with confirmed failures and coverage. The audit excludes undeclared text, child table columns, Planning parent and area, and file and derived collection rows. It performs no repairs.
+Collection inspection resolves declared references by natural key. The link projector resolves row and page links, including members of arrays and objects.
 
 ## Decisions
 
-- Use one read session per stored collection, with one retry for busy collections at the end. Record each field as it completes, so a later refusal preserves earlier results.
-- Reuse the reference checker, link walker and projector. Batch distinct row keys and borrow the published page index without a cold corpus walk.
-- Use the existing query visit bound, aligned with the Records load target of 100,000 rows per collection. Leave time within the request for reporting incomplete coverage.
+- Discover collections outside the store borrow. Open one read session per stored collection and briefly wait before retrying busy collections at the end.
+- Reuse the reference checker and link projector. Batch row key lookups and borrow the published page index. The row check does not parse the page corpus.
+- Bound the work per collection by its source rows plus the distinct references across all fields. Bound retained state per field and keep time to report gaps.
+- Keep completed field results when a later field reaches a limit. Discard results from a read whose commit moved. Show out-of-scope entries separately from unchecked fields.
 
-## Risks / Trade-offs
+## Limits
 
-A capped report can leave work for a later call. A field with mixed coverage can still report confirmed failures. Its separate coverage entry gives a reason without counts.
+There is no continuation. A later call starts again, and a collection that always exceeds the bound stays unchecked here. For one collection, `records.inspect` gives counts for its declared references.

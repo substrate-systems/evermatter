@@ -14,10 +14,11 @@ through 50 and changes the actionable samples only, never the checks or the stor
 only when you pass it in `categories`, for example `list_review_items(categories=["duplicate_content"])`. The
 `maintenance.audit` operation takes the same `categories`.
 
-Use `maintenance.audit` with `categories=["row_link_reach"]` to find links that lead nowhere in stored rows.
-Open the rows listed for each field to correct their links. The report lists any fields and collections it could
-not check. External links, undeclared text, child table columns, Planning parent and area, and rows in file or
-derived collections are outside the check.
+Use `maintenance.audit` with `categories=["row_link_reach"]` to check declared links in stored rows, including child tables.
+Open the listed rows when you can confirm a link needs repair. An incomplete report gives the reasons for any unchecked fields or collections.
+Links to a list that is gone or not open to you appear separately, with the rows that hold them.
+The report lists link columns declared only for display as unchecked. The check excludes external links, text with no declared target, Planning parent and area, and file and derived collections.
+For one collection, use `records.inspect` for counts on its declared references.
 
 - **Orphans** — compiled pages with zero inbound links and zero outbound links beyond their `sources` block. Propose: link or archive.
 - **Broken wikilinks** — `[[X]]` where `X` does not resolve. The audit skips wikilinks inside fenced code blocks and inline code spans. A bare name resolves against filename stems and frontmatter `title:`, so a date-prefixed source with a matching title is not flagged. A link with an explicit non-`.md` extension (`[[…/scan.pdf]]`) resolves if that file exists on disk. Findings inside append-only trees (`Sources/`, `Evidence/`), which cannot be repaired in place, are `info`, which keeps them out of the actionable `warn` set. Propose: fix the path or create a stub entity.

@@ -2,28 +2,38 @@
 
 from __future__ import annotations
 
+import sqlite3
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import planning, record_formats, request_budget
+from . import context_refs, record_formats, request_budget
 from . import structured_collections as collections
 from .audit import ROW_LINK_REACH, AuditFinding
-from .collection_store import connection, ownership
-from .collection_store import runtime as store_runtime
+from .cli_ops import OpError
+from .collection_store import aliases, connection, ownership
 from .collection_store.preview import bound_writer, production_bound
+from .collection_store.types import reference_fields
 from .query_engine import reference_report, reference_resolution, runtime
 from .query_engine.errors import QueryError
 from .record_governance import _LinkProjector
 
 _EXAMPLES = 20
+_RETRY_PAUSE = 1.0
 _STAGE = f"audit.{ROW_LINK_REACH}"
-_EXTERNAL = "external, not checked"
+_EXTERNAL = "external link"
 _INDEX = "page index not ready"
-_UNAVAILABLE = "target unavailable"
+_AMBIGUOUS = "several pages match"
+_LIST = "point to a list that is gone or not open to you"
+_TARGET = "target unavailable"
+_SOURCE = "source collection or field unreadable"
 _TIMED_OUT = "timed out"
 _BUSY = "busy"
 _TOO_LARGE = "too large"
-_EXCLUSIONS = "Text fields that declare no target are not checked."
+_EXCLUSIONS = (
+    "Out of scope are external links, Planning parent and area, file and derived collections with link fields, "
+    "and text fields that declare no target."
+)
 
 
 def _reason(error):
@@ -37,29 +47,38 @@ def _reason(error):
         return _TIMED_OUT
     if code in ("QUERY_COST_LIMIT", "QUERY_RESULT_TOO_LARGE", "COLLECTION_DISCOVERY_LIMIT"):  # nosemgrep: ep-word-membership
         return _TOO_LARGE
-    return _UNAVAILABLE
-
-
-def _excluded_fields(manifest):
-    excluded = {table.field for table in manifest.child_tables}
-    if manifest.semantic_profile == "planning":
-        excluded.update(planning.HIERARCHY_FIELDS)
-    return excluded
+    return _SOURCE
 
 
 def _external(raw, kind):
     if not record_formats.is_vault_link_kind(kind):
         return True
     try:
-        url = urlsplit(raw)
+        scheme = urlsplit(raw).scheme
     except ValueError:
         return False
-    return url.scheme in ("http", "https") and bool(url.netloc)  # nosemgrep: ep-word-membership -- URL schemes
+    return bool(scheme) and scheme not in context_refs.SCHEMES
 
 
-def _check_link(session, manifest, field, spec, projector, label):
+def _source_fields(manifest):
+    hierarchy = reference_fields(manifest)
+    references = {ref.dotted: ref for ref in collections.declared_references(manifest.schema)
+                  if ref.path[0] not in hierarchy}
+    links = {name: spec for name, spec in manifest.schema.fields.items()
+             if name not in hierarchy and _LinkProjector.carries_links(spec)}
+    presentation_only = []
+    for table in manifest.child_tables:
+        parent = manifest.schema.fields.get(table.field)
+        members = parent.items.properties if parent is not None and parent.items is not None else {}
+        presentation_only.extend(f"{table.field}.{column.field}" for column in table.columns
+                                 if column.type == "link" and (column.field not in members
+                                      or not _LinkProjector.carries_links(members[column.field])))
+    return references, links, sorted(hierarchy), presentation_only
+
+
+def _check_link(session, manifest, field, spec):
     def values(decoded):
-        return tuple((raw, kind) for raw, kind in projector._link_values(decoded.get(field), spec) if raw)
+        return tuple((raw, kind) for raw, kind in _LinkProjector._link_values(decoded.get(field), spec) if raw)
 
     args = session, manifest.collection_id, (field,), values
     distinct: set[tuple[str, str | None]] = set()
@@ -76,195 +95,253 @@ def _check_link(session, manifest, field, spec, projector, label):
     internal = {value for value in distinct if not _external(*value)}
     raw_values = {raw for raw, _ in internal}
     refs = {raw: ref for raw in raw_values if (ref := collections.parse_row_ref(raw)) is not None
-            and projector._names_row(raw, ref)}
-    label.prime(refs.values())
-    projector.prime_links(raw_values)
-    missing: set[str] = set()
-    reason = _EXTERNAL if internal != distinct else None
+            and _LinkProjector._names_row(raw, ref)}
+    label = reference_resolution.row_labeller(session, batch=True)
+    label.prime(refs.values(), other_visits=len(raw_values) - len(refs))
+    operation = session._authorization
+    projector = _LinkProjector.create(
+        session._root, manifest, policy=operation.policy, cold_index="never",
+        authorize_path=operation.allows_file, authorize_paths=operation.allows_files,
+        row_label=label, link_text=session.link_text,
+    )
+    projector.retired_links = aliases.LinkTargets(session._root, report_refusals=True)
+    try:
+        projector.prime_links(raw_values)
+    except connection.RecordsSnapshotIneligible:
+        # A pinned row read can still check explicit paths and rows without borrowing the newer index.
+        pass
+    missing, unopened, reasons = set(), set(), set()
     for raw in raw_values:
         session.check()
-        if raw in refs and label.unavailable(refs[raw]):
-            reason = _UNAVAILABLE
-            continue
-        try:
-            reached = projector.resolve(raw, with_label=False).kind in ("page", "row")  # nosemgrep: ep-word-membership
-        except connection.RecordsSnapshotIneligible:
-            # A pinned row read cannot borrow the newer page index.
-            if reason != _UNAVAILABLE:
-                reason = _INDEX
-            continue
-        if reached:
-            continue
-        if projector.withheld_unchecked(raw):
-            if reason != _UNAVAILABLE:
-                reason = _INDEX
+        row = refs.get(raw)
+        if row is not None and label.unavailable(row):
+            unopened.add(raw)
+        elif row is not None and label.unreadable_keys(row):
+            reasons.add(_TARGET)
         else:
-            missing.add(raw)
-    ids, examples = reference_report._failing_rows(
-        manifest, reference_report._field_rows(*args, with_row_id=True) if missing else (),
-        lambda row: [value[0] for value in row if value[0] in missing and value in internal], _EXAMPLES,
-    )
-    return {"rows_with_values": filled, "unresolved_rows": len(ids), "row_ids": ids, "rows": examples}, reason
+            try:
+                result = projector.resolve(raw, with_label=False)
+            except connection.RecordsSnapshotIneligible:
+                reasons.add(_INDEX)
+                continue
+            except (OpError, connection.CollectionStoreError, collections.CollectionError, OSError) as error:
+                reason = _reason(error)
+                if reason == _TIMED_OUT or reason == _BUSY:
+                    raise
+                reasons.add(_TARGET)
+                continue
+            if projector.withheld_unchecked(raw):
+                reasons.add(_INDEX)
+            elif result.kind == "ambiguous":
+                reasons.add(_AMBIGUOUS)
+            elif result.kind == "none":
+                missing.add(raw)
+
+    def report(needles):
+        ids, examples = reference_report._failing_rows(
+            manifest, reference_report._field_rows(*args, with_row_id=True) if needles else (),
+            lambda row: [value[0] for value in row if value[0] in needles and value in internal], _EXAMPLES,
+        )
+        return {"rows_with_values": filled, "row_ids": ids, "rows": examples}
+
+    if unopened:
+        reasons.add(_LIST)
+    return report(missing), report(unopened), sorted(reasons), internal != distinct
 
 
-def _inventory(root):
-    writer = bound_writer(root)
-    proof = ownership.current(root, conn=None if writer is None else writer.connection,
-                              private=writer is not None and not production_bound(root))
-    manifests, unreadable = collections.discover_collections_with_errors(root, ownership_proof=proof)
-    stored = {entry["collection_id"] for entry in proof.entries}
-    return manifests, unreadable, stored, None if writer is None else writer.handle.path
+def _check_reference(session, manifest, declaration):
+    collection_id = manifest.collection_id
+    try:
+        bound = reference_resolution.bind(session, collection_id, declaration.dotted)
+    except QueryError as error:
+        if error.code == "COLLECTION_NOT_FOUND":
+            rows = reference_report._field_rows(session, collection_id, declaration.sources,
+                                               declaration.values, with_row_id=True)
+            ids, examples = reference_report._failing_rows(manifest, rows, lambda values: values, _EXAMPLES)
+            return None, {"row_ids": ids, "rows": examples}, [_LIST], False
+        if error.code in reference_report._UNAVAILABLE:
+            return None, None, [_TARGET], False
+        raise
+    result = reference_report._check_reference(session, manifest, declaration, bound, sample_rows=_EXAMPLES)
+    return result, None, [], False
 
 
-def _unchecked(manifest, reason, field=None):
+def _read_collection(root, store_path, handle, manifest, references, links, finished):
+    """Keep complete fields as they arrive. A moved pin invalidates this attempt's observations."""
+    collection_id = manifest.collection_id
+    limits = runtime.QueryLimits(profile="row_link_audit")
+    results = {}
+    stopped = None
+    try:
+        with reference_report._session(root, store_path, handle, collection_id, limits=limits) as session:
+            admitted = session.admit_lookup(collection_id, visit_rows=False)
+            if (admitted.plan.item_key_withheld
+                    or admitted.manifest.manifest_stable_hash != manifest.manifest_stable_hash):
+                return results, _SOURCE
+            for field in (*references, *links):
+                if field in finished:
+                    continue
+                declaration = references.get(field)
+                readable = (admitted.plan.admits_reference(declaration) if declaration is not None
+                            else field in admitted.plan.whole_fields)
+                try:
+                    try:
+                        if not readable:
+                            result = (None, None, [_SOURCE], False)
+                        elif declaration is not None:
+                            result = _check_reference(session, manifest, declaration)
+                        else:
+                            result = _check_link(session, manifest, field, links[field])
+                    except sqlite3.Error as error:
+                        session.check()
+                        raise runtime._sqlite_refusal(error) from error
+                except (QueryError, collections.CollectionError, OpError,
+                        connection.CollectionStoreError, request_budget.ReadBudgetExhausted) as error:
+                    reason = _reason(error)
+                    if reason == _TIMED_OUT or reason == _BUSY:
+                        stopped = reason
+                        break
+                    result = (None, None, [reason], False)
+                results[field] = result
+    except connection.CommitMoved:
+        return {}, _BUSY
+    except (QueryError, collections.CollectionError, OpError,
+            connection.CollectionStoreError, request_budget.ReadBudgetExhausted) as error:
+        return results, _reason(error)
+    return results, stopped
+
+
+def _entry(manifest, reason, field=None):
     name = {"collection": manifest.title, "path": manifest.path, "reason": reason}
     return name if field is None else {**name, "field": field}
 
 
-def _read_collection(root, store_path, handle, manifest, links, finished):
-    """Keep complete fields as they arrive. A moved pin invalidates this attempt's observations."""
-    collection_id = manifest.collection_id
-    limits = runtime.QueryLimits(profile="census")
-    results = {}
-    try:
-        with reference_report._session(root, store_path, handle, collection_id, limits=limits) as session:
-            admitted = session.admit_lookup(collection_id)
-            if admitted.plan.item_key_withheld:
-                return results, _UNAVAILABLE
-            excluded = _excluded_fields(manifest)
-            skip = set(finished) | {
-                ref.dotted for ref in collections.declared_references(admitted.manifest.schema)
-                if ref.path[0] in excluded
-            }
-            for entry in reference_report._check_collection(session, collection_id, sample_rows=_EXAMPLES,
-                                                             skip=skip):
-                results[entry["reference"]] = (entry, None) if entry["state"] == "available" else (None, _UNAVAILABLE)
-            label = reference_resolution.row_labeller(session, batch=True)
-            operation = session._authorization
-            projector = _LinkProjector.create(
-                root, manifest, policy=operation.policy, cold_index="never",
-                authorize_path=operation.allows_file, authorize_paths=operation.allows_files,
-                row_label=label, link_text=session.link_text,
-            )
-            for field, spec in links.items():
-                if field in finished:
-                    continue
-                results[field] = (_check_link(session, manifest, field, spec, projector, label)
-                                  if field in admitted.plan.whole_fields else (None, _UNAVAILABLE))
-    except connection.CommitMoved:
-        return {}, _BUSY
-    except (QueryError, collections.CollectionError, request_budget.ReadBudgetExhausted) as error:
-        return results, _reason(error)
-    return results, None
-
-
 def _finding(manifest, field, result):
-    count = result["unresolved_rows"]
+    count = len(result["row_ids"])
+    rows = "row" if count == 1 else "rows"
+    verb = "has" if count == 1 else "have"
     return AuditFinding(
         category=ROW_LINK_REACH, severity="warn", path=manifest.path,
-        detail=f"{count} {'row' if count == 1 else 'rows'} in {manifest.title} have a link that leads nowhere in {field}.",
+        detail=f"{count} {rows} in {manifest.title} {verb} a link that leads nowhere in {field}.",
         proposed_fix="Open the listed rows and correct their links.",
         meta={"collection": manifest.title, "field": field, "rows_filled": result["rows_with_values"],
               "rows_not_reaching": count, "rows": result["rows"], "total": count},
     )
 
 
-def _scan(root, manifests, unreadable, stored, store_path, budget):
-    writer = bound_writer(root)
-    handle = None if writer is None else writer.handle
+def _scan(root, manifests, unreadable, proof, store_path, handle, budget):
     unchecked = [{"path": entry.path, "reason": _reason(entry)} for entry in unreadable]
-    findings = []
-    checked = failed_rows = 0
-    retry = []
+    outside, findings, retry = [], [], []
+    checked = failed_rows = unopened_rows = 0
 
-    def collect(manifest, fields, links, done, *, again=False):
-        nonlocal checked, failed_rows
+    def collect(manifest, references, links, done, *, again=False):
+        nonlocal checked, failed_rows, unopened_rows
         if budget.remaining() <= 0:
-            budget.note_truncated(_STAGE)
             reason = _TIMED_OUT
-        elif store_path is None:
-            reason = _UNAVAILABLE
         else:
-            results, reason = _read_collection(root, store_path, handle, manifest, links, done)
+            results, reason = _read_collection(root, store_path, handle, manifest, references, links, done)
             done.update(results)
             if reason == _BUSY and not again:
-                retry.append((manifest, fields, links, done))
+                retry.append((manifest, references, links, done))
                 return
+        if reason == _TIMED_OUT:
+            budget.note_truncated(_STAGE)
 
-        row_ids: set[int] = set()
-        for field in fields:
-            result, skipped = done.get(field, (None, reason or _UNAVAILABLE))
-            if skipped is None:
-                checked += 1
-            else:
-                unchecked.append(_unchecked(manifest, skipped, field))
-            if result and result["unresolved_rows"]:
-                row_ids.update(result["row_ids"])
+        failures, unopened = set(), set()
+        for field in dict.fromkeys((*references, *links)):
+            result, unavailable, reasons, external = done.get(field, (None, None, [reason or _SOURCE], False))
+            if external:
+                outside.append(_entry(manifest, _EXTERNAL, field))
+            checked += not reasons
+            for gap in reasons:
+                entry = _entry(manifest, gap, field)
+                if gap == _LIST and unavailable is not None:
+                    unopened.update(unavailable["row_ids"])
+                    entry.update(total=len(unavailable["row_ids"]), rows=unavailable["rows"])
+                unchecked.append(entry)
+            if result and result["row_ids"]:
+                failures.update(result["row_ids"])
                 findings.append(_finding(manifest, field, result))
-        failed_rows += len(row_ids)
+        failed_rows += len(failures)
+        unopened_rows += len(unopened)
 
     for manifest in manifests:
-        excluded = _excluded_fields(manifest)
-        links = {name: spec for name, spec in manifest.schema.fields.items()
-                 if name not in excluded and _LinkProjector.carries_links(spec)}
-        references = (ref.dotted for ref in collections.declared_references(manifest.schema)
-                      if ref.path[0] not in excluded)
-        fields = (*references, *links)
-        if manifest.collection_id not in stored or manifest.derived:
+        references, links, hierarchy, presentation_only = _source_fields(manifest)
+        outside.extend(_entry(manifest, "collection hierarchy", field) for field in hierarchy)
+        if manifest.derived or manifest.collection_id not in proof:
             reason = "derived collection" if manifest.derived else "file collection"
-            unchecked.extend(_unchecked(manifest, reason, field) for field in fields or (None,))
-        elif fields:
-            collect(manifest, fields, links, {})
+            outside.extend(_entry(manifest, reason, field)
+                           for field in dict.fromkeys((*references, *links, *presentation_only)))
+        else:
+            unchecked.extend(_entry(manifest, "presentation-only link column", field) for field in presentation_only)
+            if references or links:
+                collect(manifest, references, links, {})
 
-    for manifest, fields, links, done in retry:
-        collect(manifest, fields, links, done, again=True)
+    if retry and (pause := min(_RETRY_PAUSE, budget.remaining() / 2)) > 0:
+        time.sleep(pause)
+    for manifest, references, links, done in retry:
+        collect(manifest, references, links, done, again=True)
 
-    report = {"unchecked": unchecked, "status": "partial" if unchecked else "complete"}
+    report = {"unchecked": unchecked, "out_of_scope": outside, "status": "partial" if unchecked else "complete"}
     if checked or not unchecked:
         report["fields_checked"] = checked
     if findings or checked or not unchecked:
         report.update(rows_not_reaching=failed_rows, fields_with_failures=len(findings))
+    if any(entry["reason"] == _LIST for entry in unchecked):
+        report["rows_pointing_to_unavailable_lists"] = unopened_rows
     return findings, report
 
 
 def check(root: Path):
-    """Reserve time to name every known field that could not be reached."""
+    """Discover outside the store borrow and reserve time to report every known gap."""
     with request_budget.bound_to(None), request_budget.leaving(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
         budget = request_budget.current()
         with request_budget.checking_budget(budget):
             try:
                 request_budget.checkpoint()
-                try:
-                    inventory = store_runtime.read_slice(root, lambda: _inventory(root))
-                except collections.CollectionError as error:
-                    if error.code != collections.STORE_UNAVAILABLE:
-                        raise
-                    inventory = _inventory(root)
+                manifests, unreadable = collections.discover_served(root)
+                writer = bound_writer(root)
+                proof = ownership.current(root, conn=None if writer is None else writer.connection,
+                                          private=writer is not None and not production_bound(root))
+                stored = {entry["collection_id"] for entry in proof.entries}
+                handle = None if writer is None else writer.handle
+                store_path = connection.store_path(root) if handle is None else handle.path
             except (collections.CollectionError, request_budget.ReadBudgetExhausted) as error:
-                return [], unchecked_inventory(_reason(error))
-            return _scan(root, *inventory, budget)
+                reason = _reason(error)
+                if reason == _TIMED_OUT:
+                    budget.note_truncated(_STAGE)
+                return [], unchecked_inventory(reason)
+            return _scan(root, manifests, unreadable, stored, store_path, handle, budget)
 
 
 def unchecked_inventory(reason=_TIMED_OUT):
-    return {"status": "partial", "unchecked": [{"scope": "collection catalogue", "reason": reason}]}
+    return {"status": "partial", "unchecked": [{"scope": "collection catalogue", "reason": reason}],
+            "out_of_scope": []}
 
 
 def summary(report):
     rows = report.get("rows_not_reaching")
+    partial = report["status"] == "partial"
+    unopened = report.get("rows_pointing_to_unavailable_lists")
     if rows:
         fields = report["fields_with_failures"]
         row_text = f"{rows} {'row' if rows == 1 else 'rows'}"
         field_text = f"{fields} {'field' if fields == 1 else 'fields'}"
-        first = f"{row_text} in {field_text} {'leads' if rows == 1 else 'lead'} nowhere."
-    elif report["status"] == "complete":
-        first = "All checked links reach their targets." if report["fields_checked"] else "There are no row link fields to check."
-    elif "fields_checked" in report:
-        first = "No links were found to lead nowhere in the fields checked."
+        outcome = f"{row_text} in {field_text} {'leads' if rows == 1 else 'lead'} nowhere"
     else:
-        first = "The row link check did not finish any field."
+        outcome = ""
+    if unopened is not None:
+        points = f"{unopened} {'row points' if unopened == 1 else 'rows point'} to a list that is gone or not open to you"
+        outcome = f"{outcome}, and {points}" if outcome else points
+    if partial:
+        first = f"The row link check is incomplete, and {outcome}." if outcome else "The row link check is incomplete."
+    elif rows:
+        first = outcome + "."
+    else:
+        first = "All checked links reach their targets." if report["fields_checked"] else "There are no row link fields to check."
     checked = report.get("fields_checked")
-    skipped = sum("field" in entry for entry in report["unchecked"])
-    coverage = f" {checked} fields checked, {skipped} not checked." if checked is not None else ""
+    skipped = len({(entry["path"], entry["field"]) for entry in report["unchecked"] if "field" in entry})
+    coverage = f" {checked} {'field' if checked == 1 else 'fields'} checked, {skipped} not checked." if checked is not None else ""
     if any("field" not in entry for entry in report["unchecked"]):
         coverage += " Some collections were not checked."
     return f"{first}{coverage} {_EXCLUSIONS}"

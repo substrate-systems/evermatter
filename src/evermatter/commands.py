@@ -4544,7 +4544,7 @@ def op_audit(
       Skips wikilinks inside fenced code blocks and inline code spans.
       Bare names resolve against filename stems AND frontmatter `title:`
       (so date-prefixed sources with a title match are not flagged).
-    - `row_link_reach` (opt-in): declared links in stored rows that lead nowhere, with rows to open.
+    - `row_link_reach` (opt-in): declared links in stored rows, with confirmed failures and coverage gaps.
     - `orphan_entity`: `Entities/...` file with no inbound wikilinks
     - `unprocessed_source`: source without a live citing derivative (no page
       in its `ingested_into:` is live and cites it in its own `sources:`)

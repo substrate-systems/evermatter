@@ -15,6 +15,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import partial
 from math import isfinite
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast, get_args
@@ -1554,13 +1555,15 @@ class _LinkProjector:
             self.retired_links = aliases.LinkTargets(self.root)
         return self.retired_links(target)
 
-    def _memory_target(self, identity: str) -> str | None:
+    def _memory_target(self, identity: str, *, raw: str | None = None) -> str | None:
         """The one page this reader may see holding `identity`, else None."""
         if self.owners_of is None:
             matches = self.memory_targets.get(identity, ())
             return matches[0] if len(matches) == 1 else None
         owners = self.owners_of(identity)
         if owners is None:
+            if raw is not None:
+                self._unchecked(raw)
             return None
         # Visibility is applied before uniqueness: a page the reader cannot see
         # neither makes a visible one ambiguous nor tells the reader it exists.
@@ -1859,7 +1862,7 @@ class _LinkProjector:
                 identity = memory_refs.canonical_id(raw)
                 if identity is None:
                     return False
-                target = self._memory_target(identity)
+                target = self._memory_target(identity, raw=raw)
                 if target is None:
                     return self._remember(f"memory:{identity}", False)
             elif (row := collections.parse_row_ref(raw)) is not None:
@@ -1879,46 +1882,50 @@ class _LinkProjector:
                 if not inner or inner.count("|") > 1:
                     return False
                 target_text = inner.split("|", 1)[0].strip().split("#", 1)[0].strip()
-                bare = "/" not in target_text
-                if bare and not self._candidate_index_available():
-                    return self._unchecked(raw)
-                # A bare title resolves over the borrowed generation filtered to the pages
-                # this reader may see. A path-shaped link never reads the borrowed index, so
-                # its verdict does not depend on which value came first; the pages that claim
-                # its path through their lineage count only when this reader may see them.
-                lend = self.borrowed is not None and bare
-                resolver = self.borrowed.resolver if lend else self.resolver
-                visible = self._visible if lend or not bare else None
-                try:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(),
-                        self.root,
-                        resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        strict=True,
-                        visible=visible,
-                    )
-                except vault.UnresolvedWikilinkError:
-                    canonical, _warning = vault.normalize_wikilink(
-                        inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
-                        targeted_namespace_contains=self._names_file,
-                        visible=visible, retired=self._retired_target,
-                    )
-                except vault.AmbiguousWikilinkError as error:
-                    self.ambiguous_pages[raw] = error.candidates
-                    return False
-                except vault.WikilinkError:
-                    return False
-                target = canonical.split("#", 1)[0] + ".md"
+                target = self._attachment_path(target_text)
+                if target is None:
+                    bare = "/" not in target_text
+                    if bare and not self._candidate_index_available():
+                        return self._unchecked(raw)
+                    # A bare title resolves over the borrowed generation filtered to the pages
+                    # this reader may see. A path-shaped link never reads the borrowed index, so
+                    # its verdict does not depend on which value came first; the pages that claim
+                    # its path through their lineage count only when this reader may see them.
+                    lend = self.borrowed is not None and bare
+                    resolver = self.borrowed.resolver if lend else self.resolver
+                    visible = self._visible if lend or not bare else None
+                    try:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(),
+                            self.root,
+                            resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            strict=True,
+                            visible=visible,
+                        )
+                    except vault.UnresolvedWikilinkError:
+                        canonical, _warning = vault.normalize_wikilink(
+                            inner.split("|", 1)[0].strip(), self.root, resolver=resolver,
+                            targeted_namespace_contains=self._names_file,
+                            visible=visible, retired=self._retired_target,
+                        )
+                    except vault.AmbiguousWikilinkError as error:
+                        self.ambiguous_pages[raw] = error.candidates
+                        return False
+                    except vault.WikilinkError:
+                        return False
+                    target = canonical.split("#", 1)[0] + ".md"
             elif "/" in raw and not raw.startswith(("/", "\\")):
-                canonical, _warning = vault.normalize_wikilink(
-                    raw, self.root, resolver=self.resolver,
-                    targeted_namespace_contains=self._names_file, visible=self._visible,
-                    retired=self._retired_target,
-                )
-                if not canonical or "#" in canonical:
-                    return False
-                target = canonical + ".md"
+                target = self._attachment_path(raw)
+                if target is None:
+                    canonical, _warning = vault.normalize_wikilink(
+                        raw, self.root, resolver=self.resolver,
+                        targeted_namespace_contains=self._names_file, visible=self._visible,
+                        retired=self._retired_target,
+                    )
+                    if not canonical or "#" in canonical:
+                        return False
+                    target = canonical + ".md"
             else:
                 return self._as_wikilink(raw)
             with call_spans.span("records.link_path_validation"):
@@ -1942,10 +1949,11 @@ class _LinkProjector:
             # see as far as that collection's governed rows release it (design §17).
             # Only a path names a retired item, which sits under its collection's folder; a bare title never
             # does, so it costs no store lookup.
-            return self._remember(
-                f"forward:{relative}",
-                "/" in target and self._retired_target(vault.wikilink_page_key(relative)) is not None,
-            )
+            retired = self._retired_target(vault.wikilink_page_key(relative)) if "/" in target else None
+            allowed = self._remember(f"forward:{relative}", retired is not None)
+            if allowed and retired is not None:
+                self.named_rows[raw] = partial(str, retired)
+            return allowed
         except (memory_refs.ReferenceError, vault.PathGuardError):
             return False
         if relative in self.verdicts:
@@ -1971,6 +1979,21 @@ class _LinkProjector:
                     connection.track_release_held(conn, entry["collection_id"])
             self.named_pages[raw] = relative
         return allowed
+
+    def _attachment_path(self, target: str) -> str | None:
+        """An explicit file name can open an attachment without the Markdown index."""
+        from .get_page import spellings
+
+        suffix = Path(target).suffix
+        if not suffix or suffix.lower() == ".md":
+            return None
+        for path in spellings(target):
+            try:
+                _, relative = vault.resolve_under_vault(self.root, path, must_exist=True, must_be_file=True)
+            except vault.VaultPathError:
+                continue
+            return relative
+        return None
 
     def _as_wikilink(self, raw: str) -> bool:
         """Decide a bare value as the wikilink `[[raw]]`, as a write does, so a title saved before its page
