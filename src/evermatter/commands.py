@@ -10231,8 +10231,9 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     the way it writes them (`edit_note` takes the shown form back; `vault.render_title_links`). The
     stored bytes, `content_hash` (the hash of the stored file) and `id` are not touched. Only a page
     released in full is shown this way: a lower release level returns a projection, not the page's
-    own text. A raw page (Source, Evidence) keeps its recorded text. A read never builds or copies a
-    resolver: it borrows the resident one, and with none current the links stay as stored.
+    own text. A raw page (Source, Evidence) keeps its recorded text. A caller's read never builds or copies a
+    resolver: it borrows the resident one, and with none current the links stay as stored. Only a read that
+    compares the two readers waits for one (`find.borrow_page_titles`).
     """
     if result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL:
         return result

@@ -1740,7 +1740,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
     }
-    // Only an unrestricted owner reaches this snapshot. Python adds stored links to page replies.
+    // Only an unrestricted owner reaches this snapshot. Python shows the stored links of a page and of its units in a page
+    // reply from the release after this one, and the engine has no such field yet. Until it does, those pages are Python's.
     if !matches!(admitted.part, Part::Unit(_)) {
         reader.unlinked_page(&page.path)?;
     }

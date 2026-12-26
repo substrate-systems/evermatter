@@ -10820,16 +10820,18 @@ def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None =
     """`borrow_query_resolver` for the links and pictures that a page read shows.
 
     A caller's own read never waits: with no current table it shows the links as stored. The read that repeats a
-    comparison (`read_door.asked_again`) waits for the one build, because only a current table can show whether the
-    read engine named the titles right.
+    comparison (`read_door.asked_again`) waits once for the one build, because only a current table can show whether the
+    read engine named the titles right. In store mode that is the corpus that the service warms anyway.
     """
-    from . import read_door
+    from . import read_door, semantic_contract
 
     root = Path(vault_root)
     resolver = borrow_query_resolver(root, visible, schedule_rebuild=schedule_rebuild)
-    if resolver is None and read_door.asked_again():
-        return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
-    return resolver
+    if resolver is not None or not read_door.asked_again() or read_door.has_left(read_door.COLD_TITLES):
+        return resolver
+    if find_corpus.store_serves(root) and semantic_contract.corpus_context_cache_enabled():
+        return await_store_title_resolver(root, COMPARED_TITLES_SECONDS)
+    return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
 
 
 def await_store_title_resolver(vault_root: Path, seconds: float):

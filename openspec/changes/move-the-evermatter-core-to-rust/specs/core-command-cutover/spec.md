@@ -317,7 +317,7 @@ The service's owner SHALL be able to give a command back to Python without a res
 The shadow's status SHALL name every reason that forbids a command's switch, and do so apart for the running release, which decides:
 - a difference in what a caller may see, in what a reply says or in what it tells of a failed save, and any class that the repository does not explain
 - fewer than 1,000 full comparisons or 100 different requests among them
-- less than 99.9% of the full comparisons equal
+- less than 99.9% equal among the full comparisons and all differences
 - more than one in ten of the core's answers without a full comparison, for whatever reason.
 
 #### Scenario: Every reply says something else
@@ -393,7 +393,7 @@ When two replies differ beside a change of the store, settings or access rules, 
 
 - **WHEN** a page is saved or closed between the two reads of a shadow, only the core names it, and the second pair agrees
 - **THEN** the status counts that read as undecided and as one without a full comparison, and it forbids no switch by itself
-- **AND** it forbids the switch when the second pair names the page again
+- **AND** it forbids the switch when the core names a page too many in the second pair as well
 
 #### Scenario: An earlier message or a date differs
 

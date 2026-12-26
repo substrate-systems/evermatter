@@ -371,6 +371,11 @@ def left_behind() -> None:
         marks.append(mark({"kind": BEHIND}))
 
 
+def has_left(kind: str) -> bool:
+    """Whether this read marked ``kind`` before, without a field of its own."""
+    return mark({"kind": kind}) in (_LEFT.get() or ())
+
+
 def marking() -> bool:
     """Whether a shadow asked what this read leaves to record."""
     return _LEFT.get() is not None

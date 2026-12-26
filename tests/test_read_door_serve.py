@@ -205,21 +205,30 @@ def test_a_served_read_leaves_the_rows_of_the_workers_own(ask, door, vault, tmp_
     assert noted == [([PAGE], "read")] * 2
 
 
-def test_only_a_read_that_repeats_a_comparison_waits_for_the_titles(vault, monkeypatch):
+@pytest.mark.parametrize("stored", (False, True), ids=("files", "store"))
+def test_only_a_read_that_repeats_a_comparison_waits_for_the_titles(vault, monkeypatch, stored):
     """Catches a page whose links nobody can ever check, because each save makes the worker's table of titles old and the
-    repeat comes before the next one. And a caller who waits for a table."""
+    repeat comes before the next one. And a caller who waits for a table, and a repeat that waits for each of its parts."""
     page, linked = vault / PAGE, vault / OTHER
-    for path, text in ((page, TEXT + "\nSee [[Knowledge Base/Notes/Insights/deploy]].\n"), (linked, TEXT)):
+    shown = "\nSee [[Knowledge Base/Notes/Insights/deploy]] and ![[Knowledge Base/Evidence/Photos/bay.png]].\n"
+    for path, text in ((page, TEXT + shown), (linked, TEXT)):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-    waits, builds = [], find.await_query_resolver_build
-    monkeypatch.setattr(find, "await_query_resolver_build", lambda root, seconds: waits.append(seconds) or builds(root, seconds))
+    if stored:
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+        _enter_store_mode(vault)
+    name = "await_store_title_resolver" if stored else "await_query_resolver_build"
+    waits, wait = [], getattr(find, name)
+    monkeypatch.setattr(find, name, lambda root, seconds: waits.append(seconds) or wait(root, seconds))
     monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
                         None if optional else schedule(root, optional=False))
     cold = read_door.mark({"kind": read_door.COLD_TITLES})
     find._RESOLVER_CACHE.clear()
     assert cold in _workers_marks(vault, PAGE) and waits == [], "control: there is no table, and the caller does not wait"
-    assert cold not in _workers_marks(vault, PAGE, again=True) and waits == [find.COMPARED_TITLES_SECONDS]
+    monkeypatch.setattr(find, name, lambda root, seconds: waits.append(seconds))
+    assert cold in _workers_marks(vault, PAGE, again=True) and waits == [find.COMPARED_TITLES_SECONDS], "one wait for both parts"
+    monkeypatch.setattr(find, name, wait)
+    assert cold not in _workers_marks(vault, PAGE, again=True)
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):
