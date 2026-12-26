@@ -413,8 +413,7 @@ def build_cluster_config() -> ClusterConfig:
         raise ValueError("store creation images must be a list")
     store_migration_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_CELL_IDS", "[]"))
     store_rollback_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS", "[]"))
-    store_immediate_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_IMMEDIATE_CELL_IDS", "[]"))
-    if not all(isinstance(ids, list) for ids in (store_migration_raw, store_rollback_raw, store_immediate_raw)):
+    if not isinstance(store_migration_raw, list) or not isinstance(store_rollback_raw, list):
         raise ValueError("store migration cell IDs must be a JSON array of cell IDs")
     store_migration_default = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_FLEET_DEFAULT", "false"))
     resources = ResourceSettings(
@@ -495,7 +494,6 @@ def build_cluster_config() -> ClusterConfig:
         store_migration_cell_ids=tuple(store_migration_raw),
         store_migration_fleet_default=store_migration_default,
         store_migration_rollback_cell_ids=tuple(store_rollback_raw),
-        store_migration_immediate_cell_ids=tuple(store_immediate_raw),
         job_egress_except=tuple(job_egress_except_raw.split(",")) if job_egress_except_raw else (),
         storage=build_storage_config(),
         alert_delivery_secret=build_alert_delivery_secret(),
