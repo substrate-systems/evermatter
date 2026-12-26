@@ -127,7 +127,7 @@ class Mounter:
         self.second, self.other = above.parent / "second", above.parent / "other"
         for place in (self.away, self.second, self.other):
             place.mkdir(exist_ok=True)
-        self.grounds = [self.root / "Outside", self.root / "Knowledge Base" / "Notes" / ".drafts", self.twin / "Outside"]
+        self.grounds = [self.root / "Outside", self.root / "Knowledge Base" / "Notes" / ".talk.parts", self.twin / "Outside"]
         for ground in (*self.grounds, self.away):
             for name in ("quay", "quay/inner", "tide log", ".git", ".git/hold"):
                 (ground / name).mkdir(parents=True, exist_ok=True)
@@ -309,7 +309,10 @@ class Mounter:
             return set(ASKED)
         for path in found:
             *folders, name = path.split("/")
-            if not name.endswith(".md") or folders[:1] == ["Knowledge Base"] and not any(at[0] == "." for at in folders):
+            dotted = [at for at in folders if at[0] == "."]
+            # No scan enters a hidden folder. A part folder has a dot too, and its pages are read.
+            hidden = any(not at.endswith(".parts") for at in dotted)
+            if not name.endswith(".md") or hidden or folders[:1] == ["Knowledge Base"] and not dotted:
                 continue
             # The vault can be mounted within itself, and then its stored pages are files outside the store too.
             stem = name[:-3]
