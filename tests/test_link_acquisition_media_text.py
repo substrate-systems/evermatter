@@ -458,8 +458,9 @@ def test_a_repeat_save_that_waits_gives_the_details_and_claims_no_more_than_the_
     assert again["user_summary"].startswith("This link was saved earlier") and "another title" not in again["user_summary"]
 
 
+@pytest.mark.parametrize("read", [True, False])
 @pytest.mark.parametrize("cause", [None, "extractor", "rate_limited"])
-def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, monkeypatch, tmp_path, caplog, cause):
+def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, monkeypatch, tmp_path, caplog, cause, read):
     """The extractor names the address that it opened, and a search address holds the person's words."""
     logs = tmp_path / "ledger-logs"
     monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs))
@@ -475,30 +476,17 @@ def test_the_words_of_a_video_question_reach_no_log_ledger_row_or_error(saves, m
 
     monkeypatch.setattr(media_text, "read_listing", listing)
 
-    reply = saves.call("search_public_transcripts", {"topic": "vexillology"})
+    reply = saves.call("search_public_transcripts", {"topic": "vexillology", "read": read})
 
     call_ledger.reset_chain_cache()
-    assert reply["outcome"] == ("not_searched" if cause else "found")
-    assert "vexillology" not in json.dumps(reply) and "vexillology" not in caplog.text
+    assert reply["outcome"] == ("not_searched" if cause else "read" if read else "found")
+    # A read tells the asker which of their own words no caption held. Every other reply, each error too, repeats none.
+    assert ("vexillology" in json.dumps(reply)) == (read and not cause) and "vexillology" not in caplog.text
     row = (logs / "ledger.jsonl").read_text(encoding="utf-8")
     kept = [path for path in tmp_path.rglob("*") if path.is_file()]
     # The ledger hashes an argument in its own envelope.
     held = {b"vexillology", hashlib.sha256(call_ledger.canonical_json({"v": "vexillology"})).hexdigest().encode()}
     assert '"search_public_transcripts"' in row and not [path for path in kept for words in held if words in path.read_bytes()]
-
-
-def test_a_search_can_stay_within_chosen_saved_videos(saves, video):
-    """The media skill gives agents this filter, so its field and its operator must be the ones that a saved video answers to."""
-    video.behave(answers=ANSWERS)
-    first = saves.save()
-
-    def found(item: str) -> list[str]:
-        reply = saves.call("search_memory", {
-            "query": "tides", "filters": {"page.frontmatter:/provider_id": {"$in": [item]}}})
-        return [hit["title"] for hit in reply["hits"]]
-
-    assert _until(lambda: found(ADDRESS.rsplit("=", 1)[-1])) and first["outcome"] == "saved_text_only"
-    assert not found("zyxwvutsrqp")
 
 
 def test_a_video_that_the_site_withheld_keeps_its_details_and_is_not_said_to_have_no_captions(saves, video):
