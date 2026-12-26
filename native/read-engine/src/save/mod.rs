@@ -140,6 +140,14 @@ pub enum Refusal {
     /// `registry_skew`, `args_unported`, `page_unported`, `store_closed`, `store_schema`, `identity_mismatch` and
     /// `deadline`.
     Engine(Reason),
+    /// The save gives a new field to a collection whose rows are kept as documents. Python builds its index again.
+    DocumentField,
+    /// Python is building an index of the collection, or the layout of its rows, and carries it on with each row.
+    IndexBuilding,
+    /// A value has no sort key in an index of the collection.
+    IndexValue,
+    /// The save changes the shape of a collection in a store that keeps a history of it, which Python alone writes.
+    ShapeHistory,
     /// The save would move a class of the access policy from one page to another.
     ClassScope,
     /// Python has still to derive the names or the classes of a page that the save writes, or could not read its file.
@@ -208,6 +216,10 @@ impl Refusal {
     pub fn as_str(self) -> &'static str {
         match self {
             Refusal::Engine(reason) => reason.as_str(),
+            Refusal::DocumentField => "document_field",
+            Refusal::IndexBuilding => "index_building",
+            Refusal::IndexValue => "index_value",
+            Refusal::ShapeHistory => "shape_history",
             Refusal::ClassScope => "class_scope",
             Refusal::LineageOwed => "lineage_owed",
             Refusal::NameRule => "name_rule",

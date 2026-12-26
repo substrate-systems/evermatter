@@ -319,9 +319,8 @@ pub(super) struct Point {
     txn: i64,
 }
 
-/// `timeline.histories` of one row, whose every version must have the layout that its collection has now.
+/// `timeline.histories` of one row. Every version of cells must have the layout that its collection has now.
 pub(super) fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
-    let Stored::Native(layout) = before.stored else { return Err(back(CollectionShape)) };
     let time = |text: String| Effective::parse(&text).ok_or_else(|| back(CollectionShape));
     let mut said = before.conn.prepare(
         "SELECT v.row_version,v.txn_id,t.commit_seq,t.committed_at,e.effective_at,t.transition_id FROM version_identity v \
@@ -333,7 +332,7 @@ pub(super) fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
     let (mut found, memo) = (Vec::new(), Memo::default());
     while let Some(row) = said.next()? {
         let (version, written, stated): (i64, String, Option<String>) = (row.get(0)?, row.get(3)?, row.get(4)?);
-        let values = row::read(before.conn, before.stored, layout, &memo, before.row, version)?;
+        let values = row::read(before.conn, before.stored, &memo, before.row, version)?;
         found.push(Version {
             txn: row.get(1)?,
             transition: row.get(5)?,

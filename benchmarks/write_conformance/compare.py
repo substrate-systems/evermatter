@@ -40,7 +40,7 @@ from evermatter.stored_rows import (
     unproved,
 )
 
-from .declared import NORMALISED
+from .declared import NORMALISED, ROLE_PAGES
 from .image import FILE, fields, signed_apart, taken_apart
 from .parts import whole
 
@@ -67,6 +67,20 @@ class Twin(stored_rows.Twin):
 
     def named(self, address: Address, row: Row | None) -> dict[str, Any]:
         values = {} if row is None else signed_apart(fields(self.columns[address.sink, address.table], row))
+        if row and (address.sink, address.table) == ROLE_PAGES[:2] and address.key[0] == "pages":
+            payload = values["payload"]
+            try:
+                page = json.loads(payload)
+            except (TypeError, ValueError):
+                return values
+            gen = page.get("generation") if isinstance(page, dict) else None
+            # Only a stat tuple has five fields. A store generation has the page size in slot one.
+            if (isinstance(gen, list) and len(gen) == 5 and all(type(n) is int for n in gen)
+                    and json.dumps(page, separators=(",", ":")) == payload):
+                for index in (1, 4):
+                    values[f"payload.generation.{index}"], gen[index] = gen[index], None
+                values["payload"] = json.dumps(page, separators=(",", ":"))
+            return values
         # Equal bytes say more than equal fields, so a value is opened only where a field of one is declared.
         return values if self.declared is NORMALISED else taken_apart(values, is_file=address.table == FILE)
 

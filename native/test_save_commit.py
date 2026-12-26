@@ -347,4 +347,5 @@ def test_the_engine_writes_the_schema_that_python_writes():
 
     for name, version in {"store.rs": schema.SCHEMA_VERSION, "save/derived.rs": lexstore.SCHEMA_VERSION}.items():
         source = (ROOT / "native/read-engine/src" / name).read_text(encoding="utf-8")
-        assert re.search(r'_SCHEMA: &str = "(\d+)"', source)[1] == str(version), name
+        stated = re.search(r"_SCHEMAS?: (?:&str|\[&str; \d+\]) = (.+);", source)[1]
+        assert str(version) in re.findall(r'"(\d+)"', stated), name

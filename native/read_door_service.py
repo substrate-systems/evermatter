@@ -128,6 +128,8 @@ class Service:
         self.log = root / "service.log"
         self.environment = {
             **environment,
+            # The library that lets this Python share a store with the save core (`shared_store_sqlite.sh`).
+            **{name: value for name, value in os.environ.items() if name == "LD_PRELOAD"},
             "FASTMCP_HOME": str(self.home),
             "XDG_CONFIG_HOME": str(root / "config"),
             "EVERMATTER_CONFIG_PATH": str(root / "config.json"),  # never the machine's own

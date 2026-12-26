@@ -20,7 +20,6 @@ use crate::fold::Unicode;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::StoreError;
-use crate::rows::Stored;
 use crate::save::Refusal;
 use crate::sha256::hex_digest;
 
@@ -166,8 +165,7 @@ fn written(tx: &Connection, target: &Target, txn: &J, number: i64) -> Result<Vec
 
 /// The hash of the stored version that an effect names (`tokens.payload_hash`).
 fn payload(tx: &Connection, target: &Target, effect: &J, row: i64, version: i64) -> Result<J, Refusal> {
-    let Stored::Native(layout) = &target.found.stored else { return Err(back(StoreError)) };
-    let stored = row::read(tx, &target.found.stored, layout, &Memo::default(), row, version)?;
+    let stored = row::read(tx, &target.found.stored, &Memo::default(), row, version)?;
     let (mut values, body) = stored.ok_or_else(|| back(StoreError))?;
     values.sort_by(|left, right| left.0.cmp(&right.0));
     let unicode = target.unicode;

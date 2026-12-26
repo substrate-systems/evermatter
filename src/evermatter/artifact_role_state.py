@@ -1041,15 +1041,20 @@ def apply_delta(root: Path, path: str, parsed: Any, *, families: set[str]) -> No
         return
     with sqlite3.connect(store_path(root), timeout=0.05) as connection:
         index = _stored_index(connection)
+        epoch = index["support_epoch"]
         index["_deadline"] = time.monotonic() + 0.2
+        connection.execute("SAVEPOINT role_delta")
         try:
             delta(root, index, path, parsed, families=families)
         except Exception:  # noqa: BLE001 - invalidate all old support without visiting it
-            index["support_epoch"] += 1
+            # A failed delta may already have removed aliases or dependencies.
+            connection.execute("ROLLBACK TO role_delta")
+            index["support_epoch"] = epoch + 1
             log.debug("keyed artifact role delta unavailable", exc_info=True)
         connection.execute(
             "UPDATE meta SET value=? WHERE key='support_epoch'", (index["support_epoch"],)
         )
+        connection.execute("RELEASE role_delta")
 
 
 def served(

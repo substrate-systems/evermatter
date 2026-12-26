@@ -149,7 +149,7 @@ fn compare(left: &J, right: &J) -> Option<Ordering> {
 }
 
 /// `scalars.number_key_bytes_v1` in hexadecimal digits.
-fn number_key(value: &J) -> Option<String> {
+pub(super) fn number_key(value: &J) -> Option<String> {
     // The expansion of a double ends within this many places, so all its digits are exact.
     let text = match value {
         J::Int(value) => value.to_string(),

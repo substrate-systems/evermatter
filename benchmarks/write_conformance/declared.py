@@ -32,8 +32,11 @@ NOT_READ: dict[str, str] = {
 
 
 # Values that differ between two correct saves of the same request: the store's own, and those in the files beside it.
+ROLE_PAGES = ("state:.artifact-role-state.sqlite", "rows", "pages|*")
 NORMALISED: dict[Field, Declared] = {
     **DECLARED,
+    Field(*ROLE_PAGES, "payload.generation.1"): Declared("the filesystem assigns each copy its own inode", True),
+    Field(*ROLE_PAGES, "payload.generation.4"): Declared("the kernel stamps the change time of each copy", True),
     Field("state:.context-catalogue.sqlite", "catalogue_meta", "freshness_key", "value"): Declared(
         "contains store_meta.revision_token", True),
     Field("state:.working-set.sqlite", "index_meta", "freshness_key", "value"): Declared(
@@ -66,12 +69,18 @@ SERVED: dict[Field, Declared] = {
     Field(*_OUTCOME, "result.derived_sync*"): Declared(
         "the core's commit holds the page's derived rows, which Python's recap still owes when it answers", False),
     Field(*_OUTCOME, "result._derived_diagnostics.*"): Declared("the same report, component by component", False),
-    Field("state:.deferred-index.sqlite", "full_upserts", "*", "*"): Declared(
-        "the queue of pages whose derived rows Python's recap owes", False),
     Field("state:.working-set.sqlite", "meta", "semantic_language_*", "value"): Declared(
         "the version of the registry that the index has read. Python looks for related pages in a save of a row, and so opens "
         "the index, which reads a changed registry. A save of the core leaves that look out, and the next call that opens "
         "the index reads the registry", False),
+    Field("state", "file", ".due-state.json", "bytes.categories.unprocessed_source.*Evidence/*"): Declared(
+        "the page of a kept file is a Source that no note compiles yet. The store thread refreshes each page of a commit of "
+        "the core, so the list of due items has it at once. Python's save of a kept file refreshes nothing, and its list has "
+        "the same item from the next whole count on", False),
+    Field("state", "file", ".due-state.json", "bytes.emission.writes"): Declared(
+        "the list's copy of the count of saves, from when the list was last written. The new due item of the line above "
+        "writes the list, and Python's save of the same file does not. The count itself is in a file of its own, which "
+        "is compared", False),
     Field(*_RECEIPT, "bytes.terminal_projection_sha256"): Declared("a hash of the stored outcome, which is compared by field", True),
     Field(*_RECEIPT, "bytes.terminal_projection.result_sha256"): Declared("the same", True),
     Field(*_RECEIPT, "bytes.receipt_hmac_sha256"): Declared("signs those hashes", True),

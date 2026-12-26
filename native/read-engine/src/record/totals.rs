@@ -11,7 +11,6 @@ use crate::json::J;
 use crate::note::back;
 use crate::protocol::Reason::{CollectionShape, StoreError};
 use crate::records::Kind;
-use crate::rows::Stored;
 use crate::save::Refusal;
 
 /// The version of a definition that this engine reads (`rollups.decode`).
@@ -181,7 +180,6 @@ impl Rollup {
 
     /// Find the least, the greatest and the latest value among the rows that a bucket still has.
     fn hold_again(&self, tx: &Connection, target: &Target, place: &Place, state: &mut State) -> Result<(), Refusal> {
-        let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
         state.fields.iter_mut().for_each(Accumulator::clear_extremes);
         let mut members = tx.prepare(
             "SELECT m.row_id,i.item_key,i.row_version FROM rollup_members m JOIN items i ON i.row_id=m.row_id \
@@ -191,7 +189,7 @@ impl Rollup {
         let memo = Memo::default();
         while let Some(member) = members.next()? {
             let (id, key, version): (i64, String, i64) = (member.get(0)?, member.get(1)?, member.get(2)?);
-            let read = row::read(tx, &target.found.stored, layout, &memo, id, version)?;
+            let read = row::read(tx, &target.found.stored, &memo, id, version)?;
             let (values, _) = read.ok_or_else(|| back(CollectionShape))?;
             let current = self.place(&values)?.filter(|current| (&current.bucket, &current.groups) == (&place.bucket, &place.groups));
             let current = current.ok_or_else(|| back(StoreError))?;
@@ -282,8 +280,7 @@ pub fn forget(tx: &Connection, target: &Target, left: &row::Present) -> Result<(
     if declared.is_empty() {
         return Ok(());
     }
-    let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
-    let read = row::read(tx, &target.found.stored, layout, &Memo::default(), left.row, left.version)?;
+    let read = row::read(tx, &target.found.stored, &Memo::default(), left.row, left.version)?;
     let (values, _) = read.ok_or_else(|| back(CollectionShape))?;
     let moved = Moved { row: left.row, key: &left.key, values: None, previous: Some(&values) };
     declared.iter().try_for_each(|rollup| rollup.carry(tx, target, moved))
