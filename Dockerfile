@@ -47,6 +47,105 @@ COPY src/ src/
 RUN uv sync --frozen --no-dev --no-editable
 
 ########################################################################
+# heif-lgpl — the HEIC reader of the images that decode photos (`ml`, `cuda` and
+# `cloud`): libheif and libde265 built from their release sources, decode only, and
+# the Python binding built against them (change `adopt-fair-source-licence`, D4).
+#
+# The PyPI `pillow-heif` wheel, which a pip installation gets, bundles x265, which is
+# GPL. Its source is BSD-3-Clause and needs no encoder. libheif gets one codec, the libde265 HEVC
+# decoder. Every other codec that its build turns on by default is off here, so no
+# library in the build environment can add one: no encoder, no uncompressed codec, no
+# plug-in loading. What libheif still lists as the encoder `mask` is its own writer of
+# region masks, which it always holds.
+#
+# The binding is the `pillow-heif` release that uv.lock selects; a test compares them. Its
+# source refuses to compile against a libheif older than 1.23.7.
+#
+# libheif and libde265 (LGPL-3.0-or-later) stay separate .so files under
+# /opt/heif-lgpl/lib, found through ld.so.conf.d, so a user can replace them. /rootfs is
+# the overlay that the images copy: those libraries, their licences and source pointer,
+# and the loader entry. /wheels holds the binding, which bundles no library.
+#
+# Library releases are ours to track. LIBHEIF_SHA256 and LIBDE265_SHA256 are the
+# checksums of the .tar.gz files on the makers' GitHub release pages, which publish no
+# signature beside them; conda-forge's recipes for both libraries pin the same values.
+# PILLOW_HEIF_SHA256 is the digest that PyPI publishes for the source distribution.
+# scripts/check-heif-codec.py holds the lowest libheif and libde265 an image may load.
+########################################################################
+FROM python:3.12-slim AS heif-lgpl
+
+ARG LIBDE265_VERSION=1.1.3
+ARG LIBDE265_SHA256=554228bd17788c99a7e63b37ab5634722190e6e2bf60c1dcb01cef328e133905
+ARG LIBHEIF_VERSION=1.23.7
+ARG LIBHEIF_SHA256=f7483e818503ea6224c8863e4a56ac02c7089021a98472c811c12aa19faf2475
+ARG PILLOW_HEIF_VERSION=1.9.0
+ARG PILLOW_HEIF_SHA256=8a13d15106c9dbbd66a65966edee2ee0de3950c18dc3ea42912442cda803ea4c
+ARG SETUPTOOLS_VERSION=84.2.1
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential cmake ninja-build pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+# BuildKit fetches each release and fails the build when its SHA-256 differs.
+ADD --checksum=sha256:${LIBDE265_SHA256} https://github.com/strukturag/libde265/releases/download/v${LIBDE265_VERSION}/libde265-${LIBDE265_VERSION}.tar.gz /src/
+ADD --checksum=sha256:${LIBHEIF_SHA256} https://github.com/strukturag/libheif/releases/download/v${LIBHEIF_VERSION}/libheif-${LIBHEIF_VERSION}.tar.gz /src/
+ADD --checksum=sha256:${PILLOW_HEIF_SHA256} https://files.pythonhosted.org/packages/source/p/pillow-heif/pillow_heif-${PILLOW_HEIF_VERSION}.tar.gz /src/
+
+ENV LIBDE265_OPTIONS="-DCMAKE_BUILD_TYPE=Release -DENABLE_ENCODER=OFF -DENABLE_SDL=OFF" \
+    LIBHEIF_OPTIONS="-DCMAKE_BUILD_TYPE=Release -DWITH_LIBDE265=ON -DENABLE_PLUGIN_LOADING=OFF -DWITH_UNCOMPRESSED_CODEC=OFF -DWITH_HEADER_COMPRESSION=OFF -DWITH_X265=OFF -DWITH_X264=OFF -DWITH_OpenH264_DECODER=OFF -DWITH_AOM_DECODER=OFF -DWITH_AOM_ENCODER=OFF -DWITH_LIBSHARPYUV=OFF -DWITH_EXAMPLES=OFF -DWITH_GDK_PIXBUF=OFF -DBUILD_TESTING=OFF -DBUILD_DOCUMENTATION=OFF"
+RUN cd /src \
+ && for archive in *.tar.gz; do tar -xzf "${archive}"; done \
+ && cmake -G Ninja -S libde265-${LIBDE265_VERSION} -B build-libde265 \
+      -DCMAKE_INSTALL_PREFIX=/opt/heif-lgpl -DCMAKE_INSTALL_LIBDIR=lib ${LIBDE265_OPTIONS} \
+ && cmake --build build-libde265 \
+ && cmake --install build-libde265 \
+ && cmake -G Ninja -S libheif-${LIBHEIF_VERSION} -B build-libheif \
+      -DCMAKE_INSTALL_PREFIX=/opt/heif-lgpl -DCMAKE_INSTALL_LIBDIR=lib \
+      -DCMAKE_PREFIX_PATH=/opt/heif-lgpl ${LIBHEIF_OPTIONS} \
+ && cmake --build build-libheif \
+ && cmake --install build-libheif
+
+# LICENSES_bundled.txt describes the PyPI wheels, which carry x265. This wheel bundles
+# nothing, so the file would be false in it.
+RUN pip install --no-cache-dir "setuptools==${SETUPTOOLS_VERSION}" \
+ && rm /src/pillow_heif-${PILLOW_HEIF_VERSION}/LICENSES_bundled.txt \
+ && PKG_CONFIG_PATH=/opt/heif-lgpl/lib/pkgconfig \
+    pip wheel --no-cache-dir --no-deps --no-build-isolation -w /wheels /src/pillow_heif-${PILLOW_HEIF_VERSION}
+
+# The runtime keeps the two shared libraries only: no headers, tools, pkg-config files
+# or development symlinks.
+RUN mkdir -p /rootfs/opt/heif-lgpl/lib /rootfs/etc/ld.so.conf.d /rootfs/usr/share/doc/heif-lgpl \
+ && cp -a /opt/heif-lgpl/lib/libheif.so.* /opt/heif-lgpl/lib/libde265.so.* /rootfs/opt/heif-lgpl/lib/ \
+ && echo /opt/heif-lgpl/lib > /rootfs/etc/ld.so.conf.d/heif-lgpl.conf \
+ && cp /src/libheif-${LIBHEIF_VERSION}/COPYING /rootfs/usr/share/doc/heif-lgpl/COPYING.libheif \
+ && cp /src/libde265-${LIBDE265_VERSION}/COPYING /rootfs/usr/share/doc/heif-lgpl/COPYING.libde265 \
+ && cat > /rootfs/usr/share/doc/heif-lgpl/README.md <<NOTICE
+# HEIC decoder libraries (LGPL-3.0-or-later)
+
+The HEIC reader in this image runs against libheif ${LIBHEIF_VERSION} and libde265 ${LIBDE265_VERSION}.
+The libraries are the separate files libheif.so.* and libde265.so.* in
+/opt/heif-lgpl/lib. The loader finds them through /etc/ld.so.conf.d/heif-lgpl.conf.
+
+- Licence: LGPL version 3 or later. COPYING.libheif and COPYING.libde265, next to this
+  file, hold its text and the text of the GPL version 3 that it refers to.
+- Source of libheif: https://github.com/strukturag/libheif/releases/download/v${LIBHEIF_VERSION}/libheif-${LIBHEIF_VERSION}.tar.gz,
+  unmodified. Its SHA-256 is ${LIBHEIF_SHA256}.
+- Source of libde265: https://github.com/strukturag/libde265/releases/download/v${LIBDE265_VERSION}/libde265-${LIBDE265_VERSION}.tar.gz,
+  unmodified. Its SHA-256 is ${LIBDE265_SHA256}.
+- Build: decode only. No encoder, no uncompressed codec and no plug-in loading. The
+  CMake options are:
+  libde265: ${LIBDE265_OPTIONS}
+  libheif: ${LIBHEIF_OPTIONS}
+- Replace a library: rebuild it from that source with the same options, install it in
+  /opt/heif-lgpl/lib, and run ldconfig.
+- The Python binding is pillow-heif ${PILLOW_HEIF_VERSION} (BSD-3-Clause), built from its PyPI source
+  distribution, whose SHA-256 is ${PILLOW_HEIF_SHA256}. LICENSES_bundled.txt is
+  left out of it, because that file describes the libraries inside the PyPI wheels and
+  this wheel bundles none. Its licence file is in the pillow_heif distribution's
+  dist-info directory in /app/.venv.
+NOTICE
+
+########################################################################
 # builder-ml — adds the `embeddings` extra (hybrid search) with CPU-only
 # torch. See design.md D2 for the full rationale; summary:
 #
@@ -72,6 +171,10 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM builder-lean AS builder-ml
 RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url https://download.pytorch.org/whl/cpu \
  && uv pip install --python /app/.venv/bin/python ".[embeddings]"
+# The extra installs the PyPI wheel, which carries x265. The `heif-lgpl` stage's build replaces it.
+RUN --mount=type=bind,from=heif-lgpl,source=/wheels,target=/wheels \
+    uv pip uninstall --python /app/.venv/bin/python pillow-heif \
+ && uv pip install --python /app/.venv/bin/python --no-cache --no-deps /wheels/pillow_heif-*.whl
 
 ########################################################################
 # builder-cuda — adds the `embeddings` extra with CUDA-capable torch.
@@ -85,6 +188,10 @@ RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url http
 FROM builder-lean AS builder-cuda
 RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url https://download.pytorch.org/whl/cu132 \
  && uv pip install --python /app/.venv/bin/python ".[embeddings]"
+# The extra installs the PyPI wheel, which carries x265. The `heif-lgpl` stage's build replaces it.
+RUN --mount=type=bind,from=heif-lgpl,source=/wheels,target=/wheels \
+    uv pip uninstall --python /app/.venv/bin/python pillow-heif \
+ && uv pip install --python /app/.venv/bin/python --no-cache --no-deps /wheels/pillow_heif-*.whl
 
 ########################################################################
 # builder-hosted — builder-lean plus ONNX Runtime and the embedding weights
@@ -182,8 +289,8 @@ RUN uv export --frozen --no-dev --no-emit-project --extra frame-codecs --output-
 
 FROM python:3.12-slim AS av-lgpl
 
-ARG FFMPEG_VERSION=8.1.3
-ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
+ARG FFMPEG_VERSION=8.1.4
+ARG FFMPEG_SHA256=8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
 ARG CYTHON_VERSION=3.3.1
 ARG SETUPTOOLS_VERSION=84.2.1
 
@@ -294,6 +401,13 @@ RUN case "${TARGETARCH}" in \
 FROM python:3.12-slim AS ml
 COPY --from=builder-ml /app/.venv /app/.venv
 COPY LICENSE /LICENSE
+COPY --from=heif-lgpl /rootfs/ /
+RUN ldconfig
+# The HEIC reader's own check: it decodes a sample and prints the libraries it loaded.
+RUN --network=none \
+    --mount=type=bind,source=scripts/check-heif-codec.py,target=/heif-gate.py \
+    --mount=type=bind,source=tests/fixtures/media-samples/ocr-eng.heic,target=/heif-sample.heic \
+    HOME=/tmp /app/.venv/bin/python -B /heif-gate.py /heif-sample.heic /opt/heif-lgpl/lib
 
 ENV PATH=/app/.venv/bin:$PATH \
     EVERMATTER_HOST=0.0.0.0 \
@@ -324,6 +438,13 @@ CMD ["--transport", "http", "--port", "8765"]
 FROM python:3.12-slim AS cuda
 COPY --from=builder-cuda /app/.venv /app/.venv
 COPY LICENSE /LICENSE
+COPY --from=heif-lgpl /rootfs/ /
+RUN ldconfig
+# The HEIC reader's own check: it decodes a sample and prints the libraries it loaded.
+RUN --network=none \
+    --mount=type=bind,source=scripts/check-heif-codec.py,target=/heif-gate.py \
+    --mount=type=bind,source=tests/fixtures/media-samples/ocr-eng.heic,target=/heif-sample.heic \
+    HOME=/tmp /app/.venv/bin/python -B /heif-gate.py /heif-sample.heic /opt/heif-lgpl/lib
 
 ENV PATH=/app/.venv/bin:$PATH \
     EVERMATTER_HOST=0.0.0.0 \
@@ -469,9 +590,11 @@ RUN usermod --home /data/host exomem \
 # requirement unmet. It has no CUDA wheel and no torch; the gate below fails the
 # build if either arrives.
 #
-# PyAV is the exception: the export leaves it out, and the `av-lgpl` stage's wheel
+# PyAV is one exception: the export leaves it out, and the `av-lgpl` stage's wheel
 # replaces the PyPI one, so no GPL encoder library reaches the image. That stage's
-# FFmpeg libraries and notice come in as an overlay, and `ldconfig` indexes them.
+# FFmpeg libraries and notice come in as an overlay, and `ldconfig` indexes them. The
+# HEIC reader is the second exception: the `heif-lgpl` stage's build of pillow-heif,
+# libheif and libde265 stands in for the pillow-heif wheel, in the same way.
 #
 # EVERMATTER_OCR_INVENTORY: reading each OCR model's script reads every traineddata
 # file (about 350 MB), and every media child is fresh. The gate's first OCR run
@@ -489,15 +612,17 @@ RUN packs="$(echo "${EVERMATTER_OCR_LANGS}" | tr '+_' ' -' | sed 's/[^ ][^ ]*/te
  && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-osd 'tesseract-ocr-script-*' ${packs} \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=av-lgpl /rootfs/ /
+COPY --from=heif-lgpl /rootfs/ /
 RUN ldconfig
 RUN --mount=type=bind,from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,from=builder-lean,source=/app,target=/src,rw \
     --mount=type=bind,from=av-lgpl,source=/wheels,target=/wheels \
-    uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu --no-emit-package=av \
+    --mount=type=bind,from=heif-lgpl,source=/wheels,target=/heif-wheels \
+    uv export --project /src --frozen --no-dev --no-emit-project --extra media-cpu --no-emit-package=av --no-emit-package=pillow-heif \
       $(/app/.venv/bin/python -c 'import importlib.metadata as m; print(*{"--no-emit-package=" + d.metadata["Name"] for d in m.distributions()})') \
       --output-file /tmp/media-cpu.txt \
  && uv pip install --python /app/.venv/bin/python --no-cache --require-hashes --no-deps -r /tmp/media-cpu.txt \
- && uv pip install --python /app/.venv/bin/python --no-cache --no-deps /wheels/av-*.whl \
+ && uv pip install --python /app/.venv/bin/python --no-cache --no-deps /wheels/av-*.whl /heif-wheels/pillow_heif-*.whl \
  && uv pip check --python /app/.venv/bin/python \
  && rm /tmp/media-cpu.txt
 ENV EVERMATTER_OCR_DEFAULT_LANGS=${EVERMATTER_OCR_LANGS} \
@@ -505,6 +630,11 @@ ENV EVERMATTER_OCR_DEFAULT_LANGS=${EVERMATTER_OCR_LANGS} \
     OMP_THREAD_LIMIT=1 \
     EVERMATTER_ASR_BACKEND=onnx \
     EVERMATTER_MEDIA_BUDGETS='{"speech":{"anon_mib":1024,"vmdata_mib":5120},"clip":{"anon_mib":256,"vmdata_mib":1792}}'
+# The HEIC reader's own check: it decodes a sample and prints the libraries it loaded.
+RUN --network=none \
+    --mount=type=bind,source=scripts/check-heif-codec.py,target=/heif-gate.py \
+    --mount=type=bind,source=tests/fixtures/media-samples/ocr-eng.heic,target=/heif-sample.heic \
+    HOME=/tmp /app/.venv/bin/python -B /heif-gate.py /heif-sample.heic /opt/heif-lgpl/lib
 # New media artifacts only fetch their pinned publication; a cell never builds them.
 RUN HF_HUB_OFFLINE=0 python -c "\
 from evermatter.media_models import ensure_media_model; \
@@ -533,11 +663,16 @@ size = model_spec(EMBED)['crop_size']; \
 assert models.embedder.embed_crop(np.zeros((size, size, 3), dtype=np.uint8)) is not None"
 # The support proof: with networking off, extract a real sample of every format
 # the image serves and find its phrase. A format that fails is not shipped.
+# The second run is in cell mode, as the image serves. There the script also passes a
+# HEIC photo that waits for a newer libheif, so its report must say that it was read.
 RUN --network=none \
     --mount=type=bind,source=tests/fixtures/media-samples,target=/samples \
     --mount=type=bind,source=scripts/check-media-samples.py,target=/media-gate.py \
     mkdir -p /opt/exomem-ocr \
  && HOME=/tmp python /media-gate.py /samples "${EVERMATTER_MEDIA_SHIPPED_ENGINES}" \
+ && HOME=/tmp EVERMATTER_CLOUD_CELL=1 python /media-gate.py /samples "${EVERMATTER_MEDIA_SHIPPED_ENGINES}" > /tmp/cell-gate.txt \
+ && cat /tmp/cell-gate.txt \
+ && grep -q '^ok ocr-eng.heic ' /tmp/cell-gate.txt \
  && test -s "${EVERMATTER_OCR_INVENTORY}" \
  && find /tmp -mindepth 1 -delete
 # The speech cache proof: with networking off, the pinned decoder's KV cache
