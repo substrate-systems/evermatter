@@ -1253,6 +1253,14 @@ impl Run<'_> {
                 Place::Page(page) => &selected[*page],
                 Place::Dataset(found) => {
                     let (hit, record, row) = self.dataset(&self.found[*found])?;
+                    let card = self.found[*found].card.clone();
+                    records.push(Record {
+                        path: card.clone(),
+                        unit: card,
+                        revision: record.revision,
+                        fragment: String::new(),
+                        whole: false,
+                    });
                     hits.push(hit);
                     records.push(record);
                     logged.push(row);
@@ -1460,10 +1468,12 @@ impl Run<'_> {
     /// empty.
     fn excerpt(&self, excerpt: &str, links: &mut links::Links) -> Result<Option<String>, Reason> {
         if self.query.full {
+            links.render(excerpt)?;
             return Ok(Some(excerpt.to_owned()));
         }
         let shown = excerpt::compact(excerpt);
-        let shown = if self.reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
+        let rendered = links.render(&shown)?;
+        let shown = if self.reader.state.surface.links_by_title { rendered } else { shown };
         Ok(Some(shown).filter(|shown| !shown.is_empty()))
     }
 

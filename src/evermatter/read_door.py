@@ -62,6 +62,11 @@ SHADOW_HEADER = b"x-evermatter-internal-shadow"
 #: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
 #: same id when the door keeps it, or ``memory`` when this machine is too short of that.
 SAMPLE_HEADER = b"x-evermatter-internal-sample"
+# Used only between the ingress and worker, on a replay whose delivery must leave no state.
+VOCABULARY_HEADER = b"x-evermatter-internal-vocabulary"
+VOCABULARY_BASIS = "vocabulary_basis:"
+VOCABULARY_WON = "vocabulary_won"
+VOCABULARY_UNREAD = "vocabulary_unread"
 #: A selected reply that the door lost before comparison. The next copy carries the count with the other missed reads.
 MISSED_SAMPLE = "sample_missed:"
 #: On every request that the ingress offers: it compares some of the replies that the door serves. The ingress runs in the
@@ -227,6 +232,17 @@ class Attempt:
     #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
+    #: Failures of the engine's own release evidence, independent of the worker.
+    release_faults: tuple[str, ...] = ()
+    release_paths: frozenset[str] = frozenset()
+    vocabulary: tuple[str | None, bool] | None = None
+    #: The worker's eligibility before it counted its own recall.
+    upkeep_due: bool = False
+    episode_due: bool = False
+    fit_marks: list[str] = field(default_factory=list)
+    recall_gaps: str | None = None
+    context_receipt: dict[str, Any] | None = None
+    due_rows: list[dict[str, Any]] = field(default_factory=list)
     #: For the comparison of a recall: whether the release check let a page go that a reply names by this name.
     lets_go: Callable[[str], bool] | None = None
     #: What the worker records for this request, handed over only after its reply left.
@@ -317,6 +333,7 @@ _LEFT: ContextVar[list[str] | None] = ContextVar("evermatter_read_door_left", de
 #: Whether the service itself asks, only to compare the two readers: ``again``, or ``anew`` when the read repeats a recall
 #: that was compared. Empty for a caller's own read.
 _AGAIN: ContextVar[bytes] = ContextVar("evermatter_read_door_again", default=b"")
+VOCABULARY_REPLAY: ContextVar[tuple[str | None, bool] | None] = ContextVar("evermatter_vocabulary_replay", default=None)
 #: The shadowed reads' marks by the copy's id, with the time at which each read ended. The door asks for its copy's
 #: once the worker's reply is whole, and never later than ``SETTLE_SECONDS`` after it. They are kept that long however
 #: many reads come: a door that finds none takes what only it kept back for a governance difference.
@@ -328,6 +345,19 @@ _COPY = re.compile(rb"([0-9a-f]{16})(?: (again|anew))?")  # nosemgrep: ep-word-r
 #: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
 #: score that a reply shows (``reply_judge``).
 COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
+QUERY_SHAPE = "query_shape:"
+QUERY_ROWS = "query_rows:"
+FIT_BASIS = "recall_fit_basis:"
+FIT_RESULT = "recall_fit_result:"
+FIT_CUT = "recall_fit_cut"
+RECALL_GAPS = "recall_gaps:"
+CONTEXT_RECEIPT = "context_receipt:"
+
+
+def context_receipt(marked: str) -> None:
+    if (marks := _LEFT.get()) is not None:
+        marks[:] = [mark for mark in marks if not mark.startswith(CONTEXT_RECEIPT)]
+        marks.append(marked)
 
 
 def mark(intent: Mapping[str, Any]) -> str:
@@ -338,6 +368,18 @@ def mark(intent: Mapping[str, Any]) -> str:
             for row in intent["top_k"]]}
     text = json.dumps(intent, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return f"{intent['kind']}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
+
+
+def log_marks(intent: Mapping[str, Any]) -> list[str]:
+    """Keep enough transient log evidence to compare scores and explain a lost search lane."""
+    digest = mark(intent)
+    if "top_k" not in intent:
+        return [digest]
+    top = intent["top_k"]
+    shape = mark({key: value for key, value in intent.items()
+                  if key != "top_k" and (key != "n_results" or value != len(top))})
+    rows = [[_line_digest(row["path"]), row.get("type"), row["signals"]] for row in top]
+    return [digest, QUERY_SHAPE + shape, QUERY_ROWS + json.dumps(rows, separators=(",", ":"), sort_keys=True)]
 
 
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
@@ -360,7 +402,7 @@ def left_to_record(kind: str, **intent: Any) -> bool:
     that nobody but the shadow asked for: a row that counts the use of a page then leaves it out. Its receipt stays."""
     marks = _LEFT.get()
     if marks is not None:
-        marks.append(mark({"kind": kind, **intent}))
+        marks.extend(log_marks({"kind": kind, **intent}))
     return asked_again()
 
 
@@ -381,6 +423,61 @@ def marking() -> bool:
     return _LEFT.get() is not None
 
 
+def vocabulary_mark(previous: str | None) -> None:
+    if (marks := _LEFT.get()) is not None:
+        marks.append(VOCABULARY_BASIS + json.dumps(previous, ensure_ascii=True, separators=(",", ":")))
+
+
+def vocabulary_basis(marks: Iterable[str]) -> tuple[str | None, bool] | None:
+    state = next((entry.removeprefix(VOCABULARY_BASIS) for entry in marks if entry.startswith(VOCABULARY_BASIS)), None)
+    return None if state is None else (json.loads(state), mark({"kind": VOCABULARY_WON}) in marks)
+
+
+def vocabulary_replay(raw: bytes | None) -> tuple[str | None, bool] | None:
+    if raw is None or len(raw) > 160:
+        return None
+    try:
+        previous, won = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return (previous, won) if (previous is None or isinstance(previous, str)) and type(won) is bool else None
+
+
+def fit_basis(packet: dict[str, Any], appended: dict[str, Any], limit: int) -> str | None:
+    attempt = ATTEMPT.get()
+    if not marking() and (attempt is None or not (attempt.shadow or attempt.sampled)):
+        return None
+    inputs = {**packet, **({"served_context_id": None} if "served_context_id" in packet else {})}
+    return FIT_BASIS + _line_digest(json.dumps([inputs, appended, limit], ensure_ascii=False, default=str))
+
+
+def fit_result(reply: dict[str, Any]) -> str:
+    return FIT_RESULT + _line_digest(json.dumps(reply, ensure_ascii=False, default=str))
+
+
+def note_fit(basis: str | None, reply: dict[str, Any], cut: bool) -> None:
+    if basis is None:
+        return
+    proof = [basis, fit_result(reply), *([mark({"kind": FIT_CUT})] if cut else ())]
+    if (marks := _LEFT.get()) is not None:
+        marks.extend(proof)
+    if (attempt := ATTEMPT.get()) is not None:
+        attempt.fit_marks = proof
+
+
+def recall_gaps(packet: Mapping[str, Any]) -> None:
+    from .recall_summary import comparison_gaps
+
+    gaps = comparison_gaps(packet)
+    if not gaps:
+        return
+    witness = RECALL_GAPS + json.dumps(sorted(gaps), separators=(",", ":"))
+    if (marks := _LEFT.get()) is not None:
+        marks.append(witness)
+    if (attempt := ATTEMPT.get()) is not None:
+        attempt.recall_gaps = witness
+
+
 def asked_again() -> bool:
     return bool(_AGAIN.get())
 
@@ -394,6 +491,7 @@ def asked_anew() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+FILTERED_LINE = "filtered_line"
 #: The marks of the pages that a cut to its caller's size took out of the worker's recall. The caller may see them, so an
 #: engine whose own reply was cut elsewhere shows nothing too much with one.
 CUT_OUT = "cut_out"
@@ -401,39 +499,80 @@ CUT_OUT = "cut_out"
 SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
 
-def filtered(before: Any, after: Any) -> dict[str, str]:
-    """What a filter took out of a reply: the place of each line of text that is gone, by its mark. Two processes that
-    take out the same line make the same mark, although each may have the line in another field."""
-    from .reply_judge import name
-
+def _removed(before: Any, after: Any) -> Iterator[tuple[str, str, str, int]]:
     if before == after:
-        return {}
-    kept, seen, found = Counter(line for _, line in _lines(after, name)), Counter(), {}
-    for place, line in _lines(before, name):
-        seen[line] += 1
-        if seen[line] > kept[line]:
-            found[mark({"kind": FILTERED, "line": line, "copy": seen[line] - kept[line]})] = f"{FILTERED} {place}"
-    return found
+        return
+    kept = Counter((location, line) for location, _, line in _lines(after))
+    seen: Counter[tuple[str, str]] = Counter()
+    for location, place, line in _lines(before):
+        key = location, line
+        seen[key] += 1
+        if seen[key] > kept[key]:
+            yield location, place, line, seen[key] - kept[key]
 
 
-def _lines(value: Any, name: Callable[[Any], str], place: str = "$") -> Iterator[tuple[str, str]]:
+def filtered(before: Any, after: Any) -> dict[str, str]:
+    """Mark each removed line by its source location and occurrence, without keeping the line."""
+    return {mark({"kind": FILTERED, "line": line, "place": location, "copy": copy}): f"{FILTERED} {place}"
+            for location, place, line, copy in _removed(before, after)}
+
+
+def _lines(value: Any, location: str = "$", place: str = "$") -> Iterator[tuple[str, str, str]]:
+    from .reply_judge import entry_identity, name
+
     if isinstance(value, Mapping):
         for key, item in value.items():
             if key not in SIZES:
-                yield from _lines(item, name, f"{place}.{name(key)}")
+                yield from _lines(item, f"{location}.{json.dumps(key)}", f"{place}.{name(key)}")
     elif isinstance(value, (list, tuple)):
-        for item in value:
-            yield from _lines(item, name, f"{place}[]")
-    else:
-        for line in str(value).split("\n"):
-            yield place, line
+        counts: Counter[tuple[str, str]] = Counter()
+        for index, item in enumerate(value):
+            if (identity := entry_identity(item)) is not None:
+                counts[identity] += 1
+                slot = f"{json.dumps(identity)}:{counts[identity]}"
+            else:
+                slot = str(index)
+            yield from _lines(item, f"{location}[{slot}]", f"{place}[]")
+    elif isinstance(value, str):
+        for line in value.split("\n"):
+            yield location, place, line
 
 
 def left_filtered(before: Any, after: Any) -> None:
-    """Mark what the worker's own filter took out of its reply, when a shadow asked."""
-    marks = _LEFT.get()
-    if marks is not None:
-        marks.extend(filtered(before, after))
+    """Keep transient marks for the worker's own filter, including a bounded prefix proof for copied lines."""
+    if (marks := _LEFT.get()) is not None:
+        for location, _, line, copy in _removed(before, after):
+            marks.append(mark({"kind": FILTERED, "line": line, "place": location, "copy": copy}))
+            if line.strip():
+                marks.append(f"{FILTERED_LINE}:{len(line)}:{_line_digest(line[:4])}:{_line_digest(line)}")
+
+
+def _line_digest(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def shows_filtered(before: Any, after: Any, marks: Iterable[str]) -> bool:
+    """A filtered line must not reappear inside another line or at another location."""
+    removed: dict[int, dict[str, set[tuple[int, str]]]] = {}
+    for entry in marks:
+        if entry.startswith(f"{FILTERED_LINE}:"):
+            _, size, prefix, digest = entry.split(":", 3)
+            length = int(size)
+            removed.setdefault(min(4, length), {}).setdefault(prefix, set()).add((length, digest))
+    if not removed:
+        return False
+
+    def excerpts(value: Any) -> Counter[tuple[str, str]]:
+        found: Counter[tuple[str, str]] = Counter()
+        for location, _, line in _lines(value):
+            for prefix_length, prefixes in removed.items():
+                for offset in range(len(line) - prefix_length + 1):
+                    for length, digest in prefixes.get(_line_digest(line[offset:offset + prefix_length]), ()):
+                        if length <= len(line) - offset and _line_digest(line[offset:offset + length]) == digest:
+                            found[location, digest] += 1
+        return found
+
+    return bool(excerpts(after) - excerpts(before))
 
 
 def left_out(whole: Any, reply: Any) -> None:
@@ -473,11 +612,13 @@ class DoorNoted:
             _forget_left()
             _left[copy[1].decode("ascii")] = marks, ended
             token, again = _LEFT.set(marks), _AGAIN.set(copy[2] or b"")
+            replay = VOCABULARY_REPLAY.set(vocabulary_replay(header(scope, VOCABULARY_HEADER)) if copy[2] else None)
             try:
                 await self.app(scope, receive, send)
             finally:
                 _AGAIN.reset(again)
                 _LEFT.reset(token)
+                VOCABULARY_REPLAY.reset(replay)
                 ended.append(time.monotonic())
             return
         value = header(scope, OUTCOME_HEADER)

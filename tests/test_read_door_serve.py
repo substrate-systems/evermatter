@@ -33,9 +33,11 @@ from evermatter import (
     memory_refs,
     read_door,
     read_door_control,
+    read_door_release,
     read_door_serve,
     read_engine_client,
     read_gate,
+    page_names,
     recall_canary,
     request_budget,
     reserved_paths,
@@ -63,6 +65,7 @@ OTHER = "Knowledge Base/Notes/Insights/deploy.md"
 #: The redaction of this credential is what makes a receipt due.
 TEXT = "---\ntype: insight\ntitle: Deploy\n---\n\n# Deploy\n\nAuthorization: Bearer " + "abcdef0123456789" * 3 + "\n"
 SERVED = ("store", "instance", 7)
+PAGE_REF = "evermatter://memory/00000000-0000-4000-8000-0000000000a1"
 
 
 @pytest.fixture
@@ -88,6 +91,24 @@ def ask(vault, tmp_path, monkeypatch):
     ready = {command.name: command for command in commands.product_commands_for("mcp")}
     receipts, frames, attempts = [], [], []
     emit = egress.emit_boundary_receipt
+
+    def fake_store_evidence(root, answer, **_):
+        # These wire stand-ins have no Rust store. The real verifier's version and identity checks have their own tests.
+        proof = read_door_release.Records()
+        for record in answer.records:
+            path = record["path"]
+            proof.paths.add(path)
+            if record.get("whole"):
+                proof.whole.add(path)
+            if identity := page_names.read_identity(root, path):
+                proof.by_name[identity.id].add(path)
+            if path == PAGE:
+                proof.by_name[PAGE_REF].add(path)
+            if unit := record.get("unit"):
+                proof.by_name[unit].add(path)
+        return proof
+
+    monkeypatch.setattr(read_door_release, "read", fake_store_evidence)
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
               shadow=False, sampled=False, confirms=False, intents=()):

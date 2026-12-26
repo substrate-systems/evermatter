@@ -252,6 +252,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         call_ledger,
         published_admission,
         read_door_recall,
+        read_door_release,
         read_door_search,
         source_corrections,
     )
@@ -270,24 +271,36 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         window, lease, read_engine_client.boundary_digest(root), read_engine_client.governance_digest(root),
         source_corrections.receipts_stamp(root))
     with ownership.read_scope(root) as owners:
-        before = read_door_search.commits(root) if search and arguments.get("deep") else None
+        before = read_door_search.commits(root) if search or recall else None
         answer = _ask(attempt, held, command, root, arguments, started)
-        if recall:
-            read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+        vocabulary = answer.reply.get("vocabulary_delta") if recall else None
         if records and DOOR.listing != "warmed" and any(egress._artifact_texts(answer.reply, False)):  # noqa: SLF001
             # The release step looks up the names in such text, and `_forget` has dropped the door's table of all files.
             # The worker keeps its own.
             raise Pass("names_unlisted")
         filtering = time.monotonic()
-        paths = list(dict.fromkeys(record["path"] for record in answer.records))
         # What the caller would see of a page that must not leave. A search names many pages, and shows some beside a hit.
-        shown = read_door_search.hits(answer) if search else paths
+        shown = read_door_search.logged_paths(answer) if search else None
+        paths = [] if search or recall else list(dict.fromkeys(record["path"] for record in answer.records))
         with (
             egress.disclosure_boundary(root, command.name) as collector, published_admission.deciding(),
             companions.request_byte_proofs(),
             _store_view(root) if records and paths else _owned_pages(root),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
+                if search or recall:
+                    try:
+                        proof = read_door_release.read(
+                            root, answer, before=before[0] if before else None, due_rows=attempt.due_rows)
+                        attempt.release_faults = proof.check(root, answer.reply, shown)
+                    except egress.WorkingSetResolutionUnavailable:
+                        raise Pass("names_unlisted") from None
+                    if search and shown is None:
+                        attempt.release_faults += ("$.intents.query_log.hits:unrecorded",)
+                    if attempt.release_faults:
+                        raise Pass("unrecorded")
+                    attempt.release_paths = frozenset(proof.paths)
+                    paths = list(proof.paths)
                 withheld = (_withheld(root, paths, whole=records) if asks is None
                             else asks.withheld(root, answer, arguments))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
@@ -295,9 +308,11 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
-                                         for path in withheld or replaced if path in shown}
+                                         for path in withheld or replaced}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
+                if recall:
+                    read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
+                reply = read_door_search.packed(root, answer, shown or [], arguments, before) if search else answer.reply
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
@@ -353,13 +368,19 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             call_ledger.note_released_items(egress.released_item_count(collector, result))
     intents = answer.intents
     if recall:
-        # Its claims are made.
+        if attempt.shadow or attempt.sampled:
+            read_door.recall_gaps(answer.reply)
+        claims = [intent for intent in intents if intent["kind"] == "claim"]
+        if claims:
+            claims.append({"kind": "vocabulary_proposal", "block": vocabulary})
         intents = [intent for intent in intents if intent["kind"] == "query_log"]
         if not attempt.shadow:
             receipts_left = [intent for intent in attempt.intents if intent["kind"] == "receipt"]
-            attempt.noted = [*receipts_left, *intents] if attempt.sampled else None
+            attempt.noted = [*receipts_left, *intents, *claims] if attempt.sampled else None
             read_door_recall.leave(attempt, root, arguments, result)
             intents = []
+        else:
+            intents += claims
     request_id, client = mcp_request_id(), _observed_client()
     attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in intents)
     return result

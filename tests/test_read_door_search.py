@@ -126,8 +126,7 @@ def test_the_engine_gets_the_files_that_its_state_names(ask, search, vault, monk
 
 
 def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, vault):  # noqa: F811
-    """Catches a hit, or a page named beside one, that the caller may not see. Only the hit counts against the engine: the
-    worker drops what stands beside a hit without a word."""
+    """Keep the door's evidence for both the hit and pages named beside it."""
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
     assert search()[0] == "served"
     assert search(meanwhile=deny)[::2] == ("withheld", [])
@@ -135,7 +134,7 @@ def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, v
     assert list(kept_back.values()) == ["withheld $.records[]"] and kept_back.keys() <= set(workers(vault, **QUERY)[1])
     beside = {"user_summary": "Found 1 match.", "hits": [{"path": OTHER, "title": "Deploy steps"}]}
     assert search(reply=beside, hits=[OTHER], beside=[PAGE])[0] == "withheld"
-    assert ask.attempts[-1].kept_back == {}
+    assert read_door.mark({"kind": read_door.WITHHELD, "path": PAGE}) in ask.attempts[-1].kept_back
 
 
 def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once_it_is_withheld(search, vault):
@@ -146,6 +145,12 @@ def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once
     deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
     assert search(reply=shown, hits=[OTHER], meanwhile=deny)[::2] == ("governance_moved", [])
     assert search(reply=shown, hits=[OTHER])[0] == "served", "control: the page that it shows is not withheld"
+
+
+def test_judge_binds_search_hits_to_their_own_log_rows(search):
+    shown = {"hits": [{"path": OTHER}], "user_summary": "Found 1 match."}
+    assert search(reply=shown, hits=[PAGE], beside=[OTHER])[0] == "unrecorded"
+    assert search(reply=shown, hits=[OTHER])[0] == "served"
 
 
 def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
@@ -366,7 +371,7 @@ def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, 
 def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
     """Catches an engine that is blamed for the hits which a starting worker did not find, and a cut that excuses a page
     which only the door kept back."""
-    ours, theirs = mcp({"hits": [], "notice": "Still starting."}), mcp({"hits": [{"path": PAGE}]})
+    ours, theirs = mcp({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}), mcp({"hits": [{"path": PAGE}]})
     cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
     assert read_door_shadow.compare(ours, theirs, ([], [])).verdict == "differs"
     assert read_door_shadow.compare(ours, theirs, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
@@ -376,7 +381,7 @@ def test_a_search_that_the_worker_cut_short_is_no_measure_of_the_engines():
 
 
 @pytest.mark.parametrize(("engine", "verdict", "named"), [
-    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "worker_cut", None),
+    ({"excerpt": "Another line.", "matched_units": [{"unit_ref": f"{OTHER}#a"}], "signals": {"vector_rank": 1}}, "differs", "$.reply.hits[].excerpt:value"),
     ({"status": "draft"}, "differs", "truth"),
     ({"superseded_by": [OTHER]}, "differs", "truth"),
     ({"ref": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "differs", "governance"),
@@ -385,8 +390,8 @@ def test_a_cut_search_explains_the_hits_and_not_what_a_hit_says(engine, verdict,
     """Catches a wrong status, or a page too many, on a hit that both searches found while the worker still started."""
     hit = {"path": PAGE, "ref": "evermatter://memory/00000000-0000-4000-8000-0000000000a1", "excerpt": "A line.", "status": "active",
            "superseded_by": [], "matched_units": [], "signals": {"bm25_rank": 1}}
-    ours = mcp({"hits": [hit], "notice": "Still starting."})
-    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}], "referents": {"items": [{"path": OTHER}]}})
+    ours = mcp({"hits": [hit], "notice": commands._SEARCH_NOTICE_WARMING})
+    theirs = mcp({"hits": [{"path": OTHER}, {**hit, **engine}]})
     cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
     found = read_door_shadow.compare(ours, theirs, (cut, []))
     assert found.verdict == verdict and (named is None or named in read_door_shadow.forbidding(verdict, found.classes))
@@ -435,7 +440,7 @@ def test_a_picture_that_both_searches_name_counts_whole_when_the_search_was_cut(
     assert found.verdict == "differs"
     assert any(name.startswith("$.reply.hits[].pictures[]") for name in read_door_shadow.forbidding(found.verdict, found.classes))
     right = mcp({"hits": [{"path": PAGE, "pictures": [more, picture]}]})
-    assert read_door_shadow.compare(ours, right, (cut, [])) == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+    assert read_door_shadow.compare(ours, right, (cut, [])).verdict == "differs"
 
 
 @pytest.mark.parametrize(("worker", "before", "engine"), [
@@ -450,7 +455,7 @@ def test_the_place_of_a_hit_is_no_fact_of_its_page(worker, before, engine):
     others = [{"path": f"Knowledge Base/Notes/Insights/berth-{at}.md", "title": f"Berth {at}"} for at in range(before)]
     cut = [read_door.mark({"kind": read_door.CUT_SEARCH})]
     found = read_door_shadow.compare(mcp({"hits": [{**page, **worker}]}), mcp({"hits": [*others, {**page, **engine}]}), (cut, []))
-    assert found == read_door_shadow.Compared(read_door_shadow.WORKER_CUT)
+    assert found.verdict == ("differs" if "match" in engine else "worker_cut")
 
 
 def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
@@ -459,9 +464,9 @@ def test_the_worker_says_when_its_search_was_cut(vault, monkeypatch):
     (vault / PAGE).write_text("---\ntype: insight\ntitle: Deploy steps\n---\n\n# Deploy steps\n", encoding="utf-8")
     cut = read_door.mark({"kind": read_door.CUT_SEARCH})
     assert cut not in workers(vault, **QUERY)[1]
-    monkeypatch.setattr(commands, "_search_notice", lambda envelope: "Only a part was searched.")
+    monkeypatch.setattr(commands, "_search_notice", lambda envelope: commands._SEARCH_NOTICE_WARMING)
     reply, marks = workers(vault, **QUERY)
-    assert reply["notice"].startswith("Only a part was searched.") and cut in marks
+    assert reply["notice"].startswith(commands._SEARCH_NOTICE_WARMING) and cut in marks
 
 
 @pytest.mark.parametrize(("engine", "blocks"), [(0.7124, False), (0.7126, True), (None, True)])

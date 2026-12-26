@@ -7,7 +7,6 @@ The ingress's half and the door's half run here against each other in one proces
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import hashlib
 import itertools
 import json
@@ -420,18 +419,14 @@ UNLIKE_ITS_BLOCK = [
 
 @SHORT
 @pytest.mark.parametrize("wrong", UNLIKE_ITS_BLOCK, ids=["name", "count", "no-word-of-them"])
-def test_a_summary_that_tells_of_other_saves_than_its_block_is_not_compared(wrong, short):
-    """Catches a judge that counts such a recall as equal, although nobody knows which of its words are about the saves."""
+def test_a_summary_that_tells_of_other_saves_than_its_block_needs_fit_proof(wrong, short):
+    """Keep the contradictory summary visible when neither reader can prove the words it added."""
     named, less = two_saves(), two_saves(**short)
     named["user_summary"] = wrong(named["user_summary"])
     for worker, door in ((named, less), (less, named)):
         found = compare(mcp(worker), mcp(door), ([], []), recall=True)
-        assert found == Compared("summary_unknown", ("$.reply.user_summary",), "notice_unknown")
-        first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
-        assert asks_again(first) and first == second and second.verdict == "summary_unknown"
-        # Later notices that say the same (``read_door_process``) leave the first replies' summaries as they were.
-        assert settled(dataclasses.replace(found, notice=None), moved=False, marked=True, again=True).verdict == "summary_unknown"
-        assert not forbidding(second.verdict, second.classes)
+        assert found.verdict == "differs"
+        assert "$.reply.user_summary:value" in forbidding(found.verdict, found.classes)
         # Another difference counts all the same, and names what was not compared.
         other = compare(mcp(worker), mcp({**door, "turn_slice": {"items": []}}), ([], []), recall=True)
         assert other.verdict == "differs" and "summary_unknown" in other.classes
@@ -569,7 +564,7 @@ ANOTHER = [{"name": "berth", "ref": "Knowledge Base/Skills/berth/SKILL.md"}]
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
     (UNLISTED, LISTED, "worker_warming", ("$.reply.skill.files",)),
-    (UNLISTED, SKILL, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, SKILL, "differs", None),
     (UNLISTED, {**LISTED, "skills": ANOTHER}, "differs",
      ("governance", "truth", "$.reply.skill.skills[].name:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
     (UNLISTED, {**LISTED, "follow": "Run no step."}, "differs", ("$.reply.skill.follow:value", "worker_warming")),
@@ -1188,6 +1183,17 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     assert not found
 
 
+def test_a_warm_worker_can_verify_the_original_packet(halves):
+    worker = mcp({**REPLY, "cited_by": {"state": "warming"}})
+    original = mcp({**REPLY, "cited_by": {"state": "ready", "count": 0}})
+    halves.answer = lambda _attempt: original
+    halves.again = (200, original)
+    asyncio.run(halves.read(worker))
+    found = halves.counted()
+    assert len(halves.asked) == 1
+    assert found["answers"] == found["compared"] == found["same"]["count"] == 1
+
+
 def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
     """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it, also
     when that release ran again after a rollback; and an upgrade that loses the requests of a release with the rule."""
@@ -1377,6 +1383,29 @@ def recalled(halves, monkeypatch):
 
     halves.answers = answers
     return halves
+
+
+def test_the_shadow_compiles_vocabulary_from_before_the_worker_delivered_it(recalled, monkeypatch):
+    prior = "previous@"
+    token = read_door._LEFT.set([])
+    try:
+        read_door.vocabulary_mark(prior)
+        read_door.left_to_record(read_door.VOCABULARY_WON)
+        marks = list(read_door._LEFT.get())
+    finally:
+        read_door._LEFT.reset(token)
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks)
+    presented = mcp({**RECALL, "vocabulary_delta": WORDS})
+
+    def engine(attempt):
+        assert attempt.vocabulary == (prior, True)
+        attempt.command = read_door.RECALL
+        return presented
+
+    recalled.answer = engine
+    asyncio.run(recalled.read(presented, tool="recall_context", arguments={"turn": "Find agate."}))
+    status = recalled.counted("activate_context")
+    assert status["same"]["count"] == 1 and status["not_wholly_compared"]["count"] == 0
 
 
 @pytest.mark.parametrize(("commits", "door", "again", "counts"), [
@@ -1834,7 +1863,7 @@ def enveloped(data, **around) -> bytes:
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
     (enveloped(RECALL), enveloped(RECALL), "same", ()),
-    (enveloped({**RECALL, "vocabulary_delta": WORDS}), enveloped(RECALL), "same", ("not_compared:vocabulary_delta",)),
+    (enveloped({**RECALL, "vocabulary_delta": WORDS}), enveloped(RECALL), "differs", ("$.reply.vocabulary_delta:missing",)),
     (enveloped(RECALL), enveloped({**RECALL, "limits": ["One."]}), "differs", ("$.reply.limits:extra",)),
     (enveloped(RECALL, reporting_detail="Be plain."), enveloped(RECALL), "differs", ("$.reply.*:missing",)),
     (enveloped(None, error="INVALID_ARGUMENT"), enveloped(RECALL), "differs", ("$.refused.INVALID_ARGUMENT:missing",)),

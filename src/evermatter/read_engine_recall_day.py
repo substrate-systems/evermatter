@@ -261,7 +261,10 @@ def _upkeep(root: Path, args: Mapping[str, Any]) -> dict[str, bool]:
 
     An upkeep item is recorded when it is delivered, so Python serves such a recall. Nothing is recorded here.
     """
-    from . import dreamer_store, envelope, read_door_state, upkeep
+    from . import dreamer_store, envelope, read_door, read_door_state, upkeep
+
+    if (attempt := read_door.ATTEMPT.get()) is not None and attempt.shadow and attempt.upkeep_due:
+        return {"due": True}
 
     dreamer = read_door_state.fact("dreamer", root)
     if not dreamer["delivering"] or envelope.active().get("structural_suggestions") == "off":
@@ -284,10 +287,11 @@ def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | N
 
     None for a caller without a conversation of its own, and where suggestions are off. Nothing is recorded here.
     """
-    from . import due_state, vocabulary_delta
+    from . import due_state, read_door, vocabulary_delta
 
     session = args.get("session")
-    if vocabulary_delta._suggestions_off() or due_state.conversation_session(session) is None:  # noqa: SLF001
+    if ("turn" in args and not str(args.get("turn") or "").strip() or vocabulary_delta._suggestions_off()  # noqa: SLF001
+            or due_state.conversation_session(session) is None):
         return None
     key = vocabulary_delta._owner_pass_key(root)  # noqa: SLF001
     kept = vocabulary_delta._owner_pass(root, key)  # noqa: SLF001
@@ -298,7 +302,13 @@ def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | N
         kept = vocabulary_delta._Pass(key or (), admitted, vocabulary_delta._digest(admitted))  # noqa: SLF001
         if key is not None:
             vocabulary_delta._keep_pass(kept)  # noqa: SLF001
-    told = due_state.acknowledged(vocabulary_delta.SCOPE, vault_root=root, session=session)
+    attempt = read_door.ATTEMPT.get()
+    if attempt is not None and attempt.shadow and attempt.vocabulary is not None:
+        told = attempt.vocabulary[0]
+    else:
+        told = due_state.acknowledged(vocabulary_delta.SCOPE, vault_root=root, session=session)
+        if attempt is not None:
+            attempt.vocabulary = told, False
     digest, _, through = (told or "").partition("@")
     rows = [] if digest == kept.digest else vocabulary_delta._additions(  # noqa: SLF001
         root, kept.admitted, after=through, plane=plane or vocabulary_delta._plane(root))  # noqa: SLF001
@@ -316,8 +326,10 @@ def _episode_due(root: Path, _args: Mapping[str, Any]) -> dict[str, bool]:
     Nothing is counted here. Who sends the caller an answer of the engine counts it with
     ``episode_nudge.on_activation``. Python's own path counts a recall that the engine refuses.
     """
-    from . import episode_nudge
+    from . import episode_nudge, read_door
 
+    if (attempt := read_door.ATTEMPT.get()) is not None and attempt.shadow and attempt.episode_due:
+        return {"due": True}
     return {"due": episode_nudge.before_activation(root) is not None}
 
 
@@ -327,10 +339,17 @@ def answers(root: Path, purpose: str | None = None) -> Callable[[str, Any], dict
     It runs in the read door, as the caller of the recall. The door answers from its own copy of the due state
     (``read_door_state.due``), so nobody asks the worker.
     """
+    from . import read_door
+
+    attempt = read_door.ATTEMPT.get()
+
     def answer(question: str, about: Any) -> dict[str, Any]:
         if question != "due_rows":
             raise ValueError(f"unknown question: {question}")
-        return _due_rows(root, about["paths"], purpose)
+        told = _due_rows(root, about["paths"], purpose)
+        if attempt is not None:
+            attempt.due_rows.extend(told["rows"])
+        return told
 
     return answer
 

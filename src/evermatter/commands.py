@@ -7978,7 +7978,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         for hit in envelope.pop("hits", ())
     ]
     partial = _search_notice(envelope)
-    if partial:
+    if partial in (_SEARCH_NOTICE_WARMING, _SEARCH_NOTICE_BUDGET, _SEARCH_NOTICE_DEGRADED, _SEARCH_NOTICE_RECENT):
         read_door_module.left_to_record(read_door_module.CUT_SEARCH)
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
     notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
@@ -7997,13 +7997,11 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
-    elif hits:
-        summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
-    elif during_parser_pass:
+    elif not hits and during_parser_pass:
         # An empty list is no proof that nothing matches while pages are still being re-read.
         summary = "Found no matches so far."
     else:
-        summary = "Found no matches."
+        summary = _search_hit_summary(len(hits))
     groups = envelope.get("dimension_groups")
     if groups and hits:
         # Each requested group leads with its label and counts, which the hit count repeats.
@@ -8020,6 +8018,10 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if notice is not None:
         reply["notice"] = notice
     return reply
+
+
+def _search_hit_summary(count: int) -> str:
+    return f"Found {count} {'match' if count == 1 else 'matches'}." if count else "Found no matches."
 
 
 @_reads_one_store_snapshot
@@ -8367,6 +8369,11 @@ def op_activate_context(
                                              and _abstention_reason(packet) != activation_result_module.WITHHELD)
                             deliveries = egress_module.profile_fit_deliveries(vault_root)
                             if carry_notices:
+                                if read_door_module.marking():
+                                    from . import read_engine_recall_day
+
+                                    if read_engine_recall_day._upkeep(vault_root, {"session": session})["due"]:
+                                        read_door_module.left_to_record("upkeep_due")
                                 upkeep_module.for_packet(vault_root, packet, session=session, after_release=deliveries)
                             # Also outside the cache: each resolved anchor page's sensed status.
                             with activation_span("activation.sensed_model"):
@@ -8398,7 +8405,8 @@ def op_activate_context(
                                 _attach_owner_page(vault_root, packet)
                         # Vocabulary added since this conversation was last told, once per admitted
                         # digest change and counted inside the packet's own `limit_chars`.
-                        if carry_notices:
+                        if carry_notices or (str(turn or "").strip() and read_door_module.VOCABULARY_REPLAY.get() is not None
+                                             and _abstention_reason(packet) != activation_result_module.WITHHELD):
                             with activation_span(vocabulary_delta_module.STAGE):
                                 vocabulary_delta_module.for_packet(
                                     vault_root, packet, session=session, after_release=deliveries,
@@ -8545,6 +8553,8 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
         if read_door_module.asked_again():
             # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
             return
+        if read_door_module.marking() and episode_nudge_module.before_activation(vault_root) is not None:
+            read_door_module.left_to_record("episode_due")
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
