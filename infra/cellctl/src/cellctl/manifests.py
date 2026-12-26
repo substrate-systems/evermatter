@@ -1257,6 +1257,9 @@ def _cell_init_env(spec: CellManifestSpec) -> list[dict]:
         "name": spec.env_name(STORE_MIGRATION_ENV),
         "valueFrom": {"secretKeyRef": {"name": spec.secret_name, "key": STORE_MIGRATION_KEY, "optional": True}},
     })
+    if spec.source_erasure_policy:
+        # The settings refuse to name such a cell for a move. The move's own check needs the policy to refuse it too.
+        env.append({"name": spec.env_name(SOURCE_ERASURE_POLICY_ENV), "value": spec.source_erasure_policy})
     return env
 
 

@@ -1499,14 +1499,15 @@ way out that works:
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq -r '.metadata.annotations["exomem.io/upgrade-target"], .spec.template.spec.containers[0].image'
    ```
 
-   Then delete the broken pod. Kubernetes does not replace a pod that never became Ready:
+   Then delete the broken pod. Kubernetes does not replace a pod that is not Ready:
 
    ```bash
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" delete pod cell-0
    ```
 
 3. Go on only when the new pod runs the repaired image and also fails. Then return to the restore point. The cell loses
-   every save made since the move. Remove the mark, read that it is gone, and the next pass restores the point:
+   every save made since the move. Remove the mark and read that it is gone. When it is back, a pass wrote it again: remove
+   it again. The next pass then restores the point:
 
    ```bash
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" annotate statefulset cell exomem.io/store-served-

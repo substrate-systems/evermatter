@@ -22,9 +22,11 @@ def _digest(cell_id: str, config: reconcile.ClusterConfig) -> str:
     return reconcile._compute_render_digest(row, config, _secrets_config())
 
 
-def _policy_env(cell_id: str, config: reconcile.ClusterConfig) -> str | None:
+def _policy_env(cell_id: str, config: reconcile.ClusterConfig, *, start: bool = False) -> str | None:
     spec = _spec(cell_id=cell_id, source_erasure_policy=config.source_erasure_policy_for_cell(cell_id))
-    env = render_statefulset(spec)["spec"]["template"]["spec"]["containers"][0]["env"]
+    pod = render_statefulset(spec)["spec"]["template"]["spec"]
+    [container] = [item for item in pod["initContainers"] if item["name"] == "cell-init"] if start else pod["containers"][:1]
+    env = container["env"]
     return {entry["name"]: entry.get("value") for entry in env}.get("EXOMEM_SOURCE_ERASURE_POLICY")
 
 
@@ -41,5 +43,8 @@ def test_only_the_cell_whose_owner_enabled_erasure_receives_the_policy(monkeypat
     # The runtime reads this exact object; any other cell keeps erasure off and its running pod.
     assert json.loads(_policy_env(ENABLED, selected)) == {"enabled_systems": ["records-a", "records-b"]}
     assert _policy_env(OTHER, selected) is None
+    # The cell's start moves the vault, so it must know the same policy to refuse.
+    assert _policy_env(ENABLED, selected, start=True) == _policy_env(ENABLED, selected)
+    assert _policy_env(OTHER, selected, start=True) is None
     assert _digest(ENABLED, selected) != _digest(ENABLED, unselected)
     assert _digest(OTHER, selected) == _digest(OTHER, unselected)

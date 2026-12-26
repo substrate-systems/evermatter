@@ -186,6 +186,17 @@ async def test_the_next_cell_waits_until_the_operator_takes_a_failed_one_off_the
     assert fleet.moving() == moving
 
 
+@pytest.mark.parametrize("record", ['[]', '{"store_move": "moved"}', '{"store_move": {"action": "migrate"}}'])
+@pytest.mark.parametrize(("named", "moving"), [((CELL, OTHER), []), ((OTHER,), [OTHER])])
+async def test_a_malformed_record_holds_the_named_cells_and_not_the_pass(cell_db, connection, record, named, moving):
+    """Defect: one malformed record stops the whole pass; or it reads as no attempt, and the next cell starts."""
+    fleet = await Fleet(cell_db, connection, (CELL, OTHER)).settle()
+    fleet.config = store_config(store_migration_cell_ids=named)
+    await fleet.sql("UPDATE exomem_cloud_cells SET custody_observation = $1 WHERE cell_id = $2", record, CELL)
+    await fleet.run(NIGHT)
+    assert fleet.moving() == moving
+
+
 async def test_a_move_that_admission_cannot_answer_for_stops_no_cell(cell_db, connection, monkeypatch):
     """Defect: a cell is stopped for its move while admission is away, and cannot start again."""
     fleet = await Fleet(cell_db, connection, (CELL,)).settle()

@@ -3960,8 +3960,17 @@ _EXCLUSIVE_HOLDS = frozenset({"upgrade", "restore", MOVE})
 
 
 def _recorded_move(row: CellRow) -> dict | None:
-    """The store move record on the row, or None."""
-    return json.loads(row.custody_observation or "{}").get("store_move")
+    """The store move record on the row, or None.
+
+    The pass reads every row's record before any row's own error boundary. A malformed record says nothing about its
+    cell, so the cell counts as unclear and starts nothing; its own turn then reports the fault."""
+    try:
+        move = json.loads(row.custody_observation or "{}").get("store_move")
+        if move is None or isinstance(move["state"], str):
+            return move
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return {"state": cell_readiness.MOVE_UNCLEAR, "error": "the row's store move is malformed"}
 
 
 def _store_move_record(
