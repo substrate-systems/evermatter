@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sqlite3
 import stat
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -115,6 +117,40 @@ def members(root: Path, vault: Path) -> dict[str, int]:
                 raise IncompleteStore
             required[str(wal)] = wal.stat().st_size
     return required
+
+
+def damaged(required: dict[str, int]) -> bool:
+    """Whether a page of the store or its coordinator is broken, by ``quick_check`` over all of both files.
+
+    ``required`` is the answer of ``members``. The volume can be mounted read-only, where a database with a log and
+    no ``-shm`` does not open. The coordinator is small, so a private copy of it and its log is read instead.
+    """
+    from . import cell_lease
+    from .collection_store import connection
+    from .vault_store import readonly
+
+    def sound(database: sqlite3.Connection) -> bool:
+        return database.execute("PRAGMA quick_check(1)").fetchone() == ("ok",)
+
+    try:
+        for path in map(Path, required):
+            if path.name == connection.STORE_FILENAME:
+                with readonly.clone_reads():
+                    reader, _version = readonly.open_reader(path)
+                    with closing(reader):
+                        if not sound(reader):
+                            return True
+            elif path.name == cell_lease.DATABASE_NAME:
+                with tempfile.TemporaryDirectory() as scratch:
+                    for source in (path, path.with_name(path.name + "-wal")):
+                        if source.exists():
+                            shutil.copyfile(source, Path(scratch) / source.name)
+                    with closing(sqlite3.connect(Path(scratch) / path.name)) as copy:
+                        if not sound(copy):
+                            return True
+    except (sqlite3.Error, connection.CollectionStoreError):
+        return True
+    return False
 
 
 def check_restore(root: Path, vault: Path) -> None:

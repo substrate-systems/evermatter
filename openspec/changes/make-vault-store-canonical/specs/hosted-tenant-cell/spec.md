@@ -175,6 +175,12 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 - **AND** a file-mode cell that keeps its collections in the store passes the same check
 - **AND** a cell with neither pages nor collections in a store needs no store listing
 
+#### Scenario: A broken page stops the prune
+
+- **WHEN** store backup checks are enabled, a backup that prunes has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator
+- **THEN** the Job reports `BACKUP_STORE_DAMAGED`, prunes nothing and keeps the new snapshot
+- **AND** a backup that prunes nothing skips this check
+
 #### Scenario: A volume without a store-mode row lost its store or its log
 
 - **WHEN** the state manifest names a store that is missing or unreadable, or the vault's replica holds a store claim that the store neither holds nor has since left

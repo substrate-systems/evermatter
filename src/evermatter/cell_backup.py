@@ -216,6 +216,13 @@ def _verify_store(snapshot: str) -> bool:
         return False
 
 
+def _store_damaged() -> bool:
+    try:
+        return cell_backup_store.damaged(cell_backup_store.members(DATA, DATA / "vault"))
+    except Exception:  # noqa: BLE001 - a check that cannot finish must not let the prune drop an older copy
+        return True
+
+
 def backup_main(argv: list[str]) -> int:
     started = time.monotonic()
     parser = _Parser(prog="evermatter cell-backup", allow_abbrev=False)
@@ -268,6 +275,9 @@ def backup_main(argv: list[str]) -> int:
         # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
         _run(["restic", "forget", snapshot])
         return _fail("BACKUP_STORE_INCOMPLETE")
+    if flags and _store_damaged():
+        # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
+        return _fail("BACKUP_STORE_DAMAGED")
     if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:
