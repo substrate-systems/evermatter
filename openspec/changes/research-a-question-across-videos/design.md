@@ -101,7 +101,7 @@ The shipped media skill tells the agent:
 
 1. Search with subject terms. Choose a few videos that fit, using length, views and date.
 2. For what a maker said, or what videos say, asked without a link, search saved transcripts with `search_memory` first. For what is missing or may be newer, call `search_public_transcripts` and, when the person named one, the `maker`. A link that the person gives goes to `save_source` first, and its question is answered from that Source. Read around a passage before quoting it, because a speaker also reads out other people's words.
-3. Save a video's captions with `save_source` when the person wants to keep it or the work goes on past this answer. Then read passages with `search_memory`, limited to the saved Sources.
+3. Save a video's captions with `save_source` when the person wants to keep it or the work goes on past this answer. Then read passages with `search_memory`, or open one chosen Source with `read_page`.
 4. When the question needs other people's experience, save the one or two videos that fit best, if saving is allowed, with a small number of comments, such as 100. Comments have no unsaved route. Without permission to save, answer from the passages and say so.
 5. When a part reads `pending`, answer from what is saved, say that the comments are on their way, and offer to look again. The same `save_source` call reports them later.
 6. Answer with a citation per video: a short quote, the title, the date and the link to the minute. Say that automatic captions can mishear a name or a number when the quote depends on one. Keep what a video claims apart from what commenters report. Say how many videos and comments it read, and that commenters are self-selected.
