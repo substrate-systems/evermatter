@@ -109,8 +109,13 @@ def test_a_restored_volume_with_the_same_key_does_not_migrate_again(cell, tmp_pa
     shutil.copytree(backup / "vault", root)
     shutil.copytree(backup / "state", state)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": cell_store.MIGRATED}
+    undone = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert undone["mode"] == mode.FILE_MODE and undone["last_outcome"] == cell_store.MIGRATED
+    # The restore undid the move, so the attempt failed: a new restore point alone starts no second one.
+    assert step(root, host, f"migrate:{SECOND}", monkeypatch) == undone
     assert not mode.store_mode_active(root)
+    retried = step(root, host, f"migrate:{undone['retry_after']}:{SECOND}", monkeypatch)
+    assert retried == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
 
 
 def _migrate_and_die(environment: dict, released: frozenset, root: str, host: str) -> None:
@@ -209,8 +214,15 @@ def test_low_space_keeps_file_mode_with_its_code(cell, monkeypatch):
     root, host = cell
     monkeypatch.setattr(cell_store, "free_bytes", lambda root: 0)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
-        "mode": mode.FILE_MODE, "last_outcome": cell_store.SPACE_SHORT}
+    failure = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert failure["last_outcome"] == cell_store.SPACE_SHORT and failure["mode"] == mode.FILE_MODE
+    assert step(root, host, f"migrate:{SECOND}", monkeypatch) == failure
+    assert cell_store.read_record(root)["consumed"] == [FIRST]
+    retry = failure["retry_after"]
+    second = step(root, host, f"migrate:{retry}:{SECOND}", monkeypatch)
+    assert second["last_outcome"] == cell_store.SPACE_SHORT and second["retry_after"] != retry
+    assert step(root, host, f"migrate:{retry}:aaaaaaaa", monkeypatch) == second
+    assert cell_store.read_record(root)["consumed"] == [FIRST, SECOND]
 
 
 def test_an_unreadable_record_reads_unknown_and_acts_on_no_key(cell, monkeypatch):

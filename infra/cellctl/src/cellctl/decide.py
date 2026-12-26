@@ -38,6 +38,7 @@ from .state import (
     MOVE_BACKUP_FAILED,
     RELOCATION_NO_BACKUP,
     RESTORE_FAILED,
+    RESTORE_STORE_INCOMPLETE,
     SNAPSHOT_BACKUP,
     UPGRADE_FORWARD_ONLY,
     UPGRADE_STALLED,
@@ -234,6 +235,7 @@ def decide(
     crossing: bool = False,
     canary: bool = False,
     store_migration: str | None = None,
+    store_move: bool = False,
 ) -> Decision:
     """`refusal_parked` is reconcile.py's in-memory refusal park (D4): the
     row's last apply was refused for its current generation, render digest
@@ -241,7 +243,8 @@ def decide(
     cell's upgrade attempt moves it across a one-way `cell` barrier
     (automate-cloud-releases D3), so a readiness miss holds instead of restoring.
     `canary` says that the row is the owner's cell, which goes first in a rollout.
-    `store_migration` is the action that an upgrade hold starting this pass pins (hosted-tenant-cell)."""
+    `store_migration` is the action that an upgrade hold starting this pass pins (hosted-tenant-cell).
+    `store_move` says that this hold starts for that action alone, so its target is the image the cell runs."""
 
     if _identity_conflict(row, observation, storage):
         return Decision(
@@ -335,7 +338,7 @@ def decide(
         elif already_served and start_backup:
             decision = _start_backup(row, observation, now)
         elif start_upgrade:
-            decision = _start_upgrade(row, observation, now, cell_image, store_migration)
+            decision = _start_upgrade(row, observation, now, cell_image, store_migration, store_move)
         else:
             decision = _routine_converge(
                 row, rollout, observation, now, cell_image, read_only, config, changes_live, refusal_parked
@@ -617,9 +620,16 @@ def _decide_stopped(
     return decision
 
 
+def _target_applied(observation: ClusterObservation, target: str | None) -> bool:
+    """Whether the attempt's target runs. A store move targets the image the cell ran, so only the recorded apply
+    says it: a hold that started by patch has not stopped the old pod yet."""
+    return (observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+            and (not observation.statefulset_store_move or observation.statefulset_target_applied_at is not None))
+
+
 def _start_upgrade(
     row: CellRow, observation: ClusterObservation, now: datetime, cell_image: str | None,
-    store_migration: str | None = None,
+    store_migration: str | None = None, store_move: bool = False,
 ) -> Decision:
     # D6 step 1: scale to 0 unconditionally to prepare for the pre-upgrade
     # backup, whatever the desired state -- unlike every later step in the
@@ -636,9 +646,10 @@ def _start_upgrade(
         hold_kind="upgrade",
         hold_started_at=now,
         previous_image=previous,
-        upgrade_target=target_image(row, cell_image),
+        upgrade_target=previous if store_move else target_image(row, cell_image),
         # hosted-tenant-cell: admission is pinned here, so a configuration change during the hold changes nothing.
         store_migration=store_migration,
+        store_move=store_move,
         row_updates={
             "hold_kind": "upgrade",
             "hold_started_at": now,
@@ -756,6 +767,8 @@ def _continue_upgrade(
         # hosted-tenant-cell: the pinned action and its restore point ride the hold; every exit drops them.
         fields.setdefault("store_migration", observation.statefulset_store_migration)
         fields.setdefault("store_restore_point", observation.statefulset_store_restore_point)
+        fields.setdefault("store_move", observation.statefulset_store_move)
+        fields.setdefault("store_served", observation.statefulset_store_served)
         return Decision(apply_manifests=True, read_only=read_only, hold_kind="upgrade",
                         hold_started_at=hold_started_at, previous_image=previous_image,
                         upgrade_target=target, **fields)
@@ -807,6 +820,19 @@ def _continue_upgrade(
     if (rollout.paused and observation.statefulset_target_applied_at is None) or target is None:
         return end_attempt(
             error_code=None,
+            delete_backup_job=True,
+            pause=False,
+        )
+
+    # hosted-tenant-cell: a store move whose action was dropped, because the restore point could not be taken, has
+    # nothing left to do: the cell restarts as it was, and the backup backoff delays the next try.
+    if (observation.statefulset_store_move and observation.statefulset_target_applied_at is None
+            and observation.statefulset_store_migration is None):
+        retry_after, retry_minutes = _next_backup_backoff(observation, now, config)
+        return end_attempt(
+            error_code=BACKUP_FAILED,
+            backup_retry_after=retry_after,
+            backup_retry_minutes=retry_minutes,
             delete_backup_job=True,
             pause=False,
         )
@@ -899,7 +925,7 @@ def _continue_upgrade(
     # successful for an image that never ran. A refusal of this apply is
     # handled by reconcile.py's apply layer -- decide() is pure and never
     # sees the apply's own result, only what the NEXT observation shows.
-    target_applied = observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+    target_applied = _target_applied(observation, target)
     if not target_applied:
         return hold(
             replicas=1,
@@ -1039,7 +1065,7 @@ def _continue_upgrade_local(
         fields.setdefault("store_restore_point", restore_point)
         return hold(row_updates=updates, **fields)
 
-    target_applied = observation.statefulset_image == target and (observation.statefulset_replicas or 0) == 1
+    target_applied = _target_applied(observation, target)
 
     # Steps 1-2: the VolumeSnapshot is taken only once the pod object is gone,
     # when the node has flushed the volume. Its name goes in the annotation at
@@ -1091,6 +1117,9 @@ def _continue_upgrade_local(
             if not backup_done:
                 # hosted-tenant-cell: an admitted hold's target waits for the clone's restore-point backup.
                 return step({"observed_state": "stopping"}, replicas=0, image=previous_image, **backup_steps)
+            if observation.statefulset_store_move:
+                # A store move ends instead; the next pass sees the dropped action.
+                return step({"observed_state": "stopping"}, replicas=0, image=previous_image, store_migration=None)
             # That backup failed or ran out of time: the target applies without the key and keeps file mode.
             admission = {"store_migration": None}
         elif admitted and observation.statefulset_store_restore_point is None:
@@ -1105,6 +1134,15 @@ def _continue_upgrade_local(
         # Step 4/6: the readiness deadline runs from when the target was
         # actually applied, as on the restic path.
         deadline_anchor = observation.statefulset_target_applied_at or hold_started_at
+        if observation.statefulset_store_served and _readiness_missed(observation, now, deadline_anchor, config):
+            # hosted-tenant-cell: the cell served after its store action, so a restore could drop acknowledged saves.
+            # The target keeps its replica and may recover; the paused rollout calls a person.
+            return step(
+                {"observed_state": "provisioning", "last_error_code": "UPGRADE_READINESS_TIMEOUT"},
+                replicas=1, image=target, **backup_steps,
+                rollout_updates={"paused": True, "error_code": "UPGRADE_READINESS_TIMEOUT",
+                                 "held_cell_id": row.cell_id},
+            )
         if _readiness_missed(observation, now, deadline_anchor, config) and crossing:
             # automate-cloud-releases D3: the forward-only hold keeps the
             # attempt's whole restore point -- snapshot and clone included.
@@ -1165,6 +1203,8 @@ def _continue_upgrade_local(
         if backup_done:
             fields["delete_snapshot_backup"] = True
             fields["delete_backup_job"] = not job_over
+        if restore_point is not None:
+            fields["store_served"] = True
         return step({"observed_state": "provisioning"}, replicas=1, image=target, **fields)
 
     rollout_updates: dict[str, object] = {}
@@ -1550,6 +1590,11 @@ def _restore_step(
         )
 
     if not already_restored:
+        # The Job can disappear at its TTL. Keep the refusal, and restore the refused copy no second time, until the
+        # operator repairs the volume and marks it restored.
+        if observation.restore_store_incomplete or row.last_error_code == RESTORE_STORE_INCOMPLETE:
+            return hold(row_updates={"last_error_code": RESTORE_STORE_INCOMPLETE, "observed_state": "stopping",
+                                     "ready": False})
         # L1: wait for the previous/canary pod to fully release the RWO
         # volume before the restore Job runs, the same guard the backup path
         # already has -- pods on the same node can share an RWO volume, so a
