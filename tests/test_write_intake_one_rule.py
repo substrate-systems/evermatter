@@ -16,6 +16,7 @@ import sqlite3
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -55,8 +56,6 @@ NOT_STORED = {
 NO_SAVE = {"validate_only", "upload"}
 #: Where an edit changes its page. A corrected place closes its row by a redeem and by nothing else.
 PLACES = {"old_string", "heading", "section_position", "row_key", "unit", "unit_ref", "span"}
-#: The parts of an argument that hold a sentence. It keeps its words, as each argument in sentences does.
-SAID = {"reason", "text"}
 #: The arguments that select the operation, compared in a test of their own.
 SELECTORS = {"action", "operation", "operation.kind"}
 
@@ -339,8 +338,8 @@ def _cut(value: Any) -> Any:
 
 
 def _marked(text: str) -> str:
-    """The same text as a refusal asks for it: each line a labelled statement, and one more line."""
-    return "\n".join((*(f"- [finding] {line}" for line in text.splitlines() if line), "- supports [[Gate]]"))
+    """The same text as a refusal asks for it, with each line a labelled statement."""
+    return "\n".join(f"- [finding] {line}" if line else "" for line in text.splitlines())
 
 
 def _with(call: Mapping[str, Any], argument: str, value: Any = None, *, without: bool = False) -> dict[str, Any]:
@@ -380,13 +379,22 @@ def _cases(call: Mapping[str, Any]) -> Iterator[Case]:
         yield Case(argument, "left out", _with(call, argument, without=True), frozenset(refused))
 
 
-def _changes_text(name: str, value: Any) -> bool:
-    """Whether the example that `_another` changes holds words to keep."""
+def _changes_text(value: Any) -> bool:
+    """Whether the value needs text comparison in these examples."""
     if isinstance(value, list):
-        return _changes_text(name, value[-1])
+        return isinstance(value[-1], dict) or _changes_text(value[-1])
     if isinstance(value, dict):
-        return _changes_text(*list(value.items())[-1])
-    return name in SAID or isinstance(value, Text) or isinstance(value, str) and " " in value
+        return _changes_text(list(value.values())[-1])
+    if not isinstance(value, str):
+        return False
+    if isinstance(value, Text):
+        return True
+    if value.isascii() and (value.isalpha() or value.isdecimal()):
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() != value
+    except ValueError:
+        return True
 
 
 def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool) -> bool:
@@ -407,7 +415,7 @@ def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, A
         return True  # another name of the same suggestion, which the committed save names by its reference
     if not refused or name in PLACES or name in (custody.deletes, "edits", "field") or isinstance(value, bool):
         return False
-    if _changes_text(name, value):
+    if _changes_text(value):
         return case.change == "marked"
     return case.change == "changed"
 
@@ -470,7 +478,8 @@ def patient(monkeypatch) -> None:
     ("remark", "shutt", "-", False),
     ("count", -2, "-", False),
     ("count", -2, 2, True),
-    ("date", "2026-02-30", "2026-02-28", True),
+    ("date", "2026-02-30", "2026-02-28", False),
+    ("date", "2026-02-27", "2026-02-28", True),
     ("remark", "shutt", "shut", True),
     ("remark", "Keep both keys", "Keep [[both keys]]", True),
 ])

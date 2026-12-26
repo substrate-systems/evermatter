@@ -1067,7 +1067,7 @@ A crash or outcome-unknown row written without arguments SHALL take its target k
 
 ### Requirement: A later save to the same target supersedes a kept row
 
-A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, where the next requirement allows it: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
+A successful covered save SHALL use one point lookup for its target and scope in the intake index. A matching row that meets the next requirement SHALL leave the notice and unsettled list. It SHALL remain in review with its arguments and redeem. The notice and unsettled list SHALL ask the reader to compare an open kept save with any later save before sending it again.
 
 #### Scenario: A later row with the same natural key supersedes the kept row
 
@@ -1084,7 +1084,7 @@ A successful covered save SHALL look up its target key in its own scope with one
 
 ### Requirement: A later save supersedes a kept row only when it holds every value of the row
 
-A later save SHALL supersede a kept row only when it is the same kind of save on the same target and gives each value of the row under the same name as an equal JSON value, where types, capitals and the order of a list count. The next requirement names the one exception. One function SHALL decide this for every tool and file route. A row kept without its input SHALL be superseded only by its identical call. In doubt the row SHALL stay open.
+A later save SHALL supersede a kept row only for the same kind of save on the same target, with the same names and equal JSON values. Types, capitals and list order count. Only fields of a table row may be added. The next requirement permits one correction. A row kept without input SHALL be superseded only by its identical call. Identical calls that name a page renamed between them are outside this guarantee.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
@@ -1133,7 +1133,7 @@ A later save SHALL supersede a kept row only when it is the same kind of save on
 
 ### Requirement: A corrected value still says what was refused
 
-A kept row SHALL record the arguments that its refusals name, not read from the message. At most one value that they name MAY differ in the later save. It SHALL be there and not empty, and SHALL NOT be a place, a switch or a whole object. A corrected text SHALL hold each non-empty line of the kept one, in order, with nothing but a bullet, a `[label]` or link brackets added. A corrected list SHALL have the same length and order, and at most one entry MAY differ.
+A kept row SHALL record the argument names from its refusal. At most one named value MAY change. It must be present and non-empty. A place, switch or whole object cannot change. A list keeps its length and order. A kept plain number, ISO date or run of letters may be corrected. Other text SHALL keep the same non-empty lines in order and may gain only a bullet, a label or link brackets on each line.
 
 #### Scenario: A corrected status supersedes the kept edit
 
@@ -1152,7 +1152,7 @@ A kept row SHALL record the arguments that its refusals name, not read from the 
 #### Scenario: A text gains the markup that it lacked
 
 - **WHEN** a `create_note` was refused because its text states no fact, or for a link that is not marked, and kept
-- **AND** the same text with a line, a bullet, a label or link brackets added lands under the same title
+- **AND** the same text with a bullet, a label or link brackets added lands under the same title
 - **THEN** the kept row is superseded
 - **AND** a text that lacks a line, or changes a word, a number, a relation name or a label of one, leaves the kept row listed
 
@@ -1221,7 +1221,19 @@ A later save SHALL count as holding a kept file only by its bytes, never by its 
 
 ### Requirement: A kept save closes only with its whole input
 
-A redeemed save, or the same save sent again, SHALL close its kept row as applied only when the vault holds every file that it sent and its reply reports none of its input, relations included, as not recorded. A redeem SHALL also have sent every file that the row keeps. Otherwise the row SHALL stay with its input and its files, and the reply SHALL name what was not recorded and how to keep it. This covers a file and a text that the vault holds already on a page without that input.
+A kept row SHALL close automatically only after a proven landing with a full answer that names no omitted input, or a landing of an operation that cannot omit any. A commit, claim or shortened receipt alone SHALL NOT prove a save whole when the operation can omit input. The reply SHALL name known omissions and how to keep them. A redeem MAY replace or remove the values its caller names in overrides. It SHALL still account for every other value and send every kept file.
+
+#### Scenario: A lost or shortened answer cannot prove that a save landed whole
+
+- **WHEN** a kept save's operation can omit part of its input
+- **AND** a later commit is known but its full reply is unavailable
+- **THEN** a resend, a sweep or a redeem keeps the row and its input
+
+#### Scenario: A redeem names a replacement for a kept value
+
+- **WHEN** the caller names a replacement or removal in the redeem overrides
+- **AND** the redeem lands whole and sends every kept file
+- **THEN** the row may close without the values the caller replaced or removed
 
 #### Scenario: The vault holds the file without its transcription or caption
 

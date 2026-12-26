@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Mapping
+from datetime import date
 from typing import Any, NamedTuple
 
 from pydantic_core import to_jsonable_python
@@ -27,12 +28,6 @@ _ACCOUNT = frozenset({  # nosemgrep: ep-word-set -- closed argument names shared
 TEXTS = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the save commands.
     "content", "new_string", "new_body", "body", "take"})
 
-#: The arguments that hold a sentence beside the page's text. A sentence that was refused as too long and then cut has
-#: lost words, so it is read as a text.
-_SENTENCES = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the save commands.
-    "summary", "why", "reason", "description", "why_captured", "why_in_kb", "affiliation", "context",
-    "hypothesis", "relation_review_reason", "text"})
-
 #: The arguments that say where an edit changes its page. Two edits can write the same value in two places, so a
 #: corrected place never makes a later save the refused one: the refused save lands by its redeem.
 PLACES = frozenset({  # nosemgrep: ep-word-set -- closed argument names of the edit commands.
@@ -51,12 +46,12 @@ _ABSENT = object()
 
 
 class _Part(NamedTuple):
-    """A value that differs: its dotted path, and the paths of the lists that it stands in."""
+    """A differing value, and whether a list of objects makes its name ambiguous."""
 
     path: str
     kept: Any
     landed: Any
-    lists: tuple[str, ...]
+    nested_in_list: bool
 
 
 def carries(custody: Custody, landed: Mapping[str, Any], kept: Mapping[str, Any],
@@ -71,10 +66,13 @@ def carries(custody: Custody, landed: Mapping[str, Any], kept: Mapping[str, Any]
     def selects(path: str) -> bool:
         return path.removeprefix(_EDIT).removeprefix("edits.") in selectors
 
-    # Another value beside the kept ones loses nothing, but a place or a field to delete that the kept call did not name
-    # makes another edit.
-    parts = [part for name in asked.keys() | set(filter(selects, made))
-             for part in _differing(name, asked.get(name, _ABSENT), made.get(name, _ABSENT))]
+    # Only a table row can gain fields without changing the meaning of its other arguments.
+    extras = made.keys() - asked.keys()
+    if extras and (custody.profile is None or custody.values is None
+                   or any(not name.startswith(f"{custody.values}.") for name in extras)):
+        return False
+    parts = [part for name, value in asked.items()
+             for part in _differing(name, value, made.get(name, _ABSENT))]
     return not parts or len(parts) == 1 and not selects(parts[0].path) and _corrected(parts[0], refused)
 
 
@@ -85,33 +83,47 @@ def finds_its_place(call: Mapping[str, Any]) -> bool:
     return "edits" in said or any(said.get(name) is not None for name in PLACES)
 
 
-def _differing(path: str, kept: Any, landed: Any, lists: tuple[str, ...] = ()) -> Iterator[_Part]:
+def _differing(path: str, kept: Any, landed: Any, list_path: str | None = None) -> Iterator[_Part]:
     """The parts of a value that are not equal as JSON. `True` is not `1`, and the order of a list counts."""
     if isinstance(kept, Mapping) and isinstance(landed, Mapping) and kept.keys() == landed.keys():
         for name, value in kept.items():
-            yield from _differing(f"{path}.{name}", value, landed[name], lists)
+            yield from _differing(f"{path}.{name}", value, landed[name], list_path)
     elif isinstance(kept, list) and isinstance(landed, list) and len(kept) == len(landed):
         for value, other in zip(kept, landed, strict=True):
-            yield from _differing(path, value, other, (*lists, path))
+            yield from _differing(path, value, other, list_path or path)
     elif type(kept) is not type(landed) or kept != landed:
-        yield _Part(path, kept, landed, lists)
+        yield _Part(path, kept, landed, list_path is not None and path != list_path)
 
 
 def _corrected(part: _Part, refused: frozenset[str]) -> bool:
-    """Whether the refusal named this value, or a list that it stands in, and the later save has another one there."""
-    if not any(f".{path}".endswith(f".{name}") for path in (part.path, *part.lists) for name in refused):
+    """Whether the refusal named the differing value and the later save accounts for it."""
+    # A name alone cannot tell which object in a list held the refused field.
+    if part.nested_in_list or not any(f".{part.path}".endswith(f".{name}") for name in refused):
         return False
     kept, landed = part.kept, part.landed
     # A dash in the place of a value says nothing.
-    if isinstance(landed, str) and not any(map(str.isalnum, landed)) or landed is None or landed in (_ABSENT, [], {}):
+    if type(landed) not in (int, float, str) or isinstance(landed, str) and not any(map(str.isalnum, landed)):
         return False
     if not isinstance(kept, str):
         return type(kept) in (int, float)  # a switch is not a number
-    # Any field can hold a sentence. Dates and single words have no spaces, and neither has a sentence in some scripts.
-    if (part.path.rpartition(".")[2] in TEXTS | _SENTENCES or any(map(str.isspace, kept))
-            or text_scripts.contains_scriptio_continua(kept)):
-        return isinstance(landed, str) and _stands_in(kept, landed)
-    return bool(kept)
+    if part.path.rpartition(".")[2] not in TEXTS and _plain_scalar(kept):
+        return True
+    return isinstance(landed, str) and _stands_in(kept, landed)
+
+
+# The syntax of a JSON number.
+_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+
+
+def _plain_scalar(value: str) -> bool:
+    if _NUMBER.fullmatch(value) or value.isalpha() and not text_scripts.contains_scriptio_continua(value):
+        return True
+    if len(value) != 10:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 # --------------------------------------------------------------------------- a corrected text
@@ -123,16 +135,21 @@ _LINK = re.compile(r"\[\[([^\[\]|\n]+)\]\]")
 
 
 def _stands_in(kept: str, landed: str) -> bool:
-    """Whether every line of the refused text that says something stands in the `landed` one, in the same order."""
+    """Whether the non-empty lines agree in number, order and content, apart from added markup."""
     if max(len(kept), len(landed)) > LONGEST_COMPARED:
         return False
-    lines = [line for line in map(str.strip, kept.splitlines()) if line]
-    left = iter(landed.splitlines())
-    return bool(lines) and all(any(_only_adds(line, other.strip()) for other in left) for line in lines)
+    lines = [line for line in kept.splitlines() if line.strip()]
+    saved = [line for line in landed.splitlines() if line.strip()]
+    return bool(lines) and len(lines) == len(saved) and all(
+        _only_adds(line, other) for line, other in zip(lines, saved, strict=True))
 
 
 def _only_adds(line: str, other: str) -> bool:
     """Whether `other` is `line`, with nothing but a bullet, a label or link brackets added."""
+    words, saved_words = line.lstrip(), other.lstrip()
+    if line[:len(line) - len(words)] != other[:len(other) - len(saved_words)]:
+        return False
+    line, other = words, saved_words
     had, has = _BEFORE.match(line), _BEFORE.match(other)
     assert had is not None and has is not None  # both parts can be missing
     if any(old is not None and old != new for old, new in zip(had.groups(), has.groups(), strict=True)):
@@ -152,8 +169,7 @@ def _only_adds(line: str, other: str) -> bool:
 
 
 def _values(custody: Custody, leaf: Mapping[str, Any]) -> dict[str, Any]:
-    """The values that a call saves, by name. Each field of a row and each value of a page edit stands alone, because a
-    later save may set more of them."""
+    """The values that a call saves, by name. Each row field and each value of a page edit stands on its own."""
     # A page is found by its path alone. Its unit still selects a place even when it also checks a version.
     target = [("path",)] if custody.names_a_page else [*custody.target]
     if custody.binding == "relation_review":

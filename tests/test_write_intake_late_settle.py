@@ -8,6 +8,7 @@ is saved, and a redeem of the row wrote it a second time. The completed claim of
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pickle
 import sqlite3
@@ -23,7 +24,7 @@ import pytest
 from test_write_intake import _command, _Hold, _send, _wait_for_state
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
-from test_write_intake_files import _kept_row, _pinned_files
+from test_write_intake_files import _kept_row, _lose_the_next_reply, _pinned_files
 from test_write_intake_files import (
     ready_intake as ready_intake,  # noqa: F401 - the fixture, by name
 )
@@ -254,6 +255,133 @@ def test_a_queued_save_settles_no_refusal_that_came_after_it_landed(
 def _person(name: str, **extra: Any) -> dict[str, Any]:
     return {"operation": "create-entity", "entity_type": "person", "name": name, "summary": f"{name} keeps the harbour.",
             **extra}
+
+
+@pytest.mark.parametrize(("kind", "route", "change", "closes"), [
+    ("observation", "same", {}, True),
+    ("observation", "queued", {}, True),
+    ("observation", "lost-sweep", {}, True),
+    ("observation", "lost-redeem", {}, True),
+    ("observation", "lost-send", {}, True),
+    ("observation", "redeem", {"content": "The check moved indoors."}, True),
+    ("observation", "another", {"until": "2020-01-31"}, False),
+    ("entity", "same", {}, False),
+    ("entity", "queued", {}, False),
+    ("entity", "lost-sweep", {}, False),
+    ("entity", "lost-redeem", {}, False),
+    ("entity", "lost-send", {}, False),
+    ("entity", "redeem", {}, False),
+    ("entity", "redeem-loses-reply", {}, False),
+    ("record", "another", {"word_count": ("£900", 900)}, False),
+    ("record", "another", {"word_count": ("Oak,Ash,Elm", 3)}, False),
+    ("record", "another", {"word_count": ("not-paid", 1)}, False),
+    ("record", "another", {"word_count": ("2026-03-01/2026-03-09", 2)}, False),
+    ("record", "another", {"word_count": ("twelve", 12)}, True),
+    ("record", "another", {"word_count": ("twelve", 12), "channels": (None, ["print"])}, True),
+], ids=[
+    "same-observation", "queued-observation", "sweep-observation", "redeem-after-lost-observation",
+    "send-after-lost-observation", "explicit-override", "expiry-added", "same-entity", "queued-entity",
+    "sweep-entity", "redeem-after-lost-entity", "send-after-lost-entity", "redeem-entity", "reply-lost-during-redeem",
+    "currency", "names", "hyphen", "date-range", "plain-word", "extra-row-field",
+])
+def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
+    vault: Path, managers, monkeypatch, request, kind: str, route: str, change: dict, closes: bool,
+) -> None:
+    """Run each route on the store. A closed row requires the whole save, including its relations and qualifiers."""
+    writer, holder = managers
+    replies = []
+    if kind == "record":
+        from record_fixtures import ledger_item, setup_ledger_collection
+        from test_write_intake_carried import _Client
+
+        from evermatter import record_formats, structured_collections
+
+        collection = setup_ledger_collection(vault)
+        client = _Client(vault, monkeypatch)
+        arguments = {"collection": collection.relative_to(vault).as_posix(), "why": "Log the entry.", "hold": False}
+        original = ledger_item(**{name: pair[0] for name, pair in change.items()})
+        original = {name: value for name, value in original.items() if value is not None}
+        corrected = {**original, **{name: pair[1] for name, pair in change.items()}}
+        client.refuse("SCHEMA_FIELD_TYPE", "add_record", {**arguments, "item": original})
+        refused = _row(vault)
+        assert "word_count" in json.loads(refused["refused_arguments"])
+        before = refused["arguments"]
+        replies.append(client.land("add_record", {**arguments, "item": corrected}))
+        manifest = structured_collections.load_manifest(vault, collection)
+        (saved,) = record_formats.load_adapter(vault, manifest).read().records
+        assert saved.values == corrected
+        carried = original["word_count"].isalpha()
+    else:
+        if kind == "entity":
+            command = _command("connect_memory")
+            _send(command, vault, _person("River Pilot", slug="river-pilot"))
+            (target,) = vault.glob("Knowledge Base/Entities/**/river-pilot.md")
+            link = target.relative_to(vault).with_suffix("").as_posix()
+            sent = _person("Harbour Guide", slug="harbour-guide", connections=[f"[[{link}]]"])
+        else:
+            name, sent = SAVES["observation"]
+            command = _command(name)
+        with _Hold(holder, vault), pytest.raises(OpError) as refused:
+            _send(command, vault, sent)
+        ref = refused.value.kept["ref"]
+        before = _row(vault)["arguments"]
+
+        def lost(*args, **kwargs):
+            command.leaf(*args, **kwargs)
+            raise RuntimeError("The reply was lost after commit.")
+
+        if route == "queued":
+            request.getfixturevalue("drainer")
+            monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "1")
+            with _Hold(holder, vault):
+                reply = _send(command, vault, sent)
+            _wait_for_state(vault, reply["queued_write"]["ref"], write_intake.APPLIED)
+            replies.append(_send(command, vault, sent))
+        elif route.startswith("lost-"):
+            with pytest.raises(OpError) as error:
+                _send(replace(command, leaf=lost), vault, sent)
+            assert error.value.details["committed"] is True
+            if route == "lost-sweep":
+                write_intake_sweep.sweep(vault, writer)
+            elif route == "lost-redeem":
+                try:
+                    replies.append(_redeem(vault, ref))
+                except OpError as blocked:
+                    assert blocked.code == "KEPT_SAVE_NEEDS_OWNER"
+            else:
+                try:
+                    replies.append(_send(command, vault, sent))
+                except OpError as blocked:
+                    assert blocked.details["committed"] is True
+        elif route == "redeem-loses-reply":
+            _lose_the_next_reply(monkeypatch)
+            try:
+                replies.append(_redeem(vault, ref))
+            except OpError as error:
+                assert error.details["committed"] is True
+        elif route == "redeem":
+            replies.append(_redeem(vault, ref, change))
+        else:
+            replies.append(_send(command, vault, {**sent, **change}))
+
+        if kind == "entity":
+            (saved,) = vault.glob("Knowledge Base/Entities/**/harbour-guide*.md")
+            words = saved.read_text(encoding="utf-8")
+            assert sent["name"] in words
+            assert sent["summary"] in words
+            carried = all(connection in words for connection in sent["connections"])
+        else:
+            words = (vault / PAGE).read_text(encoding="utf-8")
+            expected = change.get("content", LINE)
+            assert words.count(expected) == 1
+            carried = "2020-01-31" not in words
+
+    row = _row(vault)
+    closed = row["state"] == write_intake.APPLIED or row["superseded_at"] is not None
+    assert not closed or carried, (row["state"], replies)
+    assert closed is closes
+    if not closed:
+        assert row["arguments"] == before
 
 
 @pytest.mark.parametrize("again", [True, False], ids=["sent-again", "redeemed"])

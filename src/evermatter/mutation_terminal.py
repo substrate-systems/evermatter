@@ -783,9 +783,25 @@ def relations_not_saved(result: Any) -> list[Mapping[str, Any]]:
     return [edge for part in parts if isinstance(part, Mapping) for edge in part.get("relations_left_out") or ()]
 
 
+def recap_links_not_saved(result: Any) -> int:
+    """How many references the episode recorder left out of the recap."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    skipped = leaf.get("about_skipped") if isinstance(leaf, Mapping) else None
+    return skipped if type(skipped) is int and skipped > 0 else 0
+
+
 def left_input_out(result: Any) -> bool:
     """Whether a save that landed says that the vault does not hold all of its input. Such a save closes no kept row."""
-    return bool(input_not_recorded(result) or relations_not_saved(result))
+    return bool(input_not_recorded(result) or relations_not_saved(result) or recap_links_not_saved(result))
+
+
+def has_save_reply(result: Any) -> bool:
+    """Whether this is the save's own answer, before any public projection or receipt size limit."""
+    if is_canonical_terminal(result):
+        if result.get("reply_recorded") is False:
+            return False
+        result = result["leaf_result"]
+    return isinstance(result, Mapping) and bool(result) and result.get("reply_recorded") is not False
 
 
 def says_what_it_left_out(result: Mapping[str, Any]) -> bool:

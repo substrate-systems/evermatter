@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import context_refs
 
 if TYPE_CHECKING:
+    from .operation_entries import Custody
     from .write_intake_pins import Pinning
 
 log = logging.getLogger(__name__)
@@ -1816,7 +1817,7 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
     The evidence is the claim of the same call by the same caller once it proves a whole landing, never the target or
     the content. It lasts for the claim's retry window; the sweep runs many times in that window
     (`write_intake_sweep`). A landing before the row's last refusal is another save, and a call that takes no claim
-    leaves its row open. So does a landing whose lost answer could have named a text of a file as left out.
+    leaves its row open. So does a landing whose lost answer could have named omitted input.
     """
     from . import write_intake
 
@@ -1836,9 +1837,9 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
         return 0
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     with write_intake._write(vault_root, deadline=deadline) as conn:  # noqa: SLF001
-        return sum((answered or not files_sent(conn, intake_id)[1])
+        return sum(_whole_landing(*landing_requirements(conn, intake_id), answer)
                    and _close_as_landed(conn, intake_id, f"{where} AND updated_at <= ?", (landed_at,)) is not None
-                   for intake_id, landed_at, answered in closing)
+                   for intake_id, landed_at, answer in closing)
 
 
 def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | None:
@@ -1858,12 +1859,14 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
     standing = None if row is None else idempotency.standings([row["resend_claim"]]).get(row["resend_claim"])
     if standing is None:
         return None
-    stands, since, answered = standing
+    stands, since, answer = standing
     if stands == "uncommitted" or (stands != "open" and since < row["updated_at"]):
         return None
     if stands == "applied":
-        if not answered and files_sent(conn, intake_id)[1]:
-            return None
+        sent, custody = landing_requirements(conn, intake_id)
+        if not _whole_landing(sent, custody, answer):
+            # A file redeem can check an earlier copy. An incomplete page or batch must be checked before sending.
+            return None if custody is not None and custody.finds_copies else "partial"
         _close_as_landed(conn, intake_id, _LANDABLE, ())
     return stands
 
@@ -1902,23 +1905,33 @@ def _waits_in_queue(conn: sqlite3.Connection, intake_id: str) -> bool:
         (row["command"], intake_id)))
 
 
-def files_sent(conn: sqlite3.Connection, intake_id: str) -> tuple[int, bool]:
-    """How many files the save of a kept row sends, and whether it can land without a text or field of one: a page that
-    is there already answers for that file (`Custody.finds_copies`)."""
+def _whole_landing(sent: int, custody: Custody | None, answer: Any) -> bool:
+    """A claim without its reply proves a whole landing only for a save that cannot omit input."""
+    from .mutation_terminal import answers_for_its_files
+
+    if custody is None or custody.omits_parts:
+        return isinstance(answer, Mapping)
+    return not (sent and custody.finds_copies) or answers_for_its_files(answer)
+
+
+def landing_requirements(conn: sqlite3.Connection, intake_id: str) -> tuple[int, Custody | None]:
+    """Read the kept call's declared custody and count the files it must account for."""
     from . import commands, write_intake_pins
     from .command_surface import resolve_command
 
     row = conn.execute("SELECT command, arguments, argument_form, surface FROM intake WHERE id = ?",
                        (intake_id,)).fetchone()
+    if row is None or row["arguments"] is None:
+        return 0, None
     command = resolve_command(row["command"], commands.PRODUCT_COMMANDS)
+    if command is None:
+        return 0, None
     declared = write_intake_pins.parameters(row["command"], "leaf", None)
-    if command is None or not declared.handles or row["arguments"] is None:
-        return 0, False
     leaf = _leaf_of(row["command"], json.loads(row["arguments"]), row["argument_form"] or "leaf",
                     (json.loads(row["surface"]) if row["surface"] else {}).get("tool"))
     custody = commands.save_custody(command, leaf) if leaf is not None else None
     sent = len(write_intake_pins.files_sent(leaf, declared)) if leaf is not None else 0
-    return sent, bool(sent and custody is not None and custody.finds_copies)
+    return sent, custody
 
 
 def _names_resend_claims(conn: sqlite3.Connection) -> bool:

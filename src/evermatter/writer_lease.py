@@ -84,7 +84,7 @@ from .mutation_terminal import (
     as_replay,
     committed_terminal,
     files_already_stored,
-    input_not_recorded,
+    has_save_reply,
     is_canonical_terminal,
     is_reused_capture,
     left_input_out,
@@ -1916,7 +1916,9 @@ class _PartialResultLost(_PostCommitOutcomeUncertain):
 def _lost_result_error(result: Any) -> _PostCommitOutcomeUncertain:
     """The committed answer for a result that could not be recorded: one that names unapplied parts is no saved save."""
     unapplied = _unapplied_of(result)
-    return _PostCommitOutcomeUncertain() if unapplied is None else _PartialResultLost(unapplied)
+    if unapplied is not None or left_input_out(result):
+        return _PartialResultLost(unapplied)
+    return _PostCommitOutcomeUncertain()
 
 
 def parts_unapplied(
@@ -4366,7 +4368,7 @@ class IdempotencyStore:
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
                 return ClaimState.UNKNOWN
             effect = _write_effect(completed)
-            if effect is WriteEffect.PARTIAL or (effect is WriteEffect.COMPLETE and input_not_recorded(completed)):
+            if effect is WriteEffect.PARTIAL or (effect is WriteEffect.COMPLETE and left_input_out(completed)):
                 return ClaimState.COMMITTED
             return ClaimState.SAVED if effect is WriteEffect.COMPLETE else ClaimState.SETTLED
         if state in ("committed_failure", "canonically_committed", "committed_uncertain"):  # nosemgrep: ep-word-membership -- the table's own closed state set
@@ -4400,9 +4402,8 @@ class IdempotencyStore:
             return None
         return project_terminal(completed)
 
-    def landed(self, claims: Sequence[str]) -> dict[str, tuple[float, bool]]:
-        """When each of `claims` that has landed whole did so, and whether its kept answer has the rows of its files
-        (`answers_for_its_files`); the others are left out. Raises as `standings` does.
+    def landed(self, claims: Sequence[str]) -> dict[str, tuple[float, Any]]:
+        """When each of `claims` that has landed did so, and the answer if one was kept.
 
         A claim that is retained past its retry window still proves its landing: nothing runs again on this answer. A
         commit whose head was reported late counts from that report: a call refused before it would have replayed it.
@@ -4410,9 +4411,8 @@ class IdempotencyStore:
         return {claim: (since, answered) for claim, (stands, since, answered) in self.standings(claims).items()
                 if stands == "applied"}
 
-    def standings(self, claims: Sequence[str]) -> dict[str, tuple[str, float, bool]]:
-        """How each of `claims` (`_claim_name`) stands (`_claim_standing`), since when, and whether its kept answer has
-        the rows of its files (`answers_for_its_files`); one that is gone is left out.
+    def standings(self, claims: Sequence[str]) -> dict[str, tuple[str, float, Any]]:
+        """How each claim stands, since when, and its answer if one was kept.
 
         Raises where the claims cannot be read, as `_foreground_rows` says.
         """
@@ -4426,7 +4426,7 @@ class IdempotencyStore:
         )
         read = {wanted[key][0]: (*self._claim_standing(tuple(row), None), row[3])
                 for key, *row in rows if row[0] == wanted[key][1]}
-        return {claim: (stands, since, answers_for_its_files(found)) for claim, (stands, found, since) in read.items()}
+        return {claim: (stands, since, found) for claim, (stands, found, since) in read.items()}
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
@@ -5289,9 +5289,7 @@ class IdempotencyStore:
     def _claim_standing(self, row: tuple[Any, ...], commit_evidence: Any) -> tuple[str, Any]:
         """How the claim `row` stands and its evidence, as `dead_redeem_claim` names them; "owed" gives its record.
 
-        `committed_uncertain` proves a whole commit. Its two writers record it only after the commit was proven
-        (`_persist_committed_uncertain`, after `_commit_proven` and never for a partial save) or once the coordinator
-        holds the head of a commit that was read from its transaction (`_record_head_reported`).
+        `committed_uncertain` proves a commit. Whether it proves the whole save depends on what the operation can omit.
         """
         try:
             disposition, stored = self._decode_disposition(
@@ -5314,7 +5312,7 @@ class IdempotencyStore:
             else:
                 effect = _write_effect(stored)
                 if effect is WriteEffect.COMPLETE and not left_input_out(stored):
-                    return "applied", project_terminal(stored)
+                    return "applied", project_terminal(stored) if has_save_reply(stored) else None
                 if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
                     return "partial", project_terminal(stored)
                 if effect is WriteEffect.NO_WRITE:
@@ -9054,6 +9052,7 @@ class LeaseManager:
                     receipt_only_failure = evidence.canonical_disposition == "committed_failure"
                     if not receipt_only_failure:
                         terminal["leaf_result"] = recovered_reply(root)
+                        terminal["reply_recorded"] = False
                     if terminal.get("_terminal") == "exomem.mutation-terminal":
                         if effective_public_idempotency_key is not None:
                             terminal["idempotency_key"] = effective_public_idempotency_key
@@ -9690,9 +9689,15 @@ class LeaseManager:
         effect = _write_effect(stored_result)
         already_stored = files_already_stored(stored_result) if effect is WriteEffect.NO_WRITE else None
         left_out = left_input_out(stored_result)
+        answered = has_save_reply(stored_result)
         if resend_commit is not None:
             # A kept save closes only with its whole input: a text that the reply does not account for stays with it.
             resend_commit.complete = effect is WriteEffect.COMPLETE and not left_out
+            if resend_commit.complete and not answered:
+                from .commands import save_custody
+
+                custody = save_custody(command, kwargs)
+                resend_commit.complete = custody is not None and not (custody.omits_parts or custody.finds_copies)
             if isinstance(stored_result, Mapping) and stored_result.get("replayed") is True:
                 # The save landed when its claim says so. Without that time, only the sweep settles its rows.
                 standing = self.idempotency.landed([resend_commit.claim]) if resend_commit.claim else {}
@@ -9710,7 +9715,8 @@ class LeaseManager:
             # The compact reply omits the relations that the page was saved without.
             if left_out:
                 redeeming.left_out = result["leaf_result"] if is_canonical_terminal(result) else result
-            redeeming.answered = answers_for_its_files(stored_result)
+            redeeming.answered = answered
+            redeeming.answered_files = answered and answers_for_its_files(stored_result)
         if not worker_terminal:
             return present(result)
         committed = (
@@ -11640,12 +11646,12 @@ def _busy_write_intake(
         A save that wrote nothing, because the vault held all of it already, closes the rows that kept it too.
         The reply tells the agent once when an earlier attempt of the same save may have added its content already.
         """
-        from . import write_intake, write_intake_kept
+        from . import write_intake, write_intake_kept, write_intake_pins
         from .commands import save_custody
 
         queued = result.get("queued_write") if isinstance(result, Mapping) else None
         committed = proof.complete
-        if isinstance(queued, Mapping):
+        if isinstance(queued, Mapping) and not committed:
             committed = (
                 admission is not None
                 and queued.get("status") == write_intake.COMMITTED
@@ -11653,10 +11659,18 @@ def _busy_write_intake(
                 and unapplied_projection(result.get("unapplied")) is None
                 and not left_input_out(result)
             )
-            if committed and not says_what_it_left_out(result):
-                # A save that never answers from an earlier copy left nothing out.
-                custody = save_custody(command, _leaf_arguments(kwargs))
-                committed = custody is None or not custody.finds_copies
+            if committed:
+                leaf = _leaf_arguments(kwargs)
+                custody = save_custody(command, leaf)
+                # The receipt may have lost the full reply that names omitted parts.
+                if custody is None or custody.omits_parts:
+                    committed = False
+                elif custody.finds_copies:
+                    declared = write_intake_pins.parameters(command.name, "leaf", None)
+                    if write_intake_pins.files_sent(leaf, declared):
+                        committed = answers_for_its_files(result)
+                    else:
+                        committed = says_what_it_left_out(result)
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,

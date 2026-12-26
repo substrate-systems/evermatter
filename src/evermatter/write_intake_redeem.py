@@ -95,8 +95,9 @@ class Running:
     unsent: bool = False
     #: Whether a later redeem finds the files that are stored already (`Custody.finds_copies`), else it stores them again.
     finds_copies: bool = True
-    #: Whether the reply has a row for each file (`mutation_terminal.answers_for_its_files`).
+    #: Whether the save's own reply is available, and whether it also accounts for each file.
     answered: bool = False
+    answered_files: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -270,7 +271,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
-            lost = _lost_reply() if _can_leave_out(custody, leaf, declared) else None
+            lost = _lost_reply(files=True) if _must_check_copies(custody, leaf, declared) else None
+            if custody is None or custody.omits_parts:
+                lost = _lost_reply()
             if not _sent_every_file(running, taken, leaf, original_leaf, declared):
                 # A redeem that sent no file at all left out no text or field either, so its key stays: it never runs twice.
                 lost = _without_a_file(lost, running.finds_copies)
@@ -322,9 +325,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None)
             _finish(vault_root, intake_id, claim, ending, committed=True)
             return result
-    if whole and not running.answered and _can_leave_out(custody, leaf, declared):
-        # A repeat of a redeem that landed: its answer comes from the commit alone, without the rows of its files.
-        return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), _lost_reply())
+    if whole:
+        if not running.answered and (custody is None or custody.omits_parts):
+            return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), _lost_reply())
+        if not running.answered_files and _must_check_copies(custody, leaf, declared):
+            return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), _lost_reply(files=True))
     if not whole:
         unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
         _finish(vault_root, intake_id, claim, _unknown(unknown))
@@ -350,7 +355,7 @@ def _unanswered(vault_root: Path, intake_id: str, claim: str | None, reply: Mapp
 
     _finish(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, dict(lost), None),
             committed=True)
-    unsure = ("so this answer cannot say whether every text and field of it went in"
+    unsure = ("so this answer cannot say whether every part was saved"
               if lost.get("reply_recorded") is False else "and the kept save still holds a file that this redeem did not store")
     return {**reply, "next_action": lost["remediation"], "user_summary": f"Saved, but its reply was lost, {unsure}.",
             "redeemed": {"ref": write_intake.ref_for(intake_id), "state": write_intake.FAILED}}
@@ -365,7 +370,7 @@ def _sent_every_file(running: Running, taken: _Taken, leaf: Mapping[str, Any], o
         leaf, running.vault_root, taken.file_states, running.stored, declared)
 
 
-def _can_leave_out(custody: Any, leaf: Mapping[str, Any], declared: write_intake_pins.FileParameters) -> bool:
+def _must_check_copies(custody: Any, leaf: Mapping[str, Any], declared: write_intake_pins.FileParameters) -> bool:
     """Whether a save that landed can have left a text or field out: a page that is there already answers for one of its
     files. A save that wrote its text found no earlier copy of that text."""
     return bool(custody is not None and custody.finds_copies and write_intake_pins.files_sent(leaf, declared))
@@ -781,7 +786,12 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
     """The failure of a save that landed without all of its input, else None: rows or files it did not apply, a text
     or field of a file that was there already, or a relation of a new page (`mutation_terminal.left_input_out`)."""
     from . import relation_barrier, write_intake
-    from .mutation_terminal import input_not_recorded, not_recorded_step, relations_not_saved
+    from .mutation_terminal import (
+        input_not_recorded,
+        not_recorded_step,
+        recap_links_not_saved,
+        relations_not_saved,
+    )
 
     if (unapplied := write_intake._incomplete_save(arguments, result)) is not None:  # noqa: SLF001 - the drainer's own
         return unapplied
@@ -790,6 +800,10 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
         return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
                 "message": relation_barrier.left_out_outcome(edges, preview=False),
                 "remediation": f"{step} {_closing_step()}"}
+    if recap_links_not_saved(result):
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+                "message": "the recap was saved without some of the links it was given",
+                "remediation": "Compare the kept links with the recap. Add the missing links that the vault can resolve."}
     if not (names := input_not_recorded(result)):
         return None
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
@@ -797,19 +811,19 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
             "remediation": f"{not_recorded_step(result)} {_closing_step()}"}
 
 
-def _lost_reply() -> dict[str, Any]:
-    """The failure of a save of files that landed and lost its reply, which alone could name what it left out.
+def _lost_reply(*, files: bool = False) -> dict[str, Any]:
+    """The failure of a save that landed and lost the reply that could say what it left out.
 
     `reply_recorded` false gives the row's next redeem a key of its own (`_end`): under the same key it would read this
     save's claim, which has no answer either.
     """
     from . import write_intake
 
+    step = ("Redeem the kept save again. The redeem checks the stored files for anything missing." if files
+            else "Compare the kept input with what was saved. Send only what is missing.")
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, "reply_recorded": False,
-            "message": "the save landed and its reply was lost, so nothing shows whether a file that was there already "
-                       "has the texts and fields of this save",
-            "remediation": "Redeem the kept save again. That redeem finds the stored files, and it names what is missing "
-                           "or closes the kept save."}
+            "message": "the save landed and its reply was lost, so the service cannot tell whether it saved every part",
+            "remediation": step}
 
 
 def _send_every_file(finds_copies: bool) -> str:
@@ -1269,7 +1283,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
-    if stands == "applied" and (incomplete := _unproved_files(vault_root, intake_id, found)) is not None:
+    if stands == "applied" and (incomplete := _unproved_input(vault_root, intake_id, found)) is not None:
         return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
     if stands == "applied":
         outcome: dict[str, Any] = {"swept": True, "committed": True}
@@ -1288,7 +1302,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
     return None
 
 
-def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
+def _unproved_input(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
     """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
     from . import write_intake, write_intake_kept
     from .mutation_terminal import answers_for_its_files
@@ -1298,9 +1312,12 @@ def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, A
                            "WHERE id = ? AND arguments IS NOT NULL", (intake_id,)).fetchone()
         if row is None:
             return None
-        sent, can_leave_out = write_intake_kept.files_sent(conn, intake_id)
-    if can_leave_out and not answers_for_its_files(found):
+        sent, custody = write_intake_kept.landing_requirements(conn, intake_id)
+    if not isinstance(found, Mapping) and (custody is None or custody.omits_parts):
         return _lost_reply()
+    can_leave_out = bool(sent and custody is not None and custody.finds_copies)
+    if can_leave_out and not answers_for_its_files(found):
+        return _lost_reply(files=True)
     if not isinstance(found, Mapping):
         # A redeem with overrides may have left out a file, and no reply is there to show it.
         return None if not sent or _redeemed_as_kept(vault_root, intake_id, row) else _without_a_file(None, can_leave_out)

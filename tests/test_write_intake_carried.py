@@ -103,6 +103,31 @@ def client(vault: Path, monkeypatch) -> _Client:
     return _Client(vault, monkeypatch)
 
 
+@pytest.mark.parametrize(("name", "original", "landed", "refused"), [
+    ("observe_memory", {"content": "The gate is oak."}, {"verdict": "refuted"}, ()),
+    ("record_memory", {"changes": {"count": 17}}, {"effective_at": "2020-01-31"}, ()),
+    ("record_memory", {"changes": {"count": 17}}, {"corrects": "earlier"}, ()),
+    ("record_memory", {"changes": {"name": "Oak,Ash,Elm"}}, {"changes": {"name": "Oak"}}, ("name",)),
+    ("record_memory", {"changes": {"status": "not-paid"}}, {"changes": {"status": "paid"}}, ("status",)),
+    ("record_memory", {"changes": {"date": "2026-03-01/2026-03-09"}},
+     {"changes": {"date": "2026-03-01"}}, ("date",)),
+    ("record_memory", {"changes": {"count": "£900"}}, {"changes": {"count": 900}}, ("count",)),
+    ("observe_memory", {"content": "- Oak\n  - Dry\n- Ash"}, {"content": "- Oak\n- Elm\n  - Dry\n- Ash"}, ("content",)),
+    ("observe_memory", {"relations": [{"kind": "supports", "target": "Oak"}]},
+     {"relations": [{"kind": "supports", "target": "Ash"}]}, ("relations",)),
+    ("record_memory", {"action": "bulk_upsert", "rows": [{"item": {"count": 8}}, {"item": {"count": 5}}]},
+     {"rows": [{"item": {"count": 2}}, {"item": {"count": 5}}]}, ("count",)),
+], ids=["verdict", "effective-at", "corrects", "names", "hyphen", "range", "currency", "reparented-line",
+        "relation-target", "ambiguous-batch-field"])
+def test_a_later_call_preserves_the_meaning_of_kept_values(name, original, landed, refused) -> None:
+    call = ({"operation": "add", "path": "Gate", "category": "fact"} if name == "observe_memory"
+            else {"action": "update", "collection": "Ledger", "item_id": "entry"})
+    kept = {**call, **original}
+    custody = commands.save_custody(_command(name), kept)
+    assert custody is not None
+    assert not write_intake_carried.carries(custody, {**kept, **landed}, kept, frozenset(refused))
+
+
 def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(client: _Client) -> None:
     """Defect: any page under the title of a refused note or Source closed it, although its text stood nowhere."""
     def note(title: str, fact: str) -> dict:
@@ -127,7 +152,7 @@ def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_te
     facts = "## Observations\n\n- [fact] The house is old."
     kitchen, cellar = ("The tap drips.", "The window sticks."), ("The wall is damp.", "The lamp is broken.")
     code = "MISSING_SEMANTIC_UNIT"
-    assert not client.lists(code, "create_note", note("Kitchen", *kitchen), note("Kitchen", *kitchen, facts))
+    assert client.lists(code, "create_note", note("Kitchen", *kitchen), note("Kitchen", *kitchen, facts))
     assert client.lists(code, "create_note", note("Cellar", *cellar), note("Cellar", facts))
     # Of five facts, three landed with another one beside them.
     attic = ("The floor creaks.", "The hatch jams.", "The key is with Oda.", "The rent is 640.", "The lease ends in May.")
@@ -135,7 +160,8 @@ def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_te
     # The same five facts, each of them under a label.
     porch = tuple(fact.replace("The", "The porch", 1) for fact in attic)
     labelled = "\n".join(f"- [fact] {fact}" for fact in porch)
-    assert not client.lists(code, "create_note", note("Porch", *porch), note("Porch", "## Observations", labelled))
+    assert not client.lists(code, "create_note", note("Porch", "## Observations", *porch),
+                            note("Porch", "## Observations", labelled))
 
 
 _FIRST = "- [fact] The {} is new."
@@ -523,7 +549,7 @@ def test_a_refused_successor_closes_with_its_own_text_and_not_with_another_one(c
     door = successor("Shed", "## Observations", "- [fact] The door is green.")
     assert client.lists(code, "supersede_note", successor("Shed", roof), door)
     labelled = successor("Barn", "## Observations", f"- [fact] {roof}")
-    assert not client.lists(code, "supersede_note", successor("Barn", roof), labelled)
+    assert not client.lists(code, "supersede_note", successor("Barn", "## Observations", roof), labelled)
 
 
 def test_a_refused_list_may_correct_one_entry_and_not_lose_or_replace_another(client: _Client) -> None:

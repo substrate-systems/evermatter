@@ -294,13 +294,15 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     A compact recall leaves out the `offer` to dismiss, and the `refusal` and the `step` where they have no room.
     `below` says that the refusal's words stand in the notice's last line, not in this one.
     """
+    from .write_intake import _KEPT_CHECK
     from .write_intake_settle import DISMISSAL_OFFER, unknown_step
 
     what = f'"{save.label}"' if save.label else "a save with no title"
     dismissal = DISMISSAL_OFFER if offer else ""
+    compare = _KEPT_CHECK if step and not save.queued else ""
     if save.outcome == NOT_CONFIRMED:
         # Queued and kept alike: the agent settles it, or sends it again, or asks the person (decision 7).
-        return _joined(f"Not confirmed: {what}. It may have landed.",
+        return _joined(f"Not confirmed: {what}. It may have landed.", compare,
                        unknown_step(save.label, read_first=save.read_first) if step else "")
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return _joined(f"Saved, but its follow-up failed: {what}.", dismissal)
@@ -310,7 +312,9 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
     reason = " ".join((save.remediation or "").split())
     if not reason or len(reason) > _REMEDIATION_CHARS:
         reason = "Evermatter refused it; the diagnostics line below has its words." if below else _NO_REASON
-    if save.later:
+    if not save.queued:
+        fix = ""
+    elif save.later:
         # A later save of the same target already answered this failure, so correcting and sending it
         # again writes twice: the line carries the unsettled block's own next step instead.
         from . import write_intake
@@ -323,7 +327,7 @@ def _named_line(save: Named, *, refusal: bool = True, step: bool = True, offer: 
         fix = "Correct it and send it again."
     # A registration's every conversation reads this line, so its first sentence tells the person a fact
     # about an earlier save, which may not be this conversation's.
-    return _joined(f"Earlier, {what} was not saved.", reason if refusal else "", fix if step else "", dismissal)
+    return _joined(f"Earlier, {what} was not saved.", compare, reason if refusal else "", fix if step else "", dismissal)
 
 
 #: The reason in a compact recall's line when the refusal gave none that can be quoted whole.

@@ -105,6 +105,8 @@ class Custody:
     names_itself: str | None = None
     #: Whether the save can find an earlier copy of what it sends and write nothing: that copy can lack part of the input.
     finds_copies: bool = False
+    #: Whether a new commit can leave out part of the input, with the omission named only in the full reply.
+    omits_parts: bool = False
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -198,9 +200,10 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
              values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
-             deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False) -> Custody:
+             deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False,
+             omits_parts: bool = False) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies)
+                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies, omits_parts)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -764,7 +767,9 @@ RECORDS = CommandOperations(
                 "delivery", "held", "hold", "new_collection", "new_fields", "references", "effective_at",
             ),
             ("collection", "why"), effect="write", outcome_verb="saved", accepted_before_dispatch=True,  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-            custody=_custody("append", "collection", "item_key", profile="records", values="item", pins=("expected_container_hash",)),
+            # A new Markdown collection can commit before its first row is added.
+            custody=_custody("append", "collection", "item_key", profile="records", values="item",
+                             pins=("expected_container_hash",), omits_parts=True),
         ),
         _entry(
             "update", CHANGE_RECORDS,
@@ -793,7 +798,7 @@ RECORDS = CommandOperations(
             ("collection", "rows", "why", "expected_container_hash", "source", "on_reject", "effective_at"),
             ("collection", "rows", "why", "expected_container_hash"),
             effect="write", destructive=True, outcome_verb="saved",
-            custody=_custody("update", "collection", binding="collection", profile="records", guard=(
+            custody=_custody("update", "collection", binding="collection", profile="records", omits_parts=True, guard=(
                 _guard("expected_container_hash", "as_sent", required=True),
             )),
         ),
@@ -1103,7 +1108,7 @@ _REMAINING = {
         _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
-        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
+        _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name", omits_parts=True)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
         _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
@@ -1162,7 +1167,7 @@ _REMAINING = {
         _row("export", "change_packs", ("pack", "selection", "accept", "to"), ("pack", "selection"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation.
     )),
     "episode_memory": ("action", (
-        _row("record", "record_episode", ("episode", "subject", "summary", "worked_on", "decided", "open", "said", "about", "client", "sensitivity"), verb="saved", custody=_custody("append", "episode", "subject", names_itself="subject")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("record", "record_episode", ("episode", "subject", "summary", "worked_on", "decided", "open", "said", "about", "client", "sensitivity"), verb="saved", custody=_custody("append", "episode", "subject", names_itself="subject", omits_parts=True)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("input", "record_episode", ("episode", "input_revision", "journal_digest", "materials"), ("episode", "input_revision", "journal_digest", "materials"), verb="saved", queues_when_busy=False),  # nosemgrep: ep-word-set -- closed v1 input-binding wire fields.
         _row("material", "read_episode", ("episode", "input_revision", "material_key"), ("episode", "input_revision", "material_key")),  # nosemgrep: ep-word-set -- closed v1 keyed-read wire fields.
         _row("inspect", "read_episode", ("episode", "subject")),
@@ -1225,7 +1230,9 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
     ),
-    "preserve_evidence": (CustodyRow((), _custody("create", "scope", "category", "filename", finds_copies=True)),),
+    "preserve_evidence": (CustodyRow((), _custody(
+        "create", "scope", "category", "filename", finds_copies=True, omits_parts=True,
+    )),),
     "preserve_artifacts": (CustodyRow((), _custody("create", "scope", "category", finds_copies=True)),),
 })
 

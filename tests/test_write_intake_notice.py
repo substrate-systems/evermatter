@@ -1166,7 +1166,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     notice = _notice_for(vault, sender).splitlines()
 
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Earlier, ", "Not confirmed"))}
-    assert "Correct it and send it again" in said["Refused note"]
+    assert write_intake._KEPT_CHECK in said["Refused note"]  # noqa: SLF001 - match the unsettled block
     assert write_intake_settle.DISMISSAL_OFFER in said["Refused note"]
     assert notice.count(write_intake_settle.DISMISSAL_GATHER) == 1
     # An unmarked unknown row reads as read-first: the agent sends nothing until the person has heard what it holds.
