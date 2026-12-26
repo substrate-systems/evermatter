@@ -309,6 +309,58 @@ def outgoing_unit_batch(
         )
 
 
+def touches(tx: Connection, paths: Iterable[str]) -> bool:
+    """Look for one active edge on any of the three indexed ends."""
+    units, edges = unit_source(tx), edge_source(tx)
+    return tx.execute(f"""
+        WITH paths AS (SELECT value AS path FROM json_each(?))
+        SELECT 1 FROM paths p CROSS JOIN {units} u ON u.parent_path=p.path
+        CROSS JOIN {edges} r ON r.source_unit_id=u.id WHERE r.retired_revision IS NULL
+        UNION ALL
+        SELECT 1 FROM paths p CROSS JOIN {units} u ON u.parent_path=p.path
+        CROSS JOIN {edges} r ON r.target_unit_id=u.id WHERE r.retired_revision IS NULL
+        UNION ALL
+        SELECT 1 FROM paths p CROSS JOIN {edges} r ON r.target_page_path=p.path
+        WHERE r.retired_revision IS NULL
+        LIMIT 1
+    """, (json.dumps(tuple(paths)),)).fetchone() is not None
+
+
+def incoming_at(
+    tx: Connection, paths: Iterable[str], *,
+    after: tuple[str, str] | None, limit: int,
+) -> Iterator[BoundRelationship]:
+    """Seek one bounded window across the two disjoint target indexes."""
+    units, edges = unit_source(tx), edge_source(tx)
+    cursor = "" if after is None else " AND (r.relation_type,r.id) > (?2,?3)"
+    page_limit = "?2" if after is None else "?4"
+    columns = ("r.id,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,"
+               "r.target_page_ref,s.id,s.parent_path,s.anchor,s.parent_ref")
+    for row in tx.execute(f"""
+        WITH paths AS (SELECT value AS path FROM json_each(?1)),
+        at_units AS (
+            SELECT {columns},t.id,t.parent_path,t.anchor,t.parent_ref
+            FROM paths p CROSS JOIN {units} t ON t.parent_path=p.path
+            CROSS JOIN {edges} r ON r.target_unit_id=t.id
+            JOIN {units} s ON s.id=r.source_unit_id
+            WHERE r.retired_revision IS NULL{cursor}
+            ORDER BY r.relation_type,r.id LIMIT {page_limit}
+        ), at_pages AS (
+            SELECT {columns},NULL,NULL,NULL,NULL
+            FROM paths p CROSS JOIN {edges} r ON r.target_page_path=p.path
+            JOIN {units} s ON s.id=r.source_unit_id
+            WHERE r.retired_revision IS NULL{cursor}
+            ORDER BY r.relation_type,r.id LIMIT {page_limit}
+        )
+        SELECT * FROM at_units UNION ALL SELECT * FROM at_pages
+        ORDER BY 3,1 LIMIT {page_limit}
+    """, (json.dumps(tuple(paths)), *(after or ()), limit)):
+        yield BoundRelationship(
+            Relationship(*row[:6]), UnitIdentity(*row[6:10]),
+            UnitIdentity(*row[10:]) if row[10] is not None else None,
+        )
+
+
 def last_retirement(tx: Connection, source_id: str, keys: tuple[RelationshipKey, ...]) -> int:
     """Find the newest retirement among the operation's visible relationship keys."""
     if not keys:

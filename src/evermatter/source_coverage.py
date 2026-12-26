@@ -178,7 +178,7 @@ def _corrected_paths(
     source: ParsedPage,
     *,
     lookup: Callable[[str], ParsedPage | None],
-    resolver: vault.WikilinkResolver,
+    resolver: vault.WikilinkResolver | None,
     visible: Callable[[str], bool] | None,
 ) -> tuple[str, ...]:
     """The pages `source` corrects, nearest first, as far as the caller can see them.
