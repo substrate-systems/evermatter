@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import re
 import socket
 import statistics
 import subprocess
@@ -23,7 +24,7 @@ import uuid
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from cell_memory_profile import ROOT, cell_environment, read_peak_rss
+from cell_memory_profile import ROOT, cell_environment, read_peak_rss, read_smaps_rollup
 from synth_vault import gen_collection_fixture, gen_dense_vault
 
 CLOCK = time.perf_counter
@@ -184,6 +185,8 @@ class Meter:
         self.limited = Counter()
         self.reasons = Counter()
         self.example = set()
+        self.causes = Counter()
+        self.resent = defaultdict(list)
 
     async def inject(self, request):
         if self.delay and request.method == "POST":
@@ -191,10 +194,10 @@ class Meter:
             if event.get("method") == "tools/call" and event["params"]["name"] == "read_page":
                 await asyncio.sleep(0.3)
 
-    async def call(self, client, key, arguments, *, record=True):
+    async def call(self, client, key, arguments, *, record=True, again=False):
         name = "recall_context" if key == AFTER else key
         signature = json.dumps([name, arguments], sort_keys=True)
-        if signature in self.seen:
+        if signature in self.seen and not again:
             raise RuntimeError(f"Duplicate {key} request")
         self.seen.add(signature)
         start = CLOCK()
@@ -216,6 +219,9 @@ class Meter:
             if error:
                 self.errors[key] += 1
                 self.reasons[error] += 1
+                if error in BUSY:
+                    facts = data["error"].get("diagnostics") or {}
+                    self.causes[(key, facts.get("busy_cause"), facts.get("holder_operation"))] += 1
                 if key not in self.example:
                     self.example.add(key)
                     print("unexpected", key, error, sorted(data)[:18], str(data.get("error"))[:180])
@@ -228,6 +234,7 @@ class Meter:
             print(label, key, len(times), round(statistics.median(times), 2), round(p95, 2),
                   round(max(times), 2), self.errors[key], self.limited[key])
         print(label, "reasons", dict(self.reasons))
+        print(label, "busy", dict(self.causes), "seconds until a refused save landed", dict(self.resent))
 
 
 async def control(client, fixture, meter):
@@ -251,7 +258,201 @@ async def control(client, fixture, meter):
     return passed
 
 
-async def exercise(env, process, fixture, meter, indices, cold, deadline, check):
+KINDS = ("create_note", "edit_note", "add_record", "add_observation")
+BUSY = ("COLLECTION_STORE_BUSY", "MUTATION_BUSY", "MUTATION_WARMING")
+# The server under test, with the seconds at which each warm component became ready and each warm step ran.
+WATCHED = """
+import os, time
+began = time.monotonic()
+def tell(what):
+    with open(os.environ["CELL_READY_LOG"], "a") as log:
+        log.write(f"{what}={time.monotonic() - began:.1f} ")
+from evermatter import readiness, warmup
+mark, run = readiness.mark_ready, warmup._run_step
+def marked(component):
+    tell(component)
+    return mark(component)
+def stepped(durations, name, step):
+    tell(name + ":begins")
+    result = run(durations, name, step)
+    tell(name + ":ends")
+    return result
+readiness.mark_ready, warmup._run_step = marked, stepped
+from evermatter.__main__ import main
+main()
+"""
+
+
+def one_save(fixture, visit, kind, number):
+    """A valid save that carries a mark of its own. Number 0 is sent again until it lands; the others are sent once."""
+    mark = f"sighting-{visit}-{number}-{KINDS.index(kind)}"
+    page = fixture["pages"][1 + visit * 40 + number * 4 + KINDS.index(kind)]
+    label = f"Arrival {visit} {number}"
+    reason = "This is a field measurement."
+    arguments = {
+        "create_note": {"title": label, "unlinked_reason": reason, "detail": "full",
+                        "content": f"# {label}\n\nThe visit has begun.\n\n## Observations\n\n- [fact] We noted {mark}.\n"},
+        "edit_note": {"note": page, "action": "replace_text", "old_text": "on visit 1, the channel",
+                      "new_text": f"on visit 1, {mark}, the channel", "why": reason, "detail": "full"},
+        "add_record": {"collection": fixture["groups"][0], "why": reason, "detail": "full",
+                       "item": {"slug": mark, "category": "category-1", "amount": 7, "logged_on": "2026-03-01"}},
+        "add_observation": {"note": page, "category": "fact", "text": f"We noted {mark} on the west bank.",
+                            "unlinked_reason": reason, "detail": "full"},
+    }[kind]
+    return {"mark": mark, "kind": kind, "visit": visit, "number": number, "arguments": arguments, "refusals": 0,
+            "where": label if kind == "create_note" else page, "reply": None, "redeem": None, "arrived": None}
+
+
+async def arrive(client, health, process, fixture, visit, cold, ready_log):
+    """Save from the moment the cell admits traffic, then follow every save to its end."""
+    said = Counter()
+
+    def now():
+        return round(CLOCK() - cold, 2)
+
+    async def ask(name, arguments):
+        began = CLOCK()
+        result = await client.call_tool(name, arguments, raise_on_error=False)
+        data = result.structured_content or result.data or {}
+        data = data.get("result", data) if isinstance(data, dict) else {}
+        data = data if isinstance(data, dict) else {}
+        return data, problem(name, result, data), round((CLOCK() - began) * 1000)
+
+    async def there(save):
+        if save["kind"] == "add_record":
+            data, _, _ = await ask("query_records", {"collection": fixture["groups"][0], "filters": [
+                {"column": "slug", "op": "eq", "value": save["mark"]}]})
+            save["rows"] = data.get("total_matched")
+            return bool(save["rows"])
+        data, _, _ = await ask("read_page", {"page": save["where"]})
+        return save["mark"] in json.dumps(data)
+
+    async def send(save):
+        """One send. The reply is landed, queued, kept, not kept, or the code of another refusal."""
+        data, error, ms = await ask(save["kind"], save["arguments"])
+        body = data.get("error") if isinstance(data.get("error"), dict) else {}
+        facts = body.get("diagnostics") or {}
+        if error is None:
+            reply = "landed"
+            save["arrived"] = now()
+        elif error == "unconfirmed" and data.get("queued_write"):
+            reply = "queued"
+        elif error in BUSY:
+            kept = facts.get("kept")
+            reply = "kept" if isinstance(kept, dict) else "not kept"
+            save["redeem"] = kept.get("redeem") if isinstance(kept, dict) else save["redeem"]
+            save["refusals"] += 1
+        else:
+            reply = error
+        save["first"] = save.get("first") or reply
+        save["reply"] = reply
+        read = re.sub(r"[0-9]+", "#", str(body.get("message") or data.get("user_summary")))[:330]
+        said[(reply, read)] += 1
+        shown = {key: facts[key] for key in ("producer_message", "busy_cause", "caller_wait_seconds",
+                 "holder_operation", "holder_age_seconds", "not_kept") if key in facts}
+        print("sent", visit, save["kind"], save["number"], "at_s", now(), "ms", ms, reply, shown,
+              str(data)[:500] if reply not in ("landed", "queued", "kept", "not kept") else "")
+        if data.get("unsettled_writes") and not said["told"]:
+            said["told"] += 1
+            print("told later", visit, save["kind"], str(data["unsettled_writes"])[:900])
+        return reply
+
+    while (await health.get("http://127.0.0.1:8766/health/ready")).status_code != 200:
+        if process.poll() is not None or CLOCK() - cold > 900:
+            raise RuntimeError("The cell did not admit traffic")
+        await asyncio.sleep(0.2)
+    print("arrival", visit, fixture["mode"], "admits_s", now())
+    again = [one_save(fixture, visit, kind, 0) for kind in KINDS]
+    saves = list(again)
+    once = Counter()
+    while again and CLOCK() - cold < 1500:
+        for save in list(again):
+            reply = await send(save)
+            if reply not in ("kept", "not kept"):
+                again.remove(save)
+            elif once[save["kind"]] < 3:
+                once[save["kind"]] += 1
+                single = one_save(fixture, visit, save["kind"], once[save["kind"]])
+                saves.append(single)
+                await send(single)
+        await asyncio.sleep(1)
+    print("open", visit, fixture["mode"], "at_s", now(), "unfinished", [save["kind"] for save in again])
+    # Nobody sends these again. What arrives now arrives by itself.
+    limit = CLOCK() + 90
+    waiting = [save for save in saves if save["arrived"] is None]
+    while waiting and CLOCK() < limit:
+        for save in list(waiting):
+            if await there(save):
+                save["arrived"] = now()
+                save["alone"] = True
+                waiting.remove(save)
+        await asyncio.sleep(3)
+    for save in waiting:
+        if save["redeem"]:
+            data, _, ms = await ask(save["redeem"]["tool"], save["redeem"]["arguments"])
+            landed = await there(save)
+            save["redeemed"] = "there" if landed else "LOST"
+            print("redeem", visit, save["kind"], save["number"], "at_s", now(), "ms", ms, save["redeemed"],
+                  str(data.get("user_summary") or data)[:300])
+    outcome = Counter()
+    for save in saves:
+        end = ("landed when sent" if save["reply"] == "landed" else "arrived alone" if save.get("alone")
+               else f"after its redeem {save['redeemed']}" if save.get("redeemed") else "NEVER ARRIVED")
+        outcome[(save["kind"], "sent again" if save["number"] == 0 else "sent once", f"first {save['first']}",
+                 f"last {save['reply']}", end)] += 1
+        if save["number"] == 0 or save.get("alone"):
+            print("end", visit, fixture["mode"], save["kind"], save["number"], "refused", save["refusals"],
+                  "arrived_s", save["arrived"], end)
+        fixture.setdefault("sent", []).append({
+            "mark": save["mark"], "kind": save["kind"], "due": end != "NEVER ARRIVED"})
+        if save["kind"] == "add_record" and end != "NEVER ARRIVED":
+            await there(save)
+            print("rows", visit, save["mark"], save["rows"])
+    for key, count in sorted(outcome.items()):
+        print("outcome", visit, fixture["mode"], count, *key, sep=" | ")
+    said.pop("told", None)
+    for (reply, read), count in said.most_common(10):
+        print("read", visit, fixture["mode"], count, reply, read, sep=" | ")
+    fixture["added"] = fixture.get("added", 0) + sum(
+        bool(save.get("rows")) for save in saves)
+    print("ready", visit, fixture["mode"], ready_log.read_text() if ready_log.exists() else None)
+    print("warm", visit, "at_s", now(), "peak", read_peak_rss(process.pid))
+    await asyncio.sleep(30)
+    print("rest", visit, "rss", (read_smaps_rollup(process.pid) or {}).get("rss_bytes"))
+
+
+def count_marks(root, sent, store):
+    """After both processes ended: how many pages hold each mark, and how often."""
+    held = defaultdict(list)
+
+    def look(rel, body):
+        if "sighting-" in body:
+            for save in sent:
+                if found := len(re.findall(re.escape(save["mark"]) + r"(?![0-9-])", body)):
+                    held[save["mark"]].append((rel, found))
+
+    if store:
+        from evermatter.governance.principal import library_scope
+        from evermatter.vault_store import read
+
+        with library_scope(), read.snapshot(root) as view:
+            for page in view.page_sources():
+                look(page.meta.path, page.body.decode(errors="replace"))
+    else:
+        for file in root.rglob("*.md"):
+            look(str(file.relative_to(root)), file.read_text(errors="replace"))
+    exact = Counter()
+    for save in sent:
+        places = held[save["mark"]]
+        # A row need not be a page in the store. Its live count stands in the "rows" lines.
+        good = (len(places) <= 1 if save["kind"] == "add_record" else [n for _, n in places] == [1]) if save["due"] else not places
+        exact[(save["kind"], "due" if save["due"] else "not due", "as due" if good else "WRONG")] += 1
+        if not good:
+            print("mark", save, places[:4])
+    print("counted", "store" if store else "file", dict(exact))
+
+
+async def exercise(env, process, fixture, meter, indices, cold, deadline, check, visit=None, log=None):
     import httpx2 as httpx
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
@@ -274,6 +475,11 @@ async def exercise(env, process, fixture, meter, indices, cold, deadline, check)
     headers = {"Authorization": "Bearer " + env["EVERMATTER_CLOUD_CELL_TOKEN"]}
     transport = StreamableHttpTransport("http://127.0.0.1:8765/mcp", headers=headers, httpx_client_factory=factory)
     async with Client(transport, timeout=120) as client:
+        if visit is not None:
+            async with httpx.AsyncClient(trust_env=False, timeout=30) as health:
+                await arrive(client, health, process, fixture, visit, cold, log)
+            if not indices:
+                return True
         start = indices.start
         args = {"turn": f"What do we know about the river gauges before field visit {start}?"}
         ms, problem_code, limits, _ = await meter.call(client, "recall_context", args, record=False)
@@ -305,14 +511,21 @@ async def exercise(env, process, fixture, meter, indices, cold, deadline, check)
             _, _, _, data = await meter.call(client, "query_records", {
                 "collection": group, "limit": 1 + start // 20,
             }, record=False)
-            if data.get("total_matched") != count:
+            if data.get("total_matched") != count + (fixture.get("added", 0) if group == fixture["groups"][0] else 0):
                 raise RuntimeError(f"Seed rows missing: {count} vs {data.get('total_matched')} {data.get('error')}")
         for i in indices:
             if CLOCK() >= deadline:
                 break
             for key, arguments in conversation(fixture, i):
-                await meter.call(client, key, arguments)
-            if i == 2 and sum(meter.errors.values()) >= 3:
+                _, error, _, data = await meter.call(client, key, arguments)
+                # After an arrival, do what the reply asks: wait, then send the same save again. Only the first send counts.
+                began = CLOCK()
+                while visit is not None and error in BUSY and CLOCK() - began < 60:
+                    await asyncio.sleep((data["error"].get("retry") or {}).get("after_s") or 1)
+                    _, error, _, data = await meter.call(client, key, arguments, record=False, again=True)
+                    if error not in BUSY:
+                        meter.resent[key].append(round(CLOCK() - began, 1))
+            if visit is None and i == 2 and sum(meter.errors.values()) >= 3:
                 raise RuntimeError("Repeated errors in the first conversations")
             if (i + 1) % 50 == 0:
                 print("progress", i + 1, round(CLOCK() - cold, 1))
@@ -344,7 +557,8 @@ def batch(size, store, indices, meter, args, deadline):
         (here / "tmp").mkdir()
         env = cell_environment(here, encoder="onnx", base={"PATH": os.environ["PATH"]})
         env.update(EVERMATTER_CLOUD_RESOURCE_POLICY="service-v1", EVERMATTER_DISABLE_CLIP="1",
-                   EVERMATTER_CLOUD_HEALTH_PORT="8766", EVERMATTER_PASSAGE_MATRIX_BYTES=str(512 << 20),
+                   EVERMATTER_CLOUD_HEALTH_PORT="8766", EVERMATTER_LOG_MAX_MB="100",
+                   EVERMATTER_PASSAGE_MATRIX_BYTES=str(512 << 20),
                    ORT_DISABLE_TELEMETRY="1", HF_HOME=os.environ.get("HF_HOME", env["HF_HOME"]))
         if args.lexical:
             env["EVERMATTER_DISABLE_EMBEDDINGS"] = "1"
@@ -361,15 +575,36 @@ def batch(size, store, indices, meter, args, deadline):
         cpus = sorted(os.sched_getaffinity(0))[:2]
         if len(cpus) != 2:
             raise RuntimeError("Two CPUs required")
-        command = ["taskset", "-c", ",".join(map(str, cpus)), "exomem", "--transport", "http",
+        server = [sys.executable, "-c", WATCHED] if args.arrival else ["exomem"]
+        command = ["taskset", "-c", ",".join(map(str, cpus)), *server, "--transport", "http",
                    "--host", "127.0.0.1", "--port", "8765"]
         print("start", size, store, indices.start, fixture["rows"], "setup_s", round(CLOCK() - prep, 2))
-        with (here / "server.log").open("w+") as log:
+        # An arrival starts the same vault twice: a first start, then an ordinary one, which also takes the conversations.
+        for visit in ((0, 1) if args.arrival else (None,)):
+            passed = serve(here, env, command, size, store, range(0) if visit == 0 else indices, meter, args,
+                           deadline, fixture, visit)
+        if args.arrival:
+            (here / "sent.json").write_text(json.dumps(fixture["sent"]))
+            subprocess.run([sys.executable, "-c", "from cell_latency import count_marks, json, Path, sys; "
+                            "count_marks(Path(sys.argv[1]), json.loads(Path(sys.argv[2]).read_text()), sys.argv[3] == 'store')",
+                            str(here / "vault"), str(here / "sent.json"), "store" if store else "file"],
+                           cwd=Path(__file__).parent, env=offline, check=False)
+        phases(Path(env["EVERMATTER_LOG_DIR"]), f"{size}/{indices.start}")
+        return passed
+
+
+def serve(here, env, command, size, store, indices, meter, args, deadline, fixture, visit):
+    path = here / f"output-{visit or 0}.log"
+    told = here / f"ready-{visit or 0}.log"
+    env = {**env, "CELL_READY_LOG": str(told)}
+    try:
+        with path.open("w+") as log:
             cold = CLOCK()
             process = subprocess.Popen(command, env=env, cwd=here, stdout=log, stderr=log)
             try:
                 passed = asyncio.run(exercise(env, process, fixture, meter, indices, cold, deadline,
-                                              args.control and not store and indices.start == 0))
+                                              args.control and not store and indices.start == 0, visit, told))
+                print("end_rss", (read_smaps_rollup(process.pid) or {}).get("rss_bytes"))
                 print("peak_bytes", read_peak_rss(process.pid), "affinity", sorted(os.sched_getaffinity(process.pid)))
             except BaseException:
                 log.seek(0)
@@ -383,8 +618,10 @@ def batch(size, store, indices, meter, args, deadline):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
-            phases(Path(env["EVERMATTER_LOG_DIR"]), f"{size}/{indices.start}")
             return passed
+    finally:
+        if visit is not None and told.exists():
+            print("ready at the end", visit, told.read_text())
 
 
 def main():
@@ -394,6 +631,8 @@ def main():
     parser.add_argument("--mode", choices=["file", "store", "both"], default="file")
     parser.add_argument("--lexical", action="store_true")
     parser.add_argument("--control", action="store_true")
+    parser.add_argument("--arrival", action="store_true",
+                        help="Start each vault twice, save from the first admitted second, and settle before the samples")
     parser.add_argument("--seconds", type=int, default=4400, help="Stop starting conversations after this long")
     args = parser.parse_args()
     for port in (8765, 8766):
@@ -414,6 +653,11 @@ def main():
                 meter = reports[f"{mode}/{size}"] = Meter()
                 # Reset small vaults before the writes change the size class.
                 step = min(200, max(20, size // 5))
+                if args.arrival:
+                    # The second start keeps its process for every sample.
+                    passed &= batch(size, mode == "store", range(args.samples), meter, args, deadline)
+                    passed &= not args.samples or len(meter.samples) == 9
+                    continue
                 for start in range(0, args.samples, step):
                     if CLOCK() >= deadline:
                         raise TimeoutError("Sample budget exhausted")
