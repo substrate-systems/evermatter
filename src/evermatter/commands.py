@@ -11258,6 +11258,9 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    from . import write_intake
+
+    write_intake.refuse_redeem_without_a_file(files, out)
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)

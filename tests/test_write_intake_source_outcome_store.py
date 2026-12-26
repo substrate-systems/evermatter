@@ -55,5 +55,7 @@ def test_a_redeem_with_an_expired_link_stays_kept_in_store_mode_and_lands_once_w
     assert write_intake.read(stored, ref)["queued_write"]["state"] == "kept"
 
     _answering(monkeypatch, 200)
-    assert _redeem(stored, ref)["redeemed"] == {"ref": ref, "state": "applied"}
-    assert len(list((stored / "Knowledge Base" / "Sources").rglob("*expired.txt"))) == 1
+    landed = _redeem(stored, ref)
+    assert landed["redeemed"] == {"ref": ref, "state": "applied"}
+    assert [file["outcome"] for file in landed["files"]] == ["stored"]
+    assert write_intake.read(stored, ref)["queued_write"]["state"] == "applied"

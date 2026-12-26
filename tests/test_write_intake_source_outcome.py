@@ -87,13 +87,13 @@ def _answering(monkeypatch, *statuses: int) -> None:
     monkeypatch.setattr(client_artifacts, "_PinnedHTTPSConnection", connect)
 
 
-def _kept_source(vault, source_schema, holder, monkeypatch, *names: str) -> str:
+def _kept_source(vault, source_schema, holder, monkeypatch, *names: str, **fields) -> str:
     """A Source that a busy vault refused, kept with its links and without the bytes, as when no file could be pinned."""
     _answering(monkeypatch, 200)
     monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
     arguments = {"title": "Kept fixture Source", "source_kind": "session", "files": [
         {"file_id": name, "file_name": f"{name}.txt", "download_url": f"https://files.example/{name}"}
-        for name in names]}
+        for name in names], **fields}
     monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
     with monkeypatch.context() as unpinned, _Hold(holder, vault), pytest.raises(OpError) as refused:
         unpinned.setattr(write_intake_pins, "plan", lambda *_args: None)
@@ -101,8 +101,9 @@ def _kept_source(vault, source_schema, holder, monkeypatch, *names: str) -> str:
     return refused.value.kept["ref"]
 
 
-def _redeem(vault, ref: str) -> dict:
-    return _send(_command("triage_memory"), vault, {"ref": ref, "action": "redeem-save"})
+def _redeem(vault, ref: str, overrides: dict | None = None) -> dict:
+    return _send(_command("triage_memory"), vault, {
+        "ref": ref, "action": "redeem-save", **({"overrides": overrides} if overrides else {})})
 
 
 def test_a_redeem_whose_only_link_expired_returns_the_save_to_kept_and_says_that_no_file_was_stored(
@@ -164,3 +165,38 @@ def test_a_redeem_that_reached_its_commit_never_says_that_nothing_was_stored(
 
     assert refused.value.code == "MUTATION_OUTCOME_UNKNOWN"
     assert write_intake.read(vault, ref)["queued_write"]["state"] == "failed"
+
+
+def test_a_failed_redeem_of_the_missing_file_leaves_the_earlier_partial_answer_as_it_was(
+    vault, source_schema, managers, monkeypatch,
+):
+    """Defect of a first repair: the failure gave the row a new key, so the first redeem sent again stored its
+    protected file a second time."""
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired", raw_protection=True)
+    _answering(monkeypatch, 200, 403)
+    assert _redeem(vault, ref)["redeemed"]["state"] == "failed"
+
+    def originals():
+        return sorted(path for path in (vault / "Knowledge Base").rglob("*")
+                      if path.is_file() and path.read_bytes() == b"figures\n")
+
+    stored = originals()
+    assert len(stored) == 1
+    _answering(monkeypatch, 403)
+    with pytest.raises(OpError) as refused:
+        _redeem(vault, ref, {"files": [{
+            "file_id": "expired", "file_name": "expired.txt", "download_url": "https://files.example/again"}]})
+    assert refused.value.code == write_intake.NO_FILE_STORED
+
+    _answering(monkeypatch, 200)
+    assert _redeem(vault, ref)["redeemed"]["state"] == "failed"
+
+    assert originals() == stored
+
+
+def test_an_adoption_that_cannot_be_verified_is_no_proof_that_nothing_is_stored():
+    failed = {"files": [{"outcome": "failed", "code": "SAFE_FETCH_FAILED"}], "summary": {"stored": 0, "failed": 1}}
+    unproven = {**failed, "files": [{"outcome": "failed", "code": "ADOPTION_REPLAY_UNVERIFIABLE"}]}
+
+    assert write_intake.all_source_files_failed("capture_source", {"files": [{}]}, failed)
+    assert not write_intake.all_source_files_failed("capture_source", {"files": [{}]}, unproven)

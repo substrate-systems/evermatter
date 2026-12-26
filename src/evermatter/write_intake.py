@@ -2386,14 +2386,18 @@ NO_FILE_STORED = "SOURCE_ATTACHMENTS_FAILED"
 
 
 def all_source_files_failed(command: str, arguments: Mapping[str, Any], result: Any) -> bool:
-    """Only a complete per-file refusal proves that this Source saved no supplied file."""
+    """Only a complete per-file refusal proves that this Source saved no supplied file.
+
+    An adoption replay that cannot be verified is no such refusal: its original may be there already.
+    """
     if command != "capture_source" or not isinstance(result, Mapping):
         return False
     requested, files, summary = arguments.get("files"), result.get("files"), result.get("summary")
     return (isinstance(requested, list) and isinstance(files, list) and isinstance(summary, Mapping)
             and 0 < len(requested) == len(files) == summary.get("failed")
             and summary.get("stored") == 0 and not summary.get("already_stored")
-            and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
+            and all(isinstance(file, Mapping) and file.get("outcome") == "failed"
+                    and file.get("code") != "ADOPTION_REPLAY_UNVERIFIABLE" for file in files))
 
 
 def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) -> dict[str, Any]:
@@ -2410,6 +2414,21 @@ def no_source_file_stored(result: Mapping[str, Any], *, commit_reached: bool) ->
         "committed": None if commit_reached else False,
         **compact_source_outcome(result),
     }
+
+
+def refuse_redeem_without_a_file(files: Any, result: Mapping[str, Any]) -> None:
+    """Refuse a redeemed Source whose every file failed, from inside its call and before any commit.
+
+    A refusal leaves no recorded answer under the redeem's key, so the same redeem runs again and fetches the files,
+    and an earlier partial answer under another key stays as it is.
+    """
+    redeem = _REDEEM.get()
+    if redeem is None or redeem.commit_reached or not all_source_files_failed(
+        "capture_source", {"files": files}, result,
+    ):
+        return
+    refusal = no_source_file_stored(result, commit_reached=False)
+    raise OpError(refusal.pop("code"), refusal.pop("message"), refusal.pop("remediation"), details=refusal)
 
 
 def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
