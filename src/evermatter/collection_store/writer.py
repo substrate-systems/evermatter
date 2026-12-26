@@ -1950,8 +1950,7 @@ class CollectionWriter:
         while the promotion inventory pauses filesystem changes.
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
-        ``pause`` ends the window inside a pass over a collection's history, whose length grows with the history
-        and which keeps its place.
+        ``pause`` leaves a collection's history pending at a saved prefix. Other paths in the window go on.
         """
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 1024:
             raise ValueError("reconcile limit must be between 1 and 1024")
@@ -1993,6 +1992,7 @@ class CollectionWriter:
                 rows = rows[:limit]
             visited_parents = set()
             history_pages = {}
+            paused = set()
             refused = {}
             # Every write below is of a window path's collection, or of the history sweep's: its projection state
             # (in-place hold marks included) and the history pages that it queues; a hold record that it stores takes
@@ -2025,6 +2025,8 @@ class CollectionWriter:
                 if projection["kind"] == "history":
                     from . import history
 
+                    if manifest.collection_id in paused:
+                        continue
                     if manifest.collection_id not in history_pages:
                         try:
                             context = history.PageContext(self.connection, self.root, manifest,
@@ -2033,8 +2035,9 @@ class CollectionWriter:
                                                              pause=pause)
                             context.window(history.main_path(manifest))
                         except history.Paused:
-                            batch.pending = batch.cut = True
-                            break
+                            paused.add(manifest.collection_id)
+                            batch.pending = True
+                            continue
                         context.pause = None  # nothing below keeps a place to go on from
                         requested = {row["path"] for row in rows
                                      if row["kind"] == "history" and row["collection_id"] == manifest.collection_id}
@@ -2194,7 +2197,7 @@ class CollectionWriter:
                 self._precommit(manifest)
             else:
                 sweep = self.handle.release_cache.queued_history_sweep()
-                if sweep is not None:
+                if sweep is not None and pause is None:
                     from . import history
 
                     active_main = history.main_path(self._collection(sweep.key[0])[1])

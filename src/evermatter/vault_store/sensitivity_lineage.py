@@ -3257,13 +3257,14 @@ def settle(
     if state != rederive.READY:
         return rederive.WAITING if state == rederive.WAITING else rederive.IDLE
     # Without a class scope no release decision reads lineage, so the batch keeps every kept decision; with one,
-    # classes may spread to rows of any collection, and the batch drops them all.
+    # classes may spread to rows of any collection. Only the history windows check the new stamps themselves.
     current = policy.load(root)
 
     def over() -> bool:
         return (deadline is not None and time.monotonic() >= deadline) or (stop is not None and stop())
 
-    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked,
+                                   lineage_only=True) as tx:
         if _name_rule_due(tx):
             _name_again(tx, over)
             return rederive.ADVANCED

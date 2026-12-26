@@ -509,13 +509,15 @@ class WriterConnection:
     @contextmanager
     def transaction(
         self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
-        collection_free: bool = False,
+        collection_free: bool = False, lineage_only: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
 
         ``collection_free`` declares that the body writes only the vault store's own tables, never a row
         that a collection's release reads, so the release cache keeps what it holds across the commit
         (``ReleaseCache.begin``).
+        A ``lineage_only`` batch can change classes but neither the audit chain nor row metadata. Only
+        history, which checks the lineage stamp on each use, can survive that invalidation.
         """
         from sqlalchemy.exc import DBAPIError
 
@@ -531,7 +533,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free, owner=owner)
+        cache.begin(collection_free=collection_free, lineage_only=lineage_only, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection
@@ -542,6 +544,9 @@ class WriterConnection:
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
+            # A failure after COMMIT (including in finish) has no transaction to roll back.
+            if not self.connection.in_transaction:
+                cache.history_before = None
             rollback(self.core)
             cache.finish(False)
             if isinstance(error, DBAPIError):

@@ -195,19 +195,21 @@ def test_the_public_version_of_a_row_is_the_digest_of_its_visible_values(store):
 def test_each_row_keeps_its_own_values_across_the_batches(store, monkeypatch, size):  # noqa: F811
     """A shift between two batches would show one row's values under another row's identity."""
     monkeypatch.setattr(egress, "_ROWS_PER_SEARCH", 3)
-    rows = [{"id": f"r{number}", "note": f"[[{HIDDEN}]]" if number % 5 == 0 else f"Text {number}", "count": number,
-             **({"tags": ["private"]} if number % 7 == 3 else {})} for number in range(size)]
+    # The reader batches the released rows. Keep exactly size of them after the scope removes one.
+    rows = [{"id": f"r{number}", "note": f"[[{HIDDEN}]]" if number % 5 == 0 else f"Text {number}", "count": number}
+            for number in range(size)]
+    rows.append({"id": "hidden", "count": size, "tags": ["private"]})
     with request_scope(OWNER):
         store.create_collection(manifest_path(), manifest(fields=FIELDS), why="create", scaffold=False)
         _evidence(store.root)
-        for start in range(0, size, 500):
+        for start in range(0, len(rows), 500):
             bulk(store, rows[start:start + 500])
     _page(store.root, HIDDEN + ".md")
     _restrict(store)
     owned = _query(store, OWNER, sort_by="count", descending=True)
     shown = _query(store, _external(), sort_by="count", descending=True)
     released = [row for row in rows if "tags" not in row]
-    assert owned["total_matched"] == size and shown["total_matched"] == len(released)
+    assert owned["total_matched"] == len(rows) and shown["total_matched"] == size
     assert [row["id"] for row in owned["rows"]] == [row["id"] for row in reversed(rows)][:50]
     assert [row["id"] for row in shown["rows"]] == [row["id"] for row in reversed(released)][:50]
     for row in shown["rows"]:

@@ -4254,7 +4254,7 @@ class StoreServer:
                         # A tick already overdue keeps its age: a stream of writes must not restart its starvation clock.
                         self._ticks = {tick: min(due, served) for tick, due in self._ticks.items()}
                         # The wake's publication pass is views work until a tick starts it, even if no request ever pauses.
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     if (starved := self._starved_turn(served)) is not None:
                         # A starved tick gets one bounded turn per starvation bound even when requests never stop.
                         self._held_elsewhere_since = None  # a started tick ends any wait; a later hold starts anew
@@ -4502,7 +4502,7 @@ class StoreServer:
                     if request.wake_maintenance:
                         now = time.monotonic()
                         self._ticks = {tick: min(due, now) for tick, due in self._ticks.items()}
-                        self._views_after, self._views_passes, self._views_owed = None, 0, True
+                        self._wake_views()
                     request.done.set()
                     self._condition.notify_all()
                 self._after_request(request)
@@ -4733,6 +4733,12 @@ class StoreServer:
                 self._condition.notify_all()
                 return request
             return None
+
+    def _wake_views(self):
+        # Restarting at the first path on every save starves the later ones. Finish this pass, then
+        # give writes behind the cursor both full passes (install and confirm).
+        self._views_passes = -1 if self._views_after is not None else 0
+        self._views_owed = True
 
     def _view_work_due(self, now):
         if now < self._view_retry_at:
@@ -5058,7 +5064,7 @@ class StoreServer:
             return IMPORT_IDLE_SECONDS
         self.pending_create, self._create_held = None, False
         # The marker now admits the collection's views, which the views pass publishes.
-        self._views_after, self._views_passes, self._views_owed = None, 0, True
+        self._wake_views()
         self._ticks["views"] = min(self._ticks["views"], time.monotonic())
         return 0.0
 
@@ -5672,7 +5678,7 @@ class StoreServer:
                         result = self._write(method, *args, **kwargs)
                         if chain.recorded_head(writer.connection) != before:
                             # A new canonical edit needs its own install and confirmation passes.
-                            self._views_after, self._views_passes = None, 0
+                            self._wake_views()
                         return result
 
                     started = time.monotonic()
@@ -5739,16 +5745,23 @@ class StoreServer:
                 return self._ticks["views"] - time.monotonic()
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 # Finish one path even under continuous demand; release its boundary before checking for readers.
-                for _ in range(VIEW_BATCH_PATHS):
+                pause = self._window_stop(STARVED_WALK_SECONDS if starved else None)
+                for index in range(VIEW_BATCH_PATHS):
                     result = self._write(writer.reconcile_views, limit=1,
                                          after=self._views_after, pending_only=True,
                                          # A window ends between its rows when the store is wanted, as the
                                          # handoff drain's windows do; a starved tick still finishes a path.
                                          stop=None if starved else self._window_stop(),
                                          # A pass over a long history keeps its place, so it gives way even then.
-                                         pause=self._window_stop(STARVED_WALK_SECONDS if starved else None),
+                                         pause=pause,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
+                    if starved and not result["examined"] and pause is not None and not self._stopping():
+                        # A pause spent none of the turn's publication allowance. Look past it on the
+                        # same clock. If every candidate paused, let one finish in the last slot.
+                        if self._views_after is None or index == VIEW_BATCH_PATHS - 2:
+                            pause = None
+                        continue
                     if self._views_after is None or self._aside() or self._stopping():
                         break
         except Exception:  # noqa: BLE001 - views a tick cannot publish stay pending for a later one
@@ -5762,6 +5775,8 @@ class StoreServer:
             return self._ticks["views"] - time.monotonic()
         if self._views_after is None:
             self._views_passes += 1
+            if self._views_passes == 0:
+                self._views_owed = True
         return min(wait, 0.0 if self._views_after is not None or self._views_passes < 2 else IMPORT_RETRY_SECONDS)
 
     def _idle_released(self):

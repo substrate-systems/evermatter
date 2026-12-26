@@ -899,7 +899,7 @@ def prepare_seed(root, pages, links, saves):
     return count
 
 
-def save_as_client(root, principal, arguments):
+def save_as_client(root, principal, arguments, *, expected_version):
     """Save as a client does, and return the whole receipt with the number of cut replies before it.
 
     A reply can say that the save committed and withhold the rest, when the store has no turn left to filter it
@@ -915,6 +915,10 @@ def save_as_client(root, principal, arguments):
         why = (receipt.get("withheld") or {}).get("reason")
         assert receipt.get("committed") is True and why == "terminal_read_not_taken", receipt
         assert time.monotonic() < deadline, ("the receipt never came", cut, receipt)
+        # A replay could itself make a false acknowledgement come true.
+        versions = store_rows(root, "SELECT row_version FROM items WHERE collection_id = ? AND item_key = ?",
+                              arguments["collection"], arguments["item_key"])
+        assert versions == [(expected_version,)], ("stored version before replay", versions, expected_version)
         cut += 1
         time.sleep(0.5)
     assert receipt["outcome"] == "committed", receipt
@@ -1029,7 +1033,7 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
                         "changes": {"about": about},
                         "expected_container_hash": published["after_container_hash"],
                         "expected_item_version": published["after_item_hash"],
-                    })
+                    }, expected_version=index + 2)
                     cut_replies += cut
                     # Each save wrote once, and the store holds the version that its receipt names.
                     assert stored_row() == (index + 2, published["after_item_hash"])
@@ -1046,6 +1050,15 @@ def lineage_hub_holds(root, pages, links, tmp_path, monkeypatch):
     return {"layout": "class hub", "linked_pages": links, "publications": bar.min_samples,
             "filtering_reads": dict(counts), "filtering_read_attempts": sum(counts.values()),
             "cut_replies": cut_replies, "deferred_batches": deferred, **holds[0]}
+
+
+def check_lineage_hub(hold, contract):
+    limit = contract.references["served-write-load"]["measurements"]["cut_replies"]["max"]
+    assert hold["cut_replies"] <= limit, hold
+    assert hold["verdict"] == "observed-within-bar", hold
+    attempts = hold["filtering_read_attempts"]
+    assert attempts >= 100 and hold["filtering_reads"].get("answered", 0) > 0, hold
+    assert hold["filtering_reads"].get("lineage_retry", 0) / attempts <= 0.01, hold
 
 
 def warm_half(root, half, cell):
@@ -1212,7 +1225,7 @@ def test_a_save_whose_reply_was_cut_gives_its_receipt_to_the_same_save_again(sto
             published, cut = save_as_client(stored, caller, {
                 "action": "update", "collection": collection, "item_key": row_key, "why": WHY,
                 "changes": {"count": count}, "expected_container_hash": published["after_container_hash"],
-                "expected_item_version": published["after_item_hash"]})
+                "expected_item_version": published["after_item_hash"]}, expected_version=count + 1)
             cuts.append(cut)
     assert cuts[0] >= 1 and cuts[-1] == 0, cuts
     assert store_rows(stored, "SELECT json_extract(values_json, '$.count'), row_version FROM items WHERE item_key = ?",
@@ -1229,7 +1242,34 @@ def test_the_drill_accepts_no_save_without_its_receipt(monkeypatch, reply):
     monkeypatch.setattr(test_records_contention_drill, "call_as", lambda *_arguments: reply)
     monkeypatch.setattr(sys.modules[__name__], "CUT_REPLY_SECONDS", 0)
     with pytest.raises(AssertionError):
-        save_as_client(None, None, {})
+        save_as_client(None, None, {}, expected_version=2)
+
+
+def test_a_cut_reply_must_have_committed_before_replay(monkeypatch):
+    import test_records_contention_drill
+
+    sends = []
+
+    def send(*args):
+        sends.append(args)
+        if len(sends) == 1:
+            return {"committed": True, "withheld": {"reason": "terminal_read_not_taken"}}
+        return {"outcome": "committed"}
+
+    monkeypatch.setattr(test_records_contention_drill, "call_as", send)
+    monkeypatch.setattr(sys.modules[__name__], "store_rows", lambda *_: [(len(sends),)])
+    with pytest.raises(AssertionError, match="before replay"):
+        save_as_client(None, None, {"collection": "list", "item_key": "row"}, expected_version=2)
+    assert len(sends) == 1
+
+
+def test_the_hub_judges_cut_replies_by_the_served_write_contract():
+    contract = load_contract()
+    limit = contract.references["served-write-load"]["measurements"]["cut_replies"]["max"]
+    hold = {"verdict": "observed-within-bar", "filtering_read_attempts": 100, "filtering_reads": {"answered": 100}}
+    check_lineage_hub(hold | {"cut_replies": limit}, contract)
+    with pytest.raises(AssertionError, match="cut_replies"):
+        check_lineage_hub(hold | {"cut_replies": limit + 1}, contract)
 
 
 @pytest.mark.skipif(not REPORT, reason="Explicit load drill")
@@ -1309,10 +1349,7 @@ def test_served_write_load(stored, tmp_path, monkeypatch, coordinator_url):  # n
         hold = lineage_hub_holds(stored, pages, links, tmp_path, monkeypatch)
         report["lineage_hub_holds"] = hold
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-        assert hold["verdict"] == "observed-within-bar", hold
-        attempts = hold["filtering_read_attempts"]
-        assert attempts >= 100 and hold["filtering_reads"].get("answered", 0) > 0, hold
-        assert hold["filtering_reads"].get("lineage_retry", 0) / attempts <= 0.01, hold
+        check_lineage_hub(hold, contract)
     report["state"] = "measured"
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     if os.environ.get("EVERMATTER_SERVED_WRITE_DRILL_REQUIRE_TARGET"):

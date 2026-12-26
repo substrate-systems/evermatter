@@ -757,7 +757,7 @@ class PageContext:
                                     if key.startswith((sensitivity_lineage.ROW_KEY, sensitivity_lineage.HISTORY_KEY))))
             self.lineage_epoch = rows_stamp, overlay.unsettled, row_keys
         self.epoch = (self.path, self.source, self.layout, self.view_mode, version, digest,
-                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, found.key,
+                      basis.type_name, basis.type_version, basis.declaration_hash, basis.default_audience, self.inputs,
                       self.lineage_epoch)
         self.subjects, self.windows, self.reader_sets = OrderedDict(), OrderedDict(), OrderedDict()
         # Whether these readers may all read a subject in these scopes. The policy is this context's own, and
@@ -766,9 +766,8 @@ class PageContext:
         # `_shows`: the page that places every row, None where each row has its own; the rows that a scope lists; and
         # whether a tombstone can name one, which holds the collection's id.
         self.shared_path = governance.shared_row_path(contract)
-        self.listed = frozenset(context_refs.stored(ref) for scope in self.policy.scopes.values()
-                                for refs in (scope.refs, scope.exclude_refs) for ref in refs)
-        self.marked = any(manifest.collection_id in tombstone for tombstone in self.tombstones)
+        self.listed = governance.row_ref_lists(self.policy)
+        self.row_tombstones = self.tombstones if any(manifest.collection_id in t for t in self.tombstones) else ()
         self.kinds = OrderedDict()
         self.unresolved = False
         if cache is not None:
@@ -822,7 +821,6 @@ class PageContext:
         equal metadata and classes differ in their identity alone, so a row that a scope or a tombstone names is a
         kind of its own. No kind outlives this context.
         """
-        from ..governance import lifecycle
         from . import governance
 
         prefix = governance.row_prefix(self.declared.item_type, self.manifest.collection_id)
@@ -834,8 +832,7 @@ class PageContext:
             if row_id is None:
                 yield False
                 continue
-            named = (self.listed and context_refs.stored(prefix + key) in self.listed
-                     or self.marked and lifecycle.is_tombstoned_in(self.tombstones, prefix + key))
+            named = governance.row_mentions(prefix + key, self.listed, self.row_tombstones)
             kind = (self._row_path(view_path), raw, classes, row_id if named else None,
                     self.lineage is None or self.lineage.serves_row(row_id, history=True))
             if kind not in kinds:
@@ -964,23 +961,24 @@ class PageContext:
         through, count, newest = previous.through_txn, previous.released_count, deque(previous.newest, maxlen=MAIN_ENTRIES + PAGE_ENTRIES)
         self.unresolved = previous.unresolved
         pause = self.pause if self.cache is not None and not future else None
-        paused = False
         for walked, (txn_id, event) in enumerate(self.events(readers, after=through), 1):
             through = txn_id
             if event is not None:
                 count += 1
                 newest.appendleft(txn_id)
             if pause is not None and walked % WALK_BATCH == 0 and pause():
-                paused = True
-                break
+                partial = _Window(through, count, tuple(newest), self.unresolved, queued=previous.queued)
+                self.cache.remember_history(key, partial)
+                if key in self.cache.history_windows:
+                    raise Paused
+                # This window cannot fit. Finish the open iterator or every retry stops at this batch.
+                pause = None
         window = (previous if through == previous.through_txn else
                   _Window(through, count, tuple(newest), self.unresolved,
                           previous.digests if tuple(newest) == previous.newest and count == previous.released_count else (),
                           previous.queued))
         if self.cache is not None and not future:
             self.cache.remember_history(key, window)
-        if paused:
-            raise Paused  # the cache holds a window that ends early, as one does that later events outgrew
         self.windows[readers] = window
         while len(self.windows) > MAX_READER_WINDOWS:
             self.windows.popitem(last=False)
