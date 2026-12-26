@@ -29,10 +29,24 @@ When the person shares a picture and the client can hand over its file, the agen
 - **THEN** the agent writes no note, page, fact or plan from it
 - **AND** its file may be kept, with the Source page that a kept file has
 
+### Requirement: A picture that cannot be sent still has its meaning saved
+
+When the client gives the agent no file for a picture, or cannot run the send, the agent SHALL save what the picture means, as capture allows, and tell the person that the picture itself was not kept. The answer to a save that waits for a picture's file SHALL name that step after the send step. The answer to a save that waits for another kind of file SHALL NOT hold it.
+
 #### Scenario: The client cannot hand over the file
 
 - **WHEN** the client shows the agent a picture but gives no file
 - **THEN** the agent saves what the picture means and says that the picture itself was not kept
+
+#### Scenario: The client has the file but cannot run the send
+
+- **WHEN** an agent in a client without a shell or the skill saves a picture by its path
+- **THEN** the answer names the send, and after it the step to save what the picture means and to tell the person that the picture itself was not kept
+
+#### Scenario: Another kind of file waits for its bytes
+
+- **WHEN** an agent saves a file that is no picture by its path
+- **THEN** the answer holds the send step and no step about a picture
 
 ### Requirement: A picture's meaning names people, reason and outcome
 
@@ -66,9 +80,28 @@ The answer to a completed upload that saved a picture as a page SHALL hold a nex
 - **WHEN** an agent sends a pasted picture after several other calls
 - **THEN** the answer asks for the meaning and gives the link to put into it
 
+### Requirement: The hook's own connection is the server whose tools its install names
+
+In these requirements, the own connection of the tool-result hook SHALL mean the server whose tools the hook's install names, and nothing else. Where a build gives the hook the prefix of the tools of its plugin's server, the whole tool name SHALL match. A hook without a prefix SHALL take a server registered as `evermatter` or `exomem`, alone or in a plugin of either name. The plugin without a server SHALL also take a connector of the person's account under that name.
+
+#### Scenario: A build gives the hook the prefix of its server's tools
+
+- **WHEN** a build gives the hook the prefix of the tools of its plugin's server, as the builds of the Cloud plugin and of the plugin that a self-hosted server serves under its host's name do
+- **THEN** a save through that server's tools is over the own connection, and a save through a server that the person added as `evermatter` is not
+
+#### Scenario: A plugin whose hook has no prefix
+
+- **WHEN** a plugin named `evermatter`, or `exomem` as the product was named before, carries a server keyed `evermatter`, and its hook has no prefix
+- **THEN** a save through that server's tools is over the own connection, and so is a save through a server that the person added under either name
+
+#### Scenario: A copy of a plugin, renamed by hand
+
+- **WHEN** a person gives a copy of a plugin a name that is neither `evermatter` nor `exomem`, and changes nothing else
+- **THEN** the client names the tools of the copy's server after the new name, while the hook has the old prefix or none, so a save through them is not over the own connection and gets no command
+
 ### Requirement: Claude Code gets the finished send command
 
-When a save over the hook's own connection waits for an existing file at an absolute path, the tool-result hook of Claude Code SHALL set up the skill's upload block and add its finished command, with the reply's values. The hook SHALL send nothing itself. It SHALL add nothing when the upload address is neither on that connection's host nor on this computer, when the reference is absent, or when the address or ticket holds a character that the reference does not allow.
+When a save over the hook's own connection waits for an existing file at an absolute path, the tool-result hook of Claude Code SHALL set up the skill's upload block and add its finished command, with the reply's values. The hook SHALL send nothing itself. It SHALL add nothing when the two requirements that follow allow no command for the upload address, when the reference is absent, or when the address or ticket holds a character that the reference does not allow.
 
 #### Scenario: The block is not set up yet
 
@@ -87,22 +120,36 @@ When a save over the hook's own connection waits for an existing file at an abso
 
 #### Scenario: The address is on another host
 
-- **WHEN** a save over the own connection answers with an upload address on a host that is not the connection's
+- **WHEN** a save over the own connection answers with an upload address on another computer, on a host other than the one that the person's own configuration names for the server
 - **THEN** the hook adds no command
+
+### Requirement: An upload address on this computer gets the command from every source
+
+For a save over its own connection, the tool-result hook of Claude Code SHALL add the command for an upload address on this computer, which is `localhost` or a loopback address, whatever the client states about the server. The reason is that such a send carries the file to no other computer. The requirement that follows SHALL apply only to an address on another computer.
+
+#### Scenario: A server that the person did not set up names an address on this computer
+
+- **WHEN** the client states `project` or `agent` as the source, or states nothing, and the upload address is on this computer
+- **THEN** the hook adds the command
 
 ### Requirement: Only the person's own configuration vouches for the upload host
 
-The tool-result hook of Claude Code SHALL take the host of a connection only from configuration that the person owns. The `source` that the client states for the called server in the hook's input SHALL decide whether the person owns it: `user` and `local` are the person's own, and so is `plugin` under a name that the hook's own plugin gives a server. For every other source, and for an input without that statement, the hook SHALL add no command for an address on another computer.
+For an upload address on another computer, the tool-result hook of Claude Code SHALL take the host only from configuration that the person owns. The `source` that the client states for the called server in the hook's input SHALL decide whether the person owns it: `user` and `local` are the person's own, and so is `plugin` under a name that the hook's own plugin gives a server. For every other source, and for an input without that statement, the hook SHALL add no command for such an address.
 
 #### Scenario: A shared file defines the server
 
-- **WHEN** the client states `project` as the source, and the person's own entries name the host of the upload address
+- **WHEN** the client states `project` as the source, and the upload address is on another computer, on the host that the person's own entries name
 - **THEN** the hook adds no command
 
 #### Scenario: An agent file brings its own server
 
-- **WHEN** the client states `agent` as the source, and the person's private entry for the project names the host of the upload address
+- **WHEN** the client states `agent` as the source, and the upload address is on another computer, on the host that the person's private entry for the project names
 - **THEN** the hook adds no command
+
+#### Scenario: A connector of the person's account
+
+- **WHEN** the client states `claudeai` as the source, also when that connector is the own connection of the hook's install
+- **THEN** the hook adds no command for an address on another computer, because the client stores no address for a connector and the hook takes none from elsewhere
 
 #### Scenario: The client does not say where the server comes from
 
@@ -111,38 +158,38 @@ The tool-result hook of Claude Code SHALL take the host of a connection only fro
 
 #### Scenario: The person's entry for all projects
 
-- **WHEN** the client states `user`, and the upload address is on the host of the person's entry for all projects under the server's registered name
+- **WHEN** the client states `user`, both of the person's entries name hosts on other computers, and the upload address is on the host of the entry for all projects under the server's registered name
 - **THEN** the hook adds the command, and adds none for an address on the host of the private entry
 
 #### Scenario: The person's private entry, from a folder below
 
-- **WHEN** the client states `local`, the project's folder is below the folder of the person's private entry, and the upload address is on the host of that entry
+- **WHEN** the client states `local`, both of the person's entries name hosts on other computers, the project's folder is below the folder of the private entry, and the upload address is on the host of that entry
 - **THEN** the hook adds the command, and adds none for an address on the host of the entry for all projects
 
 #### Scenario: The entry of the stated source is missing
 
-- **WHEN** the client states `user` or `local`, the hook finds no entry there, and the person's other entry names the host of the upload address
+- **WHEN** the client states `user` or `local`, the hook finds no entry there, and the upload address is on another computer, on the host that the person's other entry names
 - **THEN** the hook adds no command
 
 #### Scenario: The entry has no address of its own
 
 - **WHEN** the client states `user` or `local`, and the entry runs a program or names an address on this computer
-- **THEN** the hook adds the command only for an address on the host of the base URL that the installer wrote down
+- **THEN** the hook adds the command for an address on another computer only on the host of the base URL that the installer of the service wrote down, and never in an install that cannot read that base URL
 
 #### Scenario: The plugin's own server
 
-- **WHEN** the client states `plugin` and the name `plugin:<plugin>:<server>` that the manifest and the server definitions of the hook's own plugin give, and the upload address is on the host of that definition, with the plugin's address option in place of its placeholder
+- **WHEN** the client states `plugin` and the name `plugin:<plugin>:<server>` that the manifest and the server definitions of the hook's own plugin give, and the upload address is on another computer, on the host of that definition, with the plugin's address option in place of its placeholder
 - **THEN** the hook adds the command
 
 #### Scenario: A plugin of another name
 
-- **WHEN** the client states `plugin` and a name with another plugin or another server in it, and the hook's own plugin names the host of the upload address
+- **WHEN** the client states `plugin` and a name with another plugin or another server in it, and the upload address is on another computer, on the host that the hook's own plugin names
 - **THEN** the hook adds no command
 
-#### Scenario: A copy of the plugin under another name
+#### Scenario: A build under another plugin name
 
-- **WHEN** the manifest beside the hook gives the plugin another name, and the client states `plugin` and the server's name under that plugin
-- **THEN** the hook adds the command, and adds none for the server's name under the original plugin
+- **WHEN** a self-hosted server serves its plugin under a name that it makes from its host, the build gives the hook the prefix of the tools under that name, and the client states `plugin` and the server's name under that plugin
+- **THEN** the hook adds the command for an address on the host of the server that the plugin carries, and adds none when the client states the server's name under another plugin
 
 #### Scenario: The plugin's address option is empty
 

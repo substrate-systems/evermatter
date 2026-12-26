@@ -14,9 +14,9 @@ The decision is what counts as said by the person, and where a reminder about a 
 - **How to reach a known person is a lasting fact.** A username, number or address goes on that person's page. Names of strangers do not.
 - **A shared picture is kept with its meaning.** The assistant keeps the exact bytes as a Source. When a later session needs it, the assistant also saves who is in it, when, why the person showed it, what was decided or promised and what followed, linked to the picture, the people and the work.
 - **A reminder only for a prompt with a pasted picture.** At `balanced` and `maximal`, the prompt hook adds one text to such a prompt, also when the picture is the whole prompt. Other prompts do not carry it.
-- **Sending a file takes one command.** In Claude Code, the hook that reads a tool's result sets up the upload script and gives the finished command, only for a save over the person's own Evermatter connection. The answer to a sent picture then names its meaning as the next step.
+- **Sending a file takes one command.** In Claude Code, the hook that reads a tool's result sets up the upload script and gives the finished command. It does so only for a save through the tools of the server that its install names. For an upload address on another computer, the client must also say that the server comes from configuration that the person owns. A connector of the person's account gets no command there, because the client stores no address for it. The answer to a sent picture then names its meaning as the next step.
 
-Out of scope: a client that cannot hand over the file. There the assistant saves the meaning and says that the picture itself was not kept. Keeping the file through the connector alone, without the plugin's hooks, is not delivered yet and belongs to the next change.
+Out of scope: keeping the file for a client that cannot hand it over or cannot run the send. There the assistant saves the meaning and says that the picture itself was not kept. Keeping the file through the connector alone, without the plugin's hooks, is not delivered yet and belongs to the next change.
 
 ## Impact
 

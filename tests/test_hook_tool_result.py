@@ -721,6 +721,26 @@ def test_the_manifest_beside_the_hook_names_the_plugin(state: Path, tmp_path: Pa
     assert _pictured_send(tmp_path, OWN, server=PLUGIN_SERVER, **options) is None
 
 
+def test_a_plugin_of_another_name_gets_the_command_only_with_the_prefix_of_its_own_tools(
+    state: Path, tmp_path: Path,
+) -> None:
+    """A build that names a plugin gives the hook the prefix of its server's tools. A copy renamed by hand has none."""
+    name, copy, references = "evermatter-beta", tmp_path / "plugin", "skills/evermatter/references"
+    shutil.copytree(PLUGIN_HOOK.parent, copy / "hooks")
+    shutil.copytree(PLUGIN_HOOK.parents[1] / references, copy / references)
+    (copy / ".claude-plugin").mkdir()
+    (copy / ".claude-plugin" / "plugin.json").write_text(json.dumps({
+        "name": name, "mcpServers": {"evermatter": {"type": "http", "url": "${user_config.mcp_url}"}}}))
+    prefix = f"mcp__plugin_{name}_evermatter__"
+    built = {"flags": ("--level-tools", prefix)}
+    options = {"hook": copy / "hooks" / PLUGIN_HOOK.name, "tool": prefix + "save_source",
+               "server": {**PLUGIN_SERVER, "name": f"plugin:{name}:evermatter"}, "CLAUDE_PLUGIN_OPTION_MCP_URL": MEMORY}
+
+    assert _pictured_send(tmp_path, OWN, **options) is None
+    assert _pictured_send(tmp_path, OWN, **built, **options)
+    assert _pictured_send(tmp_path, OWN, **built, **{**options, "server": PLUGIN_SERVER}) is None
+
+
 def test_the_cloud_plugin_sends_only_to_the_server_that_it_carries(state: Path, tmp_path: Path) -> None:
     root = CLOUD_PLUGIN_HOOK.parents[1]
     carried = json.loads((root / ".mcp.json").read_text("utf-8"))["mcpServers"]["evermatter"]["url"]
