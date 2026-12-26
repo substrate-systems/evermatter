@@ -196,12 +196,8 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
     return snapshot if is_sha256(snapshot) else None
 
 
-def _verify_store(snapshot: str) -> bool:
+def _verify_store(snapshot: str, required: dict[str, int]) -> bool:
     """Whether the snapshot holds each file of the volume's store. Raises when restic cannot list the snapshot."""
-    try:
-        required = cell_backup_store.members(DATA, DATA / "vault")
-    except Exception:  # noqa: BLE001 - a snapshot of an unreadable or incomplete source is no backup
-        return False
     if not required:
         return True
     directory = Path(next(iter(required))).parent
@@ -216,11 +212,10 @@ def _verify_store(snapshot: str) -> bool:
     return not required
 
 
-def _store_damaged() -> bool:
-    try:
-        return cell_backup_store.damaged(cell_backup_store.members(DATA, DATA / "vault"))
-    except Exception:  # noqa: BLE001 - a check that cannot finish must not let the prune drop an older copy
-        return True
+def _forgotten(snapshot: str) -> int:
+    # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
+    _run(["restic", "forget", snapshot])
+    return _fail("BACKUP_STORE_INCOMPLETE")
 
 
 def backup_main(argv: list[str]) -> int:
@@ -272,16 +267,22 @@ def backup_main(argv: list[str]) -> int:
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
     try:
-        complete = _verify_store(snapshot)
+        required = cell_backup_store.members(DATA, DATA / "vault")
+        damaged = cell_backup_store.damaged(required)
+    except cell_backup_store.IncompleteStore:
+        return _forgotten(snapshot)
+    except Exception:  # noqa: BLE001 - a broken page can stop the reading itself, and only a named absence is one
+        damaged = True
+    if damaged:
+        # A restore refuses a damaged store, so an upgrade or a move has to stop here, while its claim is untouched.
+        # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
+        return _fail("BACKUP_STORE_DAMAGED")
+    try:
+        complete = _verify_store(snapshot, required)
     except Exception:  # noqa: BLE001 - a failed listing says nothing against the snapshot, so it stays
         return _fail("BACKUP_FAILED")
     if not complete:
-        # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
-        _run(["restic", "forget", snapshot])
-        return _fail("BACKUP_STORE_INCOMPLETE")
-    if flags and _store_damaged():
-        # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
-        return _fail("BACKUP_STORE_DAMAGED")
+        return _forgotten(snapshot)
     if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:

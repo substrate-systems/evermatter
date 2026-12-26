@@ -110,6 +110,8 @@ echo "store checks: $(kubectl -n exomem-cloud get deployment cellctl \
   -o 'jsonpath={.spec.template.spec.containers[*].env[?(@.name=="CELLCTL_STORE_BACKUP_CHECKS")].value}')"   # expect true
 kubectl -n exomem-cloud scale deployment cellctl --replicas=0
 kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
+kubectl -n "$NS" scale statefulset cell --replicas=0   # a held cell already has none
+kubectl -n "$NS" wait --for=delete pod/cell-0 --timeout=180s
 kubectl -n "$NS" get pods   # expect no pod in phase Running
 JOB=$(python3 -I infra/scripts/cloud_restore_manifests.py in-place --kubeconfig "$ADMIN_KUBECONFIG" \
     --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --field-manager cloud-operator-restore)
@@ -133,15 +135,37 @@ POINT=$(point pre-upgrade-snapshot)
 
 ### Handle a backup that reports `BACKUP_STORE_DAMAGED`
 
-The daily or hourly backup Job read the cell's whole store and found a broken page in it or in its writer coordinator.
-The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the older snapshots stay.
-The cell still serves, and each later daily or hourly backup reports the same code. A backup before an upgrade prunes
-nothing and does not make this check.
+The backup Job read the cell's whole store and its writer coordinator and found a broken page, or a broken page stopped
+the reading. The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the older snapshots stay. The cell still serves,
+and each later backup reports the same code. An upgrade of the cell ends at its backup, on the volume that it had. A
+planned move ends there too and leaves the cell stopped, see "If the move fails" in
+[cloud dedicated host](cloud-dedicated-host.md). The cell's row shows only `BACKUP_FAILED` or `MOVE_BACKUP_FAILED`. The
+exact code is in cellctl's log and in the backup Job's termination message.
 
-1. Do not delete a snapshot and do not start an upgrade of the cell.
-2. Choose an older snapshot and run a drill of it, as "Run a drill" says. A restore refuses a damaged store.
-3. Tell the owner which time that snapshot holds. Then restore it, as "Restore a cell in place" says.
-4. Expect the next backup to pass. It prunes again by itself.
+1. Do not delete a snapshot. If the cell stands on a move mark, remove the mark first.
+2. Take `last_backup_snapshot` from the read-only query in the export runbook's "Select the source and snapshot". Each
+   backup judges the store before it reports, so with `cellctl.storeBackupChecks: true` since then this is the last copy
+   that was found sound. Tell the owner which time it holds: a restore loses the saves made after it.
+3. For a cell on a network volume, run a drill of that snapshot, then restore it, as "Restore a cell in place" says. The
+   script refuses a cell on local storage. For such a cell, run the first block of the section above with that snapshot.
+   The block stops the cell. After `restored:` with the snapshot's ID, resume cellctl with
+   `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`, which starts the cell. Do not run the second block:
+   this cell has no hold.
+4. After `restored: no`, keep cellctl paused, so the cell stays stopped, and ask the maintainers. No snapshot is lost.
+5. Expect the next backup to pass. It prunes again by itself.
+
+### Handle a backup that reports `BACKUP_STORE_INCOMPLETE`
+
+The snapshot does not hold the store, its manifest or its coordinator, or the volume itself has lost one. The Job forgot
+that snapshot. Each later backup reports the same code, so the newest saves have no copy outside the cell until it is
+repaired. The row shows only `BACKUP_FAILED`. The exact code is in cellctl's log and in the Job's termination message.
+
+1. Do not stop, upgrade or move the cell: its running process can hold the only complete copy.
+2. Look whether the cell's state directory holds `collections.sqlite`, `writer-leases.sqlite` and
+   `.state-migration.json`.
+3. With all three present, read the Job's log and wait for the next backup.
+4. With one missing, or after a second failed backup, keep the cell running and ask the maintainers. A restore of
+   `last_backup_snapshot` loses the saves made after it.
 
 ## How the script runs
 

@@ -126,6 +126,17 @@ def test_a_conversion_killed_before_its_commit_still_backs_up_and_retries(placed
     _backs_up_and_retries(root, host, report, monkeypatch)
 
 
+def test_a_killed_conversion_leaves_no_copy_of_the_notes(placed, monkeypatch):
+    """Defect: the copy stays until a retry runs, takes the room that the retry needs, and goes into each backup."""
+    root, host = placed
+    _killed((migrate, "verify_staged"), root, host, f"migrate:{FIRST}")
+    state = _store(root).parent
+    assert list(state.glob(f"{migrate.STAGING_PREFIX}*"))
+    report = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert report["last_outcome"] == cell_store.INTERRUPTED
+    assert not list(state.glob(f"{migrate.STAGING_PREFIX}*"))
+
+
 @pytest.mark.parametrize("last", [(marker, "clear"), (rollback, "_drop_id")], ids=["before", "after"])
 def test_a_killed_clean_up_finishes_at_the_next_start(placed, monkeypatch, last):
     """Defect: a clean-up that dies too leaves the cell without a backup for good."""

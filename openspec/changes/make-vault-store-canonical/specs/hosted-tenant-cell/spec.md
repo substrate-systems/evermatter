@@ -183,9 +183,10 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 
 #### Scenario: A broken page stops the prune
 
-- **WHEN** store backup checks are enabled, a backup that prunes has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator
+- **WHEN** store backup checks are enabled, a backup has its complete snapshot, and SQLite's quick check finds a fault in the store or the coordinator, or the store cannot be read
 - **THEN** the Job reports `BACKUP_STORE_DAMAGED`, prunes nothing and keeps the new snapshot
-- **AND** a backup that prunes nothing skips this check
+- **AND** an upgrade or a planned move whose backup reports it goes no further, and the cell's volume stays as it was
+- **AND** a word index that does not match its text is not a fault, in a backup or in a restore
 
 #### Scenario: A volume without a store-mode row lost its store or its log
 

@@ -456,7 +456,7 @@ def break_last_page(path):
 def test_a_damaged_store_stops_the_prune_and_keeps_its_snapshot(job, monkeypatch, name):
     """Defect: one readable row and the right size pass a store with a broken page, and the prune drops good copies."""
     path = store_volume(job, monkeypatch) / name
-    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot: True)
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
     fill(path)
     assert backed_up(job, "daily") == SNAPSHOT
     break_last_page(path)
@@ -465,8 +465,49 @@ def test_a_damaged_store_stops_the_prune_and_keeps_its_snapshot(job, monkeypatch
     assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
     # The refused snapshot is the only copy of the newest saves outside the cell, so it stays.
     assert all(entry["argv"][0] != "forget" for entry in calls(job))
-    # A backup that prunes nothing skips the full read.
-    assert backed_up(job, "none") == SNAPSHOT
+
+
+@pytest.mark.parametrize("retention", ["none", "restore-point"])
+def test_a_damaged_store_fails_the_backup_before_an_upgrade_or_a_move(job, monkeypatch, retention):
+    """Defect: the backup passes, the volume is given up, and then the restore of the same bytes is refused."""
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    fill(path)
+    break_last_page(path)
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
+
+
+@pytest.mark.parametrize("retention", ["daily", "none"])
+def test_a_store_that_cannot_be_read_keeps_its_snapshot(job, monkeypatch, retention):
+    """Defect: a broken page among the first that the check reads counted as a missing store, and the snapshot with
+    the newest saves was forgotten."""
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    with path.open("r+b") as raw:
+        raw.seek(4096)
+        raw.write(b"\xff" * (path.stat().st_size - 4096))
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_DAMAGED"
+    assert all(entry["argv"][0] != "forget" for entry in calls(job))
+
+
+def test_a_word_index_behind_its_text_is_no_damage(job, monkeypatch):
+    """Defect: a fault that the cell can rebuild stops its backups, its upgrades and its restores."""
+    import sqlite3
+    from contextlib import closing
+
+    path = store_volume(job, monkeypatch) / "collections.sqlite"
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE VIRTUAL TABLE words USING fts5(body)")
+        db.execute("INSERT INTO words VALUES ('first')")
+        db.execute("UPDATE words_content SET c0 = 'second'")
+        db.commit()
+        assert db.execute("PRAGMA quick_check").fetchall() != [("ok",)]
+    assert backed_up(job, "daily") == SNAPSHOT
+    fill(path)
+    break_last_page(path)
+    assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
 
 
 def test_the_coordinators_log_is_read_with_it(job, monkeypatch):

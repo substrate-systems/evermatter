@@ -124,13 +124,15 @@ def damaged(required: dict[str, int]) -> bool:
 
     ``required`` is the answer of ``members``. The volume can be mounted read-only, where a database with a log and
     no ``-shm`` does not open. The coordinator is small, so a private copy of it and its log is read instead.
+    A word index that disagrees with its text is no damage: the cell serves with it and can rebuild it.
     """
     from . import cell_lease
     from .collection_store import connection
     from .vault_store import readonly
 
     def sound(database: sqlite3.Connection) -> bool:
-        return database.execute("PRAGMA quick_check(1)").fetchone() == ("ok",)
+        # A broken page is named by its tree and number; only the check of a full-text index names FTS5.
+        return all(fault == "ok" or "fts5" in fault.lower() for (fault,) in database.execute("PRAGMA quick_check"))
 
     try:
         for path in map(Path, required):
