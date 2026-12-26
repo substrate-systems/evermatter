@@ -49,6 +49,7 @@ from . import (
     diarizer_sidecar,
     language_runs,
     media_open,
+    page_text,
     runtime_resources,
     speech_tracks,
 )
@@ -2076,7 +2077,12 @@ def _extract_document(path: Path, media_type: str) -> ExtractResult:
 
     Runs fully local — plugins disabled, no cloud/LLM. PDF deliberately does NOT route
     here: markitdown's PDF path is weaker than PDFium + our scanned-page OCR fallback.
+    A web page whose body is not text, such as one kept in a compressed format, has no text.
     """
+    if media_type == "html":
+        with path.open("rb") as stream:
+            if not page_text.is_text(stream.read(page_text.HEAD_BYTES)):
+                return ExtractResult(text="", media_type=media_type, engine="markitdown")
     try:
         with no_dotenv_autoload():
             from markitdown import FileConversionException, MarkItDown, MissingDependencyException

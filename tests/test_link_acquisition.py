@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import gzip
 import importlib.util
 import ipaddress
 import json
@@ -18,6 +19,7 @@ import ssl
 import sys
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1312,6 +1314,85 @@ def test_a_page_over_the_extraction_budget_files_the_original_without_extracting
     expected = "pending" if engine is not None and engine in media_engines.enabled_engines() else "none"
     assert reply["outcome"] == "saved" and reply["text"] == expected
     assert reply["diagnostics"]["main_text"] == "the page is over the extraction budget"
+
+
+@_needs_trafilatura
+@pytest.mark.parametrize("body", [gzip.compress(ARTICLE), zlib.compress(ARTICLE)], ids=["gzip", "zlib"])
+def test_main_text_reads_a_page_as_it_is_and_unpacks_nothing(body):
+    assert "neap tide" not in (policy.main_text(body) or "")
+
+
+@_needs_trafilatura
+def test_a_page_whose_body_is_not_text_is_kept_as_its_original_without_text(upload_env, origin, monkeypatch, tmp_path):
+    body = gzip.compress(ARTICLE)
+    origin.serve("/article", body)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert (reply["outcome"], reply["text"]) == ("saved", "none")
+    (page,) = _pages(upload_env[0])
+    assert page.with_suffix("").read_bytes() == body
+    assert "neap tide" not in page.read_text(encoding="utf-8")
+
+
+def _restart_inside(step: str, upload_env, origin, monkeypatch, tmp_path, *, expire_hold: bool = False, **served) -> tuple[dict, list, int]:
+    """Save `/article`, end the job's thread inside `policy.<step>` as a process that ends there would, and start again.
+
+    Returns the final reply, one entry for each call of the step, and how often the page was fetched after the start.
+    """
+    monkeypatch.setattr(link_acquisition, "WAIT_SECONDS", 0.3)
+    origin.serve("/article", served.pop("body", ARTICLE), **served)
+    calls: list[int] = []
+    inside = threading.Event()
+
+    def ends_the_process(_data):
+        calls.append(1)
+        inside.set()
+        raise SystemExit  # no handler of the job runs its outcome, so the record stays as the step left it
+
+    monkeypatch.setattr(policy, step, ends_the_process)
+    first = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+    assert inside.wait(20)
+    link_acquisition.stop_all()
+    vault = upload_env[0]
+    if expire_hold:
+        record = link_acquisition._read(vault, first["ref"].rsplit("/", 1)[-1])
+        record["handle"]["expires_at"] = "2000-01-01T00:00:00Z"
+        link_acquisition._write(vault, record)
+    fetched = sum(path == "/article" for path, _agent in origin.requests)
+    link_acquisition.start(vault)
+    done = _poll(upload_env, monkeypatch, tmp_path, first["ref"])
+    return done, calls, sum(path == "/article" for path, _agent in origin.requests) - fetched
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("expire_hold", [False, True], ids=["held", "hold-expired"])
+def test_a_restart_during_the_text_step_files_the_original_without_text(
+        upload_env, origin, monkeypatch, tmp_path, expire_hold):
+    done, calls, fetches = _restart_inside(
+        "main_text", upload_env, origin, monkeypatch, tmp_path, expire_hold=expire_hold)
+
+    assert done["outcome"] == "saved" and done["text"] != "ready"
+    assert (len(calls), fetches) == (1, int(expire_hold))
+    (page,) = _pages(upload_env[0])
+    assert page.with_suffix("").read_bytes() == ARTICLE
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_restart_while_the_page_markers_are_read_keeps_only_the_link(upload_env, origin, monkeypatch, tmp_path):
+    """Nothing says whether the page is paid or reserved, so its original is not stored."""
+    done, calls, fetches = _restart_inside("read_markup", upload_env, origin, monkeypatch, tmp_path)
+
+    assert (done["outcome"], len(calls), fetches) == ("saved_link_only", 1, 0)
+    assert not _pages(upload_env[0])
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_restart_while_a_feed_is_read_ends_the_job(upload_env, origin, monkeypatch, tmp_path):
+    done, calls, fetches = _restart_inside(
+        "feed_episodes", upload_env, origin, monkeypatch, tmp_path, body=b"<rss/>", content_type="application/rss+xml")
+
+    assert (done["outcome"], len(calls), fetches) == ("failed", 1, 0)
 
 
 # --- round 4: the call's own checks -----------------------------------------------------------------------

@@ -63,6 +63,8 @@ SAVED_TEXT_ONLY = "saved_text_only"
 STILL_WORKING, REFUSED, FAILED, UNCLASSIFIED = "still_working", "refused", "failed", "unclassified"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
 # The closed text states of a `saved` reply.
 TEXT_READY, TEXT_PENDING, TEXT_NONE = "ready", "pending", "none"  # nosemgrep: ep-word-set -- the closed text states the spec fixes.
+# The steps of a job that parse a page or a feed in this process. A record names the one that began and did not end.
+_FEED, _MARKERS, _MAIN_TEXT = "feed", "markers", "main_text"  # nosemgrep: ep-word-set -- the steps this module runs.
 _OPEN, _CLOSED = "open", "closed"  # nosemgrep: ep-word-set -- the two states of a job record.
 # The outcomes that name a Source of a video, so a reply says what its captions and comments are.
 _STATES_A_VIDEO = frozenset({SAVED_TEXT_ONLY, SAVED_LINK_ONLY, ALREADY_SAVED})  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
@@ -1212,6 +1214,17 @@ class _Job:
             raise _RecordClosed
         self.record = latest
 
+    @contextlib.contextmanager
+    def _reading(self, step: str, **changes: Any) -> Iterator[None]:
+        """Record that `step` begins, before it runs, and that it ended. A job adopted in between does not run it again.
+
+        A step that an earlier run began stays recorded until its page is filed, so a later adoption leaves it out too.
+        """
+        earlier = self.record.get("reading")
+        self._note(reading=step, **changes)
+        yield
+        self._note(reading=earlier)
+
     # ----- the run
 
     def run(self) -> dict[str, Any] | None:
@@ -1270,6 +1283,12 @@ class _Job:
             raise verdict
         if self.record.get("phase") == "filing" and self.record.get("handle") is not None and _still_held(self.record["handle"]):
             return self._file_held(principal, self.record["handle"], self.record["filing"])
+        # A step that the process ended in is not run again: `_page` leaves out the text, and these two end the job.
+        if self.record.get("reading") == _MARKERS:
+            return self._file_link_only(principal, policy.REASON_UNREAD)  # nothing says if the page is paid or reserved
+        if self.record.get("reading") == _FEED:
+            return {"outcome": FAILED, "reason": "the feed could not be read",
+                    "fix": "call save_source again with the address of one episode"}
         row = policy.host_row(self.address.host)
         if row is not None and row.route == "media-text":
             return self._media_text(principal, row)  # decided from the address alone: no request goes to the site here
@@ -1505,7 +1524,8 @@ class _Job:
     def _route(self, principal: Any, fetched: _Fetched, scratch: Path) -> dict[str, Any]:
         row, staged = fetched.row, fetched.staged
         if row.route == "feed-list":
-            episodes = policy.feed_episodes(staged.path.read_bytes())
+            with self._reading(_FEED):
+                episodes = policy.feed_episodes(staged.path.read_bytes())
             if episodes is None:
                 return _failure_result(policy.classify(artifacts.SafeFetchError("SAFE_FETCH_FAILED", "not a feed", cause="not_expected")))
             return {"outcome": REFUSED, "reason": "this address is a feed, not an item; Evermatter files nothing from a feed",
@@ -1518,12 +1538,22 @@ class _Job:
         return self._page(principal, fetched)
 
     def _page(self, principal: Any, fetched: _Fetched) -> dict[str, Any]:
+        from . import media_engines, media_types, page_text
+
         html = fetched.staged.path.read_bytes()
-        markup = policy.read_markup(html)
+        with self._reading(_MARKERS):
+            markup = policy.read_markup(html)
+            paid = policy.marked_paid(markup)
         if markup.tdm is not None:
             self._reserved(markup.tdm)
-        if policy.marked_paid(markup):
+        if paid:
             return self._file_link_only(principal, policy.REASON_PAYWALL)
+        if not page_text.is_text(html):
+            result = self._file_original(principal, fetched, supplied=None, text_state=TEXT_NONE)
+            result.setdefault("diagnostics", {})["main_text"] = "the page's body is not text"
+            return result
+        if self.record.get("reading") == _MAIN_TEXT:  # an earlier run ended in it, and the held original is gone
+            return self._file_original(principal, fetched, supplied=None, text_state=self._text_state(fetched.staged))
         if len(html) > policy.MAX_EXTRACT_HTML_BYTES:
             # Extraction runs in the serving process; a page over the budget files its original
             # without a read that a near-cap page makes costly. `text` comes from the deployment's
@@ -1531,21 +1561,29 @@ class _Job:
             result = self._file_original(principal, fetched, supplied=None, text_state=self._text_state(fetched.staged))
             result.setdefault("diagnostics", {})["main_text"] = "the page is over the extraction budget"
             return result
-        try:
-            text = policy.main_text(html)
-        except ImportError:
+        # The original is held and its filing without text is planned before the text step, so a job that is adopted in
+        # that step files it from here, with no second fetch.
+        handle = self._hold(principal, fetched)
+        planned = _filing(fetched, supplied=None, text_state=self._text_state(fetched.staged))
+        installed = True
+        with self._reading(_MAIN_TEXT, phase="filing", handle=handle, filing=planned):
+            try:
+                text = policy.main_text(html)
+            except ImportError:
+                installed = False
+        if not installed:
             # An install without the page-text extractor keeps the HTML original alone; its text is pending only
             # where a stage can actually extract it.
-            from . import media_engines, media_types
-
             media = media_types.media_type_for(fetched.staged.filename)
             state = TEXT_PENDING if media_engines.stage_available(media) else TEXT_NONE
-            return self._file_original(principal, fetched, supplied=None, text_state=state)
+            return self._file_original(principal, fetched, supplied=None, text_state=state, handle=handle)
         if text is None:
+            self._note(phase="fetching", handle=None, filing=None)  # only the link is filed; the hold expires unused
             return self._file_link_only(principal, policy.REASON_NO_TEXT)
         if len(text) > policy.MAX_SUPPLIED_TEXT_CHARS:
-            return self._file_original(principal, fetched, supplied=None, text_state=self._text_state(fetched.staged))
-        return self._file_original(principal, fetched, supplied=text, text_state=TEXT_READY)
+            return self._file_original(
+                principal, fetched, supplied=None, text_state=self._text_state(fetched.staged), handle=handle)
+        return self._file_original(principal, fetched, supplied=text, text_state=TEXT_READY, handle=handle)
 
     @staticmethod
     def _text_state(staged: artifacts.StagedArtifact) -> str:
@@ -1699,8 +1737,14 @@ class _Job:
 
     def _file_original(
         self, principal: Any, fetched: _Fetched, *, supplied: str | None, text_state: str,
-        extra: Mapping[str, Any] | None = None,
+        extra: Mapping[str, Any] | None = None, handle: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        handle = handle or self._hold(principal, fetched)
+        filing = _filing(fetched, supplied=supplied, text_state=text_state, extra=extra)
+        self._note(phase="filing", handle=handle, filing=filing, reading=None)
+        return self._file_held(principal, handle, filing)
+
+    def _hold(self, principal: Any, fetched: _Fetched) -> dict[str, Any]:
         from . import held_uploads
         from .governance import principal as principal_module
 
@@ -1708,14 +1752,10 @@ class _Job:
         # The fetch hashed the staged file as it wrote it, and the job's scratch directory removes it after the
         # save without rewriting it, so the hold may link it instead of copying it a second time.
         with principal_module.request_scope(principal):
-            handle = held_uploads.hold_verified_file(
+            return held_uploads.hold_verified_file(
                 self.vault_root, staged.path, sha256=staged.sha256, lane="source", filename=staged.filename,
                 content_type=staged.content_type, max_bytes=fetched.row.max_bytes,
                 secret=secrets.token_urlsafe(32))
-        filing = {"supplied": supplied, "text": text_state, "row": fetched.row.key, "kind": fetched.row.source_kind,
-                  "reservation": _reservation_record(fetched.reservation), **(extra or {})}
-        self._note(phase="filing", handle=handle, filing=filing)
-        return self._file_held(principal, handle, filing)
 
     def _file_held(self, principal: Any, handle: Mapping[str, Any], filing: Mapping[str, Any]) -> dict[str, Any]:
         file = handle["file"]
@@ -1828,6 +1868,14 @@ def _magic_agrees(path: Path, row: link_providers.ProviderRow) -> bool:
     with path.open("rb") as stream:
         head = stream.read(max(m.offset + len(m.prefix) for m in row.magic))
     return any(head[m.offset:m.offset + len(m.prefix)] == m.prefix for m in row.magic)
+
+
+def _filing(
+    fetched: _Fetched, *, supplied: str | None, text_state: str, extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What `_file_held` needs beside the held original, as the record keeps it."""
+    return {"supplied": supplied, "text": text_state, "row": fetched.row.key, "kind": fetched.row.source_kind,
+            "reservation": _reservation_record(fetched.reservation), **(extra or {})}
 
 
 def _still_held(handle: Mapping[str, Any]) -> bool:
