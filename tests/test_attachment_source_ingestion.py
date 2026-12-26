@@ -1436,9 +1436,9 @@ def test_a_byte_identical_retry_replays_instead_of_capturing_twice(
 # lock is taken; its leaf re-acquires the lock per commit. `capture_source`
 # grew the same file-handle lane but not the same boundary, so a Source
 # capture held the lock across every fetch and blocked all other writers for
-# the duration. The command cannot simply join `_NARROW_BOUNDARY_COMMANDS`:
-# its text capture routes to `add`, which has no guard of its own and depends
-# on the wide boundary. The boundary has to follow the invocation.
+# the duration. Its text lane holds it around the duplicate lookup and the
+# commit. An adoption and a correction of the metadata alone still depend on
+# the outer boundary, so the boundary has to follow the invocation.
 
 
 def _boundary_probe(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
@@ -1531,25 +1531,49 @@ def test_every_staged_file_is_fetched_before_the_first_commit(
     ], f"retrieval was interleaved with the mutation lock: {events}"
 
 
-def test_a_text_capture_still_runs_under_the_wide_boundary(
-    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch
+def _text_saves(vault: Path, source_schema) -> dict[str, dict]:
+    """One call of each command that keeps a text as material, by the operation that its own guard names."""
+    return {
+        "capture_source_payload": {
+            "name": "capture_source", "source_schema": source_schema, "title": "Text capture", "source_kind": "session",
+            "content": "raw material, as text",
+        },
+        "preserve_evidence": {
+            "name": "preserve_evidence", "scope": "Sample case", "category": "letters", "filename": "first-letter.txt",
+            "content": "Dear Quiet Harbour, the parcel came.",
+        },
+    }
+
+
+@pytest.mark.parametrize("guard", ["capture_source_payload", "preserve_evidence"])
+@pytest.mark.parametrize("wide", [False, True])
+def test_a_text_save_holds_the_boundary_for_its_lookup_and_write_only(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch, guard: str, wide: bool
 ) -> None:
-    """`add` self-guards nowhere, so the text lane must keep the outer lock."""
+    """The save core commits inside the boundary itself, so a hold around the whole command would keep it out."""
     from evermatter import commands, writer_lease
 
+    if wide:
+        monkeypatch.setenv("EVERMATTER_WIDE_MUTATION_BOUNDARY", "1")
     events = _boundary_probe(monkeypatch)
+    arguments = _text_saves(vault, source_schema)[guard]
+    name = arguments.pop("name")
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == name)
+
+    writer_lease.invoke_command(command, vault, **arguments)
+
+    holds = [operation for kind, operation in events if kind == "mutation-boundary"]
+    assert guard in holds, f"the text was written with no guard of its own: {events}"
+    assert (holds[0] == name and len(holds) > 1 if wide else holds[0] == guard), events
+
+
+def test_only_a_text_capture_may_run_again_after_a_busy_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from evermatter import commands, writer_lease
+
     command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "capture_source")
 
-    result = writer_lease.invoke_command(
-        command, vault, source_schema=source_schema, title="Text capture",
-        source_kind="session",
-        content="raw material, as text",
-    )
-
-    assert result["path"].startswith("Knowledge Base/Sources/")
-    assert ("mutation-boundary", "capture_source") in events, (
-        f"the text lane lost its only mutation boundary: {events}"
-    )
+    assert writer_lease.rerun_safe(command, {"content": "raw material, as text"})
+    assert not writer_lease.rerun_safe(command, {"files": [{"file_id": "f1"}]})
 
 
 def test_the_kill_switch_restores_the_wide_boundary_for_a_file_capture(

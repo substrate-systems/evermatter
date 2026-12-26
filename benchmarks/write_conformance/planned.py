@@ -1,0 +1,335 @@
+"""Commit with the core's transaction what Python planned: the proof of the transaction apart from any command.
+
+No command of the core decides a save yet. Python therefore plans the save as always, and in place of
+`write.commit` its change goes, as a core's plan, to the engine's test binary (`save/proof.rs`). What the store
+holds afterwards is the transaction's work alone. A change that a plan cannot say is `Unplanned`, and Python commits
+it, as it does a change that the core refuses.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import tempfile
+import time
+from collections import Counter
+from collections.abc import Iterator, Mapping
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any
+
+BINARY = "EVERMATTER_SAVE_TEST_BINARY"
+_PLAN, _ANSWERS = "EVERMATTER_SAVE_PLAN", "EVERMATTER_SAVE_ANSWERS"
+_FENCING_TOKEN = 1
+#: Every field of a change that a plan has a form for. Any other one must be empty.
+_PLANNED = frozenset({"origin", "reason", "puts", "expect", "meta_entries", "relationship_change", "anchor_landings"})
+#: What a plan says of a relation change. The guards become `seen` (`_relations`), and the others must be empty.
+_RELATED = frozenset({"actor", "reason", "identities", "added", "retired",
+                      "expected_outgoing", "expected_retirement", "supersession_check"})
+
+
+class Unplanned(Exception):
+    """The change holds something that the core's plan has no form for yet."""
+
+
+def _log(old: str, new: str) -> dict[str, str]:
+    from evermatter import indexes
+
+    at = old.index(indexes.LOG_SEPARATOR) + len(indexes.LOG_SEPARATOR)
+    added = new[at : at + len(new) - len(old)]
+    shape = re.fullmatch(r"\n([^\n]+)\n\n(.*)\n\n", added, re.DOTALL)
+    if shape is None or old[:at] + added + old[at:] != new:
+        raise Unplanned("the log gains more than one entry")
+    return {"edit": "log", "heading": shape[1], "text": shape[2]}
+
+
+def _index(old: str, new: str) -> Iterator[dict[str, str]]:
+    from evermatter import indexes
+
+    before, after = old.split("\n"), new.split("\n")
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        section = next((line for line in reversed(before[:i1]) if line.startswith("## ")), None)
+        if tag == "insert" and j2 - j1 == 1 and section:
+            edit = "capture" if section == indexes.SOURCES_RECENT_HEADER else "recent"
+            yield {"edit": edit, "section": section, "line": after[j1]}
+        elif tag == "replace" and i2 - i1 == j2 - j1 and section:
+            for was, now in zip(before[i1:i2], after[j1:j2], strict=True):
+                counts = [re.fullmatch(r"(.+) \((\d+)\)", line) for line in (was, now)]
+                if all(counts) and counts[0][1] == counts[1][1] and int(counts[1][2]) == int(counts[0][2]) + 1:
+                    yield {"edit": "heading", "heading": counts[0][1]}
+                    continue
+                rows = [re.fullmatch(r"- ([^:]+): (\d+(?: \(.+\))?)", line) for line in (was, now)]
+                if not all(rows) or rows[0][1] != rows[1][1]:
+                    raise Unplanned(f"an index line changes: {was!r}")
+                yield {"edit": "counted", "row": rows[1][1], "value": rows[1][2]}
+        elif tag == "delete":
+            continue  # a line past the cap, which the core drops by itself or shows as a difference
+        elif tag != "equal":
+            raise Unplanned("an index page changes in more than its lines")
+
+
+def _history(entry: dict[str, Any], folder: str) -> dict[str, Any]:
+    if entry["prior"].keys() != {"source"} or entry["version"] != 1:
+        raise Unplanned("a history entry of another form")
+    units = [(unit["unit_ref"], unit["before_fingerprint"], unit["after_fingerprint"]) for unit in entry["affected_units"]]
+    return {
+        "kind": "history", "of": entry["path"], "folder": folder, "memory": entry["parent_ref"].rsplit("/", 1)[1],
+        "transition": entry["transition_id"], "at": entry["at"], "operation": entry["operation"],
+        "after_sha256": entry["after_hash"], "units": units, "reason": entry["reason"], **entry["actor"],
+        "binding": entry["binding"], "release": entry["exomem_version"], "source": entry["prior"]["source"],
+    }
+
+
+def _gains(old: str, new: str) -> list[tuple[int, str]]:
+    """The anchors that ``old`` gains, each at a byte of it: the end of a unit's line, or a line of its own."""
+    before, after, gains = old.splitlines(keepends=True), new.splitlines(keepends=True), []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        at = len("".join(before[:i1]).encode())
+        if tag == "insert":
+            gains.append((at, "".join(after[j1:j2])))
+        elif tag == "replace" and i2 - i1 == j2 - j1:
+            for was, now in zip(before[i1:i2], after[j1:j2], strict=True):
+                text = was.rstrip("\r\n")
+                gains.append((at + len(text.encode()), now[len(text):].removesuffix(was[len(text):])))
+                at += len(was.encode())
+        elif tag != "equal":
+            raise Unplanned("a page that gains an anchor loses text")
+    return gains
+
+
+def _superseded(new: str, created: list[str]) -> dict[str, str] | None:
+    """What the older page of a supersession says now, from which the engine makes its text. None for another change."""
+    link = re.search(r'^superseded_by:\n  - "\[\[(.+)\]\]"\n---$', new, re.MULTILINE)
+    second = re.search(r"^updated: (.+)$", new, re.MULTILINE)
+    return {"by": created[-1], "link": link[1], "second": second[1]} if created and link and second else None
+
+
+def _prepared(text: str, after: list[Any]) -> dict[str, Any] | None:
+    """The prepared transition in ``text``, whose digest covers the first of the puts ``after`` it."""
+    from evermatter import relation_review
+
+    record = json.loads(text)
+    sealed = record.pop("auxiliary_hash", None)
+    if sealed is None:
+        return None
+    files = [{"path": put.rel, "content_hash": hashlib.sha256(put.body).hexdigest()} for put in after]
+    for end in range(len(files)):  # the pages that gain an anchor and the page itself stand after the covered files
+        if relation_review._canonical_hash({"schema_version": 1, "writes": files[:end]}) == sealed:
+            return {"fields": record, "covers": [file["path"] for file in files[:end]]}
+    raise Unplanned("a prepared transition over other files")
+
+
+def _relations(conn: sqlite3.Connection, change: Any) -> dict[str, Any] | None:
+    if change is None:
+        return None
+    if other := [name for name in change.__dataclass_fields__ if name not in _RELATED and getattr(change, name)]:
+        raise Unplanned(f"the relation change has {', '.join(other)}")
+    (revision,) = conn.execute("SELECT revision FROM store_mode").fetchone()
+    # Python's guards name what the command saw. The caller holds the boundary, so the store still shows it.
+    return {
+        "actor": change.actor, "reason": change.reason, "seen_at": revision,
+        "units": [_unit(unit) for unit in change.identities],
+        "added": [(edge.id, edge.source_unit_id, *edge.key) for edge in change.added],
+        "retired": [(edge.id, edge.successor_id) for edge in change.retired],
+        "seen": [guard[0] for guard in (change.expected_outgoing, change.expected_retirement) if guard],
+    }
+
+
+def _unit(unit: Any) -> tuple[str, ...]:
+    return (unit.id, *unit.locator)
+
+
+def _inputs(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
+    """What the core derives the written pages with: Python's own statement, with a place for each page."""
+    from evermatter import save_state_rows
+
+    stated = save_state_rows.state(vault, conn)
+    stated["places"] = save_state_rows.with_places(vault, stated["places"], {put.rel: put.body for put in change.puts})
+    return stated
+
+
+def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
+    """``change`` in the form of a core's plan, on the vault's store that ``conn`` reads. Raises `Unplanned`."""
+    from evermatter import compiled_history, entity_recurrence
+    from evermatter.vault_store import write
+
+    if change.origin is not write.Origin.GOVERNED or not change.reason.startswith("governed write: "):
+        raise Unplanned("no governed write")
+    if other := [name for name in change.__dataclass_fields__ if name not in _PLANNED and getattr(change, name)]:
+        raise Unplanned(f"the change has {', '.join(other)}")
+    stored = {rel: row for rel in {*change.expect, *(put.rel for put in change.puts)} if (row := conn.execute(
+        "SELECT revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", (rel,)).fetchone())}
+    for rel, expected in change.expect.items():
+        # The plan binds every page that it writes or read to the revision of this moment, which nothing can move:
+        # the caller holds the vault's boundary.
+        held = stored.get(rel)
+        if expected.projected or expected.linked_from is not None or expected.pages_below is not None:
+            raise Unplanned("an expectation of more than a page's bytes")
+        if (held is None) != expected.absent or (held and expected.sha256 not in (None, held[1])):
+            raise Unplanned("the change is refused")
+    if any(landing.previous is not None for landing in change.anchor_landings):
+        raise Unplanned("a unit moves")
+    # Python passes a page that keeps its bytes along with a change of its relations, and writes no row for it.
+    puts = [put for put in change.puts if change.relationship_change is None or put.on_disk_mtime_ns is not None
+            or put.rel not in stored or stored[put.rel][1] != hashlib.sha256(put.body).hexdigest()]
+    folder = compiled_history.history_root()
+    entries = [_history(json.loads(put.body), folder) for put in puts if put.rel.startswith(f"{folder}/")]
+    keeps = {entry["of"]: entry["transition"] for entry in entries}
+    gaining = {landing.identity.parent_path for landing in change.anchor_landings}
+    created = [put.rel for put in puts if put.rel not in stored and put.rel.endswith(".md")]
+    writes: list[dict[str, Any]] = []
+    for at, put in enumerate(puts):
+        if put.on_disk_mtime_ns is not None or put.media_allocation:
+            raise Unplanned("a page whose file is written already")
+        rel, text, held = put.rel, put.body.decode(), stored.get(put.rel)
+        name = rel.rsplit("/", 1)[-1]
+        if rel.startswith(f"{folder}/"):
+            writes.append(entries.pop(0))
+        elif rel.endswith(".json"):
+            prepared = _prepared(text, puts[at + 1 :])
+            writes.append({"kind": "prepared" if prepared else "state", "page": rel, "base": held and held[:2],
+                           **(prepared or {"text": text})})
+        elif held is None:
+            writes.append({"kind": "create", "page": rel, "text": text})
+        elif name in ("log.md", "index.md"):
+            edits = [_log(held[2], text)] if name == "log.md" else list(_index(held[2], text))
+            writes.append({"kind": "shared", "page": rel, "edits": edits})
+        elif rel in keeps:
+            writes.append({"kind": "replace", "page": rel, "base": held[:2], "text": text, "kept_by": keeps[rel]})
+        elif rel in gaining:
+            writes.append({"kind": "anchors", "page": rel, "base": held[:2], "gains": _gains(held[2], text)})
+        elif marked := _superseded(text, created):
+            writes.append({"kind": "superseded", "page": rel, "base": held[:2], **marked})
+        else:
+            raise Unplanned(f"no history entry keeps the text that goes from {rel}")
+    written = {put.rel for put in puts}
+    return {
+        "operation": change.reason.removeprefix("governed write: "), "entities": entity_recurrence.entities_prefix(),
+        "collection_free": True, "writes": writes, "meta": list(change.meta_entries),
+        # A commit asks of each of these pages whether it still stands, in no order that means anything.
+        "reads": sorted((rel, *held[:2]) for rel, held in stored.items() if rel not in written),
+        "relations": _relations(conn, change.relationship_change),
+        "landings": [(_unit(landing.identity), [ref for ref in (landing.old_ref, landing.legacy_ref) if ref is not None])
+                     for landing in change.anchor_landings],
+        "inputs": _inputs(vault, conn, change),
+    }
+
+
+def frame(
+    store: Path, conn: sqlite3.Connection, planned: Mapping[str, Any], boundary: Mapping[str, str], private: Path,
+    *, save: Mapping[str, Any], fencing_token: int = _FENCING_TOKEN,
+) -> dict[str, Any]:
+    """What the binary reads: the plan, and a stand-in for the worker's grant, whose gate is open in ``private``."""
+    from evermatter import read_engine_client
+
+    identity = dict(conn.execute("SELECT key, value FROM store_meta WHERE key IN ('store_id', 'instance_id')"))
+    gate, journal = {"lock": str(private / "gate.lock"), "state": str(private / "gate.json")}, private / "journal"
+    journal.mkdir(mode=0o700, exist_ok=True)
+    Path(gate["lock"]).touch(mode=0o600)
+    Path(gate["state"]).write_text(
+        json.dumps({"epoch": 1, "open": True, "fencing_token": fencing_token, **identity}), encoding="utf-8")
+    pinned = {"root": str(store.parent), **identity, "gate": gate,
+              "files": {store.name: read_engine_client.file_identity(store)}}
+    return {
+        "store": pinned,
+        "grant": {
+            "store": pinned, "fencing_token": fencing_token, "follows": True, "coordinated": False, "boundary": dict(boundary),
+            "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000, "journal": str(journal),
+            # The two processes write in turn, so the damage that this check prevents cannot occur.
+            "sqlite_version": "3.51.3",
+        },
+        "save": {"args": {}, "turn_ns": None, "reads": [], "terminal": {}, **planned, **save},
+    }
+
+
+def move_on(writer: Any) -> None:
+    """Python derives a save in a commit of its own, which moves the store's revision once more. This empty one does the
+    same after a save of the core, so that the revisions of the later steps compare as they are.
+
+    This process's caches follow it as they follow Python's own. Left behind, they would be read again from the rows, and
+    one that had followed the core's commit wrongly would never show.
+    """
+    from evermatter.vault_store import derivation, read
+
+    def stands() -> tuple:
+        return read.vault_triple(writer.connection, writer.connection.execute("SELECT revision FROM store_mode").fetchone()[0])
+
+    before = stands()
+    with writer.handle.transaction(collection_free=True) as tx:
+        tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+    derivation.committed(writer, before, stands(), ())
+
+
+def command(frame: Mapping[str, Any], private: Path, answers: int) -> tuple[list[str], dict[str, str]]:
+    """The binary's command line and environment for one save. It answers one JSON line on the descriptor."""
+    file = private / "plan.json"
+    file.write_text(json.dumps(frame, ensure_ascii=False), encoding="utf-8")
+    arguments = [os.environ[BINARY], "--exact", "save::proof::commit_a_plan", "--ignored", "--nocapture", "--quiet"]
+    return arguments, {**os.environ, _PLAN: str(file), _ANSWERS: str(answers)}
+
+
+class Transaction:
+    """Python's own service whose saves the core's transaction commits, wherever a plan can say them."""
+
+    def __init__(self) -> None:
+        self.private = Path(tempfile.mkdtemp(prefix="wc-core-"))
+        #: How many changes the core committed, and why Python committed the others.
+        self.made: Counter[str] = Counter()
+
+    def close(self) -> None:
+        """No process of this core outlives its save."""
+
+    kill = close
+
+    def install(self, vault: Path) -> None:
+        """Take the place of `write.commit` in this process, whose caches then follow the core's commits."""
+        from evermatter import save_door
+        from evermatter.collection_store import connection
+        from evermatter.vault_store import foreign_commits, write
+
+        connection.wal_reset_fixed = lambda *_version: True  # as in `frame`
+        # This process hands on what each commit owes itself, as after a commit of its own.
+        foreign_commits.unoffered = lambda _vault, _conn: False
+        save_door.serve(vault, self)
+        python = write.commit
+
+        def commit(writer: Any, change: Any, **options: Any) -> Any:
+            try:
+                if options:
+                    raise Unplanned("a commit with options")
+                made = self._commit(vault, writer, plan(vault, writer.connection, change))
+            except Unplanned as reason:
+                self.made[f"Python: {reason}"] += 1
+                return python(writer, change, **options)
+            self.made["core"] += 1
+            return made
+
+        write.commit = commit
+
+    def _commit(self, vault: Path, writer: Any, planned: dict[str, Any]) -> Any:
+        from evermatter import save_protocol
+        from evermatter.collection_store import connection
+        from evermatter.vault_store import write
+
+        # The caller holds the vault's own boundary, so the core takes one of its own.
+        boundary = {name: str(self.private / name) for name in ("lock", "waiters", "holder", "generation")}
+        conn, store = writer.connection, connection.store_path(vault)
+        save = {"token": save_protocol.new_token(), "command": "create_note", "point": "none", "turn_ns": time.time_ns()}
+        reader, answers = os.pipe()
+        arguments, env = command(frame(store, conn, planned, boundary, self.private, save=save), self.private, answers)
+        done = subprocess.run(arguments, env=env, pass_fds=[answers], capture_output=True, text=True, check=False)
+        os.close(answers)
+        with os.fdopen(reader) as said:
+            answer = json.loads(said.read() or "{}")
+        if refused := answer.get("refused"):
+            raise Unplanned(f"the core refuses the change ({refused})")
+        if "revision" not in answer:
+            raise RuntimeError(f"the core did not commit: {answer} {done.stdout[-2000:]} {done.stderr[-2000:]}")
+        revision = answer["revision"]
+        move_on(writer)
+        written = conn.execute("SELECT path FROM store_audit WHERE revision = ? ORDER BY seq", (revision,)).fetchall()
+        return write.CommitResult(revision, tuple(path for (path,) in written), ())
