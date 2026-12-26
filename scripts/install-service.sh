@@ -354,13 +354,13 @@ if [[ "$MODE" == "release" ]]; then
             EXTRAS="embeddings"
             ;;
         standard)
-            EXTRAS="embeddings,media"
+            EXTRAS="embeddings,media,link"
             if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then
                 EXTRAS="$EXTRAS,media-mlx"
             fi
             ;;
         media)
-            EXTRAS="embeddings,media,vision,diarization,ocr-second-reader"
+            EXTRAS="embeddings,media,vision,diarization,ocr-second-reader,link"
             if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then
                 EXTRAS="$EXTRAS,media-mlx"
             fi

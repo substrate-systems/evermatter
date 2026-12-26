@@ -708,7 +708,7 @@ jobs:
     name: link capture (yt-dlp and PyAV, the link extra)
     if: *not-release-pr
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -717,14 +717,17 @@ jobs:
         with: *setup-uv-inputs
       - name: Save a link end to end against a local site
         # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
-        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py -q
-      - name: Batched speech decode on the locked engine, with planted answers
+        # The remux case of the media readers needs yt-dlp too, so the frame-codecs job skips it.
+        run: |
+          uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py tests/test_link_resolver_child.py tests/test_link_acquisition_media_text.py tests/test_link_acquisition_media_text_store.py -q
+          uv run --frozen --extra link python -m pytest tests/test_media_open.py -m frame_codecs -k link_save -q
+      - name: Page text, and batched speech decode on the locked engine with planted answers
         # No other pull request job installs the speech engine, so this module skips there. It runs in this job
         # because the engine shares PyAV with the link extra. The CUDA wheels stay out: they are over 1 GB, and
-        # the test loads no model.
+        # the test loads no model. The media extra also brings the page-text extractor, which the link extra leaves out.
         run: |
           uv sync --frozen --extra media --no-install-package nvidia-cublas-cu12 --no-install-package nvidia-cudnn-cu12 --no-install-package nvidia-cuda-nvrtc-cu12
-          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py -q
+          uv run --frozen --no-sync python -m pytest tests/test_batched_speech.py tests/test_page_text.py -q
 
   product-e2e:
     needs: scope
@@ -809,7 +812,7 @@ jobs:
           -o faulthandler_timeout=100
           tests/test_cloud_video_frames.py tests/test_video_frames.py tests/test_audio_read.py tests/test_audio_excerpt.py
           tests/test_cloud_image_view.py tests/test_image_view.py tests/test_derivative_links.py
-          tests/test_media_previews.py tests/test_camera_raw.py
+          tests/test_media_previews.py tests/test_media_open.py tests/test_camera_raw.py tests/test_heic.py
           tests/test_media_preview_recovery.py tests/test_capture_metadata.py
           tests/test_capture_backfill.py tests/test_capture_backfill_store.py tests/test_capture_recovery.py tests/test_capture_match.py
           tests/test_speech_attach_door.py tests/test_speech_track_containers.py tests/test_speech_track_door.py

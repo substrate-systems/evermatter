@@ -365,16 +365,6 @@ def _fake_mlx(monkeypatch: pytest.MonkeyPatch, segments: list[dict], capture: di
     monkeypatch.setitem(sys.modules, "mlx_whisper", mlx)
 
 
-def _fake_fw_decode(monkeypatch: pytest.MonkeyPatch, array) -> None:
-    """Inject a fake `faster_whisper.audio.decode_audio` returning a canned array."""
-    fw = types.ModuleType("faster_whisper")
-    fw_audio = types.ModuleType("faster_whisper.audio")
-    fw_audio.decode_audio = lambda _p, sampling_rate=16000: array
-    fw.audio = fw_audio
-    monkeypatch.setitem(sys.modules, "faster_whisper", fw)
-    monkeypatch.setitem(sys.modules, "faster_whisper.audio", fw_audio)
-
-
 def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.MonkeyPatch) -> None:
     """MLX yields segment *dicts*; the backend adapts them to the .text/.start/.end objects
     the extractor consumes, and stamps an `mlx-whisper:<model>` provenance label."""
@@ -383,7 +373,7 @@ def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.Mo
     from evermatter import extract
 
     capture: dict = {}
-    _fake_fw_decode(monkeypatch, [0.0, 0.0, 0.0])
+    monkeypatch.setattr(extract, "_decode_audio_float32", lambda _path: [0.0, 0.0, 0.0])
     _fake_mlx(
         monkeypatch,
         [{"start": 0.0, "end": 1.5, "text": " hello"}, {"start": 1.5, "end": 2.0, "text": " world"}],
@@ -395,7 +385,7 @@ def test_mlx_backend_normalizes_segments_and_engine_label(monkeypatch: pytest.Mo
         (0.0, 1.5, "hello"),
         (1.5, 2.0, "world"),
     ]
-    # PyAV-decoded array is passed to MLX (not the raw path) when faster-whisper is present.
+    # PyAV-decoded array is passed to MLX, not the raw path.
     assert capture["audio"] == [0.0, 0.0, 0.0]
     assert capture["repo"] == extract.MLX_WHISPER_MODEL
     assert capture["options"] == {}  # no language asked for: the engine detects
@@ -407,7 +397,7 @@ def test_mlx_backend_forwards_a_requested_language(monkeypatch: pytest.MonkeyPat
     from evermatter import extract
 
     capture: dict = {}
-    _fake_fw_decode(monkeypatch, [0.0])
+    monkeypatch.setattr(extract, "_decode_audio_float32", lambda _path: [0.0])
     _fake_mlx(monkeypatch, [], capture)
 
     extract.MlxWhisperBackend().transcribe(Path("clip.wav"), language="et")
@@ -415,16 +405,15 @@ def test_mlx_backend_forwards_a_requested_language(monkeypatch: pytest.MonkeyPat
     assert capture["options"] == {"language": "et"}
 
 
-def test_mlx_load_audio_falls_back_to_path_without_faster_whisper(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_mlx_load_audio_needs_the_shared_decoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    """mlx-whisper would open a path with its own loader, so without PyAV the job says what is missing."""
     from pathlib import Path
 
     from evermatter import extract
 
-    monkeypatch.setitem(sys.modules, "faster_whisper", None)
-    monkeypatch.setitem(sys.modules, "faster_whisper.audio", None)
-    assert extract.MlxWhisperBackend._load_audio(Path("a.wav")) == str(Path("a.wav"))
+    monkeypatch.setitem(sys.modules, "av", None)
+    with pytest.raises(extract.ExtractionUnavailable, match="PyAV"):
+        extract.MlxWhisperBackend._load_audio(Path("a.wav"))
 
 
 def test_mlx_backend_missing_dep_raises_extraction_unavailable(

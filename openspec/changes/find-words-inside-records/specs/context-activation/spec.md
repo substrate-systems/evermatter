@@ -242,7 +242,7 @@ When the lookup was not done in full for a readable collection that the index co
 
 ### Requirement: Words alone bring at most two collections
 
-Of the collections that words and no other strong route reached, the reply SHALL serve at most two. The one whose best row holds more words of the turn SHALL come first, then the one whose best row changed later. The reply SHALL count the others in the block's `omitted`, and a word that only their rows hold SHALL be said, with its collection, as a word of rows that the reply does not show.
+Of the collections that words and no other strong route reached, the reply SHALL serve at most two. The one whose best row holds more words of the turn SHALL come first, then the one whose best row changed later. The reply SHALL count the others in the block's `omitted`, and a word that only their rows hold SHALL be said, with its collection where that can be named, as a word of rows that the reply does not show.
 
 #### Scenario: The words reach three collections
 
