@@ -333,10 +333,24 @@ def test_a_label_resolves_the_same_when_it_is_asked_again() -> None:
             for page_type in (None, "insight"):
                 for ask in ("resolve_heading", "resolve_category", "resolve_kind"):
                     for label in labels:
-                        fresh = language.for_attached_projects(language.core_registry(), projects)
+                        # A copy holds no resolution yet, so nothing kept can answer for both sides.
+                        fresh = language.for_attached_projects(replace(warm), projects)
                         kept = language.for_attached_projects(warm, projects)
                         assert getattr(kept, ask)(label, page_type=page_type) == getattr(fresh, ask)(
                             label, page_type=page_type)
+
+
+def test_a_registry_keeps_a_bounded_number_of_short_labels(monkeypatch) -> None:
+    """Defect: a long heading, or one more heading than any other vault has, stays in memory with its registry."""
+    language = semantic_contract.semantic_language_registry
+    monkeypatch.setattr(language, "_RESOLUTIONS_MAX", 3)
+    registry = replace(language.core_registry())
+    view = language.for_attached_projects(registry, ("alpha",))
+    longest = "d" * language._KEPT_LABEL_CHARS
+    asked = [longest + "x", longest, "Decision", "Evidence", "Rationale", "Aim"]
+    answers = [view.resolve_heading(label) for label in asked]
+    assert [label for _surface, label, _projects, _type in registry._resolution_cache] == asked[1:4]
+    assert [view.resolve_heading(label) for label in asked] == answers
 
 
 def test_a_label_in_a_scope_is_kept_apart_by_project_and_page_type() -> None:

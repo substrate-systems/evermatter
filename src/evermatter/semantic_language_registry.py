@@ -321,7 +321,10 @@ def unit_query_plan(
 
 
 #: The labels one registry keeps resolved. A vault's headings are prose, so their number has no bound of its own.
+#: Threads that resolve at the same moment can each add one more: the entries are pure, so no lock guards them.
 _RESOLUTIONS_MAX = 8_192
+#: Longer labels are prose, which no page repeats, so they are resolved each time and not kept.
+_KEPT_LABEL_CHARS = 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,12 +357,12 @@ class SemanticLanguageRegistry:
     _label_cache: dict[str, tuple[dict[str, LabelDefinition], dict[str, str]]] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
-    # `beside_headings_digest`, once per instance: every activation index open compares it, several
-    # times a request. Only a new instance holds a changed registry, so the memo cannot outlive one.
     # What `AttachedProjectsLanguageRegistry` resolved, by surface, label, projects and page type.
     _resolution_cache: dict[tuple[str, str, tuple[str, ...], str | None], LabelResolution] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
+    # `beside_headings_digest`, once per instance: every activation index open compares it, several
+    # times a request. Only a new instance holds a changed registry, so the memo cannot outlive one.
     _digest_cache: list[str] = field(default_factory=list, init=False, repr=False, compare=False)
     # `adds_nothing`, once per instance, for the same reason.
     _adds_nothing_cache: list[bool] = field(default_factory=list, init=False, repr=False, compare=False)
@@ -820,7 +823,7 @@ class AttachedProjectsLanguageRegistry:
                 ),
                 resolutions[0],
             )
-            if len(cache) < _RESOLUTIONS_MAX:
+            if len(raw) <= _KEPT_LABEL_CHARS and len(cache) < _RESOLUTIONS_MAX:
                 cache[asked] = resolution
         return resolution
 
