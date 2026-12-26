@@ -81,6 +81,8 @@ RECORD_TIMEOUT = 780
 MINUTES_NEEDED_IN_DAY = 190
 
 ROWS, PLAN = "Store move rows", "Store move plan"
+# The collection that a restart interrupts, and how long its create runs before the pod is told to end.
+INTERRUPTED_ROWS, CREATE_HEAD_START_SECONDS = "Store move interrupted rows", 0.1
 # How long a queued row may take to show in a query, and a call may be refused as busy after a start.
 SETTLE_SECONDS = 90
 PLAN_PATH = "Knowledge Base/Planning/Store move/_collection.md"
@@ -253,6 +255,7 @@ class StoreMove:
     # The marker of every record and plan item each cell acknowledged.
     items: dict[str, list[str]] = field(default_factory=lambda: {"A": [], "B": [], "C": []})
     late_reads: list[dict[str, Any]] = field(default_factory=list)
+    interrupted: list[str] = field(default_factory=list)
     closed_hour: int = 0
     retry_after: str = ""
 
@@ -316,6 +319,40 @@ class StoreMove:
         if result.is_error or result.error_code:
             raise StepFailure(f"cell {tenant.label} refused {tool}: {result.error_code or 'tool error'}")
         return result.structured
+
+    async def create_collection(self, tenant: Tenant, marker: str) -> bool:
+        """Whether the cell acknowledged the row. A lost connection counts as not acknowledged."""
+
+        try:
+            async with self.session(tenant) as session:
+                result = await session.call("add_record", {
+                    "collection": INTERRUPTED_ROWS, "item": {"marker": marker},
+                    "new_collection": {"natural_key": ["marker"]}, "why": "A row whose create a restart interrupts."})
+        except Exception as error:  # noqa: BLE001 - the pod ends under this call on purpose
+            self.interrupted.append(type(error).__name__)
+            return False
+        if result.is_error or result.error_code:
+            self.interrupted.append(result.error_code or "tool error")
+        return not (result.is_error or result.error_code)
+
+    async def interrupted_rows(self, tenant: Tenant) -> list[str]:
+        """The rows of that collection; none when the cell has no such collection. A row can appear after the cell is ready."""
+
+        deadline = time.monotonic() + SETTLE_SECONDS
+        while True:
+            async with self.session(tenant) as session:
+                result = await session.call("query_records", {"collection": INTERRUPTED_ROWS, "limit": 100})
+            rows = [] if result.is_error or result.error_code else (result.structured or {}).get("rows") or []
+            if rows or time.monotonic() > deadline:
+                return [row.get("marker") for row in rows]
+            await asyncio.sleep(3)
+
+    async def back_up(self, tenant: Tenant) -> str:
+        """The nightly rule skips a cell that has a backup from this window, and a move's restore point is one."""
+
+        await self.ctx.execute("UPDATE exomem_cloud_cells SET last_backup_at = now() - interval '1 day' "
+                               "WHERE cell_id = $1 AND hold_kind IS NULL", tenant.cell_id)
+        return await self.ctx.backup(tenant.cell_id)
 
     async def read_all(self, tenant: Tenant) -> int:
         """Read back every page the cell ever acknowledged, by title and marker, and every record and plan item."""
@@ -515,7 +552,7 @@ class StoreMove:
         await self.read_all(tenant)
         await self.save(tenant, stage)
         await self.read_all(tenant)
-        record.evidence["nightly_backup_taken"] = bool(await self.ctx.backup(tenant.cell_id))
+        record.evidence["nightly_backup_taken"] = bool(await self.back_up(tenant))
         await self.close_windows()
         await self.read_all(tenant)
         return seen["last_outcome"]
@@ -555,8 +592,14 @@ class StoreMove:
         ctx, c = self.ctx, self.ctx.c
         pod = await asyncio.to_thread(ctx.runtime_pod, c.cell_id)
         assert pod is not None
+        # The process ends while it creates a collection: the start must finish that create or leave none of it.
+        marker = secrets.token_hex(6)
+        create = asyncio.create_task(self.create_collection(c, marker))
+        await asyncio.sleep(CREATE_HEAD_START_SECONDS)
         await asyncio.to_thread(ctx.kubectl, "delete", "pod", pod["metadata"]["name"], "--namespace",
-                                namespace_name(c.cell_id), "--wait=true")
+                                namespace_name(c.cell_id), "--grace-period=1", "--wait=true")
+        acknowledged = await create
+        record.evidence["create_acknowledged_before_the_restart"] = acknowledged
 
         async def replaced() -> bool:
             new = await asyncio.to_thread(ctx.runtime_pod, c.cell_id)
@@ -564,7 +607,18 @@ class StoreMove:
 
         await wait_until("the moved cell's new pod to be Ready", 600, replaced)
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after a restart")
-        record.evidence["nightly_backup_taken"] = bool(await ctx.backup(c.cell_id))
+        # An acknowledged row must be there. Without an acknowledgement the start may have finished the create or not,
+        # and then the same create must work again.
+        kept = await self.interrupted_rows(c)
+        record.evidence["rows_after_the_restart"] = len(kept)
+        if not kept and not acknowledged:
+            if not await self.create_collection(c, marker):
+                raise StepFailure(f"cell C refuses the collection whose create a restart interrupted: {self.interrupted}")
+            kept = await self.interrupted_rows(c)
+        record.evidence["interrupted_create_answers"] = self.interrupted
+        if kept != [marker]:
+            raise StepFailure(f"cell C holds {len(kept)} row(s) after the interrupted create, not its one row")
+        record.evidence["nightly_backup_taken"] = bool(await self.back_up(c))
         await self.close_windows()
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after a backup")
 
