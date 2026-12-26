@@ -106,7 +106,7 @@ carries `meta.voice`, the recordings that hold the voice and sample lines with t
 recordings it can see, and gets no item when it sees too few. The category is part of the default review surface.
 
 1. Show the owner the sample lines and the recordings.
-2. If the owner wants to name the voice, point them to "Keep a voice": `evermatter enroll-speaker --name <name> --voice <voice id>` or the terminal Home. No tool takes the name.
+2. If the owner wants to name the voice, say that they do it on the machine that runs Evermatter. No tool takes the name.
 3. If the owner answers not now, ignore or forget, relay it with `manage_memory(operation="voice_prints.answer", arguments={"voice": "<voice id>", "answer": "not_now"})`, or `"ignore"` or `"forget"`.
 
 The item returns after not now when the voice is heard in one more recording. Ignore raises no item for that voice
