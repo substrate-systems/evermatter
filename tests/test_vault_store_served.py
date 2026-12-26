@@ -641,7 +641,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 ):
     from test_collection_store_s1_gate import _until
 
-    from evermatter import request_budget, semantic_contract
+    from evermatter import find, request_budget, semantic_contract
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
 
@@ -688,6 +688,8 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        # The corpus warm starts the enrichment warm. A save that meets it is handed back and tried again.
+        assert find.await_recall_resolver_warm(15)
         if fallback:
             server = runtime._SERVERS[stored.resolve()]
 
