@@ -836,6 +836,9 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         work = Path(scratch)
         expected = work / "expected.sqlite"
         with connection.staging_store(work / "staged.sqlite") as conn:
+            # Private to this run: `_install` copies the rows in one durable transaction, and
+            # `remove_stale_staging` drops what a crash leaves. Syncing each DDL statement only costs time.
+            conn.execute("PRAGMA synchronous=OFF")
             staged = stage(root, conn, expected, revision=revision)
             timings.update(staged.timings)
             _refuse_partial_walk(staged)
