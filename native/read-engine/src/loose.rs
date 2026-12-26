@@ -269,15 +269,20 @@ fn title_in(path: &str, bytes: &[u8], named: bool, live: &dyn Fn() -> bool) -> R
     display_title(path, name.as_deref(), Some(&frontmatter), body).map(Some)
 }
 
+/// The words that Python writes for a value that is no string, such as a time in a list.
+pub(crate) const WRITTEN: [&str; 13] = [
+    "true", "false", "none", "inf", "nan", "datetime", "date", "tzinfo", "timezone", "utc", "timedelta", "days", "seconds",
+];
+
 /// Whether a page whose title this port cannot read may have the title that `wanted` keys.
 ///
 /// YAML keeps each run of letters of a string as written, unless an escape or a tag in the header writes it, or an
 /// escaped line end joins it. So a title is ruled out when its longest run of letters is nowhere in the page or its
-/// path. YAML also writes the words below for a value that is no string.
+/// path. For a list or a mapping Python writes an escape too, for a character that it does not print.
 pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
-    const WRITTEN: [&str; 5] = ["true", "false", "none", "inf", "nan"];
     let header = split_frontmatter(text).map_or(text, |(header, _)| header);
-    if ["\\x", "\\u", "\\U", "\\\n", "\\\r", "!!", "!<"].iter().any(|written| header.contains(written)) {
+    let escapes = ["\\x", "\\u", "\\U", "\\\n", "\\\r", "!!", "!<"];
+    if wanted.contains('\\') || escapes.iter().any(|written| header.contains(written)) {
         return true;
     }
     let letters = wanted
@@ -431,6 +436,9 @@ mod tests {
         assert!(!may_hold("tide table", "a.md", "---\ntitle: !odd \"Log\\n\"\n---\nWrite \\x41.\n"), "none of them");
         assert!(may_hold("2026-01-02", "a.md", page), "no word to look for");
         assert!(may_hold("true", "a.md", "---\ntitle: yes\n---\n"), "a value that is no string");
+        let day = "---\ntitle: [2024-01-01]\n---\n";
+        assert!(may_hold("[datetime.date(2024, 1, 1)]", "a.md", day), "a day in a list");
+        assert!(may_hold("['tide\\ttable']", "a.md", "---\ntitle: [\"Tide\tTable\"]\n---\n"), "a tab in a list");
     }
 
     /// Catches one file of the vault that stops the engine at every title lookup.
