@@ -26,6 +26,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 ORIGINAL_WORD = "quillfeather"
 EDITED_WORD = "brindlequartz"
 STOP_SECONDS = 10
+CALL_SECONDS = 120
+DUMP_SECONDS = 45
+PY_SPY = "py-spy@0.4.4"
+OUTPUT_TAIL = 1500
+LOG_TAIL = 4000
+STACKS_LIMIT = 30_000
 ROLLBACK_ERROR = "BATCH_ROLLBACK_INCOMPLETE"
 MODEL_FLAGS = {
     "EVERMATTER_DISABLE_EMBEDDINGS": "1",
@@ -77,6 +83,10 @@ class Journey:
             raise TimeoutError("journey budget expired")
         return seconds
 
+    def call_limit(self) -> float:
+        """One call's time, so that a call that hangs leaves time to show where the server waits."""
+        return min(CALL_SECONDS, self.remaining())
+
 
 def _product_env(root: Path, executable: Path) -> dict[str, str]:
     home = root / "home"
@@ -110,6 +120,31 @@ def _product_env(root: Path, executable: Path) -> dict[str, str]:
         "FASTMCP_CHECK_FOR_UPDATES": "off",
         "PYTHONUTF8": "1",
     }
+
+
+def _tail(text: str, limit: int = OUTPUT_TAIL) -> str:
+    return text if len(text) <= limit or ROLLBACK_ERROR in text else "..." + text[-limit:]
+
+
+def _print_server_state(pid: int, root: Path) -> None:
+    """Show where a server that stopped answering waits: its thread stacks and the end of each product log."""
+    try:
+        dump = subprocess.run(
+            ["uv", "tool", "run", PY_SPY, "dump", "--subprocesses", "--pid", str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DUMP_SECONDS,
+            check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        dump = f"no stacks: {error}"
+    print(f"server stacks:\n{dump[:STACKS_LIMIT]}", file=sys.stderr, flush=True)
+    for log in sorted(path for path in (root / "logs").rglob("*") if path.is_file()):
+        text = log.read_text(encoding="utf-8", errors="replace")
+        print(f"{log.name} tail:\n{_tail(text, LOG_TAIL)}", file=sys.stderr, flush=True)
 
 
 def _kill_tree(process: subprocess.Popen) -> None:
@@ -230,11 +265,13 @@ async def _server(executable: Path, root: Path, env: dict[str, str], journey: Jo
             tasks.start_soon(write_stdin)
             try:
                 async with ClientSession(read_stream, write_stream) as client:
-                    with anyio.fail_after(journey.remaining()):
+                    with anyio.fail_after(journey.call_limit()):
                         await client.initialize()
                     yield client
             finally:
                 first_error = sys.exception()
+                if first_error is not None:
+                    _print_server_state(process.pid, root)
                 read_stream.close()
                 write_stream.close()
                 try:
@@ -274,8 +311,11 @@ async def _found(client: ClientSession, word: str, ref: str, timeout: float) -> 
 
 async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: Journey) -> None:
     async with AsyncExitStack() as servers:
-        journey.start("save")
+        journey.start("connect")
         client = await servers.enter_async_context(_server(executable, root, env, journey))
+        journey.passed()
+
+        journey.start("save")
         observation = f"The {ORIGINAL_WORD} marks this page."
         saved = await _call(
             client,
@@ -287,7 +327,7 @@ async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: 
                 "unlinked_reason": "This is the first note in a fresh vault.",
                 "detail": "full",
             },
-            journey.remaining(),
+            journey.call_limit(),
         )
         diagnostics = saved.get("diagnostics", {})
         receipt = diagnostics.get("operational", {})
@@ -303,14 +343,14 @@ async def _exercise(executable: Path, root: Path, env: dict[str, str], journey: 
         journey.passed()
 
         journey.start("find")
-        if not await _found(client, ORIGINAL_WORD, ref, journey.remaining()):
+        if not await _found(client, ORIGINAL_WORD, ref, journey.call_limit()):
             raise RuntimeError("search did not find the new note")
         journey.passed()
 
         journey.start("restart")
         await servers.aclose()
         client = await servers.enter_async_context(_server(executable, root, env, journey))
-        if not await _found(client, ORIGINAL_WORD, ref, journey.remaining()):
+        if not await _found(client, ORIGINAL_WORD, ref, journey.call_limit()):
             raise RuntimeError("search did not find the note after restarting the server")
         journey.passed()
 
@@ -346,8 +386,8 @@ def _failure_text(error: BaseException) -> str:
             part.decode("utf-8", "replace") if isinstance(part, bytes) else part or ""
             for part in (error.stdout, error.stderr)
         )
-        if ROLLBACK_ERROR in output:
-            return f"{error}\n{output}"
+        if output:
+            return f"timed out after {error.timeout:.0f} s: {_tail(output)}"
     return "\n".join((str(error) or type(error).__name__, *getattr(error, "__notes__", ())))
 
 

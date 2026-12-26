@@ -1,4 +1,5 @@
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,18 @@ def test_steps_report_success_and_failure_on_one_line():
 def test_rollback_error_text_is_preserved_in_full():
     error = "BATCH_ROLLBACK_INCOMPLETE\n" + "detail " * 1000 + "\nlast detail"
     assert journey.step_line("save", 0, error=error) == f"step save: FAILED {error}"
+
+
+def test_a_command_timeout_keeps_the_end_of_its_output():
+    error = subprocess.TimeoutExpired(["evermatter", "setup"], 30, b"early " * 1000, b"last line")
+    line = journey.step_line("setup", 0, error=journey._failure_text(error))
+    assert line.startswith("step setup: FAILED timed out after 30 s: ...")
+    assert line.endswith("last line")
+
+
+def test_one_call_never_takes_the_whole_budget():
+    assert journey.Journey(420).call_limit() == journey.CALL_SECONDS
+    assert journey.Journey(30).call_limit() <= 30
 
 
 @pytest.mark.parametrize(
