@@ -2165,3 +2165,20 @@ def test_a_restore_hold_without_a_snapshot_pauses_the_rollout_once_so_a_resume_s
 ])
 def test_a_backup_is_due_once_per_window_occurrence(window, now, last_backup, due) -> None:
     assert nightly_backup_due(row(last_backup_at=last_backup), obs(), now, ReconcileConfig(backup_window=window)) is due
+
+
+def test_a_restore_missing_the_store_stays_stopped_after_the_job_expires() -> None:
+    code = "RESTORE_STORE_INCOMPLETE"
+    for expired in (False, True):
+        decision = decide(
+            row(hold_kind="restore", hold_started_at=NOW, observed_image=IMAGE_A,
+                last_error_code=code if expired else None),
+            rollout(),
+            obs(statefulset_exists=True, statefulset_hold_kind="restore", statefulset_hold_started_at=NOW,
+                statefulset_previous_image=IMAGE_A, statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT,
+                restore_job_failed=not expired, restore_store_incomplete=not expired),
+            now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG,
+        )
+        assert decision.hold_kind == "restore" and decision.replicas == 0
+        assert decision.row_updates["last_error_code"] == code
+        assert decision.run_restore_job_snapshot is None and not decision.run_clone_restore_job

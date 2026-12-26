@@ -157,6 +157,21 @@ def vault_store_state(body: bytes) -> tuple[str, str]:
     return mode, outcome
 
 
+def store_attempt_allowed(body: bytes, outcome: str, retry: str | None) -> bool:
+    """Only the failure the operator named may buy a fresh restore point.
+
+    The success codes are the closed cell-init protocol. Every other code requires a matching failure
+    reference, including a refusal that this controller predates.
+    """
+    if outcome == VAULT_UNKNOWN:
+        return False
+    if outcome in (VAULT_NO_OUTCOME, "CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BACK",
+                   "CELL_STORE_ALREADY_STORE", "CELL_STORE_ALREADY_FILE"):
+        return retry is None
+    block = (_payload(body) or {}).get(VAULT_STORE_BLOCK)
+    return retry is not None and isinstance(block, dict) and block.get("retry_after") == retry
+
+
 def _payload(body: bytes) -> dict | None:
     try:
         payload = json.loads(body)
