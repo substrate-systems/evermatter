@@ -453,6 +453,42 @@ def test_the_counts_leave_the_reply_its_delivery_reserve(tmp_path: Path) -> None
 
 
 @needs_fts5
+@pytest.mark.parametrize("listing", [False, True])
+def test_inventory_and_counts_share_one_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: bool) -> None:
+    from evermatter import request_budget
+    from evermatter.vocabulary import usage
+
+    vault = _goal_vault(tmp_path)
+    real_inventory = usage.categories_in_use
+    now = 100.0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+
+    def inventory(*args: Any, **kwargs: Any) -> Any:
+        nonlocal now
+        found = real_inventory(*args, **kwargs)
+        now += 1.25
+        return found
+
+    real_search = lexstore.search_semantic_units_result
+    remaining = []
+
+    def counts(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("clause_counts") is not None:
+            remaining.append(request_budget.current().remaining())
+        return real_search(*args, **kwargs)
+
+    monkeypatch.setattr(usage, "categories_in_use", inventory)
+    monkeypatch.setattr(lexstore, "search_semantic_units_result", counts)
+
+    if listing:
+        _search(vault, query="", list_categories=True)
+    else:
+        _search(vault, query="", categories=["goal"])
+
+    assert remaining == [0.25]
+
+
+@needs_fts5
 def test_a_search_with_query_text_names_near_categories_without_counts(tmp_path: Path) -> None:
     """Catches a ranked search paying for counts the store cannot give it, or names that read as counted."""
     vault = _goal_vault(tmp_path)

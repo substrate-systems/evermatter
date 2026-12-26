@@ -7937,14 +7937,16 @@ def op_ask_memory(
             "Leave out widen_categories, or leave out list_categories to search the tied categories too.",
         )
     list_pool: tuple[list[str], int] | None = None
+    counting = category_counts_module.Request(listing=list_categories)
     if list_categories:
         _refuse_category_list(query, continuation)
         # A passage search has no complete list to count.
-        settled = (
-            {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
-            if result_level == "passage"
-            else _category_list_pool(vault_root, categories, scope)
-        )
+        with category_counts_module.requested(counting):
+            settled = (
+                {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
+                if result_level == "passage"
+                else _category_list_pool(vault_root, categories, scope)
+            )
         if isinstance(settled, dict):
             return settled
         # The search counts these categories: an exact union over them runs through the complete list.
@@ -7965,7 +7967,7 @@ def op_ask_memory(
         with (
             state_paths_module.resolution_scope(),
             unit_listing_module.requested(widen=widen_categories),
-            category_counts_module.requested(listing=list_pool is not None) as counting,
+            category_counts_module.requested(counting),
         ):
             result = op_find(
                 vault_root,

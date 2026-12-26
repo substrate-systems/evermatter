@@ -85,18 +85,19 @@ class Request:
     tied: bool = False
     #: Why some or all counts are missing: `SKIPPED_FOR_TIME`, `UNAVAILABLE` or `NOT_COUNTED`.
     missing: str | None = None
+    #: The optional inventory and counts share this budget, even with a search between them.
+    budget: request_budget.RequestBudget | None = None
 
 
 _REQUEST: contextvars.ContextVar[Request | None] = contextvars.ContextVar("category_counts_request", default=None)
 
 
 @contextlib.contextmanager
-def requested(*, listing: bool = False) -> Iterator[Request]:
+def requested(request: Request) -> Iterator[Request]:
     """Ask the search in this block for near categories, or with `listing` for the counts of its categories.
 
     Only `search_memory` asks; every other reader of `find` counts nothing.
     """
-    request = Request(listing=listing)
     token = _REQUEST.set(request)
     try:
         yield request
@@ -271,16 +272,32 @@ class Outcome:
 
 
 @contextlib.contextmanager
-def clock() -> Iterator[request_budget.RequestBudget | None]:
-    """The counts' own clock: at most `COUNT_SECONDS`, ending `request_budget.DELIVERY_RESERVE_SECONDS` before
-    the request's deadline. A call that binds no budget, as REST and the command line do, gets one of
-    `COUNT_SECONDS`."""
-    if request_budget.current() is None:
-        with request_budget.bound_to(COUNT_SECONDS) as budget:
-            yield budget
+def clock() -> Iterator[request_budget.RequestBudget]:
+    """Start the count budget on first use and resume it for the rest of the optional work."""
+    request = current()
+    if request is not None and request.budget is not None:
+        token = request_budget.set_current(request.budget)
+        try:
+            yield request.budget
+        finally:
+            request_budget.reset_current(token)
         return
+    if request_budget.current() is None:
+        scope = request_budget.bound_to(COUNT_SECONDS)
+    else:
+        scope = _within_delivery_reserve()
+    with scope as budget:
+        if request is not None:
+            request.budget = budget
+        yield budget
+
+
+@contextlib.contextmanager
+def _within_delivery_reserve() -> Iterator[request_budget.RequestBudget]:
     with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS), request_budget.capped(COUNT_SECONDS):
-        yield request_budget.current()
+        budget = request_budget.current()
+        assert budget is not None
+        yield budget
 
 
 @dataclass(frozen=True)
@@ -297,7 +314,7 @@ def in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
     from .vocabulary import usage
 
     with clock() as budget:
-        if budget is not None and budget.remaining() <= 0:
+        if budget.remaining() <= 0:
             return InUse(missing=SKIPPED_FOR_TIME)
         try:
             found = usage.categories_in_use(vault_root, snapshot, scope="vault" if scope == "vault" else "kb")
@@ -322,7 +339,7 @@ def count(store: Store | None, wanted: Sequence[str]) -> Outcome:
     with clock() as budget:
 
         def keep_counting() -> bool:
-            return budget is None or budget.remaining() > 0
+            return budget.remaining() > 0
 
         if not keep_counting():
             return Outcome(missing=SKIPPED_FOR_TIME)
