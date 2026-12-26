@@ -93,6 +93,30 @@ def test_one_read_lends_its_reader_again_and_the_reader_sees_the_latest_commit(t
         store_writer.close()
 
 
+@pytest.mark.parametrize("lend", [connection.head_reader, connection.ownership_reader])
+def test_budgeted_proofs_reuse_only_idle_readers_and_see_new_commits(tmp_path, lend):
+    path = tmp_path / "collections.sqlite"
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as first:
+            first.execute("BEGIN")
+            before = first.execute("SELECT count(key) FROM store_meta").fetchone()[0]
+        handle.connection.execute("INSERT INTO store_meta(key, value) VALUES ('later_commit', '1')")
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as second:
+            assert second is first
+            assert second.execute("SELECT count(key) FROM store_meta").fetchone()[0] == before + 1
+            if lend is connection.head_reader:
+                with pytest.raises(sqlite3.DatabaseError):
+                    second.execute("SELECT path FROM store_pages")
+            else:
+                governed_views.bind(second, object())
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as last:
+            if lend is connection.ownership_reader:
+                assert last is not second
+                assert governed_views.bound(last) is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        last.execute("SELECT 1")
+
+
 def test_a_reader_left_with_a_governed_view_bound_is_not_lent_again(empty_store):
     """Defect: a borrower that left its caller's admitted view bound handed that view to the read's next lend."""
     with connection.read_readers():
