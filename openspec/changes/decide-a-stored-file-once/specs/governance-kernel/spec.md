@@ -1,13 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: A stored original and its page have one release decision
+### Requirement: A stored original is decided with its page
 
-Each scope that holds the page describing a stored original SHALL also restrict the original. A read view or a write ceiling SHALL admit an original only when it admits its page too. A picture of a scene SHALL also take the scopes of its video. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a stored Markdown original SHALL be released only at the lower of its levels as an original and as a page.
+Query-time membership gives a stored original its own scope set. A decision that releases its bytes SHALL also use the set of the page that describes it and, for a picture of a scene, the sets of its video. A rule, a denial and a read view SHALL each hold for every set. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a Markdown original SHALL get the lower of its levels as an original and as a page.
 
 #### Scenario: The page carries a restricting tag
 
 - **WHEN** a scope withheld from a caller selects the page of a stored file by its tag
-- **THEN** the caller gets the file by no door that hands out its bytes, frames or sound
+- **THEN** the caller gets the file by no read of its bytes, frames or sound
 - **AND** the unrestricted owner still gets it
 
 #### Scenario: The page is open
@@ -30,23 +30,38 @@ Each scope that holds the page describing a stored original SHALL also restrict 
 - **WHEN** every scope selects by path or reference and the page of an original cannot be read
 - **THEN** the unrestricted owner still gets the original
 
-#### Scenario: A dataset under rules by place
+#### Scenario: A scope set of the original stays its own
 
-- **WHEN** every scope selects by path or reference, and a dataset card lies in another folder than its data file
-- **THEN** the card and the data file are each decided by their own place
+- **WHEN** a scope selects an original and no scope selects its page
+- **THEN** the residual scope holds the page and not the original
+- **AND** a caller from whom the residual scope is withheld gets neither
+
+### Requirement: A dataset card is the page of its data file where a scope needs it
+
+A dataset card can lie in another folder than its data file. When a scope selects by project, tag, type or class, the card SHALL be the page of its data file. When every scope selects by path or reference, the card and the data file SHALL each be decided by their own place.
+
+#### Scenario: A scope selects by tag
+
+- **WHEN** a scope withheld from a caller selects the dataset card by its tag
+- **THEN** the caller gets no data file
+
+#### Scenario: Every scope selects by place
+
+- **WHEN** a scope withheld from a caller selects the folder of the card and not that of the data file
+- **THEN** the caller gets the data file and not the card
 
 ### Requirement: Rules name an item by its stored path
 
-A door that opens a file by its path SHALL resolve the path once, decide on the stored path and open that path. A release decision for a restricted caller SHALL accept the stored path alone. A refusal SHALL read as the one for a missing item.
+A local read of video or audio SHALL resolve the path once, decide on the stored path and open that path. A release decision for a restricted caller SHALL accept the stored path alone. A refusal SHALL read as the one for a missing item.
 
 #### Scenario: A video is asked for by its path
 
 - **WHEN** a restricted caller asks for frames of a withheld video
 - **THEN** the answer is that of a missing file
 
-### Requirement: A download strips nothing
+### Requirement: An original leaves only unstripped
 
-A door that hands out complete bytes SHALL require a full release without stripped identities.
+A read that hands out the complete bytes, the frames or the sound of an original SHALL require a full release without stripped identities.
 
 #### Scenario: A page is released with a stripped identity
 

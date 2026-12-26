@@ -14206,7 +14206,7 @@ def original_download_filter(
         if verdict is None:
             # `release_level_for` runs the same `content_permits` itself, so no second check is run here.
             level = release_level_for(
-                vault_root, original, principal=who, purpose=purpose, record=False,
+                vault_root, original, principal=who, purpose=purpose, record=False, require_unstripped=True,
             )
             verdict = decided[original] = level is not None and level >= LEVEL_FULL
         return verdict
@@ -14247,7 +14247,7 @@ def release_download_filter(
             level = (
                 release_level_for(
                     vault_root, path, principal=who, purpose=purpose, record=False,
-                    policy=policy, tombstones=tombstones,
+                    policy=policy, tombstones=tombstones, require_unstripped=True,
                 )
                 # `release_level_for` runs `content_permits` itself; a snapshot is the one argument it cannot see.
                 if snapshot is None or content_permits(vault_root, path, who, snapshot=snapshot)

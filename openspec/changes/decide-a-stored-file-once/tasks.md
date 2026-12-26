@@ -1,4 +1,4 @@
-- [x] 1.1 Add the scopes of the describing page to those of its original, and decide a Markdown original both ways.
+- [x] 1.1 Decide an original with its own scope set and that of its page, and a Markdown original both ways.
 - [x] 1.2 Resolve the path of a video or audio read once, and decide and open the stored path.
-- [x] 1.3 Require an unstripped release for complete bytes.
-- [x] 1.4 Cover both kinds of restricted caller, each file kind and the owner in `tests/test_release_agreement.py`.
+- [x] 1.3 Require an unstripped release for complete bytes, frames and sound, and cover it in `tests/test_governance_bridges.py`.
+- [x] 1.4 Cover both kinds of restricted caller, each file kind, a dataset, a read view and the owner in `tests/test_release_agreement.py`.

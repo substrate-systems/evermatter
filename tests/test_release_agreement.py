@@ -176,13 +176,14 @@ def test_an_unreadable_page_keeps_its_file_from_a_limited_caller(vault, guest, s
     assert not _download(vault, saved.path, guest)
     if selector.startswith("paths"):  # No scope needs the page here, so its damage does not reach the owner.
         assert _download(vault, saved.path, principal.owner_principal())
-        listed = {who.audience_id: egress.release_level_for_path_only(vault, saved.path, principal=who)
-                  for who in (guest, principal.owner_principal())}
-        assert listed[guest.audience_id] < egress.RELEASE_FLOOR
-        assert listed[principal.owner_principal().audience_id] == egress.LEVEL_FULL
+        assert egress.release_level_for_path_only(vault, saved.path, principal=guest) < egress.RELEASE_FLOOR
+        assert egress.release_level_for_path_only(
+            vault, saved.path, principal=principal.owner_principal()) == egress.LEVEL_FULL
 
 
 def test_a_path_outside_the_vault_has_no_decision(vault):
+    _policy(vault, rule=False)
+    _select(vault, 'paths: ["Notes/**"]')
     with pytest.raises(membership.MembershipUnresolved):
         membership.evaluate_path_only(vault, "../clay.pdf", policy.load(vault)).require_classified()
 
@@ -252,3 +253,24 @@ def test_a_view_shows_a_file_only_with_its_page(vault, selector, tag, admitted):
     viewer = principal.owner_principal().with_read_view("owner_memory")
     assert _download(vault, saved.path, viewer) is admitted
     assert _download(vault, saved.path, principal.owner_principal())
+
+
+@pytest.mark.parametrize("selector, released", [
+    ("tags: [kiln]", False), ('paths: ["Notes/**"]', True),
+], ids=["tag", "place"])
+def test_a_dataset_card_counts_where_a_scope_needs_it(vault, guest, selector, released):
+    path, card, data = "Knowledge Base/Data/firings.csv", "Knowledge Base/Notes/firings.md", b"amount\n42\n"
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(data)
+    (vault / card).write_text("---\n" + yaml.safe_dump({
+        "type": "dataset", "title": "Firings", "tags": ["kiln"], "data_file": path, "format": "csv",
+        "governance_companion": {
+            "version": 1, "state": "classified", "artifact_class": "dataset", "artifact_path": path,
+            "artifact_sha256": hashlib.sha256(data).hexdigest(), "artifact_size": len(data), "format": "csv",
+            "semantics": {"projects": [], "tags": [], "types": [], "classes": []},
+        },
+    }) + "---\nThe firings of the kiln.\n", encoding="utf-8")
+    _select(vault, selector)
+    assert not _page(vault, card, guest)
+    assert _download(vault, path, guest) is released
+    assert _download(vault, path, principal.owner_principal())
