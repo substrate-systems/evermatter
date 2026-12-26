@@ -100,8 +100,15 @@ def _write(folder: Path, state: State) -> None:
     runtime_state.replace(folder / runtime_state.GATE_FILE, asdict(state))
 
 
+def directory() -> Path | None:
+    """A cell shares only the gate with its engine. Its other worker state stays in memory."""
+    from .read_engine_client import cell_client
+
+    return cell_client.socket_path.parent if cell_client is not None else runtime_state.worker_directory()
+
+
 def _worker_folder(vault_root: os.PathLike[str] | str) -> Path | None:
-    base = runtime_state.worker_directory()
+    base = directory()
     return None if base is None else runtime_state.vault_folder(base, vault_root)
 
 

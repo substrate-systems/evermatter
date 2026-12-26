@@ -2390,6 +2390,14 @@ def _same_writer(request, via, client):
     return request.client == client
 
 
+def owed_in_worker(vault_root, collection):
+    """A cell can consult its own queue without writing a second copy for a door."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    if server is None or server.runtime is None:
+        return None
+    return len(server._own_writes(_request_connection(), reader_gate.request_client(), collection))
+
+
 def owed_to_request(vault_root, collection):
     """How many saves of this request's login on ``collection`` the worker's store thread still owes, as a read door
     sees them; None when the worker's word is absent."""
