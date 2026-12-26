@@ -383,4 +383,4 @@ def test_a_file_whose_page_would_have_too_long_a_name_has_none(vault, guest):
 @pytest.mark.parametrize("protected", [False, True])
 def test_each_name_of_a_page_leads_back_to_its_markdown_file(name, protected):
     page = preserve.sidecar_page(Path("Sources") / name, protected=protected).as_posix()
-    assert f"sources/{name}".lower() in [found.lower() for found in preserve.markdown_originals(page)]
+    assert f"Sources/{name}" in preserve.markdown_originals(page)

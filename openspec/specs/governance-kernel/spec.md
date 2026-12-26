@@ -1486,7 +1486,7 @@ This SHALL preserve the recorded history and all other access checks.
 
 ### Requirement: A stored original is decided with its page
 
-Query-time membership gives a stored original its own scope set. A decision about the original SHALL also use the set of the page that describes it and, for a picture of a scene, the sets that the place, the classes and the page of its video give. A rule, a denial and a read view SHALL each hold for every set. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a Markdown original SHALL get the lower of its levels as an original and as a page.
+Query-time membership gives a stored original its own scope set. A decision about the original SHALL also use the set of the page that describes it and, for a picture of a scene, the sets that the place, the classes and the page of its video give. A rule, a denial and a read view SHALL each hold for every set. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a captured Markdown original SHALL get the lower of its levels as an original and as a page. A Markdown file outside the captured material is a note: a read of it as a page SHALL use its own scopes, and a download of it SHALL also use a page beside it that has a field of a stored original.
 
 #### Scenario: The page carries a restricting tag
 

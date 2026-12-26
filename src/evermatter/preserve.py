@@ -392,11 +392,14 @@ def _sidecar_name(name: str, *, protected: bool) -> str:
 
 
 def markdown_originals(page: str) -> tuple[str, ...]:
-    """The Markdown files that a page at this path would describe by its name alone: the reverse of `_sidecar_name`."""
+    """The Markdown files that a page at this path would describe by its name alone: the reverse of `_sidecar_name`.
+
+    A `-notes.md` page does not say how its file spells the `.md`, so each spelling is given.
+    """
     lowered = page.lower()
     named = [page[:-3]] if lowered.endswith(".md.md") else []
     if lowered.endswith(MARKDOWN_NOTES_SUFFIX):
-        named.append(page[:-len(MARKDOWN_NOTES_SUFFIX)] + ".md")
+        named.extend(page[:-len(MARKDOWN_NOTES_SUFFIX)] + suffix for suffix in (".md", ".MD", ".Md", ".mD"))
     return tuple(named)
 
 

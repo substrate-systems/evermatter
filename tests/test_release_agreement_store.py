@@ -72,6 +72,10 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
         with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
             return str(commands.read_memory_stored(vault, note, expand_embeds=True)["embeds"])
 
+    def listed(who) -> set[str]:
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"), read.snapshot(vault) as view:
+            return {path for (path,) in view.governed().execute("SELECT path FROM released_pages")}
+
     def simple() -> set[str]:
         with principal.request_scope(owner), read.request_snapshot(vault, holder="test"):
             return set(page_admission.proven_simple(vault, [stored, page, note]))
@@ -79,6 +83,8 @@ def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path,
     assert "glazing trial" in text(stored, owner) and stored in found(owner)
     if vault_backend == "store":  # Only the store expands an embedded unit.
         assert "glazing trial" in shown(owner) and "glazing trial" not in shown(guest)
+        assert {stored, page, note} <= listed(owner)
+        assert note in listed(guest) and not {stored, page} & listed(guest)
     assert simple() == ({page, note} if vault_backend == "store" else set())
     with principal.request_scope(guest), read.request_snapshot(vault, holder="test"):
         assert egress.full_release_among(vault, [stored, note]) == {note}
