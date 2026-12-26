@@ -4184,45 +4184,168 @@ def test_dimension_membership_follows_both_stored_unit_endpoints_across_a_warm_e
         assert query(search_mode, {"$not": selected}) == {(path, "noise") for path in paths}
 
 
-def test_graph_context_serves_a_stored_link_from_both_ends(served, writer):  # noqa: F811
-    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links
+def test_graph_context_serves_current_stored_links_from_both_ends(served, writer, tmp_path, monkeypatch):  # noqa: F811
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+        stored_body,
+    )
 
-    unit_ref = _claim_with_stored_links(served, writer, 1)
-    target = "Knowledge Base/Notes/Observations/Pier 00.md"
-    with library_scope():
-        replies = (
-            commands.op_graph_context(served, path=SIGNAL, unit_ref=unit_ref),
-            commands.op_graph_context(served, path=target),
-        )
-    for reply in replies:
-        edges = [edge for edge in reply["edges"] if edge.get("metadata", {}).get("stored_relationship")]
-        [edge] = edges
-        assert edge["source_path"] == SIGNAL
-        assert edge["relation_type"] == "supports"
-        assert edge["metadata"]["bound_target_path"] == target
-
-
-def test_rederiving_written_links_keeps_visible_stored_links(served, writer, monkeypatch):  # noqa: F811
-    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links, stored_body
+    from evermatter.vault_store import relationships
 
     restrict_external(served, 'tags: ["secret"]')
-    _claim_with_stored_links(served, writer, 2, secret=(1,))
-    withheld = "Knowledge Base/Notes/Observations/Pier 01.md"
-    visible = "Knowledge Base/Notes/Observations/Pier 00.md"
-    text = stored_body(served, SIGNAL) + f"\nSee [[{withheld.removesuffix('.md')}]].\n".encode()
+    _claim_with_stored_links(served, writer, 2)
+    visible = [f"Knowledge Base/Notes/Observations/Pier {index:02d}.md" for index in range(2)]
+    withheld = "Knowledge Base/Notes/Observations/Pier 02.md"
+    text = stored_body(served, SIGNAL).replace(
+        b"- category: rule", f"- category: rule\n- relations: contradicts: [[{visible[0]}]]".encode(),
+    )
     write.commit(writer, put(SIGNAL, text))
+    control = store_without_extra_pages(served, tmp_path / "without-file")
+    [(unit_id,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a separate pier.",
+        puts=(write.PagePut(withheld, b"---\ntags: [secret]\n---\n\n# Pier\n"),),
+        relationship_change=relationships.Change(
+            actor="owner",
+            added=(relationships.Relationship("pier-link", unit_id, "supports", target_page_path=withheld),),
+        ),
+    ))
 
-    original = epistemic_graph.GraphView._derive
-    rederived = []
+    def links(reply):
+        return [
+            edge["metadata"]["bound_target_path"] for edge in reply["edges"]
+            if edge["source_path"] == SIGNAL and edge.get("metadata", {}).get("stored_relationship")
+        ]
 
-    def derive(view, path, **options):
-        rederived.append(path)
-        return original(view, path, **options)
-
-    monkeypatch.setattr(epistemic_graph.GraphView, "_derive", derive)
+    with library_scope():
+        outgoing = commands.op_graph_context(served, path=SIGNAL)
+        assert sorted(links(outgoing)) == [*visible, withheld]
+        assert any(edge["relation_type"] == "contradicts" for edge in outgoing["edges"])
+        for path in (*visible, withheld):
+            assert links(commands.op_graph_context(served, path=path)) == [path]
     with request_scope(EXTERNAL):
         reply = commands.op_graph_context(served, path=SIGNAL)
-    assert SIGNAL in rederived
-    assert withheld not in json.dumps(reply)
-    links = [edge for edge in reply["edges"] if edge.get("metadata", {}).get("stored_relationship")]
-    assert [edge["metadata"]["bound_target_path"] for edge in links] == [visible]
+        assert sorted(links(reply)) == visible
+        assert reply_bytes(reply) == reply_bytes(commands.op_graph_context(control, path=SIGNAL))
+
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, put(SIGNAL, text.replace(b"Light the lamp", b"Check the lamp")))
+    with library_scope():
+        stale = commands.op_graph_context(served, path=visible[0])
+    assert not links(stale)
+    assert not any(edge["source_path"] == SIGNAL and edge["relation_type"] == "contradicts" for edge in stale["edges"])
+
+
+def test_rederiving_written_links_keeps_visible_stored_links(served, writer, tmp_path):  # noqa: F811
+    from dataclasses import asdict
+
+    import time_machine
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+        stored_body,
+    )
+
+    from evermatter.collection_store import preview as store_preview
+    from evermatter.vault_store import relationships
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    withheld = "Knowledge Base/Notes/Observations/Private Marker.md"
+    visible = "Knowledge Base/Notes/Observations/Pier 00.md"
+    authored = "Knowledge Base/Notes/Observations/Public Marker.md"
+    control = store_without_extra_pages(served, tmp_path / "without-withheld")
+    extra_link = store_without_extra_pages(served, tmp_path / "with-withheld-link")
+    text = stored_body(served, SIGNAL) + (
+        f"\nSee [[{withheld.removesuffix('.md')}]] and [[Signal Marker]].\n"
+    ).encode()
+    common = (
+        write.PagePut(SIGNAL, text),
+        write.PagePut(authored, b"---\ntitle: Signal Marker\n---\n\n# Marker\n"),
+    )
+    hidden = write.PagePut(withheld, b"---\ntitle: Signal Marker\ntags: [secret]\n---\n\n# Marker\n")
+    [(unit_id,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    link = relationships.Change(
+        actor="owner",
+        added=(relationships.Relationship("hidden-marker-link", unit_id, "supports", target_page_path=withheld),),
+    )
+    with time_machine.travel("2026-03-01T12:00:00Z", tick=False):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the markers.", puts=(*common, hidden)))
+        for root, puts, change in ((control, common, None), (extra_link, (*common, hidden), link)):
+            with store_writer(root) as bound, store_preview.offline_owner(root, bound, production=False):
+                write.commit(bound, write.StoreChange(
+                    write.Origin.GOVERNED, "Record the markers.", puts=puts, relationship_change=change,
+                ))
+
+        with library_scope():
+            owner = commands.op_graph_context(served, path=SIGNAL)
+
+        def replies(root):
+            binding = contextlib.nullcontext(writer) if root == served else store_writer(root)
+            with binding as bound, store_preview.offline_owner(root, bound, production=False):
+                with library_scope():
+                    find.recall_resolver_snapshot(root)
+                return released_replies(root)
+
+        def released_replies(root):
+            with request_scope(EXTERNAL):
+                connections = working_set.read_connections(
+                    root, [SIGNAL],
+                    by_path={path: SimpleNamespace(status="active", ref=path, title=Path(path).stem)
+                             for path in (SIGNAL, visible, authored)},
+                    visible=egress.restricted_release_filter(root), per_seed=5,
+                )
+                assert connections is not None
+                return {
+                    "graph": commands.op_graph_context(root, path=SIGNAL),
+                    "brief": commands.op_read_memory(root, path=SIGNAL, brief=True),
+                    "relation search": commands.op_find(
+                        root, query="", relations=["supports"], relation_of=SIGNAL, mode="keyword", graph=False,
+                    ),
+                    "recall connections": {
+                        seed: ([asdict(connection) for connection in listed], omitted)
+                        for seed, (listed, omitted) in connections.items()
+                    },
+                    "map": commands.op_viewer_map(root),
+                }
+
+        baseline = replies(control)
+        for root in (served, extra_link):
+            answer = replies(root)
+            for reader, reply in answer.items():
+                assert reply == baseline[reader], reader
+                assert reply_bytes(reply) == reply_bytes(baseline[reader]), reader
+        edge_cap = len(baseline["graph"]["edges"])
+        with request_scope(EXTERNAL):
+            capped = commands.op_graph_context(extra_link, path=SIGNAL, max_edges=edge_cap)
+        assert reply_bytes(capped) == reply_bytes(baseline["graph"])
+
+    def targets(reply):
+        return {edge["dst_key"] for edge in reply["edges"] if edge["source_path"] == SIGNAL}
+
+    # The owner's ambiguous written link reaches no public marker. Its restored edge
+    # in the restricted reply proves the caller's written links were derived again.
+    assert epistemic_graph.file_node_key(authored) not in targets(owner)
+    assert {epistemic_graph.file_node_key(path) for path in (authored, visible)} <= targets(baseline["graph"])
+    assert baseline["graph"]["truncation"] == []
+    assert baseline["brief"]["state"] == "ready"
+    assert baseline["brief"]["seed"]["path"] == SIGNAL
+    assert visible in {hit["path"] for hit in baseline["relation search"]}
+    links, omitted = baseline["recall connections"][SIGNAL]
+    assert visible in {link["target_path"] for link in links}
+    assert omitted == 0
+    assert baseline["map"]["state"] == "complete", baseline["map"]["truncation"]
+    assert any(
+        edge["src_key"] == epistemic_graph.file_node_key(SIGNAL)
+        and edge["dst_key"] == epistemic_graph.file_node_key(visible)
+        and edge["relation_type"] == "supports"
+        for edge in baseline["map"]["edges"]
+    )

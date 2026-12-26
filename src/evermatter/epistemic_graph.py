@@ -19306,7 +19306,13 @@ class GraphView:
                         evidence[edge.edge_key] = json.loads(json.dumps(
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
-                    rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
+                    if in_store:
+                        # The indexed and re-derived forms must serialize alike in a caller's view.
+                        values = tuple(getattr(edge, field) for field in _EDGE_FIELDS[:-1])
+                        metadata = json.dumps(edge.metadata or {}, sort_keys=True)
+                        rows.append(_edge_row_to_dict((*values, metadata)))
+                    else:
+                        rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
                 # Name mentions come from the name index. Stored unit links stay in the indexed
                 # adjacency streams, so re-deriving text links never spends their inspection budget.
                 stored_edges = trusted_source(self.conn, "graph_edges")
