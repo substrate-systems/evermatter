@@ -391,6 +391,18 @@ def _sidecar_name(name: str, *, protected: bool) -> str:
     return f"{name}.md"
 
 
+def markdown_originals(page: str) -> tuple[str, ...]:
+    """The Markdown files that a page at this path would describe by its name alone: the reverse of `_sidecar_name`.
+
+    A `-notes.md` page does not say how its file spells the `.md`, so each spelling is given.
+    """
+    lowered = page.lower()
+    named = [page[:-3]] if lowered.endswith(".md.md") else []
+    if lowered.endswith(MARKDOWN_NOTES_SUFFIX):
+        named.extend(page[:-len(MARKDOWN_NOTES_SUFFIX)] + suffix for suffix in (".md", ".MD", ".Md", ".mD"))
+    return tuple(named)
+
+
 def has_sidecar_pair(path: str, files: AbstractSet[str]) -> bool:
     """Whether a Markdown path is either end of a named original and sidecar pair in the set of vault path keys."""
     from .governance import raw_protection
