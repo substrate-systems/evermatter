@@ -1429,6 +1429,11 @@ async def run_steps(ctx: Context, *, only: set[int] | None = None) -> None:
                 if record.status != PASSED:
                     raise StepFailure("the original-fixity mode needs the provisioned cell, and step 2 did not pass")
                 await run_original_fixity(ctx, ctx.original_fixity)
+        if number == 3 and record.status == PASSED:
+            from .download_ticket import run_download_ticket
+
+            with stage(ctx.report, "download_ticket"):
+                ctx.report.stages["download_ticket"]["evidence"] = await run_download_ticket(ctx)
         if number == 3 and ctx.release_rollout:
             from .release_rollout import run_release_rollout
 

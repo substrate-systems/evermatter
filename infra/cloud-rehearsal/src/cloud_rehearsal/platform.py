@@ -44,6 +44,8 @@ from typing import Any
 import yaml
 from cellctl.setting_alias import CANONICAL_PREFIX, EMITTED_PREFIX
 from cellctl.storage_config import LocalStorage
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from . import cellctl_seccomp, images, tls
 from .infra import (
@@ -76,6 +78,11 @@ SNAPSHOT_CLASS_API = "snapshot.storage.k8s.io/v1/VolumeSnapshotClass"
 # gateway. The rehearsal leaves it off, as the chart does. The large-import run reads this to decide whether a
 # `CLOUD_GATEWAY_REQUIRED` refusal of those tools is expected or a failure.
 TRANSFER_TOOLS_ENABLED = False
+_SIGNING_KEY = ed25519.Ed25519PrivateKey.generate()
+SIGNING_PRIVATE_PEM = _SIGNING_KEY.private_bytes(
+    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode("ascii")
+SIGNING_PUBLIC_PEM = _SIGNING_KEY.public_key().public_bytes(
+    serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
 
 
 @dataclass(frozen=True)
@@ -210,7 +217,9 @@ def chart_values(stack: Stack, config: PlatformConfig) -> dict[str, Any]:
             "trustedIngressSourceValue": config.trusted_ingress_source_value,
             "databaseEgressCidrs": [pg_cidr],
             "transferTools": {"enabled": TRANSFER_TOOLS_ENABLED},
+            "uploadAllCells": True,
         },
+        "cellOperations": {"proofPublicKeys": [SIGNING_PUBLIC_PEM]},
         "cloudIngress": {"enabled": False},
         "cert-manager": {"enabled": False},
         # The P3 configurations keep cells on the Hetzner domain; the large-import mode selects the local one.
@@ -445,6 +454,7 @@ def apply(stack: Stack, config: PlatformConfig, *, cellctl_secrets: dict[str, di
 
     _kubectl_apply(stack, cellctl_secret_documents(stack, cellctl_secrets))
     _kubectl_apply(stack, custodian_secret_documents(stack))
+    _kubectl_apply(stack, [_secret(CLOUD_NAMESPACE, "exomem-cloud-artifact-signing-key", {"signing-key": SIGNING_PRIVATE_PEM})])
     _apply_ingress(stack, pki, ingress_source_value, ingress_image)
     platform.overlays.append(cellctl_seccomp.install(stack, _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]))
     _kubectl_apply(stack, workloads)
