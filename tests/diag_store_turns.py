@@ -359,6 +359,18 @@ def log_page(size, tick):
     return text + f"\n## [2026-03-01] edit | Notes/Insights/Tick {tick}\n\n> Tick.\n" + "".join(entries)
 
 
+def dense_rel(i):
+    return f"{KB}/Notes/Insights/Dense note {i:04d}.md"
+
+
+def dense_page(i):
+    """A linker with 40 units and 40 links, about 9 KB."""
+    rng = random.Random(f"dense {i}")
+    units = "".join(f"- [finding] The {rng.choice(WORDS)} moved {k} fathoms by [[Survey note {rng.randrange(PAGES):05d}]]. ^d{k}\n"
+                    for k in range(40))
+    return (front(f"Dense note {i:04d}") + "See [[Pier Hub]].\n\n" + prose(rng, 3000) + f"\n\n## Observations\n\n{units}").encode()
+
+
 def skill_page(tick):
     return (f"---\nname: tide-check\ndescription: Use when a passage depends on the harbour tide, tick {tick}.\n---\n"
             "# Tide check\n\n1. Read the harbour tide table before you sail.\n")
@@ -424,11 +436,23 @@ def test_turns(grown, writer, monkeypatch):
     log = f"{KB}/log.md"
     bench.once(put(log, log_page(120_000, "seed")))
     bench.kind("change log of 120 KB", [put(log, log_page(120_000, t)) for t in ticks])
-    context_catalogue.ContextCatalogue(grown).close()
+    context_catalogue._fold_all(grown, "diagnosis", "diagnosis")
     skill = f"{KB}/Skills/tide-check/SKILL.md"
     bench.once(put(skill, skill_page("seed")))
     bench.kind("skill page", [put(skill, skill_page(t)) for t in ticks])
     bench.kind("deleted page", [{"deletes": (write.PageDelete(base_rel(n - 50 - t)),)} for t in ticks])
+
+    pier = f"{KB}/Notes/Insights/Pier.md"
+    pier_titles = ["Pier Mark", "Pier Hub"] * 8
+    pier_changes = [put(pier, hub_page(title).replace(b"-00000000004d", b"-00000000004e")) for title in pier_titles]
+    bench.once(pier_changes[1])
+    for start in range(0, LINKERS, 100):
+        bench.once({"puts": tuple(write.PagePut(dense_rel(i), dense_page(i)) for i in range(start, min(LINKERS, start + 100)))})
+    bench.kind(f"title change, {LINKERS} linkers of 40 units and 40 links", pier_changes[:ROUNDS + 1])
+    for limit in (8, 2, 1):
+        with monkeypatch.context() as patch:
+            patch.setattr(derivation, "BATCH_PAGES", limit)
+            bench.kind(f"the same with BATCH_PAGES {limit}", pier_changes[:ROUNDS + 1], show=limit == 1)
 
     # Vault-wide rows that a folder move leaves: one prior path for each page.
     with writer.handle.transaction(collection_free=True) as tx:
@@ -443,6 +467,7 @@ def test_turns(grown, writer, monkeypatch):
         "short edit, every page moved once": lambda tag: [
             put(plain, front("Plain") + f"The tide {tag} {t} times.\n") for t in ticks],
         f"title change, {LINKERS} linkers": lambda tag: hub_changes(),
+        f"title change, {LINKERS} dense linkers": lambda tag: pier_changes[:ROUNDS + 1],
         "page with 1000 units": lambda tag: [
             put(f"{KB}/Notes/Insights/Unit page 1000.md", unit_page(1000, f"{tag}{t}")) for t in ticks],
         "change log of 120 KB": lambda tag: [put(log, log_page(120_000, f"{tag}{t}")) for t in ticks],
@@ -453,7 +478,7 @@ def test_turns(grown, writer, monkeypatch):
         for name, changes in slow.items():
             with Busy(threads):
                 bench.kind(name, changes(f"b{threads}"), prefix=f"[{threads} busy] ", show=threads == 1)
-    bench.profile("title change", hub_changes()[0])
+    bench.profile("title change", pier_changes[0])
     bench.profile("short edit", put(plain, front("Plain") + "The tide turned.\n"))
     bench.profile("page with 1000 units", put(f"{KB}/Notes/Insights/Unit page 1000.md", unit_page(1000, "profile")))
     bench.profile("change log", put(log, log_page(120_000, "profile")))
