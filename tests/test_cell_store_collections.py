@@ -24,7 +24,7 @@ from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
-from evermatter import cell_lease, cell_store, epistemic_graph, vault, writer_lease
+from evermatter import cell_lease, cell_store, epistemic_graph, lexstore, vault, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -103,14 +103,15 @@ def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
     assert not connection.store_path(root).exists()
 
 
-@pytest.mark.parametrize("cause", ["a page that the index has not taken in", "two names that differ only by case"])
+@pytest.mark.parametrize("cause", ["an index row that its file does not give", "two names that differ only by case"])
 def test_a_move_that_refuses_after_the_collections_leaves_every_row_served(cell, monkeypatch, cause):
     """Defect: the pages stay in files, the collections do not, and the owner loses sight of all Records."""
     root, host = cell
     before = served(root, monkeypatch)
     assert before
-    if cause.startswith("a page"):
-        (root / ALPHA).write_text((root / ALPHA).read_text() + "\nA later line.\n")
+    if cause.startswith("an index row"):
+        with closing(sqlite3.connect(lexstore.lexical_path(root))) as index, index:
+            assert index.execute("UPDATE pages SET title = 'Another title' WHERE path = ?", (ALPHA,)).rowcount == 1
     else:
         (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
 
