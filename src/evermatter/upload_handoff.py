@@ -260,7 +260,7 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
                 # A later redemption can still settle the session after the original ticket expired.
                 if not (session := upload_sessions.arrival_record(vault_root, name)):
                     return None
-                record = {"binding": session["binding"], "expires": session["expires"]}
+                record = {"binding": session["binding"], "expires": session["expires"], "save_bound": True}
             if not isinstance(record, dict):
                 return None
             changed = change(record)
@@ -399,40 +399,75 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
     _change_status(vault_root, name, settled, terminal=True)
 
 
-def release_remedy(root: Path, session: dict, part: Path) -> bool:
+def settle_arrival(root: Path, session: dict) -> tuple[dict | str | None, bool]:
+    """Read the save's own evidence. A missing replay identity proves nothing."""
+    name = session["source_handoff"]["status"]
+    try:
+        ticket = _read_ticket_status(root, name)
+        if ticket.get("binding") != session["binding"]:
+            return None, True
+        receipt = ticket.get("receipt", "pending") if ticket.get("state") == "saved" else None
+        terminal, committed, uncertain, _ = _replayed(ticket)
+        if terminal is not None:
+            return _first_row(terminal) or receipt or "pending", False
+        if committed or receipt is not None:
+            return receipt or "pending", False
+        return None, uncertain or not ticket.get("replay")
+    except (OSError, ValueError):
+        return None, True
+
+
+def arrival_receipt(session: dict, receipt: dict | str) -> dict:
+    return {"outcome": "Saved the file.", "diagnostics": {
+        "status": session["source_handoff"]["status"], "receipt": receipt}}
+
+
+class UnprovenRemedy(OSError):
+    """The live session still owns the file because its remedy cannot be verified."""
+
+
+def release_remedy(root: Path, session: dict, part: Path, *, expired: bool) -> bool:
     """Finish a permanent refusal under the session lock. Only a released hold needs the private bytes."""
     from . import write_intake_kept, write_intake_pins
 
     details = session.get("receipt", {}).get("diagnostics", {})
     save = details.get("save", {})
     ref = session.get("kept_as") or save.get("kept_as")
-    if "receipt" in details or not (ref or details.get("file")):
+    if "receipt" in details or session["state"] == upload_sessions.FAILED:
         return False
     name, target = session["source_handoff"]["status"], session["target"]
     # A redeem can finish as soon as the row commits, even before its publication hook.
-    custody = write_intake_pins.upload_custody(root, ref) if ref else "missing"
-    if custody == "missing" and part.exists():
-        with held_uploads.job_binding(session["binding"]):
-            try:
-                handle = held_uploads.existing(root, target["hold_secret"]) or held_uploads.hold_verified_file(
-                    root, part, sha256=session["sha256"], lane=target["lane"], filename=target["filename"],
-                    content_type=target["content_type"], max_bytes=held_uploads.hold_limit(session=True),
-                    secret=target["hold_secret"], status=name, part_sent=True)
-            except held_uploads.HeldUploadError as error:
-                raise OSError("the session still owns the file") from error
-        fields = {"state": "held", "file": handle["file"], "next": redeem_step(target["lane"]),
-                  "hold_expires": datetime.fromisoformat(handle["expires_at"]).timestamp()}
+    receipt, _ = settle_arrival(root, session)
+    custody = write_intake_pins.upload_custody(root, ref, arrival=True) if ref and receipt is None else "missing"
+    if receipt is not None or custody == "saved":
+        fields = {"state": "saved"}
     elif custody == "kept":
         fields = {"state": "kept", "kept_as": ref, "redeem": write_intake_kept.redeem_call(ref),
                   "next": "the call in `redeem` saves the kept file"}
+    elif custody == "missing":
+        with held_uploads.job_binding(session["binding"]):
+            try:
+                handle = held_uploads.existing(root, target["hold_secret"])
+                if handle is None and not expired and part.is_file():
+                    handle = held_uploads.hold_verified_file(
+                        root, part, sha256=session["sha256"], lane=target["lane"], filename=target["filename"],
+                        content_type=target["content_type"], max_bytes=held_uploads.hold_limit(session=True),
+                        secret=target["hold_secret"], status=name, part_sent=True)
+            except (OSError, held_uploads.HeldUploadError) as error:
+                raise UnprovenRemedy("the session still owns the file") from error
+        if handle is None:
+            raise UnprovenRemedy("the held file cannot be verified")
+        fields = {"state": "held", "file": handle["file"], "next": redeem_step(target["lane"]),
+                  "hold_expires": datetime.fromisoformat(handle["expires_at"]).timestamp()}
     else:
-        fields = session.get("remedy", {"state": "unknown", "next": _READ_AGAIN})
-    published = update_status(root, name, **fields, code=save.get("code"), expires=session["expires"])
-    if published and published["state"] == "saved":
-        session["receipt"] = {"outcome": "Saved the file.", "diagnostics": {"status": name, "receipt": published["receipt"]}}
-        fields = {"state": "saved"}
-    elif custody == "unknown":
-        raise OSError("the kept save cannot be checked yet")
+        raise UnprovenRemedy("the kept save cannot be checked yet")
+    if fields["state"] == "saved":
+        session["receipt"] = arrival_receipt(session, receipt or "pending")
+    else:
+        published = update_status(root, name, **fields, code=save.get("code"), expires=session["expires"])
+        if published and published["state"] == "saved":
+            session["receipt"] = arrival_receipt(session, published["receipt"])
+            fields = {"state": "saved"}
     if session.get("remedy") != fields:
         session["remedy"] = fields
         upload_sessions._write_record(part.parent, session)  # noqa: SLF001 - durably transfer custody before unlink
@@ -616,11 +651,18 @@ def _status_record(vault_root: Path, name: object) -> dict:
         # Check the owner after reading the ticket so a concurrent admission cannot leak a handle.
         record = {}
         with contextlib.suppress(OSError, ValueError):
-            store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            record = _read_ticket_status(vault_root, name)
         session = None
-        with contextlib.suppress(OSError, upload_sessions.SessionError):
+        unreadable = False
+        try:
             session = upload_sessions.arrival_record(vault_root, name)
+        except (OSError, upload_sessions.SessionError) as error:
+            # A bound ticket's hold can still belong to an unreadable live session.
+            if (record.get("save_bound") or isinstance(error, upload_sessions.SessionError)) and record.get(
+                    "state") in ("held", _REDEEMING, "unknown", "arriving"):
+                unreadable = True
+                record = {"binding": record["binding"], "expires": record["expires"],
+                          "state": "unknown", "next": _READ_AGAIN}
         if session:
             record = _arrival_status(session, record if record.get("binding") == session["binding"] else {})
         if float(record.get("expires", 0)) <= _now():
@@ -632,7 +674,7 @@ def _status_record(vault_root: Path, name: object) -> dict:
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
-            settled = {} if session and record["state"] == "unknown" else _settled(vault_root, record)
+            settled = {} if unreadable or (session and record["state"] == "unknown") else _settled(vault_root, record)
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.
                 record = {key: value for key, value in record.items() if key not in ("code", "reason")}
@@ -668,7 +710,8 @@ def _arrival_status(session: dict, ticket: dict) -> dict:
         remedy = session.get("remedy", {})
         if not session.get("retired") and remedy.get("state") != "kept":
             return {**base, "state": "unknown", "next": _READ_AGAIN}
-        if ticket.get("state") in ("held", "kept", _REDEEMING):
+        if ticket.get("state") in ("kept", _REDEEMING) or (
+                ticket.get("state") == "held" and remedy.get("state") != "held"):
             return {**ticket, **base}
         return {**base, **remedy}
     if state == upload_sessions.FAILED:
@@ -751,14 +794,21 @@ def recovered_save(vault_root: Path, name: str, *, committed: bool) -> dict | No
     from . import mutation_terminal
 
     try:
-        record = json.loads((private_state.store(vault_root, STATUS_STORE_DIRNAME) / f"{name}.json")
-                            .read_text(encoding="utf-8"))
+        record = _read_ticket_status(vault_root, name)
     except (OSError, ValueError):
         return None
-    terminal = _replayed(record)[0] if isinstance(record, dict) else None
+    terminal = _replayed(record)[0]
     if terminal is None or not (committed or mutation_terminal.is_reused_capture(terminal["leaf_result"])):
         return None
     return _first_row(terminal) or None
+
+
+def _read_ticket_status(vault_root: Path, name: str) -> dict:
+    store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+    record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+    if not isinstance(record, dict):
+        raise ValueError("the ticket status is unreadable")
+    return record
 
 
 def _settled(vault_root: Path, record: Mapping[str, Any]) -> dict:

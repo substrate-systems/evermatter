@@ -283,6 +283,7 @@ class _Running:
     reattempt: threading.Timer | None = None
     reattempt_at: float = 0
     reattempt_wait: float = field(default_factory=lambda: REATTEMPT_INITIAL_SECONDS)
+    reattempt_expiry: float | None = None
 
 
 _RUNNING: dict[str, _Running] = {}
@@ -398,21 +399,35 @@ def _retire(store: Path, record: dict, vault_root: Path | None) -> None:
     if record.get("arrival"):
         from . import held_uploads, upload_handoff
 
-        # The terminal record survives until its remedy is usable and cleanup can no longer expose a private hold.
         part = store / f"{record['id']}.part"
-        if not upload_handoff.release_remedy(vault_root, record, part):
+        now = _now()
+        expired = _retirement_deadline(record) <= now
+        if record["expires"] <= now:
+            record = {**record, "expires": now + TTL_SECONDS}
+            _write_record(store, record)
+        try:
+            held = upload_handoff.release_remedy(vault_root, record, part, expired=expired)
+        except upload_handoff.UnprovenRemedy:
+            if not expired:
+                raise
+            record = {**record, "state": FAILED, "uncertain": True, "expires": now + TTL_SECONDS,
+                      "code": "UPLOAD_SESSION_EXPIRED", "reason": "The waiting copy expired."}
+            _write_record(store, record)
+            held = False
+        if not held:
             held_uploads.release_arrival(vault_root, record["target"]["hold_secret"])
-        part.unlink(missing_ok=True)
-        media_capacity.release_commit_credit(vault_root, record["id"])
     if delegated:
-        # The live record already holds the outcome if a stop interrupts this move.
+        # Until the receipt move the hold is private. Keep the part so a restart can rebuild the remedy.
         receipts = store / _RECEIPTS_DIRNAME
         receipts.mkdir(mode=0o700, exist_ok=True)
         leaf = f"{record['id']}.json"
         os.replace(store / leaf, receipts / leaf)
         private_state.sync_directory(receipts)
         private_state.sync_directory(store)
-    if not record.get("arrival"):
+    if record.get("arrival"):
+        part.unlink(missing_ok=True)
+        _release_credit(vault_root, record["id"])
+    else:
         _remove_session_payloads(store, record["id"])
         _release_credit(vault_root, record["id"])
     _forget(record["id"])
@@ -435,9 +450,10 @@ def _read_record_at(store: Path, session_id: str, *, strict: bool = False) -> di
         if strict:
             raise SessionError("UPLOAD_SESSION_UNREADABLE", "the upload session cannot be read right now", 503) from exc
         return None
-    if not isinstance(record, dict) or record.get("id") != session_id:
-        return None
-    if delegated_source(session_id) and not isinstance(record.get("source_handoff"), dict):
+    if (not isinstance(record, dict) or record.get("id") != session_id
+            or delegated_source(session_id) and not isinstance(record.get("source_handoff"), dict)):
+        if strict:
+            raise SessionError("UPLOAD_SESSION_UNREADABLE", "the upload session cannot be read right now", 503)
         return None
     return record
 
@@ -481,6 +497,11 @@ def _expiry_timestamp(record: dict | None) -> float | None:
 def _expired(record: dict, now: float) -> bool:
     expiry = _expiry_timestamp(record)
     return expiry is None or expiry <= now
+
+
+def _retirement_deadline(record: dict) -> float:
+    # A terminal write can extend receipt visibility, but it cannot extend private custody.
+    return min(float(record["expires"]), record["created"] + ARRIVAL_TTL_SECONDS)
 
 
 def _expire(store: Path, session_id: str, vault_root: Path | None, now: float, *, strict: bool = False) -> dict | None:
@@ -633,7 +654,7 @@ def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
                     _expire(store, path.stem, vault_root, now)
                 except Timeout:
                     pass
-                except (OpError, OSError, sqlite3.Error):
+                except (OpError, OSError, SessionError, sqlite3.Error):
                     log.warning("expired upload session cleanup will retry", exc_info=True)
         return
     # These are the closed suffixes of session payloads and interrupted file writes.
@@ -643,19 +664,28 @@ def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
     if not valid_session_id(session_id):
         return
     try:
-        if path.stat().st_mtime + TTL_SECONDS > now:
+        leaf = f"{session_id}.json"
+        receipt_store = store / _RECEIPTS_DIRNAME
+        recent = path.stat().st_mtime + TTL_SECONDS > now
+        if recent and not (receipt_store / leaf).is_file():
             return
         with _session_lock(store, session_id):
-            record = _read_record(store, session_id)
+            record = _read_record_at(store, session_id, strict=True)
+            if (record is None and (receipt := _read_record_at(receipt_store, session_id, strict=True))
+                    and receipt.get("arrival") and receipt["state"] in (FAILED, COMMITTED)):
+                _remove(path)
+                _release_credit(vault_root, session_id)
+                return
+            if recent:
+                return
             if path.suffix == ".tmp" or (record and not record.get("arrival") and record.get("state") in (COMMITTED, FAILED)):
                 _remove(path)
             elif record is None:
                 # An unreadable record is not proof that its bytes are abandoned.
-                leaf = f"{session_id}.json"
-                if _absent(store / leaf, store / _RECEIPTS_DIRNAME / leaf):
+                if _absent(store / leaf, receipt_store / leaf):
                     _release_credit(vault_root, session_id)
                     _remove(path)
-    except (OSError, Timeout):
+    except (OSError, SessionError, Timeout):
         pass
 
 
@@ -1042,7 +1072,9 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
                 _release_credit(root, sid)
                 return None
         ticket["admitted"] = True
-        _commit(store, sid, committer, None, _running(sid), root, linked=linked)
+        running = _running(sid)
+        running.reattempt_expiry = session.expires
+        _commit(store, sid, committer, None, running, root, linked=linked, arrival=True)
         current = arrival_record(root, name)
         if current["state"] == COMMITTED and current.get("retired") and current.get("receipt"):
             return current["receipt"]
@@ -1375,7 +1407,17 @@ def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | 
     # The status goes first: a reader who sees the session failed then finds it settled, and a stop between
     # the two writes leaves a live session that the sweep expires, not a status stuck at `arriving`.
     if record.get("arrival"):
-        record["uncertain"] = record.get("uncertain") or record["state"] in (VERIFYING, COMMITTING)
+        if code == "UPLOAD_CANCELLED":
+            record["uncertain"] = record.get("uncertain") or record["state"] in (VERIFYING, COMMITTING)
+        else:
+            from . import upload_handoff
+
+            receipt, uncertain = upload_handoff.settle_arrival(vault_root, record)
+            if receipt is not None:
+                _finish(store, {**record, "state": COMMITTED,
+                                "receipt": upload_handoff.arrival_receipt(record, receipt)}, vault_root)
+                return
+            record["uncertain"] = uncertain
     else:
         _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
     _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
@@ -1425,12 +1467,15 @@ def _release_credit(vault_root: Path | None, session_id: str) -> None:
 
 def _commit(
     store: Path, session_id: str, committer: Committer, lock: FileLock | None,
-    running: _Running, vault_root: Path | None, *, linked: bool = False,
+    running: _Running, vault_root: Path | None, *, linked: bool = False, arrival: bool = False,
 ) -> None:
     try:
         _commit_locked(store, session_id, committer, running, vault_root, linked=linked)
+    except SessionError:
+        # A failed read under the worker's lock leaves the last durable state in charge.
+        log.warning("upload session could not be read", exc_info=True)
     except OSError:
-        if not (_read_record(store, session_id) or {}).get("arrival"):
+        if not arrival:
             raise
         # The timer resumes from the last durable state.
         log.warning("upload outcome could not be written", exc_info=True)
@@ -1440,6 +1485,21 @@ def _commit(
     _schedule_reattempt(store, session_id, committer, vault_root)
 
 
+def _read_reattempt(store: Path, session_id: str) -> tuple[dict | None, float | None]:
+    # A record in receipts already ended. Only the live record can own a timer.
+    record = _read_record_at(store, session_id, strict=True)
+    if record and (_expiry_timestamp(record) is None or "state" not in record):
+        raise SessionError("UPLOAD_SESSION_UNREADABLE", "the upload session cannot be read right now", 503)
+    if record and record.get("arrival"):
+        if record["state"] in (FAILED, COMMITTED):
+            return record, _retirement_deadline(record)
+        if record["state"] in _COMMITTABLE:
+            return record, _expiry_timestamp(record)
+    if record and record["state"] == RETRYABLE:
+        return record, _expiry_timestamp(record)
+    return None, None
+
+
 def _schedule_reattempt(store: Path, session_id: str, committer: Committer, vault_root: Path | None) -> None:
     """Retry an eligible park and retire any parked session at its expiry.
 
@@ -1447,18 +1507,23 @@ def _schedule_reattempt(store: Path, session_id: str, committer: Committer, vaul
     server's to wait out. One timer owns the next retry or expiry. A park that needs a new
     client decision still releases its bytes and reserved room when its session expires.
     """
-    record = _read_record(store, session_id)
-    expiry = _expiry_timestamp(record)
-    if expiry is None or record.get("state") not in (_COMMITTABLE if record.get("arrival") else (RETRYABLE,)):
-        return
+    try:
+        record, expiry = _read_reattempt(store, session_id)
+        if expiry is None:
+            return
+    except SessionError:
+        record, expiry = None, None
     with _RUNNING_LOCK:
         running = _RUNNING.get(session_id)
         if running is None:
             return
+        if expiry is not None:
+            running.reattempt_expiry = expiry
         wait = running.reattempt_wait
-        retry = record.get("arrival") or retries_itself(record.get("code"))
-        remaining = expiry - _now()
-        if remaining > 0:
+        retry = record is None or record.get("arrival") or retries_itself(record.get("code"))
+        remaining = running.reattempt_expiry - _now() if running.reattempt_expiry is not None else None
+        # After the deadline a failed read still needs a backed-off cleanup attempt.
+        if remaining is not None and remaining > 0:
             wait = min(wait, remaining) if retry else remaining
         wake_at = time.monotonic() + wait
         if running.reattempt is not None:
@@ -1484,19 +1549,22 @@ def _reattempt(
             return
         running.reattempt = None
         running.reattempt_at = 0
-    record = _read_record(store, session_id)
-    expiry = _expiry_timestamp(record)
-    if expiry is None or record.get("state") not in (_COMMITTABLE if record.get("arrival") else (RETRYABLE,)):
+    try:
+        record, expiry = _read_reattempt(store, session_id)
+    except SessionError:
+        _schedule_reattempt(store, session_id, committer, vault_root)
+        return
+    if expiry is None:
         return
     now = _now()
-    if expiry <= now:
+    if expiry <= now or record["state"] in (FAILED, COMMITTED):
         from .cli_ops import OpError
 
         try:
-            renewed = _expire(store, session_id, vault_root, now)
+            renewed = _expire(store, session_id, vault_root, now, strict=True)
         except Timeout:
             renewed = record
-        except (OpError, OSError, sqlite3.Error):
+        except (OpError, OSError, SessionError, sqlite3.Error):
             log.warning("expired upload session cleanup will retry", exc_info=True)
             renewed = record
         if renewed is not None:
@@ -1512,7 +1580,7 @@ def _reattempt(
 
 def _commit_locked(store: Path, session_id: str, committer: Committer, running: _Running,
                    vault_root: Path | None, *, linked: bool = False) -> None:
-    record = _read_record(store, session_id)
+    record = _read_record_at(store, session_id, strict=True)
     if record is None or record.get("state") not in _COMMITTABLE:
         return
     part = store / f"{session_id}.part"
@@ -1599,10 +1667,11 @@ def start_commit(session: Session, committer: Committer) -> None:
                 return
             # A failed worker can still hold its lock during cleanup; reuse the part wait budget.
             lock.acquire(timeout=_LOCK_WAIT_SECONDS)
-    except Timeout:
+    except (SessionError, Timeout):
+        _schedule_reattempt(session.store, session.id, committer, session.vault_root)
         return
     try:
-        record = _read_record(session.store, session.id)
+        record = _read_record_at(session.store, session.id, strict=True)
         if record is None or _expired(record, _now()) or not _can_start(session.store, record):
             lock.release()
             if record is not None and record.get("state") == RETRYABLE and _expired(record, _now()):
@@ -1627,19 +1696,26 @@ def start_commit(session: Session, committer: Committer) -> None:
         # Report a failure found under the lock even when GET captured the preceding attempt.
         if record["state"] == RETRYABLE:
             session.record = record
-        accepted = {**record, "state": COMMITTING}
-        accepted.pop("code", None)
-        accepted.pop("reason", None)
-        if not record.get("arrival"):
+        arrival = bool(record.get("arrival"))
+        if not arrival:
+            accepted = {**record, "state": COMMITTING}
+            accepted.pop("code", None)
+            accepted.pop("reason", None)
             _write_record(session.store, accepted)
         # Keep the request snapshot: a GET that observed a failed attempt still reports it once.
         context = contextvars.copy_context()
+        running = _running(session.id)
+        running.reattempt_expiry = _expiry_timestamp(record)
         threading.Thread(
             target=context.run,
-            args=(_commit, session.store, session.id, committer, lock, _running(session.id), session.vault_root),
+            args=(_commit, session.store, session.id, committer, lock, running, session.vault_root),
+            kwargs={"arrival": arrival},
             name=f"upload-session-commit-{session.id[:8]}",
             daemon=True,
         ).start()
+    except SessionError:
+        lock.release()
+        _schedule_reattempt(session.store, session.id, committer, session.vault_root)
     except BaseException:
         lock.release()
         raise

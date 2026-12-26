@@ -403,8 +403,11 @@ def _crash_send(env, issue, point):
             stop()
 
     def move(source, target, *args, **kwargs):
+        into_receipts = Path(target).parent == store / "receipts"
+        if point == "before_move" and into_receipts:
+            stop()
         rename(source, target, *args, **kwargs)
-        if point == "retired" and Path(target).parent == store / "receipts":
+        if point in ("retired", "retired_hold") and into_receipts:
             stop()
 
     def observe(kind, *args, **kwargs):
@@ -419,7 +422,7 @@ def _crash_send(env, issue, point):
         return result
 
     def refuse(*args, **kwargs):
-        if point in ("held", "remedy"):
+        if point in ("held", "remedy", "before_move", "retired_hold"):
             raise OSError("the save failed")
         raise OpError("INVALID_SOURCE", "refused", details={"committed": False})
 
@@ -432,7 +435,7 @@ def _crash_send(env, issue, point):
         patch.setattr(add, "add", store_source)
         if point == "retryable":
             _replace_leaf(patch, "capture_source", _busy)
-        if point in ("held", "remedy", "before_pin", "placed", "pin", "redeem"):
+        if point in ("held", "remedy", "before_move", "retired_hold", "before_pin", "placed", "pin", "redeem"):
             patch.setattr(client_artifacts, "_earlier_source", refuse)
             if point == "before_pin":
                 patch.setattr(write_intake_pins, "place", lambda *a, **k: stop())
@@ -444,13 +447,13 @@ def _crash_send(env, issue, point):
                     stop()
 
                 patch.setattr(write_intake_pins, "place", after_pin)
-            elif point not in ("held", "remedy"):
+            elif point in ("pin", "redeem"):
                 patch.setattr(write_intake_pins, "published", lambda *a, **k: stop())
         _send(env, _ticket(issue), b"sample")
 
 
-def _crash(env, issue, point):
-    child = multiprocessing.get_context("fork").Process(target=_crash_send, args=(env, issue, point))
+def _crash(env, issue, point, *, target=_crash_send):
+    child = multiprocessing.get_context("fork").Process(target=target, args=(env, issue, point))
     child.start()
     child.join(60)
     if child.is_alive():
@@ -564,8 +567,10 @@ def test_restart_after_source_write(upload_env, monkeypatch, protected, end):  #
             server_transfer.resume_upload_sessions(root)
             _drain(root, pending)
             status = _status(upload_env, name)
-            assert status["state"] == "unknown" and "cancel" not in status
-            assert status["outcome"] == "It may not have been saved; look for it before you send it again."
+            assert status["state"] in (("unknown",) if end == "cancel" else ("unknown", "saved"))
+            assert "cancel" not in status
+            if status["state"] == "unknown":
+                assert status["outcome"] == "It may not have been saved; look for it before you send it again."
         assert len(_stored(root, b"sample")) == 1
         signature = "binary_sha256: " + hashlib.sha256(b"sample").hexdigest()
         assert len([p for p in root.rglob("*.md") if signature in p.read_text(encoding="utf-8")]) == 1
@@ -726,7 +731,7 @@ def test_only_a_retired_session_releases_the_hold(upload_env, monkeypatch, cut):
         first.setattr(client_artifacts, "_earlier_source", refuse)
         reply = _send(upload_env, _ticket(issue), b"sample")
     assert failed and reply.status_code == 202
-    if cut == "status":
+    if cut in ("status", "unlink"):
         # The retired record can offer its remedy even if the secondary ticket write failed.
         assert reply.json()["diagnostics"]["file"] == _status(upload_env, name)["file"]
     else:
@@ -736,3 +741,178 @@ def test_only_a_retired_session_releases_the_hold(upload_env, monkeypatch, cut):
     assert status["state"] == "held"
     _save_source(upload_env, schema.load_source_schema(root), files=[status["file"]])
     assert _status(upload_env, name)["state"] == "saved" and len(_stored(root, b"sample")) == 1
+
+
+def test_timer_recovers_from_one_failed_record_read(upload_env, monkeypatch):  # noqa: F811
+    root = upload_env[0]
+    name, pending = _park(upload_env, monkeypatch)
+    failed = threading.Event()
+    read = Path.read_text
+
+    def fail_timer(path, *args, **kwargs):
+        if (path == pending.store / f"{pending.id}.json" and not failed.is_set()
+                and threading.current_thread().name.startswith("upload-session-reattempt-")):
+            failed.set()
+            raise OSError(errno.EIO, "one failed session read")
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fail_timer)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.1)
+    try:
+        upload_sessions._running(pending.id)
+        upload_sessions._schedule_reattempt(pending.store, pending.id, server_transfer._admitted_committer(root), root)
+        assert failed.wait(5)
+        deadline = time.monotonic() + 5
+        while upload_sessions.open_commit_count(root):
+            assert time.monotonic() < deadline, "the failed read stopped the timer"
+            time.sleep(0.05)
+        _drain(root, pending)
+        assert _status(upload_env, name)["state"] == "saved"
+    finally:
+        _stop(root)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+def test_receipt_move_leaves_part_and_credit_for_the_sweep(upload_env):  # noqa: F811
+    from contextlib import closing
+
+    from evermatter.state_paths import vault_state_dir
+
+    root = upload_env[0]
+    issue = _issue(upload_env)
+    name = issue["diagnostics"]["status"]
+    sid = upload_sessions.arrival_id(name)
+    store = upload_sessions._store(root, delegated=True)
+    part = store / f"{sid}.part"
+    # A vault without a disk floor does not allocate a credit, so seed the real ledger.
+    with closing(media_capacity._open_credits(vault_state_dir(root) / "upload-commit-credit.sqlite", create=True)) as conn:
+        media_capacity._set_credit(conn, sid, 4096)
+        _crash(upload_env, issue, "retired_hold")
+        status = _status(upload_env, name)
+        assert status["state"] == "held"
+        assert part.read_bytes() == b"sample" and media_capacity._credit_for(conn, sid) > 0
+        upload_sessions.sweep(root)
+        assert not part.exists() and media_capacity._credit_for(conn, sid) == 0
+        saved = _save_source(upload_env, schema.load_source_schema(root), files=[status["file"]])
+        assert saved["files"][0]["outcome"] == "stored", saved
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+def test_stop_before_receipt_move_leaves_a_part_to_rebuild_the_hold(upload_env, monkeypatch):  # noqa: F811
+    root = upload_env[0]
+    issue = _issue(upload_env)
+    name = issue["diagnostics"]["status"]
+    _crash(upload_env, issue, "before_move")
+    assert "file" not in _status(upload_env, name)
+    later = time.time() + held_uploads.HOLD_TTL_SECONDS + 1
+    monkeypatch.setattr(held_uploads, "_now", lambda: later)
+    server_transfer.resume_upload_sessions(root)
+    status = _status(upload_env, name)
+    assert status["state"] == "held", status
+    saved = _save_source(upload_env, schema.load_source_schema(root), files=[status["file"]])
+    assert saved["files"][0]["outcome"] == "stored", saved
+
+
+def _crash_retry_after_commit(env, pending, point):
+    log_event = writer_lease._log_mutation_event
+
+    def log_and_stop(kind, *args, **kwargs):
+        log_event(kind, *args, **kwargs)
+        if kind == point:
+            os._exit(73)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(writer_lease, "_log_mutation_event", log_and_stop)
+        server_transfer.resume_upload_sessions(env[0])
+        _drain(env[0], pending)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+@pytest.mark.parametrize("end", ["expiry", "logout"])
+def test_ended_retry_reports_its_saved_claim(upload_env, monkeypatch, end):  # noqa: F811
+    root, _, authority, bearer, _ = upload_env
+    name, pending = _park(upload_env, monkeypatch)
+    _crash(upload_env, pending, "terminal", target=_crash_retry_after_commit)
+    assert upload_sessions.arrival_record(root, name)["state"] == upload_sessions.RETRYABLE
+    if end == "expiry":
+        monkeypatch.setattr(upload_sessions, "_now", lambda: pending.expires + 1)
+    else:
+        assert asyncio.run(authority.revoke_bearer(bearer, reason="ended"))
+    try:
+        server_transfer.resume_upload_sessions(root)
+        _drain(root, pending)
+        status = _status(upload_env, name)
+        assert status["state"] == "saved", status
+        assert status["receipt"]["hash"] == hashlib.sha256(b"sample").hexdigest()
+        assert len(_stored(root, b"sample")) == 1
+    finally:
+        _stop(root)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+def test_applied_row_settles_without_its_ticket_status(upload_env, monkeypatch):  # noqa: F811
+    root, who, *_ = upload_env
+    issue = _issue(upload_env)
+    name = issue["diagnostics"]["status"]
+    _crash(upload_env, issue, "redeem")
+    session = upload_sessions.arrival_record(root, name)
+    write = private_state.write_record
+
+    def fail_saved_status(store, key, record, **kwargs):
+        if key == name and record.get("state") == "saved":
+            raise OSError(errno.EIO, "could not publish the saved status")
+        return write(store, key, record, **kwargs)
+
+    with monkeypatch.context() as fault, principal.request_scope(who):
+        fault.setattr(private_state, "write_record", fail_saved_status)
+        write_intake_redeem.redeem(root, session["kept_as"], None)
+    server_transfer.resume_upload_sessions(root)
+    status = _status(upload_env, name)
+    assert status["state"] == "saved", status
+    assert not list(upload_sessions._store(root, delegated=True).glob("*.part"))
+    assert len(_stored(root, b"sample")) == 1
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+def test_unreadable_custody_expires_without_a_remedy(upload_env, monkeypatch):  # noqa: F811
+    root = upload_env[0]
+    issue = _issue(upload_env)
+    name = issue["diagnostics"]["status"]
+    _crash(upload_env, issue, "pin")
+    record = upload_sessions.arrival_record(root, name)
+    # The clock crosses the deadline with the intake store still unreadable.
+
+    def cannot_read(*args, **kwargs):
+        raise OSError(errno.EIO, "cannot read intake")
+
+    monkeypatch.setattr(write_intake, "_bounded_receipt_snapshot", cannot_read)
+    monkeypatch.setattr(upload_sessions, "_now", lambda: record["expires"] + 1)
+    upload_sessions.sweep(root)
+    status = _status(upload_env, name)
+    assert status["state"] == "unknown" and "look for it" in status["outcome"], status
+    assert not list(upload_sessions._store(root, delegated=True).glob("*.part"))
+    assert not list(held_uploads._store(root).glob("*.bin"))
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="needs a forked test vault")
+def test_unreadable_session_does_not_expose_a_private_hold(upload_env, monkeypatch):  # noqa: F811
+    root = upload_env[0]
+    issue = _issue(upload_env)
+    name = issue["diagnostics"]["status"]
+    _crash(upload_env, issue, "remedy")
+    store = upload_sessions._store(root, delegated=True)
+    path = store / f"{upload_sessions.arrival_id(name)}.json"
+    read = Path.read_text
+
+    def unreadable(file, *args, **kwargs):
+        if file == path:
+            raise OSError(errno.EIO, "could not read the live session")
+        return read(file, *args, **kwargs)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "read_text", unreadable)
+        status = _status(upload_env, name)
+        assert status["state"] == "unknown" and "read this status again" in status["next"]
+        assert "file" not in status
+    server_transfer.resume_upload_sessions(root)
+    assert _status(upload_env, name)["state"] == "held"

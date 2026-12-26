@@ -650,7 +650,9 @@ def held_by(conn: sqlite3.Connection, *intake_ids: str) -> tuple[str, ...]:
     return tuple(pin for row in rows for pin in pinned_ids(row[0]))
 
 
-def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "missing", "unknown"]:
+def upload_custody(
+    vault_root: Path, ref: str, *, arrival: bool = False,
+) -> Literal["kept", "missing", "saved", "unknown"]:
     """Read whether a kept save still holds the single file of its parts upload."""
     from . import context_refs, write_intake, write_intake_kept
     from .cli_ops import OpError
@@ -664,6 +666,8 @@ def upload_custody(vault_root: Path, ref: str) -> Literal["kept", "missing", "un
             row = conn.execute("SELECT state, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
         if row is None:
             return "missing"
+        if arrival and row["state"] == write_intake.APPLIED:
+            return "saved"
         # A redeem may substitute another file. Only a receipt bound to this upload can prove it was saved.
         if row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED):  # nosemgrep: ep-word-membership -- intake states
             return "unknown"

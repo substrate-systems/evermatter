@@ -56,9 +56,11 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 
 - **WHEN** a timer or restart wakes a session
 - **THEN** the live session record alone decides whether another save may run
+- **AND** a failed timer read schedules another read with the usual back-off, capped at the last known deadline while it is still ahead
 - **AND** a stale status or a failed status write cannot authorize an attempt
 - **AND** a missing or expired ticket status cannot hide a session receipt or stop a retry
 - **AND** a recovered receipt answers the send as saved, even when the first reply was uncertain
+- **AND** an unreadable session asks the sender to check again before it reveals any held file
 - **AND** a ticket outside this path stays readable if the session directory cannot be read
 
 #### Scenario: A refusal needs a manual remedy
@@ -66,8 +68,10 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 - **WHEN** a refused save needs a held file or a kept save for redemption
 - **THEN** the worker durably ends retries with the intended intake reference before keeping the save
 - **AND** the kept row alone owns its pin and is visible, redeemable and dismissible immediately
-- **AND** after a stop a saved receipt takes precedence, then the named row, otherwise the worker verifies the hold or rebuilds it from the part for a fresh hour
-- **AND** the worker records the remedy before removing the part, releasing its reserved space and retiring the record
+- **AND** after a stop a saved receipt or an applied row counts as saved, a kept row supplies the remedy, and otherwise the worker verifies the hold or rebuilds it from the part for a fresh hour
+- **AND** the worker moves the record into receipts before publishing the held file, removing the part or releasing its reserved space
+- **AND** after a stop beyond the move the existing sweep removes the leftover part and its reservation
+- **AND** the worker checks the original deadline before rebuilding a hold and ends an unverifiable retirement as unknown at that deadline, removing its private bytes
 - **AND** the private hold stays unavailable until retirement and is removed on success or cancellation
 
 #### Scenario: The sender cancels a waiting copy
@@ -78,10 +82,11 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 - **AND** a different login gets the same answer for a busy upload and an absent one
 - **AND** a busy lock gives no acknowledgement of cancellation and no restart revives a cancelled session
 
-#### Scenario: A retry ends without a save
+#### Scenario: A retry can no longer run
 
-- **WHEN** the personal server finds the issuing login ended or the session expires before the save can run
-- **THEN** the status names the reason and the session releases its bytes
+- **WHEN** the personal server finds the issuing login ended, the deadline arrives or a failure ends the retries
+- **THEN** the session checks the original save's replay evidence and releases its bytes
+- **AND** proof of a commit or a stored result reads as saved, and only proof that nothing committed permits a failure to say the file was not saved
 - **AND** if the outcome is still uncertain, including on cancellation, the status says "It may not have been saved; look for it before you send it again."
 - **AND** a person sending again and uploads in parts retain their existing retry rules
 
