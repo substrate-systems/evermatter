@@ -789,7 +789,7 @@ def test_a_command_prints_plain_text_unless_it_prints_json(argv, shown, monkeypa
 
     def told(_argv) -> int:
         print(_CODED)
-        print(_CODED, file=sys.stderr)
+        sys.stderr.writelines([_CODED, "\n"])
         return 0
 
     monkeypatch.setattr(cli, "_COMMANDS", {"doctor": told, "intake": told})
