@@ -19,8 +19,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 1.13 In `tests/test_link_acquisition.py`, test "A link fetch says that it links no page". Assert that no lookup of a page runs, and that a known and an unknown name give equal replies.
 - [ ] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
 - [ ] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file and one with new text. Compare the restricted caller's reply with that of a second vault without the hidden link.
-- [ ] 1.16 In `tests/test_read_page_cited_by.py`, test "An empty citation list on a page read says what it counted". Assert that a continuation and a search hit keep their keys.
-- [ ] 1.17 In `native/test_cited_by_parity.py`, compare a page without citations in both engines, with and without a linked file. In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`.
+- [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
 
 ## 2. Code
 
@@ -31,7 +30,6 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 2.5 Resolve the names of an upload before its ticket is issued, for each tool. Carry the refs and the words of the call to the arriving save, and its answer back to the sender (design D5).
 - [ ] 2.6 Compare the pages of a repeat, and bound what `kept` names (design D6).
 - [ ] 2.7 Add the fixed sentence to the reply of a link fetch (design D10).
-- [ ] 2.8 Add the sentence beside an empty `cited_by` to the Python read and to the read engine, in one pull request (design D8).
 
 ## 3. Tool texts and contracts
 

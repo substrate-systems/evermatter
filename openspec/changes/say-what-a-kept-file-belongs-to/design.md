@@ -15,14 +15,14 @@ So the missing part is a field in the save, not a new kind of link.
 
 ## Goals and non-goals
 
-**Goals:** the outcomes of the requirements in the four spec deltas.
+**Goals:** the outcomes of the requirements in the three spec deltas.
 
 **Non-goals.** These keep their present behaviour:
 
 - the graph. `belongs_to` binds no relation, so `graph_context` does not show it;
 - files that were stored before this change, and files that arrive through `upload_files`;
 - a row in Records. A row is not a page, so `belongs_to` cannot name one;
-- `cited_by_count` on search hits;
+- `cited_by` on a page read, and `cited_by_count` on search hits (D8);
 - a client that cannot pass a file to a tool. Nothing here gives it a way to send one;
 - the hook that reminds an assistant of a shown picture, and the shipped skill. Their texts stay as they are.
 
@@ -104,13 +104,11 @@ A move rewrites pointer fields through the governed pointer write, also on appen
 
 One limit exists today and stays. A move leaves the old link in place when the new name would tell the readers of the file's page something hidden.
 
-### D8. What `cited_by` counts
+### D8. The citation count of a page read stays as it is
 
-`cited_by` counts rows in Records and items in plans. It counts no link in a text and no pointer in a frontmatter. A person's page that only files link therefore reads "count 0", as if nothing used it.
+`cited_by` counts rows in Records and items in plans. It counts no link in a text and no pointer in a frontmatter, so a person's page that only files link reads "count 0" there. The page's links are in the option `links` and in the inbound read, and both show the file.
 
-The smallest right change is the fixed sentence of "An empty citation list on a page read says what it counted". It needs no lookup, so it costs no time and tells nobody whether a link exists. Counting files in `cited_by` was rejected: a citation names a row and a field, and the cursor, the search hits and the engine all depend on that form.
-
-**The read engine must change with it.** The engine answers the same page reads, and a check compares whole replies. `Cited::reply` and `_with_cited_by` therefore gain the same constant in one pull request. A parity test holds the words together.
+Two ways to say this in `cited_by` were rejected here. Counting files changes what a citation is: it names a row and a field, and the cursor, the search hits and the read engine depend on that form. A fixed sentence beside an empty count would stand on many page reads that no file concerns, and the read engine would have to change with it. The count misses links in a text today as well, so this belongs in a change of its own.
 
 ### D9. What a restricted caller learns, path by path
 
@@ -121,7 +119,7 @@ The requirement is "A hidden page at either end of a link tells nothing". These 
 | The file's page, as text, raw or with `links` | That the page has a reference without an answer. The mark is the same for a hidden page and for one that never existed | `_strip_page_provenance`, `_strip_unanswered_provenance` |
 | The inbound read of a visible page | Nothing about a hidden file. A quoted line of a visible file has the same mark for a hidden neighbour | `op_list_inbound_links`, `_marked_fields` |
 | The inbound read of a hidden page | The answer for a missing page | `op_list_inbound_links` |
-| A page read of the person's page | `links` leaves out hidden files. The sentence beside `cited_by` is a constant | `link_summary`, `_with_cited_by` |
+| A page read of the person's page | `links` leaves out hidden files. | `link_summary` |
 | The reply of a save | One wording for missing, hidden and unlinkable. An ambiguous title lists visible candidates only | the function of D2 |
 | The answer to an upload | For a page that is gone or hidden, the words of the call, and never a title that the page got later | D5 |
 | The reply of a repeat | Only the caller's own pages and links that the caller may see | D6 |
@@ -150,22 +148,20 @@ The keep-unasked sentence of `save_source` gains "and name its people and work i
 - **Assistants leave the field out.** Nobody has shown yet that they fill it. The first step of the deciding run tests this before the release, and the tool texts change first when it fails.
 - **A wrong link.** An exact title can still belong to the wrong person. The controls of the deciding run allow no wrong link. A curation step takes one back.
 - **A title is misspelt.** The file is kept without the link, and the reply says so. An assistant may not act on that reply.
-- **The two engines differ for one release.** The shadow check would then report every page read with an empty `cited_by`. D8 puts both in one pull request.
 - **An older version reads a page with `belongs_to`.** The file and its page stay readable. A curation `edit` step cannot change the field there, because that version does not know it as a pointer.
 
 ## Order
 
 1. The registry entry, the function of D2, and the page writers.
 2. The replies, the waiting save, the upload and the repeat.
-3. The sentence beside `cited_by`, in both engines.
-4. The tool texts, the size limit and the generated contract files.
-5. The deciding run, then the release.
+3. The tool texts, the size limit and the generated contract files.
+4. The deciding run, then the release.
 
 All parts ship in one release. To undo the change, revert it. Pages keep their `belongs_to` lines, which remain valid links.
 
 ## Coverage
 
-A is the `attachment-source-ingestion` delta, D is `durable-source-capture`, G is `get-payload-shape` and P is `page-field-registry`.
+A is the `attachment-source-ingestion` delta, D is `durable-source-capture` and P is `page-field-registry`.
 
 | Requirement | Scenario | Task |
 |---|---|---|
@@ -224,12 +220,6 @@ A is the `attachment-source-ingestion` delta, D is `durable-source-capture`, G i
 | | A correction changes the pages | 1.15 |
 | | A correction names an unknown page | 1.15 |
 | | A carried link that the caller may not see | 1.15 |
-| G: An empty citation list on a page read says what it counted | Only a file links the page | 1.16 |
-| | Nothing links the page | 1.16 |
-| | The only link is hidden | 1.16 |
-| | A row cites the page | 1.16 |
-| | The citations are not ready | 1.16 |
-| | Both readers answer one page | 1.17 |
 
 ## Existing names
 
@@ -276,9 +266,7 @@ Each name was read at its line. Files without a folder are in `src/evermatter/`.
 | `acquire`, `_reply_for` | `link_acquisition.py` 706, 1096 | Start a link fetch, and give its reply |
 | `op_list_inbound_links`, `find_inbound_wikilinks`, `_underived_inbound` | `commands.py` 7343, `vault.py` 10963, 10774 | Read the inbound links, also of pages that are not derived yet |
 | `link_summary` | `link_summary.py` 24 | Gives the links of a page read with `links` |
-| `_with_cited_by`, `_cited_by_continuation` | `commands.py` 10181, 10205 | Add `cited_by` to a page read, and continue it |
 | `inbound_citations`, `for_hits`, `applies` | `page_citations.py` 101, 122, 227 | Read the citations of a page and of search hits |
-| `Cited::reply` | `native/read-engine/src/citations.rs` 94 | Gives `cited_by` in the read engine |
 | `_strip_page_provenance`, `_strip_unanswered_provenance`, `_marked_fields` | `governance/egress.py` 7692, 7747, 7794 | Remove or mark references that a caller may not follow |
 | `TOTAL_BUDGET`, limits of the save tools | `tests/test_tool_schema_budget.py` 205, 255, 258 | Limit the size of the tool texts |
 | `PROPERTIES` | `tests/test_no_answer_confirms_a_guess.py` 39 | The fields that the test of guesses fills |

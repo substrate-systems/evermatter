@@ -12,7 +12,6 @@ An assistant can write such a link today, but only with a second call that chang
 - Keep the file in every such case. The reply names what was linked and what was not, and how to link it later.
 - Check the names of an upload before the file is sent, and once more when it arrives.
 - Keep the links when the file's page is drawn again, moved or corrected, and when a named page moves.
-- Say on a page read what an empty `cited_by` counted, so that a page with a linked file does not read as unused.
 - Show a link only as far as the caller may see both pages.
 
 A file that is stored already gains no link, and files from before this change are not touched.
@@ -28,14 +27,12 @@ None.
 - `attachment-source-ingestion`: owns the field, the name rule, the replies, the upload rule, the life of a link and what a restricted caller learns.
 - `page-field-registry`: lists the shipped pointer fields, now with `belongs_to`.
 - `durable-source-capture`: says what a correction does with `belongs_to`.
-- `get-payload-shape`: owns the sentence beside an empty `cited_by`.
 
 ## Impact
 
 - **Code, writing:** both save tools, the page writers for Sources and Evidence, and the upload ticket with its arrival.
-- **Code, reading:** the shortened outcome of a waiting save, the page read and the read engine.
+- **Code, reading:** the shortened outcome of a waiting save.
 - **Store:** no new table, no store version, and nothing is derived again.
-- **Replies:** a save without `belongs_to` answers as before. A page read changes only where `cited_by` is empty.
+- **Replies:** a save without `belongs_to` answers as before. A page read does not change.
 - **Tool texts:** both save tools grow, so the shared size limit of the tool texts rises once.
-- **Order:** the engine and the Python page read change in one pull request (see `design.md`, "Order").
 - **Not in this change:** `upload_files`, links of earlier files, and relations in the graph.
