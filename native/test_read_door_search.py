@@ -9,7 +9,7 @@ import json
 
 import pytest
 import test_read_door_service as pages
-from read_door_service import result_of
+from read_door_service import REST_KEY, result_of
 from test_read_door_service import (
     answered,
     compared,
@@ -91,6 +91,68 @@ def searches(service) -> dict:
         "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
     }
+
+
+REST_SETTING = "EVERMATTER_READ_DOOR_ASK_MEMORY_REST"
+HOOK = {"query": "policy", "detail": "compact", "limit": 3, "mode": "hybrid"}
+
+
+def test_the_hooks_search_is_the_workers_rest_reply(service):
+    """Compare the whole HTTP body, including field order, links, notices and refusals."""
+    def post(path="search_memory", **arguments):
+        return lambda: service.post_rest(path, {"query": "policy", **arguments})
+
+    def request(method, *, local=False, **headers):
+        port = service.local_port if local else service.port
+        return service.ask(method, f"http://127.0.0.1:{port}/api/search_memory", headers=headers, json=HOOK)
+
+    calls = {
+        "hook": ("served", post(**HOOK)),
+        "local hook": ("served", lambda: request("POST", local=True, authorization=f"Bearer {service.owner}")),
+        "old path": ("served", post("ask_memory")),
+        "dataset": ("served", post(query="heron gauge")),
+        "type": ("served", post(types=["insight"])),
+        "limit": ("served", post(limit=1)),
+        "full": ("served", post(detail="full")),
+        "miss": ("served", post(query="gannet")),
+        "date": ("args_unported", post(filters={"page.updated": {"$gte": "2025-01-01"}})),
+        "collection": ("not_dispatched", post(collection="harbour")),
+        "mode": ("args_unported", post(mode="keyword")),
+        "bad parameter": ("not_dispatched", post(unknown=True)),
+        "no key": ("not_dispatched", lambda: request("POST")),
+    }
+    service.running(**{REST_SETTING: "on"})
+    assert service.through(search(service, "policy"))[1] == ""
+
+    def get():
+        return request("GET", authorization=f"Bearer {REST_KEY}")
+
+    before, way = service.through(get)
+    assert way == "" and before.status_code == 405
+    replies = same_from_both(service, calls, {REST_SETTING: "on"})
+    after = get()
+    assert before.status_code == after.status_code and before.content == after.content
+    assert replies["no key"][0] == 401
+    assert "UNKNOWN_PARAM" in replies["collection"][2] and "UNKNOWN_PARAM" in replies["bad parameter"][2]
+    for name in ("hook", "full"):
+        hits = json.loads(replies[name][2])["data"]["hits"]
+        assert hits and all("path" in hit and "id" not in hit for hit in hits)
+
+
+def test_the_shadow_compares_rest_searches_under_their_own_name(service):
+    service.running(**{REST_SETTING: "shadow"})
+
+    def ask():
+        return service.post_rest("search_memory", {**HOOK, "limit": 1})
+
+    found = compared(service, "ask_memory_rest", ask, "same", "differs")
+    assert found["same"]["count"] and not found["differs"]["count"], found
+    service.fault({"user_summary": "Another answer."})
+    try:
+        found = compared(service, "ask_memory_rest", ask, "differs")
+        assert "truth" in found["blocks_a_switch"], found
+    finally:
+        service.fault(None)
 
 
 def test_a_shadowed_search_gets_the_workers_reply_and_is_compared(service):

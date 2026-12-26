@@ -110,7 +110,7 @@ class Service:
         attempt = read_door.ATTEMPT.get()
         attempt.owners = True
         if scope["path"] != "/mcp":
-            attempt.command = read_door.RECALL_REST
+            attempt.command = DOOR.routes.paths[scope["path"]]
         attempt.served = await self._answer(scope, self.in_door, receive, send, self.engine, attempt)
 
     async def _worker(self, scope, receive, send):
@@ -270,6 +270,8 @@ def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not
 #: What the hook of a coding agent asks for, and a reply to it.
 HOOK, PACKET = "/api/recall_context", b'{"success": true, "data": {"map": {"stale": false}}}'
 ANOTHER_PACKET = PACKET.replace(b"false", b"true")
+SEARCH_PATH = "/api/search_memory"
+SEARCH_REPLY = b'{"success": true, "data": {"hits": [{"path": "A.md", "title": "North"}]}}'
 
 
 @pytest.fixture
@@ -291,10 +293,31 @@ def test_the_door_takes_half_of_the_hooks_limit_at_most():
     release, late = read_door_serve._PARTS_MS[read_door.RECALL_REST]
     assert read_door.budget_ms(read_door.RECALL_REST) - release - late >= 150, "the frame and the engine need some time"
     for name in read_door.COMMANDS:
-        if name != read_door.RECALL_REST:
+        if name not in read_door.REST_COMMANDS:
             assert read_door.silence_ms(name) == read_door.SILENCE_MS and name not in read_door_serve._PARTS_MS
     assert read_door.budget_ms(read_door.RECALL_REST, copy=True) == read_door.budget_ms(read_door.RECALL, copy=True)
     assert longest / 1000 < read_door_process.FINISH_SECONDS == (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
+
+
+def test_a_search_leaves_half_of_even_the_shortest_hook_wait(on, monkeypatch):
+    """Include the extra wait for a reply whose headers arrived before the deadline."""
+    name = read_door.SEARCH_REST
+    limit = min(retrieve_hook.REST_TIMEOUT_SECONDS, retrieve_hook._MIN_RUNG_SECONDS)
+    assert read_door.budget_ms(name) + 2 * read_door.silence_ms(name) + read_door.SEND_MS <= limit * 500
+    assert read_door.budget_ms(name) > read_door_serve.kept_ms(name)
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    on.engine = out_of_time
+    on.worker = lambda: SEARCH_REPLY
+
+    async def scenario():
+        async with on:
+            async with asyncio.timeout(limit):
+                assert await on.read(path=SEARCH_PATH, gets=SEARCH_REPLY) == "door_silent"
+            assert await on.read(path="/api/ask_memory", gets=SEARCH_REPLY) == "resting"
+            assert on.in_door == [SEARCH_PATH]
+
+    asyncio.run(scenario())
 
 
 def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
@@ -379,25 +402,35 @@ def test_a_request_that_came_at_once_has_the_whole_budget_of_its_command(name):
     assert attempt.late(read_door.SEND_MS), "the reply would come when the worker has the request"
 
 
-def test_a_wrong_reply_to_the_hook_takes_its_recall_from_the_door_and_leaves_the_mcp_one(hooks):
-    """Catches a wrong recall that the door goes on to serve, and one of the hook's that ends the door's answers to every
-    client."""
+@pytest.mark.parametrize(("name", "tool", "reply", "wrong"), [
+    (read_door.RECALL_REST, "recall_context", PACKET, ANOTHER_PACKET),
+    (read_door.SEARCH_REST, "search_memory", SEARCH_REPLY, SEARCH_REPLY.replace(b"North", b"South")),
+])
+def test_a_wrong_reply_to_the_hook_withdraws_both_paths_and_leaves_mcp(on, monkeypatch, name, tool, reply, wrong):
+    command = read_door.command_of(name)
+    for switch in (command, name):
+        monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{switch.upper()}", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door_serve.routes())
+    on.worker = lambda: reply
+    on.engine = lambda attempt: reply
+
     async def scenario():
-        async with hooks:
-            assert await hooks.read(path=HOOK, gets=PACKET) == "served"
-            assert (await hooks.compared(read_door.RECALL_REST))["same"]["count"] == 1
-            hooks.engine = lambda attempt: ANOTHER_PACKET
-            assert await hooks.read(path=HOOK, gets=ANOTHER_PACKET) == "served"
-            found = await hooks.compared(read_door.RECALL_REST)
+        async with on:
+            path = f"/api/{tool}"
+            assert await on.read(path=path, gets=reply) == "served"
+            assert (await on.compared(name))["same"]["count"] == 1
+            on.engine = lambda attempt: wrong
+            assert await on.read(path=path, gets=wrong) == "served"
+            found = await on.compared(name)
             assert found["differs"]["count"] == 1, found
-            hooks.engine = lambda attempt: PACKET
-            assert await hooks.read(path=HOOK, gets=PACKET) == "withdrawn"
-            assert await hooks.read(path="/api/activate_context", gets=PACKET) == "withdrawn"
-            assert await hooks.read("recall_context", gets=PACKET) == "served"
-            await hooks.compared()
+            on.engine = lambda attempt: reply
+            assert await on.read(path=path, gets=reply) == "withdrawn"
+            assert await on.read(path=f"/api/{command}", gets=reply) == "withdrawn"
+            assert await on.read(tool, gets=reply) == "served"
+            await on.compared()
 
     asyncio.run(scenario())
-    assert list(DOOR.status()["withdrawn"]) == [read_door.RECALL_REST]
+    assert list(DOOR.status()["withdrawn"]) == [name]
 
 
 def leaves_a_row(attempt):

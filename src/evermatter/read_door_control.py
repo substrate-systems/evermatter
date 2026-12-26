@@ -227,12 +227,14 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 working_set_heat.note_selection(
                     root, intent["paths"], intent["reason"], attribution=working_set_heat.Attribution(client=label))
             elif kind == "call":
-                row = intent["row"]
-                call_ledger.record_call(**row, facts=intent["facts"])
-                latency_watch.observe(**intent["watch"])
-                if intent["watch"]["surface"] == "rest":
-                    server_rest._log_rest_success(tool=row["tool"], duration_ms=round(row["duration_ms"], 2))  # noqa: SLF001
+                watch = intent["watch"]
+                if "row" in intent:
+                    call_ledger.record_call(**intent["row"], facts=intent["facts"])
+                latency_watch.observe(**watch)
+                if watch["surface"] == "rest":
+                    server_rest._log_rest_success(tool=watch["tool"], duration_ms=round(watch["total_ms"], 2))  # noqa: SLF001
                     return
+                row = intent["row"]
                 command_surface._log_tool_success(tool=row["tool"], duration_ms=row["duration_ms"])  # noqa: SLF001
                 runtime_readiness.get_silent_traffic_monitor().record_successful_tool_call()
     except Exception:  # noqa: BLE001 - a log row never breaks the link that carries the next one

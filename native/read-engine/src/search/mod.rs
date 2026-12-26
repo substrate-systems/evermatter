@@ -1,4 +1,4 @@
-//! The owner's search: MCP `search_memory` (`ask_memory`) with a query and a limit, answered from one store
+//! The owner's search over MCP or REST: `search_memory` (`ask_memory`) with a query and a limit, answered from one store
 //! snapshot (plan D1).
 //!
 //! Python is the oracle: `commands.op_ask_memory` reaches `find.find`, whose hybrid mode fuses the lanes of
@@ -229,10 +229,10 @@ pub struct Admitted {
     pictured: Option<Vec<f32>>,
 }
 
-/// The owner's request, at one of these `doors`, over a vault whose vocabularies the engine reads as the worker does.
+/// The owner's request, over MCP or REST, over a vault whose vocabularies the engine reads as the worker does.
 /// Recall asks for the same. It reads no store.
-pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), Reason> {
-    let read = read::admit_owner(request, doors)?;
+pub fn open(request: &Request) -> Result<(read::State, State), Reason> {
+    let read = read::admit_owner(request, &["mcp", "rest"])?;
     let search = request.state.get("search").and_then(|sent| State::deserialize(sent).ok()).ok_or(Reason::BadFrame)?;
     let vault = &read.vault;
     let root = Path::new(&vault.root);
@@ -273,7 +273,7 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
-    let (read, search) = open(request, &["mcp"])?;
+    let (read, search) = open(request)?;
     // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
         return Err(Reason::VectorLane);
@@ -1233,6 +1233,8 @@ impl Run<'_> {
         revision: Option<i64>,
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
+        // Only MCP calls page_names.name_released_reply. REST keeps the path at either detail level.
+        let mcp = reader.state.surface.kind == "mcp";
         let order = fused(selected.len(), self.found.len(), query.shown);
         selected.truncate(order.iter().filter(|place| matches!(place, Place::Page(_))).count());
         // A vault without collections says nothing of citations.
@@ -1272,7 +1274,7 @@ impl Run<'_> {
             let named = J::Str(read::page_id(written.as_deref(), path, &file));
             let signals = J::Obj(signals(path, ranks, *seen));
             let mut hit = vec![
-                if query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
+                if !mcp || query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
                 ("type".to_owned(), page_type.clone()),
                 ("title".to_owned(), J::str(&page.title)),
                 ("updated".to_owned(), J::str(&page.updated)),
@@ -1383,7 +1385,7 @@ impl Run<'_> {
                     records.extend(cited.records);
                 }
             }
-            if query.full {
+            if mcp && query.full {
                 hit.push(("id".to_owned(), named));
             }
             let hit = J::Obj(hit);

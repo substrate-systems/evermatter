@@ -202,7 +202,7 @@ def _commands() -> tuple[bool, list[commands_module.Command]]:
 
 
 def surface() -> capabilities.ActiveSurfaceDescriptor:
-    """The surface under which the facade runs a command. The read door rehearses a recall under it too."""
+    """The surface under which the facade runs a command and the read door rehearses REST reads."""
     expose_tier2, rest_commands = _commands()
     return capabilities.ActiveSurfaceDescriptor(
         surface="rest",
@@ -1040,6 +1040,9 @@ def register_rest_facade(
                     if row is not None:
                         # Before the wait below, which a caller who left can end: that call needs its row the most.
                         row.submit(**ended)
+                    elif (attempt := read_door.ATTEMPT.get()) is not None and attempt.served:
+                        # Searches have a latency observation but no REST ledger row.
+                        attempt.leave("call", watch=_watched(_cmd.name, **ended))
                     await run_in_threadpool(_observe_rest, _cmd.name, **ended)
 
         _served.__name__ = f"_api_{exposed_name}"

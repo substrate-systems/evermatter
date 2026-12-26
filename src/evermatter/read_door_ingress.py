@@ -35,9 +35,8 @@ COPIES = 8
 SAMPLE_PAUSE, MAP_PAUSE = 50, 10
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
-#: The names that rest after fewer. The hook of a coding agent stops asking for a while after two fetches in a row that
-#: took too long, so one late door is enough.
-_DEADLINES_OF = {read_door.RECALL_REST: 1}
+#: One late door is enough for the short waits of the hook. Each command rests independently.
+_DEADLINES_OF = dict.fromkeys(read_door.REST_COMMANDS, 1)
 REST_SECONDS = 600.0
 #: The rest after too little memory, which only comparisons take. It is several times the window of the kernel's `avg10`,
 #: which begins it, so the next read finds a stall that lasts. A longer rest would lose the comparisons of many reads to
@@ -45,7 +44,7 @@ REST_SECONDS = 600.0
 MEMORY_REST_SECONDS = 60.0
 #: The names whose rest is shorter unless the read that tries the door after it is late too. One late read in many begins
 #: a rest of theirs, so the long one would leave most of their reads to the worker although the door keeps up.
-_FIRST_REST_SECONDS_OF = {read_door.RECALL_REST: 60.0}
+_FIRST_REST_SECONDS_OF = dict.fromkeys(read_door.REST_COMMANDS, 60.0)
 #: The pass of a read that came during a rest. No door was asked.
 RESTING = "resting"
 _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons

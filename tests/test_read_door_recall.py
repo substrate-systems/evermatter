@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_hook_fetch_rows import KEY, _rows, built  # noqa: F401 - the fixture is used by name
 from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
@@ -816,14 +817,18 @@ def test_a_hooks_fetch_is_served_under_a_name_of_its_own(over_rest, recall, monk
     ("on", "off", 1, 0, 0, 0), ("off", "on", 0, 2, 0, 0), ("shadow", "off", 0, 0, 1, 0), ("off", "shadow", 0, 0, 0, 2),
     ("on", "shadow", 1, 0, 0, 2), ("shadow", "on", 0, 2, 1, 0),
 ])
-def test_the_two_paths_of_a_recall_belong_to_the_name_for_rest(
-    monkeypatch, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
+@pytest.mark.parametrize(("command", "tool", "name"), [
+    (read_door.RECALL, "recall_context", read_door.RECALL_REST),
+    (read_door.SEARCH, "search_memory", read_door.SEARCH_REST),
+])
+def test_the_two_paths_belong_to_the_name_for_rest(
+    monkeypatch, command, tool, name, mcp_mode, rest_mode, tools, paths, copied_tools, copied_paths,
 ):
-    """Catches a REST recall that counts for the MCP command, and with it for that command's switch."""
-    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", mcp_mode)
-    monkeypatch.setenv(OVER_REST, rest_mode)
-    both = {"/api/recall_context": read_door.RECALL_REST, "/api/activate_context": read_door.RECALL_REST}
-    one = {"recall_context": read_door.RECALL}
+    """A switch controls only its own surface, including copies."""
+    monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{command.upper()}", mcp_mode)
+    monkeypatch.setenv(f"EVERMATTER_READ_DOOR_{name.upper()}", rest_mode)
+    both = {f"/api/{tool}": name, f"/api/{command}": name}
+    one = {tool: command}
     assert read_door_serve.routes() == read_door.Routes(one if tools else {}, both if paths else {})
     assert read_door_serve.shadowed() == read_door.Routes(one if copied_tools else {}, both if copied_paths else {})
 
@@ -920,6 +925,40 @@ def test_nothing_is_read_in_the_door_for_a_caller_who_is_not_the_owner(over_rest
     monkeypatch.setattr(authorization_request, "verify_authorization_context", lambda *_, **__: read.append("context"))
     another_reader(monkeypatch)
     assert over_rest(**HOOK)[0] == "not_owner" and read == []
+
+
+def test_get_on_either_search_path_keeps_the_workers_method_refusal(built):  # noqa: F811
+    with TestClient(built.http_app()) as client:
+        for path in ("/api/search_memory", "/api/ask_memory"):
+            assert client.get(path, headers={"authorization": f"Bearer {KEY}"}).status_code == 405
+
+
+def test_only_the_owners_rest_search_reaches_the_engine(over_rest, monkeypatch, vault):
+    path = "/api/search_memory"
+    body = {"query": "Deploy", "detail": "compact", "limit": 3, "mode": "hybrid"}
+    assert over_rest(body, path)[0] == read_door.NOT_A_READ
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", "on")
+    monkeypatch.setitem(read_door.BUDGETS_MS, read_door.SEARCH_REST, 60_000)
+    assert over_rest(body, path, authorization="")[0] == "not_dispatched"
+    assert over_rest({**body, "unknown": True}, path)[0] == "not_dispatched"
+    with monkeypatch.context() as patch:
+        another_reader(patch)
+        assert over_rest(body, path)[0] == "not_owner"
+    assert over_rest.asked == []
+    over_rest.reply = {"hits": [{"path": PAGE, "title": "Deploy"}]}
+    over_rest.intents = [{"kind": "query_log", "top_k": [{"path": PAGE}]}]
+    way, reply = over_rest(body, path)
+    assert way == "served" and reply["data"]["hits"] == over_rest.reply["hits"]
+    [frame] = over_rest.asked
+    assert frame["args"] == {"query": "Deploy", "limit": 3}
+    assert frame["state"]["read"]["surface"]["kind"] == "rest"
+    assert not frame["state"]["read"]["surface"]["links_by_title"]
+    [call] = [item for item in over_rest.attempt.intents if item["kind"] == "call"]
+    assert "row" not in call
+    watched = []
+    monkeypatch.setattr(latency_watch, "observe", lambda **fields: watched.append(fields))
+    read_door_control._record(vault, call)
+    assert [(entry["tool"], entry["surface"]) for entry in watched] == [("ask_memory", "rest")]
 
 
 def test_a_session_fetch_that_wants_its_context_beside_the_level_is_served(over_rest):

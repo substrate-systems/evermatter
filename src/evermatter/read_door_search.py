@@ -13,10 +13,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from . import read_engine_client
+from . import read_door, read_engine_client
 from .read_door_serve import Pass
 
-COMMAND = "ask_memory"
+COMMAND = read_door.SEARCH
 
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:

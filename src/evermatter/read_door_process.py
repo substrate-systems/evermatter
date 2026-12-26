@@ -578,7 +578,7 @@ class Gate:
         if held is None or without_a_map and held.notice:
             if media_brakes.short_of_memory():
                 later.reason = "memory"
-            elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
+            elif scope["path"] != "/mcp" and command not in read_door.REST_COMMANDS:
                 later.reason = read_door_serve.unserved_surface(command, arguments)
             else:
                 # The application may listen for the caller's end while it answers. A copy has no caller.

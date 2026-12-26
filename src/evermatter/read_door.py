@@ -27,14 +27,14 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
-#: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
-#: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
-#: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
-#: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
+SEARCH = "ask_memory"
+#: Each REST name has its own switch, counts, rest and withdrawal. Rows and receipts use the command.
 RECALL_REST = "activate_context_rest"
+SEARCH_REST = "ask_memory_rest"
+REST_COMMANDS = {RECALL_REST: RECALL, SEARCH_REST: SEARCH}
+_REST_NAMES = {command: name for name, command in REST_COMMANDS.items()}
+COMMANDS = ("read_memory", "record_memory", SEARCH, RECALL, *REST_COMMANDS)
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
@@ -81,12 +81,14 @@ COPY_MS = 5000
 #: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
 #: wait for.
-BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
+# evermatter_retrieve_nudge._gather_with_lane caps search at REST_TIMEOUT_SECONDS (4 s), but can start
+# with only _MIN_RUNG_SECONDS (500 ms) left. Even a partial send gets at most half: 180 + 2 * 30 + 10.
+BUDGETS_MS = {SEARCH: 2000, RECALL: 2000, RECALL_REST: 300, SEARCH_REST: 180}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
 #: with ``SEND_MS`` for a reply on its way.
-SILENCES_MS = {RECALL_REST: 90}
+SILENCES_MS = {RECALL_REST: 90, SEARCH_REST: 30}
 #: What the door leaves of either wait for a finished reply to reach the ingress.
 SEND_MS = 10
 #: How long past its own part of the budget the engine may answer before the door gives it up.
@@ -126,12 +128,12 @@ def switch(command: str) -> str:
 
 def command_of(name: str | None) -> str | None:
     """The command that runs for one of ``COMMANDS``."""
-    return RECALL if name == RECALL_REST else name
+    return REST_COMMANDS.get(name, name) if name is not None else None
 
 
 def name_of(command: str, *, rest: bool) -> str:
     """The door's name for a command that is asked for over MCP, or over ``rest``."""
-    return RECALL_REST if rest and command == RECALL else command
+    return _REST_NAMES.get(command, command) if rest else command
 
 
 def commands_in(*modes: str) -> tuple[str, ...]:

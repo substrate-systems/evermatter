@@ -1832,15 +1832,16 @@ HOOK_PATHS = ("/api/recall_context", "/api/activate_context")
 
 @pytest.fixture
 def hooks(halves, monkeypatch):
-    """The two halves with a copy of each recall over REST, beside those of the MCP command."""
+    """The two halves with copies of the hook's requests."""
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ASK_MEMORY_REST", "shadow")
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST", "shadow")
     monkeypatch.setattr(DOOR, "shadowed", read_door_serve.shadowed())
     halves.upstream.advertise(None, DOOR.shadowed)
 
-    def answers(body):
+    def answers(body, name=read_door.RECALL_REST):
         def answer(attempt):
-            attempt.command = read_door.RECALL_REST
+            attempt.command = name
             return body
         halves.answer = answer
 
@@ -1850,23 +1851,28 @@ def hooks(halves, monkeypatch):
     return halves
 
 
-def test_the_shadow_runs_a_recall_over_rest_and_counts_it_under_its_own_name(hooks):
-    """Catches a hook's recall that nobody compares, a difference that nobody sees, and one of either surface that
-    forbids the switch of the other."""
+@pytest.mark.parametrize(("name", "paths", "reply", "wrong", "difference"), [
+    (read_door.RECALL_REST, HOOK_PATHS, RECALL, {**RECALL, "limits": ["One."]}, "$.reply.limits:extra"),
+    (read_door.SEARCH_REST, ("/api/search_memory", "/api/ask_memory"),
+     {"hits": [{"path": PAGE, "title": "North"}]}, {"hits": [{"path": PAGE, "title": "South"}]}, "$.reply.hits[].title:value"),
+])
+def test_the_shadow_counts_each_rest_command_under_its_own_name(hooks, name, paths, reply, wrong, difference):
+    """Catches a REST reply that nobody compares or that blocks the MCP switch."""
     async def scenario():
-        for path in HOOK_PATHS:
-            assert await hooks.read(enveloped(RECALL), path=path) is None
+        hooks.answers(enveloped(reply), name)
+        for path in paths:
+            assert await hooks.read(enveloped(reply), path=path) is None
         assert len(hooks.asked) == 2
-        hooks.answers(enveloped({**RECALL, "limits": ["One."]}))
-        await hooks.read(enveloped(RECALL), path=HOOK_PATHS[0])
+        hooks.answers(enveloped(wrong), name)
+        await hooks.read(enveloped(reply), path=paths[0])
         await hooks.read(path="/api/read_page")
 
     asyncio.run(scenario())
-    found = hooks.counted(read_door.RECALL_REST)
+    found = hooks.counted(name)
     assert (found["same"]["count"], found["differs"]["count"], found["handed_back"]) == (2, 1, {})
-    assert "$.reply.limits:extra" in found["blocks_a_switch"]
-    assert hooks.counted(read_door.RECALL) is None
-    assert hooks.counted()["handed_back"]["surface"]["count"] == 1, "every other read over REST stays the worker's"
+    assert difference in found["blocks_a_switch"]
+    assert hooks.counted(read_door.command_of(name)) is None
+    assert hooks.counted()["handed_back"]["surface"]["count"] == 1
 
 
 @pytest.mark.parametrize(("status", "body", "counts"), [

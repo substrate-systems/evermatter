@@ -255,7 +255,7 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
 
 @pytest.mark.parametrize(("command", "caller", "copy"), [
     ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 5000), ("record_memory", 1000, 5000),
-    (read_door.RECALL_REST, 300, 5000)])
+    (read_door.RECALL_REST, 300, 5000), (read_door.SEARCH_REST, 180, 5000)])
 def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
     """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
     guess which of the four limits is in force."""
