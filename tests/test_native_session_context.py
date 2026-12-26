@@ -973,7 +973,7 @@ def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
     if extra:
         assert "é" not in context
         assert "capture rules" in rule_line and "recall_context" in rule_line
-        assert "current turn" in rule_line and "response_detail='full'" in rule_line
+        assert "current turn" in rule_line and "`response_detail` to full" in rule_line
         assert "Omit `continuity`" in rule_line
     else:
         assert rule_line == rules

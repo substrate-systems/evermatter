@@ -273,8 +273,8 @@ _HOOK_CONTEXT_EXTRAS_CHARS = 800
 # (`_format_session_context`). "skills" is what stays of them then: their names.
 _SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
 _CONTEXT_CUT_LINE = (
-    "- More session context did not fit. Call `recall_context` for the current turn with `response_detail='full'`. "
-    "Omit `continuity`."
+    "- More session context did not fit. Call `recall_context` for the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
 )
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
@@ -288,12 +288,12 @@ _CAPTURE_POLICY_MAX_CHARS = 1600
 # unit and counts towards the native context cap, with its own allowance beside `say` and the working set.
 _CAPTURE_RULES_MAX_CHARS = 2400
 _CAPTURE_RULES_READ_DIRECTION = (
-    "For the capture rules, call `recall_context` with the current turn and `response_detail='full'`. "
-    "Omit `continuity`."
+    "For the capture rules, call `recall_context` with the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
 )
 _CONTEXT_READ_DIRECTION = (
-    "The recalled context did not fit. Call `recall_context` with the current turn and `response_detail='full'`. "
-    "Omit `continuity`."
+    "The recalled context did not fit. Call `recall_context` with the current turn. "
+    "Set `response_detail` to full. Omit `continuity`."
 )
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"

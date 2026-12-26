@@ -3235,7 +3235,7 @@ def test_crowded_working_set_fits_without_acknowledging_hidden_content(
     size = len(context.encode()) if client == "codex" else len(context)
     assert size <= 10_000
     assert policy["say"] in context and "vault.hosts" in context
-    assert rule[:20] not in context and "response_detail='full'" in context
+    assert rule[:20] not in context and "`response_detail` to full" in context
     assert "Omit `continuity`" in context
     if skill_count == 17:
         assert "Depot Ledger 0" in context and "skill-016" in context
