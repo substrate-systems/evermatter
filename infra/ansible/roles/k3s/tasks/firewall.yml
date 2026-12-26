@@ -104,7 +104,11 @@
       - k3s_api_netbird_interface is string
       - k3s_api_netbird_interface is match('^[A-Za-z0-9_.-]{1,15}\\Z')
       - k3s_api_netbird_interface not in ['.', '..']
-    fail_msg: k3s_api_netbird_interface must name the NetBird interface, such as wt0
+      - k3s_api_netbird_interface != (ansible_facts['default_ipv4']['interface'] | default(''))
+      - k3s_api_netbird_interface != (ansible_facts['default_ipv6']['interface'] | default(''))
+    fail_msg: >-
+      k3s_api_netbird_interface must name the NetBird interface, such as wt0,
+      and never the interface that carries this host's default route
 
 - name: Admit the K3s API over NetBird on the server only
   community.general.ufw:

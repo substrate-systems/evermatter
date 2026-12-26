@@ -995,6 +995,15 @@ def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_abou
     assert "already has 1 of these videos in memory" in video_research.find(vault, topic="pegs")["user_summary"]
     assert "already has 1 of these videos in memory" in _find(vault, topic="pegs")["user_summary"]
 
+    # A Source in a folder that the access file closes is not named, to the owner either.
+    closed = vault / "Knowledge Base/_access.yaml"
+    before = closed.read_text(encoding="utf-8") if closed.exists() else None
+    closed.write_text("excluded:\n  - Sources\n", encoding="utf-8")
+    for reply in (video_research.find(vault, topic="pegs"), _find(vault, topic="pegs")):
+        assert "already has" not in reply["user_summary"] and kept not in str(reply)
+    closed.unlink() if before is None else closed.write_text(before, encoding="utf-8")
+    assert "already has 1" in video_research.find(vault, topic="pegs")["user_summary"]
+
     # An index that cannot answer, and a Source that the caller may not read, both name nothing.
     monkeypatch.setattr(duplicates, "readable_page", lambda *_: None)
     assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])

@@ -998,7 +998,7 @@ def _hydration_propose(ctx: Context, row: dict[str, Any]) -> dict[str, Any] | No
     from .governance import egress
 
     # The request path's revalidation: contributors the caller cannot see spend no cap slot.
-    keep = egress.release_walk_filter(ctx.vault_root)
+    keep = egress.stored_row_filter(ctx.vault_root)
     kwargs = _hydration_kwargs(ctx, str(row.get("subject_path") or ""), keep)
     if kwargs is None:
         return None

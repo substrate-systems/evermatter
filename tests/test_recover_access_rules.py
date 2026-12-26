@@ -11,7 +11,7 @@ from _vault_backend import vault_backend as vault_backend
 from granted_writer import grant_writer
 from test_confined_writers import ACCESS_FILE, _call, _refused
 
-from evermatter import access
+from evermatter import access, recover_from_trash
 from evermatter.governance import principal
 
 KB = "Knowledge Base"
@@ -64,12 +64,12 @@ def linked(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         [trash] = [path for path in (vault / KB / "_trash").rglob(f"*__{folder}") if path.is_dir()] or [answer]
         return trash.relative_to(vault).as_posix()
 
-    return ask, drop
+    return ask, drop, writer
 
 
 @pytest.mark.parametrize("form", ["the folder itself", "another folder under its name"])
 def test_a_restricted_writer_restores_no_folder_over_the_place_of_the_rules(linked, vault, form):
-    ask, drop = linked
+    ask, drop, _writer = linked
     trash, place = drop("Rules"), {}
     if form == "the folder itself":
         (vault / trash / "deep/rules.yaml").write_text(OPENED, encoding="utf-8")
@@ -84,7 +84,7 @@ def test_a_restricted_writer_restores_no_folder_over_the_place_of_the_rules(link
 
 
 def test_a_restricted_writer_does_not_learn_which_folder_held_the_rules(linked, vault):
-    ask, drop = linked
+    ask, drop, _writer = linked
     drop("Rules"), drop("Plain")
 
     held = ask("writer", operation="create", kind="dir", path=f"{KB}/Notes/Rules")
@@ -96,7 +96,7 @@ def test_a_restricted_writer_does_not_learn_which_folder_held_the_rules(linked, 
 
 
 def test_an_ordinary_folder_and_the_folder_of_the_owner_come_back(linked, vault):
-    ask, drop = linked
+    ask, drop, _writer = linked
     plain, rules = drop("Plain"), drop("Rules")
 
     ask("writer", operation="recover", trash_path=plain)
@@ -106,6 +106,22 @@ def test_an_ordinary_folder_and_the_folder_of_the_owner_come_back(linked, vault)
     assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
 
 
+@pytest.mark.parametrize("holder", ["the disk", "the caller"])
+def test_the_place_of_the_rules_counts_whoever_names_it(linked, vault, holder):
+    """The store can hold a page or an original that the disk lacks, and the disk a file that the store does not own."""
+    _ask, _drop, writer = linked
+    trash, inside = f"{KB}/_trash/t/Rules", "deep/rules.yaml"
+    (vault / trash / "deep").mkdir(parents=True)
+    named = [f"{KB}/Notes/Rules/{inside}"]
+    with principal.request_scope(writer):
+        recover_from_trash._admit_inside(vault, trash, f"{KB}/Notes/Free", [f"{KB}/Notes/Free/{inside}"])
+        if holder == "the disk":
+            (vault / trash / inside).write_text(OPENED, encoding="utf-8")
+            named = []
+        with pytest.raises(recover_from_trash.RecoverError, match="WRITE_REFUSED"):
+            recover_from_trash._admit_inside(vault, trash, f"{KB}/Notes/Rules", named)
+
+
 def _link_rules_to(vault: Path, place: str) -> None:
     (vault / ACCESS_FILE).unlink()
     (vault / ACCESS_FILE).symlink_to(vault / place)
@@ -113,7 +129,7 @@ def _link_rules_to(vault: Path, place: str) -> None:
 
 
 def test_a_restricted_writer_saves_evidence_beside_the_rules_but_never_over_them(linked, vault):
-    ask, _drop = linked
+    ask, _drop, _writer = linked
     folder = f"{KB}/Evidence/case/letters"
     _link_rules_to(vault, f"{folder}/rules.yaml")
     case = {"scope": "case", "category": "letters"}
@@ -128,7 +144,7 @@ def test_a_restricted_writer_saves_evidence_beside_the_rules_but_never_over_them
 
 
 def test_a_revert_onto_the_place_of_the_rules_tells_a_restricted_writer_nothing_of_them(linked, vault):
-    ask, _drop = linked
+    ask, _drop, _writer = linked
     _link_rules_to(vault, LEFT)
 
     answer = ask("writer", operation="revert-reclassification", path=MOVED, reason="undo")
