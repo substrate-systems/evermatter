@@ -1325,16 +1325,23 @@ impl Reader<'_> {
     }
 
     /// The one page whose path has the hash `head`: the short id of a page that holds no id
-    /// (`page_names._paths_for_head`). Python looks through the pages that it finds titles in, loose files too.
-    fn hashed(&self, head: &str, loose: &Files) -> Result<String, Reason> {
-        self.titles_whole()?;
+    /// (`memory_refs.paths_by_path_head`), by a seek of the identity rows and never through the titles.
+    fn hashed(&self, head: &str) -> Result<String, Reason> {
+        // A store that no writer of this release has opened yet: Python answers it.
+        if !self.has_column("identities", "path_head")? {
+            return Err(Reason::NameUnresolved);
+        }
+        // An older release leaves out the head of a row that it writes. The waiting pages are at most
+        // `UNDERIVED_CAP` (`backlog_readable`), and the caller reads the id of the page found from its bytes.
         let mut pages = self.paths(
-            "SELECT path FROM wikilink_keys UNION SELECT path FROM store_derivation_queue WHERE operation = ?",
-            "derive",
+            "SELECT path FROM identities WHERE path_head = ?1 AND status <> 'valid' \
+             UNION SELECT path FROM identities WHERE path_head IS NULL AND status <> 'valid' \
+             UNION SELECT path FROM store_derivation_queue WHERE operation = 'derive'",
+            head,
         )?;
         pages.retain(|path| id_head(None, path) == head);
         match (pages.pop_first(), pages.is_empty()) {
-            (Some(path), true) if !loose.paths().any(|path| id_head(None, path) == head) => Ok(path),
+            (Some(path), true) => Ok(path),
             _ => Err(Reason::NameUnresolved),
         }
     }
@@ -1625,8 +1632,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 }
                 Resolved::Page(reader.found(&path)?)
             } else {
-                let files = Files::list(&state.loose_rule(), admitted.deadline)?;
-                let page = reader.found(&reader.hashed(head, &files)?)?;
+                let page = reader.found(&reader.hashed(head)?)?;
                 // A page that holds an id answers to that id alone.
                 if identity(&page.frontmatter, &state.names.identity_keys)? != Identity::Missing {
                     return Err(Reason::NameUnresolved);
@@ -2124,6 +2130,40 @@ mod tests {
         assert_eq!(governance_inert(&vault), Err(Reason::Governance), "another file than the worker loaded");
         fs::remove_file(&tiers).unwrap();
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Catches an engine that opens the id of a page without a stored id only once the titles are whole: the title
+    /// index here lacks a page. Also one that takes a page with an id, or an unknown head, for the page asked for.
+    #[test]
+    fn a_path_hash_names_its_page_while_the_titles_are_behind() {
+        let conn = Connection::open_in_memory().unwrap();
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        let reader = Reader { conn: &conn, control: &control, state: &state };
+        conn.execute_batch(
+            "CREATE TABLE pages(path); INSERT INTO pages VALUES ('Quay.md'), ('Pier.md');\
+             CREATE TABLE wikilink_keys(path, title_key, stem_key);\
+             CREATE TABLE store_derivation_queue(path, operation, claim);\
+             INSERT INTO store_derivation_queue VALUES ('Buoy.md', 'derive', '');\
+             CREATE TABLE identities(path, exomem_id, status);",
+        )
+        .unwrap();
+        let hashed = |path| reader.hashed(&id_head(None, path));
+        assert_eq!(hashed("Quay.md"), Err(Reason::NameUnresolved), "a store that no current writer has opened");
+        conn.execute_batch("ALTER TABLE identities ADD COLUMN path_head").unwrap();
+        for (path, status, head) in [
+            ("Quay.md", "missing", Some(id_head(None, "Quay.md"))),
+            ("Pier.md", "missing", None),
+            ("Mole.md", "valid", Some(id_head(None, "Mole.md"))),
+            ("New berth.md", "missing", Some(id_head(None, "Old berth.md"))),
+        ] {
+            conn.execute("INSERT INTO identities(path, status, path_head) VALUES (?, ?, ?)", (path, status, head)).unwrap();
+        }
+        assert_eq!(hashed("Quay.md"), Ok("Quay.md".into()));
+        assert_eq!(hashed("Pier.md"), Ok("Pier.md".into()), "a row that an older release wrote");
+        assert_eq!(hashed("Buoy.md"), Ok("Buoy.md".into()), "a page that waits for its rows");
+        assert_eq!(hashed("Mole.md"), Err(Reason::NameUnresolved), "a page with an id of its own");
+        assert_eq!(hashed("Reef.md"), Err(Reason::NameUnresolved), "no row, so Python looks further");
+        assert_eq!(hashed("Old berth.md"), Err(Reason::NameUnresolved), "a row that an older release moved");
     }
 
     /// Catches an engine that answers for a unit whose links Python shows, or of which Python says that it cannot tell.
