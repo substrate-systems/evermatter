@@ -31,6 +31,9 @@ _GRAPH_FULL_REBUILD_SEQUENCE_KEY = "graph_full_rebuild_sequence"
 #: debt at the same value".
 _GRAPH_FULL_REBUILD_MARKS_KEY = "graph_full_rebuild_marks"
 _GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY = "graph_full_rebuild_fatal_family:v1"
+#: Stands with a marker that a drain raised for a vault without any graph state. A save that queues behind the
+#: marker keeps it; debt of any other origin ends it, and the marker is an ordinary one from then on.
+_GRAPH_FULL_REBUILD_FIRST_BUILD_KEY = "graph_full_rebuild_first_build:v1"
 _PENDING_VISIBILITY_GENERATION_KEY = "pending_visibility_generation:v1"
 #: Set, in the transaction that rebuilds it, to the component names the table's
 #: CHECK accepts, so a release that adds a component widens the CHECK once.
@@ -1409,7 +1412,7 @@ def record_graph_debt_generation(vault_root: Path, *, generation: int) -> None:
 
 
 def mark_graph_full_rebuild(
-    vault_root: Path, *, generation: int, fatal_family: str | None = None,
+    vault_root: Path, *, generation: int, fatal_family: str | None = None, first_build: bool = False,
 ) -> None:
     """Record that a whole-vault rebuild is owed, at or after this generation."""
     if fatal_family is not None:
@@ -1461,7 +1464,16 @@ def mark_graph_full_rebuild(
                     (_GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY, fatal_family),
                 )
             elif current is None:
-                _discard_orphaned_fatal_family_locked(conn)
+                _discard_marker_companions_locked(conn)
+            if not first_build:
+                conn.execute(
+                    "DELETE FROM maintenance_state WHERE key = ?", (_GRAPH_FULL_REBUILD_FIRST_BUILD_KEY,)
+                )
+            elif current is None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO maintenance_state(key, value) VALUES (?, '1')",
+                    (_GRAPH_FULL_REBUILD_FIRST_BUILD_KEY,),
+                )
         except Exception:
             conn.rollback()
             raise
@@ -1496,7 +1508,7 @@ def advance_graph_full_rebuild(vault_root: Path, *, after_generation: int = 0) -
             sequence = int(rows.get(_GRAPH_FULL_REBUILD_SEQUENCE_KEY, 0))
             generation = max(current, sequence, int(after_generation)) + 1
             if _GRAPH_FULL_REBUILD_KEY not in rows:
-                _discard_orphaned_fatal_family_locked(conn)
+                _discard_marker_companions_locked(conn)
             conn.execute(
                 "INSERT INTO maintenance_state(key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1518,18 +1530,18 @@ def advance_graph_full_rebuild(vault_root: Path, *, after_generation: int = 0) -
     return generation
 
 
-def _discard_orphaned_fatal_family_locked(conn: sqlite3.Connection) -> None:
-    """Drop a fatal-family row that outlived its marker.
+def _discard_marker_companions_locked(conn: sqlite3.Connection) -> None:
+    """Drop the fatal-family and first-build rows that outlived their marker.
 
-    Retirement deletes the family with its marker, but an older release that
+    Retirement deletes both with their marker, but an older release that
     retires only the marker leaves the row behind after a downgrade. Raising
     new debt with no marker standing must not inherit that stale fence: a
     healthy sidecar that reuses the damaged file's identity would otherwise be
     refused as needing replacement.
     """
     conn.execute(
-        "DELETE FROM maintenance_state WHERE key = ?",
-        (_GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY,),
+        "DELETE FROM maintenance_state WHERE key IN (?, ?)",
+        (_GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY, _GRAPH_FULL_REBUILD_FIRST_BUILD_KEY),
     )
 
 
@@ -1544,6 +1556,7 @@ def _count_graph_full_rebuild_mark_locked(conn: sqlite3.Connection) -> None:
 class GraphFullRebuildDetails(NamedTuple):
     token: tuple[int, int]
     fatal_family: str | None  # Stable main-file identity, independent of content and times.
+    first_build: bool = False  # Raised by a drain for a vault without any graph state.
 
 
 class GraphFullRebuildStateUnavailable(RuntimeError):
@@ -1580,8 +1593,9 @@ def graph_full_rebuild_details(
             conn.execute("BEGIN")
             try:
                 rows = dict(conn.execute(
-                    "SELECT key, value FROM maintenance_state WHERE key IN (?, ?, ?)",
-                    (_GRAPH_FULL_REBUILD_KEY, _GRAPH_FULL_REBUILD_MARKS_KEY, _GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY),
+                    "SELECT key, value FROM maintenance_state WHERE key IN (?, ?, ?, ?)",
+                    (_GRAPH_FULL_REBUILD_KEY, _GRAPH_FULL_REBUILD_MARKS_KEY,
+                     _GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY, _GRAPH_FULL_REBUILD_FIRST_BUILD_KEY),
                 ))
             except sqlite3.OperationalError:
                 # A store from before maintenance markers could not hold one.
@@ -1594,7 +1608,7 @@ def graph_full_rebuild_details(
         fatal_family = rows.get(_GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY)
         if min(token) < 0 or (fatal_family is not None and not _is_digest(fatal_family)):
             raise ValueError("malformed graph rebuild marker")
-        return GraphFullRebuildDetails(token, fatal_family)
+        return GraphFullRebuildDetails(token, fatal_family, _GRAPH_FULL_REBUILD_FIRST_BUILD_KEY in rows)
     except (OSError, OpError, RuntimeError, sqlite3.Error, TypeError, ValueError) as error:
         raise GraphFullRebuildStateUnavailable("graph rebuild marker state is unavailable") from error
 
@@ -1643,8 +1657,9 @@ def retire_observed_graph_full_rebuild(
                 (_GRAPH_FULL_REBUILD_SEQUENCE_KEY, str(max(sequence, marker))),
             )
             conn.execute(
-                "DELETE FROM maintenance_state WHERE key IN (?, ?)",
-                (_GRAPH_FULL_REBUILD_KEY, _GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY),
+                "DELETE FROM maintenance_state WHERE key IN (?, ?, ?)",
+                (_GRAPH_FULL_REBUILD_KEY, _GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY,
+                 _GRAPH_FULL_REBUILD_FIRST_BUILD_KEY),
             )
         except Exception:
             conn.rollback()
@@ -1788,10 +1803,7 @@ def clear_graph_full_rebuild(vault_root: Path, *, generation: int | None = None)
                     (_GRAPH_FULL_REBUILD_KEY, int(generation)),
                 ).rowcount
             if changed:
-                conn.execute(
-                    "DELETE FROM maintenance_state WHERE key = ?",
-                    (_GRAPH_FULL_REBUILD_FATAL_FAMILY_KEY,),
-                )
+                _discard_marker_companions_locked(conn)
         except Exception:
             conn.rollback()
             raise

@@ -22,20 +22,23 @@ from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate
-from test_context_catalogue import _page, _seed, _topics, _write
+from test_context_catalogue import INSIGHTS, _page, _seed, _topics, _write
 from test_domain_profiles import _set_budgets
 
 from evermatter import (
+    commands,
     context_catalogue,
     deferred_index,
     delete_file,
     epistemic_graph,
+    file_watcher,
     find_corpus,
     graph_drain,
     graph_sync,
     index_sync,
     lexstore,
     note,
+    recover_from_trash,
     serving_vault,
     state_migration,
     unit_corrections,
@@ -431,6 +434,36 @@ def _served_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     graph_drain.stop(timeout=30)
 
 
+def _stopped_before_its_first_build(root: Path, monkeypatch: pytest.MonkeyPatch, meanwhile=lambda: None) -> None:
+    """A server's drain raised the marker of its first build and was in that build when the server stopped."""
+    _fast(monkeypatch)
+    building = threading.Event()
+
+    def cut_off(_self, **_options):
+        building.set()
+        graph_drain._stop.wait(600)
+        raise RuntimeError("the server stopped")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", cut_off)
+        graph_drain.start(root)
+        assert building.wait(600)
+        meanwhile()
+        graph_drain.stop(timeout=60)
+    assert not graph_drain.running()
+    assert deferred_index.graph_full_rebuild_pending(root) is not None
+    assert not epistemic_graph.sidecar_path(root).exists()
+
+
+def _trash_from_an_earlier_vault(root: Path, stem: str) -> str:
+    """A page in the trash of a vault that was copied here, so no graph state of the deletion came along."""
+    earlier = root.with_name(f"{root.name}-earlier")
+    page = _write(earlier, f"{INSIGHTS}/{stem}.md", f"---\ntype: insight\nstatus: draft\n---\n\n# {stem}\n")
+    deleted = delete_file.delete_file(earlier, path=page, confirm=True)
+    shutil.copytree(earlier / "Knowledge Base/_trash", root / "Knowledge Base/_trash")
+    return deleted.trash_path
+
+
 def _become(root: Path, monkeypatch: pytest.MonkeyPatch, process: str) -> None:
     """Make this process one that runs no graph drain: a command, or a server without one."""
     server = process != "command"
@@ -502,15 +535,116 @@ def test_where_no_drain_runs_the_first_act_builds_the_graph_as_if_none_had_been_
     assert _graph_pages(tmp_path) == pages
 
 
-@pytest.mark.parametrize("act", ["save", "deletion"])
+@pytest.mark.parametrize(
+    ("process", "act"),
+    [
+        ("command", "deletion"),
+        ("command", "restore"),
+        ("command", "evidence"),
+        ("server_with_the_drain_off", "deletion"),
+        ("server_with_the_drain_off", "restore"),
+        ("server_with_the_drain_off", "evidence"),
+        ("server_whose_drain_died", "deletion"),
+        ("server_whose_drain_could_not_start", "deletion"),
+    ],
+)
+@pytest.mark.parametrize("queued_meanwhile", [False, True], ids=["alone", "after_a_deletion_during_the_build"])
+def test_the_first_act_after_a_server_stopped_in_its_first_build_builds_the_graph(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float], process: str, act: str,
+    queued_meanwhile: bool,
+) -> None:
+    """No drain runs here to pay the marker which that server left, so the act may not leave the build to one."""
+    root = tmp_path / "vault"
+    old_page = _page(root, "old-kiln-log")
+    _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
+    trash_path = _trash_from_an_earlier_vault(root, "slab-roller")
+    other_page = _page(root, "old-wheel-log")
+    _stopped_before_its_first_build(root, monkeypatch, *([
+        lambda: _as_request(root, lambda: delete_file.delete_file(root, path=other_page, confirm=True))
+    ] if queued_meanwhile else []))
+    _become(root, monkeypatch, process)
+    every_build.clear()
+
+    _as_request(root, {
+        "deletion": lambda: delete_file.delete_file(root, path=old_page, confirm=True),
+        "restore": lambda: recover_from_trash.recover_from_trash(root, trash_path=trash_path),
+        "evidence": lambda: commands.op_preserve_evidence(
+            root, scope="Kiln", category="Logs", filename="firing.txt", content="Cone six at noon."
+        ),
+    }[act])
+
+    assert graph_sync.drain_active_rebuilds(timeout=600), "the wait of a command before it exits"
+    assert len(every_build) == 1
+    assert deferred_index.graph_full_rebuild_pending(root) is None
+    # The record that the deletion in the server queued stays for a later drain, as behind any marker.
+    assert _available(root) if queued_meanwhile else _settled(root)
+    pages = _graph_pages(root)
+    assert "glaze-firing-schedule" in pages
+    assert ("old-wheel-log" in pages) == (not queued_meanwhile)
+    assert ("old-kiln-log" in pages, "slab-roller" in pages) == (act != "deletion", act == "restore")
+    assert any("firing" in page and page != "glaze-firing-schedule" for page in pages) == (act == "evidence")
+
+
+def test_after_its_own_failed_build_a_command_leaves_the_marker_as_after_any_failed_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build that cannot finish is not tried again by every later command."""
+    old_pages = [_page(tmp_path, f"old-kiln-log-{number}") for number in range(3)]
+    _stopped_before_its_first_build(tmp_path, monkeypatch)
+    _become(tmp_path, monkeypatch, "command")
+    attempts: list[int] = []
+
+    def full_disk(_self, **_options):
+        attempts.append(1)
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(epistemic_graph.EpistemicGraphIndex, "_rebuild_all_off_boundary", full_disk)
+        for page in old_pages:
+            _as_request(tmp_path, lambda page=page: delete_file.delete_file(tmp_path, path=page, confirm=True))
+            assert graph_sync.drain_active_rebuilds(timeout=600)
+            assert len(attempts) == 1
+            assert deferred_index.graph_full_rebuild_pending(tmp_path) is not None
+
+
+def test_a_server_without_a_drain_leaves_the_marker_to_its_file_watcher_while_that_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_build: list[float]
+) -> None:
+    old_pages = [_page(tmp_path, f"old-kiln-log-{number}") for number in range(2)]
+    _stopped_before_its_first_build(tmp_path, monkeypatch)
+    _become(tmp_path, monkeypatch, "server_with_the_drain_off")
+    every_build.clear()
+    died = threading.Event()
+    watcher = file_watcher.FileWatcher(tmp_path)
+    monkeypatch.setattr(watcher, "_run_reconcile", died.wait)
+    watcher._start_reconcile_thread()
+    try:
+        _as_request(tmp_path, lambda: delete_file.delete_file(tmp_path, path=old_pages[0], confirm=True))
+        assert every_build == []
+        assert deferred_index.graph_full_rebuild_pending(tmp_path) is not None
+    finally:
+        died.set()
+        watcher._reconcile_thread.join(60)
+
+    _as_request(tmp_path, lambda: delete_file.delete_file(tmp_path, path=old_pages[1], confirm=True))
+    assert len(every_build) == 1
+    assert _available(tmp_path)
+    assert not _graph_pages(tmp_path) & {Path(page).stem for page in old_pages}
+
+
+@pytest.mark.parametrize(
+    ("built", "act"),
+    [(True, "save"), (True, "deletion"), (False, "deletion"), (False, "restore"), (False, "evidence")],
+)
 def test_the_first_real_command_after_a_server_stopped_builds_the_graph_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, act: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, built: bool, act: str
 ) -> None:
     root = tmp_path / "vault"
     shutil.copytree(Path(epistemic_graph.__file__).parent / "_scaffold/_Schema", root / "Knowledge Base/_Schema")
     assert state_migration.bootstrap_fresh_state(root)
     old_page = _page(root, "old-kiln-log")
-    _served_once(root, monkeypatch)
+    trash_path = _trash_from_an_earlier_vault(root, "slab-roller")
+    (_served_once if built else _stopped_before_its_first_build)(root, monkeypatch)
     _page(root, "glaze-firing-schedule", body=f"- [preference] {POSITION} ^cool\n")
     arguments = {
         "save": [
@@ -518,6 +652,11 @@ def test_the_first_real_command_after_a_server_stopped_builds_the_graph_itself(
             "Garden beans, see [[glaze-firing-schedule]].\n\n## Observations\n\n- [fact] Beans grow in the bed ^bed\n",
         ],
         "deletion": ["manage_memory_file", "--operation", "delete", "--path", old_page, "--confirm"],
+        "restore": ["manage_memory_file", "--operation", "recover", "--trash-path", trash_path],
+        "evidence": [
+            "preserve_evidence", "--scope", "Kiln", "--category", "Logs", "--filename", "firing.txt",
+            "--content", "Cone six at noon.",
+        ],
     }
 
     command = subprocess.run(
@@ -532,7 +671,9 @@ def test_the_first_real_command_after_a_server_stopped_builds_the_graph_itself(
     assert graph_sync.acknowledged_checkpoint(root) == graph_sync.GraphBuildOutcome.covering(saved)
     pages = _graph_pages(root)
     assert "glaze-firing-schedule" in pages
-    assert ("Garden beans" in pages, "old-kiln-log" in pages) == ((True, True) if act == "save" else (False, False))
+    assert ("Garden beans" in pages, "slab-roller" in pages) == (act == "save", act == "restore")
+    assert ("old-kiln-log" in pages) == (act != "deletion")
+    assert any("firing" in page and page != "glaze-firing-schedule" for page in pages) == (act == "evidence")
 
 
 def test_a_page_joins_its_topic_in_a_managed_server_when_the_recall_came_before_the_build(

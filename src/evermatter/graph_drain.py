@@ -478,7 +478,9 @@ def _request_full_rebuild(
         if deferred_index.graph_full_rebuild_pending(vault_root) is not None:
             return False
         generation = int(graph_sync.status(vault_root).get("generation") or 0)
-        deferred_index.mark_graph_full_rebuild(vault_root, generation=generation)
+        deferred_index.mark_graph_full_rebuild(
+            vault_root, generation=generation, first_build=cause == "sidecar_missing" and generation == 0
+        )
     except Exception:  # noqa: BLE001 - the graph stays unavailable, so the signal stays
         log.warning("graph drain: could not queue a rebuild for an unreadable graph")
         return False
