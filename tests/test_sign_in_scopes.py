@@ -59,7 +59,7 @@ async def _ask(client: httpx.AsyncClient, bearer: str, **arguments: Any) -> str:
 async def _from_before(authority: SessionAuthority, collection: str, key: str) -> None:
     """Store the record as a release that did not apply the scopes stored it."""
     stored = await authority._storage.get(key, collection=collection)
-    stored.pop("scopes_apply", None)
+    stored.pop("reads_only", None)
     await authority._storage.put(key, stored, collection=collection)
 
 
@@ -76,13 +76,26 @@ async def _signed_in(authority: SessionAuthority, how: str) -> str:
         bearer, record = await authority.issue(scopes=[READ], **WHO)
         await _from_before(authority, authority.sessions_collection, record.session_id)
         return bearer
-    scopes = [OFFLINE] if how == "renewal alone" else [OFFLINE, READ]
-    bearer, record, refresh = await authority.issue_offline(scopes=scopes, **WHO)
-    if how == "read alone, renewed, before scopes applied":
+    approved, *renewals = _RENEWED[how]
+    bearer, record, refresh = await authority.issue_offline(scopes=approved, **WHO)
+    if how.endswith("before scopes applied"):
         await _from_before(authority, authority.refresh_families_collection, record.family_id)
-    if how.startswith("read alone, renewed"):
-        bearer, _, _ = await authority.rotate_refresh(refresh, client_id=WHO["client_id"], scopes=scopes)
+    for scopes in renewals:
+        bearer, _, refresh = await authority.rotate_refresh(refresh, client_id=WHO["client_id"], scopes=scopes)
     return bearer
+
+
+#: The scopes the person approved, then the scopes that each renewal names.
+_RENEWED = {
+    "renewal alone": ([OFFLINE],),
+    "read alone, renewable": ([OFFLINE, READ],),
+    "read alone, renewed": ([OFFLINE, READ], [OFFLINE, READ]),
+    "read alone, renewed without naming it": ([OFFLINE, READ], [OFFLINE]),
+    "read alone, renewed twice without naming it": ([OFFLINE, READ], [OFFLINE], [OFFLINE]),
+    "read alone, renewed, before scopes applied": ([OFFLINE, READ], [OFFLINE, READ]),
+    "both scopes, renewed without naming them": ([OFFLINE, READ, WRITE], [OFFLINE]),
+    "both scopes, renewed for reading alone": ([OFFLINE, READ, WRITE], [OFFLINE, READ]),
+}
 
 
 _WRITES = {
@@ -93,6 +106,10 @@ _WRITES = {
     "read alone, for one hour": False,
     "read alone, renewable": False,
     "read alone, renewed": False,
+    "read alone, renewed without naming it": False,
+    "read alone, renewed twice without naming it": False,
+    "both scopes, renewed without naming them": True,
+    "both scopes, renewed for reading alone": False,
     "read alone, before scopes applied": True,
     "read alone, renewed, before scopes applied": True,
 }
@@ -114,7 +131,7 @@ async def test_an_app_writes_when_its_sign_in_allows_it(service: remote._Harness
         deleted = await _ask(client, bearer, operation="delete", path=f"{NOTES}/kept.txt", confirm=True)
 
     assert "kept.txt" in listed
-    assert "PLACEHOLDER" in checked and "SIGN_IN_READS_ONLY" not in listed + checked, checked
+    assert "draft_token" in checked and "SIGN_IN_READS_ONLY" not in listed + checked, checked
     assert not (vault / NOTES / "checked.md").exists()
     assert (made.exists(), kept.exists()) == ((True, False) if _WRITES[how] else (False, True)), (created, deleted)
     if not _WRITES[how]:
