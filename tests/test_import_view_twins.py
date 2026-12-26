@@ -389,9 +389,18 @@ def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file
         shown, missing = (json.dumps(_call(vault, guest, "read_memory", path=path)) for path in (report, absent))
         assert shown.replace(report[:-3], "<report>") == missing.replace(absent[:-3], "<report>")
         assert "Applied" in json.dumps(_call(vault, OWNER, "read_memory", path=report))
+    judged: list[str] = []
+    levels = adoption_run.egress.path_levels
+
+    def recorded(root: Path, basis: object, paths: object, *rest: object, **options: object) -> dict[str, int]:
+        judged.extend(paths)
+        return levels(root, basis, paths, *rest, **options)
+
+    monkeypatch.setattr(adoption_run.egress, "path_levels", recorded)
     told = json.dumps([_call(vault, guest, "browse_memory", path=f"{KB}/_Adoption"), _call(vault, guest, "browse_memory", path=KB),
-                       _call(vault, guest, "ask_memory", question="adoption run applied")])
+                       _call(vault, guest, "ask_memory", query="adoption run applied")])
     assert "-adoption-run-" not in told
+    assert not [path for path in judged if "-adoption-run-" in path]  # its name decides a report, so no view judges it
 
 
 TAGGED = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
@@ -460,11 +469,13 @@ def test_a_call_of_a_guest_judges_the_filed_pages_of_the_runs_that_it_shows(tmp_
     assert len(status["runs"]) == 2 and (status["adopted_files"], status["complete"]) == (None, False)
     assert not judged
     _studio(vault, READER, "status", run_id=first, view="full")
+    assert "not counted" not in _studio(vault, OWNER, "file", path=f"{STAGE}/one")["summary"]
     names = {name for name in ("alder", "birch", "cedar", "douglas") if any(name in path for path in judged)}
     assert names == {"alder", "birch"} and len(judged) == len(set(judged))
     for wanted, folder in (("one", "one"), ("two", "two")):
         judged.clear()
-        _studio(vault, READER, "file", path=f"{STAGE}/{folder}")
+        reply = _studio(vault, READER, "file", path=f"{STAGE}/{folder}")
+        assert "Pages that other callers filed are not counted" in reply["summary"], reply
         assert len(judged) == len(set(judged)) <= 2, (wanted, judged)
 
 

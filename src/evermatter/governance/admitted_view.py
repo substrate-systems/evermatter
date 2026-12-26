@@ -226,7 +226,11 @@ class AdmittedView:
         # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store
         # (`_active_grants_for_snapshot`): each page keeps its scope set's level and no grant raises it.
         granted = egress.session_grant_paths(self._root, basis) or frozenset()
-        return egress.path_levels(self._root, basis, wanted | granted)
+        held: frozenset[str] = frozenset()
+        if egress.caller_restricted(self._root, principal=basis.who):
+            held = scope_sets.owner_only_paths(conn)
+        levels = egress.path_levels(self._root, basis, (wanted | granted) - held)
+        return {**levels, **dict.fromkeys(held, egress.DISCLOSURE_MIN)}
 
     def close(self) -> None:
         """End the request's view and drop what it holds. A later `ensure_built` (a worker that kept the request's

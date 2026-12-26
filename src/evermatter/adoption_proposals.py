@@ -274,8 +274,8 @@ def _live_bindings(root: Path, run: dict, kind: str, payload: dict) -> dict:
     """Bindings computed from live disk state: run fingerprint + per-source hash."""
     sources: dict[str, str] = {}
     for path in _binding_source_paths(kind, payload):
-        # The hash of a page that is hidden from this caller would confirm the page and its text.
-        if not path or _hidden_page(root, path):
+        # The hash of a page that this caller cannot open, also through a link, would confirm the page and its text.
+        if not path or not _page_exists(root, path):
             continue
         digest = _hash_file(root, path)
         if digest is not None:

@@ -70,7 +70,7 @@ from . import (
 from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
-from .governance import egress, raw_protection
+from .governance import egress, lifecycle, raw_protection
 from .governance.principal import effective_principal
 from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
@@ -1507,6 +1507,7 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     if keeps is None:
         return lambda _path: False
     ruled = _pages_can_be_hidden(root)
+    withdrawn = egress.release_basis(root, reads_pages=False).tombstones
 
     @functools.cache
     def filed() -> dict[str, tuple[int, str]]:
@@ -1522,8 +1523,9 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     def seen(number: int) -> frozenset[str]:
         indexable = access.indexable_filter(root)[1]
         pages = {page for run, page in filed().values() if run == number and (indexable is None or indexable(page))}
-        # Else only the mark in its name protects a page, so no other page has to be judged.
-        plain = frozenset() if ruled else frozenset(page for page in pages if not raw_protection.marked(page))
+        # Else only a protected name or its withdrawal hides a page, so no other page has to be judged.
+        plain = frozenset() if ruled else frozenset(
+            page for page in pages if not raw_protection.marked(page) and not lifecycle.is_tombstoned_in(withdrawn, page))
         shown = egress.admitted(keeps, sorted(pages - plain), kept=True)
         # A vault without rules admits a path that no page has, and the page may have moved into a closed folder.
         return plain | {page for page in shown if store_read.holds_file(root, page)}
@@ -6199,16 +6201,21 @@ def _files(count: int) -> str:
     return f"{count} file" if count == 1 else f"{count} files"
 
 
-def _filing_summary(filing: str, filed: int, skipped: int, failed: int, remaining: int, partial: int = 0) -> str:
+def _filing_summary(
+    filing: str, filed: int, skipped: int, failed: int, remaining: int, partial: int = 0, *, whole: bool = True,
+) -> str:
     """One sentence built from the counts and nothing else: it claims no more than the outcomes record.
 
     It names the skipped duplicates only when there are some, so an import without any reads as before. It names an
-    app export that was read in part, so a `done` import never reads as one with every item filed.
+    app export that was read in part, so a `done` import never reads as one with every item filed. Without `whole`
+    the counts are of the caller's own pages (`_counted_runs`), and the sentence says so.
     """
     duplicates = f"{skipped} duplicate{'' if skipped == 1 else 's'} skipped, " if skipped else ""
     counts = f"{_files(filed)} filed, {duplicates}{failed} failed, {remaining} left"
     if partial:
         counts += f"; {partial} export{' was' if partial == 1 else 's were'} read in part"
+    if not whole:
+        counts += ". Pages that other callers filed are not counted"
     if filing == _DONE:
         return f"Filing is done: {counts}."
     return f"Filing is {filing}: {counts}."
@@ -6254,9 +6261,9 @@ def _tallies_in_view(root: Path, run: dict, tallies: Iterable[_Tally]) -> list[_
 def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict | None = None) -> dict:
     """The compact reply of a `file` call: where the import stands, what comes next and what only the person can do.
 
-    `progress` and `summary` count the whole import: every page of every scan of its folder, with each file's
-    newest outcome, so a file that a new scan finds filed already counts once. A `done` reply's `filed` holds the
-    stage's residual and, under `last_finished_page`, what the last `finish` reported about its own page alone.
+    `progress` and `summary` count the whole import, or for a restricted caller the pages that `_counted_runs` names:
+    every page of every scan of its folder, with each file's newest outcome, so a file that a new scan finds filed
+    already counts once. A `done` reply's `filed` holds the stage's residual and, under `last_finished_page`, what the last `finish` reported about its own page alone.
     """
     if stop is not None:
         # A step that raised may have saved the page before it did: only the stored page says where it stands.
@@ -6264,6 +6271,7 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     filing, derived, space = _filing_state(root, store, run)
     if stop is not None:
         filing, derived = _STOPPED, stop
+    counted = _counted_runs(root, run)
     scans = _tallies_in_view(root, run, store.tallies_at(run["source_root"], current=run))
     seen = in_view(root, run, residual=False)
     newest = {path: marks for tally in scans for path, marks in tally.outcomes.items()}
@@ -6285,7 +6293,8 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     position = _page_position(seen)
     if expansion is not None and expansion.sidecars == export_sidecars.WORKING:
         # Inventory already counts these files until selection sets them aside.
-        remaining += sum(_waiting(root, page) for page in (run, *_earlier_pages(store, run)))
+        remaining += sum(_waiting(root, page) for page in (run, *_earlier_pages(store, run))
+                         if counted(page.get(_SCANNED_FOR), page is run))
         # Show movement without publishing the path last examined by the pass.
         position["sidecar_progress"] = hashlib.sha256(expansion.sidecar_cursor.encode("utf-8", errors="surrogatepass")).hexdigest()
     if expansion is not None and expansion.held:
@@ -6304,7 +6313,8 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
             **dict(zip(FILING_COUNTS, (filed, skipped, failed, remaining, pages_done), strict=True)),
             "page": position,
         },
-        "summary": _filing_summary(filing, filed, skipped, failed, remaining, expansion.partial if expansion else 0),
+        "summary": _filing_summary(filing, filed, skipped, failed, remaining, expansion.partial if expansion else 0,
+                                   whole=counted("", False)),
     }
     if derived is not None:
         reply["stop"] = derived
@@ -6326,7 +6336,7 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
         from . import table_calls
 
         # Every file that a counted run of the import filed, in the order it was filed: each outcome records when.
-        hidden, counted = _restricted_view(root, run["source_root"]), _counted_runs(root, run)
+        hidden = _restricted_view(root, run["source_root"])
         filed_files = sorted(
             (str(outcome.get("at") or ""), Path(path).name, outcome["target_path"], outcome.get("artifact_path"))
             for page in (store.runs_of_stage(stage_id) if stage_id is not None else pages)

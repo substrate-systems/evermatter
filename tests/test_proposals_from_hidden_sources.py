@@ -141,6 +141,14 @@ def test_a_proposal_that_names_a_hidden_page_is_checked_as_one_that_names_no_pag
 
     # The hidden Source has another file name than the hidden page, and no answer may give either.
     assert answers("").replace("marmot plan", "<name>") == answers("no such page")
+    # A link in an open folder is no way around it.
+    door = vault / NOTES / "door.md"
+    try:
+        door.symlink_to(vault / page)
+    except OSError:
+        return  # Windows refuses a link without a privilege.
+    with library_scope() if who is None else request_scope(who):
+        assert not adoption_proposals._live_bindings(vault, {}, "supersession", {"old_path": f"{NOTES}/door.md"})["sources"]
 
 
 def test_a_guest_who_repeats_a_proposal_of_the_owner_gets_one_of_their_own(tmp_path: Path) -> None:
