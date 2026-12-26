@@ -323,3 +323,26 @@ def test_member_pool_keeps_labels_that_do_not_require_filesystem_extraction(vaul
     assert manifest is not None
     family = vault / "Knowledge Base" / "Evidence" / "Device" / "Exports"
     assert {member["path"]: gzip.decompress((family / member["blob"]).read_bytes()) for member in manifest.members} == expected
+
+
+@pytest.mark.parametrize(("method", "name"), [(zipfile.ZIP_BZIP2, "bzip2"), (zipfile.ZIP_LZMA, "lzma")])
+def test_a_member_is_stored_or_deflated(method, name):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("export/day.json", b"{}")
+        archive.writestr("export/night.json", b"{}", compress_type=method)
+
+    with zipfile.ZipFile(buffer) as archive, pytest.raises(archive_members.ArchiveError, match=name) as refused:
+        archive_members.central_directory(archive)
+    assert (refused.value.code, refused.value.member) == (archive_members.INVALID, "export/night.json")
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED])
+def test_an_ordinary_export_is_read(method):
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", method) as archive:
+        archive.writestr("export/day.json", b"{}")
+
+    with zipfile.ZipFile(buffer) as archive:
+        (entry,) = archive_members.central_directory(archive)
+        assert b"".join(archive_members.member_chunks(archive, entry)) == b"{}"
