@@ -59,7 +59,7 @@ What a picture means SHALL be saved as who is in it, when, why the person showed
 
 ### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
 
-At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that carries the client's mark for a pasted picture, when its mode is `mcp` or `working_set`. The option `--activation-mode` or `EVERMATTER_RETRIEVE_INJECT` sets the mode. In its default mode, which adds a reminder only, and in any other mode the hook SHALL NOT add the text. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. A prompt without the mark SHALL NOT carry it, nor any prompt while the level that the hook knows is `light` or `off`.
+At `balanced` and `maximal`, in its modes `mcp` and `working_set`, the prompt hook SHALL add one text to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. It SHALL NOT add it to a prompt without the mark, in another mode, or while the level that it knows is `light` or `off`.
 
 #### Scenario: The whole prompt is a picture
 
@@ -68,7 +68,7 @@ At `balanced` and `maximal`, the prompt hook SHALL add one text to a prompt that
 
 #### Scenario: The hook runs in its default mode
 
-- **WHEN** neither the option nor the variable sets a mode, and the person sends a pasted picture
+- **WHEN** neither the option `--activation-mode` nor `EVERMATTER_RETRIEVE_INJECT` sets a mode, so that the hook adds a reminder only, and the person sends a pasted picture
 - **THEN** the hook does not add the picture text
 
 #### Scenario: A prompt speaks of an image
@@ -120,7 +120,7 @@ For the send command, a save SHALL mean a call of `save_source` or `save_evidenc
 
 ### Requirement: The hook adds no command that it cannot make certain
 
-The tool-result hook of Claude Code SHALL add no command when the client marks the reply as an error, or the reply holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket is missing or holds a character that the reference does not allow. It SHALL add none when it cannot read the reference, when the block is not set up and cannot be written, or when it does not act at all.
+The tool-result hook of Claude Code SHALL add no command when the reply is marked as an error or holds two different sends. It SHALL add none when the path of the save names no file, or one that the upload block can open as another file. It SHALL add none when the address or ticket is missing or holds a character that the reference does not allow. It SHALL add none when it cannot read the reference, when the block is not set up and cannot be written, or when it does not act at all.
 
 #### Scenario: A ticket with a quote
 
@@ -129,7 +129,7 @@ The tool-result hook of Claude Code SHALL add no command when the client marks t
 
 #### Scenario: The reply names no single file to send
 
-- **WHEN** the client marks the reply as an error, or the reply holds two different sends, or the path of the save is relative or names no file
+- **WHEN** the reply is marked as an error, or holds two different sends, or the path of the save is relative or names no file
 - **THEN** the hook adds no command
 
 #### Scenario: A Windows path without its drive
