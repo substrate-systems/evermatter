@@ -2,94 +2,86 @@
 
 ## Context
 
-`fitted_recall` cuts a compact recall. Before the cut it takes the room of the save notices off the size, in the longest of four forms. It tries a shorter form only when the reply then holds more of what the turn reached. The standing lines do not count there, so the notices keep their length while wishes go.
+`fitted_recall` cuts a compact recall. Before the cut it takes the room of the save notices off the size, in the longest of four forms: whole, without refusals, without redeem calls and settle steps, without titles. `_finds` compares what the reply then holds, and a shorter form is taken only when the reply holds more leads, rules or rows. Standing lines do not count there.
 
-`recall_fit` cuts the rest in one fixed order. The shortest form of the saving policy is a part of the status and stands outside that order. The key `durable` comes into the shortest form with the change `keep-an-idea-said-in-passing`, and so it stands outside the order too.
+`recall_fit` cuts the rest in one fixed order. The shortest form of the saving policy is a part of the status and stands outside that order, and the key `durable` stands in it since `keep-an-idea-said-in-passing`.
 
 A caller on Evermatter Cloud gets no `save_notice`. Its counts and names are in the block alone.
 
+**Wish**, in this change: a stance line in the first half of the stance's own bound (item 28 of "The complete order"). The other stance lines and the profile entries are owed lines, but no wishes.
+
 ## Goals and non-goals
 
-Goals: a cut reply loses as few standing lines as possible to these two texts, and nobody loses the news that a save failed.
+Goals: old failures cost no wish on a full day; no other notice costs a wish while it has a shorter form; nobody loses the news that a save failed or is not confirmed.
 
-Non-goals: what counts as failed, how a save is cleared, how long a save is named, and the notices of every other reply.
+Non-goals: new words for a state that asks the person or the agent to do something, what counts as failed, how a save is cleared, how long it is named, and the notices of every other reply.
 
 ## Decisions
 
-### 1. Two forms and no level between them
-
-A reply that is not cut beside the whole notices keeps them. Every other compact reply gets the short field, also when only the saving policy was shortened. The levels between go, because each of them would need the same rules for reading back, and each of them takes room that a standing line could have.
-
-"Every cut reply" is simpler than "when a find or a wish needs the room": the form no longer depends on what the cut could win, so a reply is cut twice at most, and two processes choose the same form from the same packet.
-
-### 2. One field with two counts
-
-With saves to report and nothing to name, the field is:
+### 1. One sentence for old failures, and only for them
 
 ```json
-{"failed": 3, "unconfirmed": 1, "summary": "Tell the person only beside a save or if asked. Before you call one saved or resend it: inspect_memory(operation='review.queued_write')"}
+{"unsettled_writes": {"summary": "3+ saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write", "diagnostics": {"other_logins_failed": 2}}}
 ```
 
-- The two numbers stay apart, because a failed save is known not to be stored and an unconfirmed one may be stored.
-- The sentence is the same for every number. To look first is right for a failed save too, because the review says what to correct.
-- Queued saves count under `unconfirmed`, as in today's sentence.
-- The numbers come from the notice where the caller has one, and otherwise from the block. The block's facts have no number of unconfirmed saves today, so they get one.
-- When the kept saves are full, today's sentence on that follows the summary.
+A failure past its window has no title, no reference and no refusal in today's texts either. What they still say is a count, a route and the request to leave it out of an answer about something else. The sentence says the same once. So this state can be short without taking away anything that protects against a second copy.
 
-### 3. The newest save keeps its name
+- The seven days are in the sentence because an older failure is no longer counted. That takes the place of the sentence on older saves in the review, which is due only beside saves that the notice names.
+- The plus sign means "at least" and stands there only when the caller's list may leave out saves of older access identifiers. It takes the place of `coverage: partial` and its explaining text; the review gives both.
+- The call has the short spelling that the hooks use already. The whole field has a length limit that the measurement of task 5.3 sets, and this wording meets it with two digits in both numbers.
+- `diagnostics.other_logins_failed` stays as a number, and not in the sentence, because the agent repeats the sentence and no chat can act on another login's save. The next step beside it is left out in this field only: it is a command for the machine that holds the vault, and every reply with today's notices gives it.
+- Each field keeps its own count: the block's per login, the notice's per client registration.
 
-```json
-{"failed": 2, "unconfirmed": 0, "newest": {"title": "Bread for the week", "state": "failed", "why": "baked_on: not a date", "ref": "…"}, "summary": "Tell the person of the newest one. Before you call one saved or resend it: inspect_memory(operation='review.queued_write')"}
-```
+### 2. Every other state keeps its words
 
-A kept save has `redeem` with its whole call in the place of `ref`. The call holds the reference, so the reference does not stand twice.
+A failure inside its window, an unconfirmed save of any age, a landed save whose follow-up failed, a waiting queued save, a full kept cap, a failure that no login owns yet and a read that did not end keep today's texts and today's shorter forms. One short text for these too was tried on paper. It would drop the words that keep an unconfirmed save from being sent twice, and it would need new rules for each state.
 
-The title is cut after 60 characters and the reason after 100, each with a mark that it was cut. Today's limits are longer, and at these a single name can cost several wishes. What to change about the save is never shown in part: when it does not fit in the reason, the review gives it.
+### 3. A wish makes a shorter form step in
 
-Only one save is named. A second name takes the room of a wish, and it adds little: the person hears that saves failed, the count says how many, and the review names each. The newest is the one that the person most likely still has in mind.
+`_finds` compares in this order: a find or a rule at all, as today; then the rules in force, the first two leads and the wishes; then today's counts. The longest form with the best result is taken. So:
 
-### 4. An unconfirmed save is named only while it is new
+- a shorter form steps in for a wish and never costs a rule or one of the first two leads;
+- the form without titles steps in for a wish too. The count, the way to the review and the sentence on unconfirmed saves stay in every form, and "for a find without room, titles yield" holds as before;
+- where no form holds one more wish, rule or first lead than another, the choice is today's. A small reply, where no wish fits, so behaves as before.
 
-Today an unconfirmed save is named for as long as nobody looks, because it has no naming window. In a cut reply that would cost a wish in every recall, without an end. So here it is named for as long as a failed save is, counted from the time its outcome was lost. After that it stands in the count. The instruction to look first holds for the count as well, so nothing that protects against a second copy is lost. A reply that is not cut names it as before.
+The other choice was to let titles yield only to a find. It keeps more titles and gives back fewer wishes, because the line with the title is the longest part that is left at that level.
 
-### 5. "Not checked" is a state
+### 4. The settle step once
 
-```json
-{"state": "unknown", "summary": "Earlier saves could not be checked. Do not call them saved."}
-```
+The first two forms give the whole settle step for each unconfirmed save. Now the step stands once, before the lines of the saves that share it, in the words that it has for a save without a title ("its target"). A save with another step has its own group. With one unconfirmed save the text is as before. The words belong to the changes on settling and are not touched here.
 
-Today's sentence says that the check failed and then forbids to call the saves saved. The short one says both. When one of the two reads ended and found a new failure, `newest` stands beside the state, still without a count.
+### 5. The place of the key `durable`
 
-### 6. The whole form still reaches the person
+The key becomes a step of its own in the order of the cut, after the owed profile entries and before the first half of the stance.
 
-- A recall never writes. The short field does not mark a save as told and does not move its window or its retirement, so the next reply decides afresh.
-- The whole notices stand in the reply to every save, in every other owner's reply that has them today, in a recall in full detail and in every recall that is not cut.
-- The review lists every counted save. The short field names the review's call each time that it gives a count.
+- It gives way to a wish, a rule in force and the first two leads, and to all that goes after these.
+- The third lead, the stance lines after the first half and the owed profile entries give way to it. That is the cost: a reply on a full day can lose one of them for the key.
+- The dates of the day's items do not go for the key. They go for an owed line, as `keep-owed-lines-longer-than-later-leads` says, and the key does not count in that comparison. A day with plans can so keep its dates and lose the key. Where the key takes the room of an owed line, the dates can go for that line, as they do for every missing one.
+- A step never refuses a reply, so a small reply without room for the key comes without it.
+- `omitted` needs no new name: the policy is in a shorter form whenever the key is missing, and `omitted` names it then.
 
-What is lost: a person who only asks, and whose replies are all cut, hears of an older failure only when they ask or save. That is the purpose of the sentence in decision 2, and today's sentence on older failures asks for the same.
+### 6. Comparing two processes
 
-### 7. The place of the key `durable`
+The comparison reads each notice back into facts. The short field gets a reader of its own beside those of today's forms. Two short fields with different counts differ. When one side is short and the other whole, the counts can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. The native read engine builds neither text and needs no change.
 
-The key becomes a step of its own in the order of the cut, after the owed profile entries and before the first half of the stance. That is the whole rule: a step never refuses a reply, and what goes earlier gives way to the key.
+## Requirements that this shape touches or leaves
 
-- The shortest form of the policy then holds the disposition and the link setting, as before the key.
-- The key goes only when the policy is already in its shortest form, because the longer text goes far earlier in the order.
-- The dates of the day's items give way to the key as they do to an owed line. Without that, a day with plans takes the key's room.
-- `omitted` needs no new name. The policy is in its shortest form whenever the key is missing, and `omitted` names it then.
-
-Two other places were tried. As the first part to go and the last to come back, the key finds no room, because the leads that come back first fill it. As a part of the status, it can cost a wish, and it can refuse a small reply.
-
-### 8. Reading the short field back
-
-Two processes that answer one recall are compared. The comparison reads each notice back into facts. The short field gets its own reader beside those of the whole forms, and the readers of the levels that go are deleted. `user_summary` of a short reply says nothing of saves, so nothing is taken out of it. When one side is short and the other whole, only the counts and a save that both name can prove a difference; everything else is undecided, because the size alone can cause it.
-
-The native read engine builds neither text and needs no change.
+| Requirement | This change |
+|---|---|
+| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. |
+| "Every owner reply carries a save notice" (`land-every-valid-save`) | Modified: not beside the short field. |
+| "Other owner logins see only a count of failed saves" (`unify-durable-write-receipts`) | Modified: the short field gives the number without the next step. |
+| "The originating login owns connector receipt disclosure" (`settle-unknown-save-outcomes`) | Untouched. The plus sign marks the count as a minimum, and the review marks its list as partial. |
+| "The unsettled block applies the same window as the notice" (`settle-saves-…`) | Untouched. The window and the retirement decide which state it is, and both fields still stop naming a save on the same reply. |
+| "A reply's summary speaks only of saves inside their window" (`settle-saves-…`) | Untouched. Old failures add nothing to `user_summary`, and the block's `summary` still has the count, the route and the words on another conversation. A mixed reply has today's texts. |
+| "A named failure is withheld when the final login check cannot confirm the login" (`name-every-failed-save`) | Untouched. The reply still has the count line alone; for old failures that line is the short sentence. |
+| "A failed save is named on its sender's next owner reply" and "After the window the unsettled block keeps an exact count" (`settle-saves-…`) | Untouched. The sentence is the one count line with the route, and the block stays with an exact count. |
 
 ## Risks
 
-- **An agent treats a count as unimportant.** The sentence asks to look before a save is called saved or sent again, and the newest failure keeps its name. The check with a model covers both cases (task 5.4).
-- **A cut reply that names a save can still cost a wish on a day full of plans.** Accepted: news of a save that failed a minute ago comes before the last line of the stance. It ends with the naming window.
-- **Three other open changes hold the same requirements.** Task 1.1 names the order of the archives and who refreshes what.
+- **An agent takes the short sentence for unimportant, or repeats it unasked.** The check with a model covers both (task 5.4).
+- **A title is missing where the person would want it.** In a cut recall the title of a new failure gives way to a wish. The reply to the next save and every recall that is not cut name it, for as long as its window lasts.
+- **Five other open changes hold the same requirements.** Task 1.1 names the order of the archives and who refreshes what.
 
 ## Migration
 

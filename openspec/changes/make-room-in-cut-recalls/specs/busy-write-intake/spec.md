@@ -2,26 +2,43 @@
 
 ### Requirement: Save notices give way to a recall's answer
 
-A compact recall SHALL say, in place of the gather offer, that the review tells how to clear saves. `save_notice` SHALL give a save's title with its reference and refusal. The block SHALL give the title of each listed save the notice does not so name. A settle step SHALL stand once, with the title. When the reply is cut beside these notices, the form of "A cut recall gives its saves in one short field" SHALL take their place, and no form SHALL stand between the two.
+For the gather offer, a compact recall SHALL say that the review tells how to clear saves. `save_notice` SHALL give a save's title with its reference and refusal, the block each other listed title. A settle step SHALL stand once, with the title or before all saves that share it. For a find or first-half stance line without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
 - **WHEN** a login has five failed, five kept and five unconfirmed saves with long titles, all named by their rules, and recalls at the default size about something that its memory holds
-- **THEN** the reply holds leads that answer the question, both exact counts and the review's call, and it names the newest of these saves alone
+- **THEN** the reply holds leads that answer the question, the exact counts and the review route, and says how many saves it does not name
 
 #### Scenario: Old failures beside a question
 
 - **WHEN** a login has only failures past their window and recalls about something else
-- **THEN** the reply holds the counts, the review's call and the sentence that keeps them out of the answer, and no gather offer
+- **THEN** the reply holds the counts, the review route and the sentence that keeps them out of the answer, and no gather offer
 
 #### Scenario: A reply with room
 
-- **WHEN** a login has one new failure, and nothing is cut beside the notices
+- **WHEN** a login has one new failure and the reply has room for it
 - **THEN** `user_summary` names the save, `save_notice` says that it was not saved and why, with its reference, and the block gives the redeem call for that reference without the title
+
+#### Scenario: Three kept saves whose refusals yielded
+
+- **WHEN** a recall has room for the titles and redeem calls of three kept saves, and not for their refusals
+- **THEN** each title stands beside the reference that its redeem call names
+
+#### Scenario: Several saves that are not confirmed
+
+- **WHEN** a recall names three saves whose outcome is not known, all with the same settle step, and has room for that step
+- **THEN** the step stands once, before the three lines, and each line gives the save's title, that it may have landed, and its reference
+- **AND** where one of the three has another step, each step stands once, before the lines of its own saves
+
+#### Scenario: A wish beside a new failure
+
+- **WHEN** a login has one new failure, and a line of the stance's first half fits only beside a shorter form of the notices
+- **THEN** the reply holds that line beside the longest form that leaves it room
+- **AND** the shorter form costs the reply no rule in force and neither of the first two leads
 
 #### Scenario: The block cannot be read
 
-- **WHEN** a login has a new failure, the block's read ends unknown, and nothing is cut beside the notices
+- **WHEN** a login has a new failure and the block's read ends unknown
 - **THEN** `save_notice` names the failure and the block says that earlier saves could not be checked
 
 #### Scenario: Replies that keep the whole notices
@@ -29,108 +46,103 @@ A compact recall SHALL say, in place of the gather offer, that the review tells 
 - **WHEN** the same login saves something, opens the queued-write review or recalls in full detail
 - **THEN** the notices keep the refusals, the redeem calls and the gather offer
 
+### Requirement: Every owner reply carries a save notice
+
+An owner command's served reply SHALL carry `save_notice` for unresolved saves failed within seven days, a full kept cap or unreadable counts, except beside a cut recall's short field. Closed schemas, MCP text projections, refusals before dispatch and exact receipt replies SHALL keep their shape. It SHALL count its registration's saves only, unknown outcomes apart, record no delivery and name saves as `name-every-failed-save` says. Delegated sessions, stdio, CLI and disabled Cloud get none.
+
+#### Scenario: A read carries the notice
+
+- **WHEN** a login's save failed after its call answered "Not confirmed yet"
+- **AND** the login has a connector restriction
+- **THEN** that login's next `search_memory` reply carries "1 save failed; see review."
+- **AND** the notice names no title, reference or argument
+
+#### Scenario: An unrestricted login's read names its failed save
+
+- **WHEN** a login's save failed after its call answered "Not confirmed yet"
+- **AND** the login has no connector restriction
+- **THEN** that login's next `search_memory` reply carries the count line and names the failed save
+
+#### Scenario: Another registration's failure stays off a read
+
+- **WHEN** a save of one client registration failed
+- **AND** a login of another client registration of the owner searches
+- **THEN** its reply carries no `save_notice` for that save
+
+#### Scenario: Saves not confirmed are counted apart
+
+- **WHEN** a scope holds two failed rows and one row marked outcome unknown
+- **THEN** each eligible owner reply carries "2 saves failed, 1 save not confirmed; see review."
+
+#### Scenario: A reply that does not arrive loses no notice
+
+- **WHEN** a reply that carries the notice times out before it reaches the caller
+- **THEN** the caller's next reply carries the same notice
+
+#### Scenario: Failed rows from an earlier release count
+
+- **WHEN** a scope holds three failed rows written by an earlier release, each failed within seven days
+- **THEN** each eligible owner reply carries "3 saves failed; see review." until the owner dismisses them or they pass seven days
+
+### Requirement: Other owner logins see only a count of failed saves
+
+The `unsettled_writes.diagnostics` of every verified owner login SHALL give the number of undismissed failed saves of the owner's other logins and, except in a cut recall's short field, name the local `evermatter intake list` as next step. A kept save of another login SHALL count as failed once its grace ends. The block SHALL carry no title, argument, reference or time of them, and `user_summary` SHALL NOT mention them. `name-every-failed-save` names them to a later sign-in of the same client.
+
+#### Scenario: Another login of the owner sees only a count
+
+- **WHEN** a save that one owner client sent fails
+- **AND** a second owner client recalls or saves
+- **THEN** the second client's `unsettled_writes.diagnostics` counts one failed save of another login and names `evermatter intake list`
+- **AND** its `user_summary` says nothing of that save
+- **AND** the reply carries no title, argument, reference or time of that save
+
+#### Scenario: Another login's kept save past its grace counts
+
+- **WHEN** the grace of a save that the intake kept for one owner client ends and the save is still open
+- **AND** a second owner client recalls or saves
+- **THEN** the second client's `unsettled_writes.diagnostics` counts that save with the failed saves of other logins
+
 ## ADDED Requirements
 
-### Requirement: A cut recall gives its saves in one short field
+### Requirement: Old failures take one short field in a cut recall
 
-In a cut compact recall only `unsettled_writes` SHALL speak of saves: the number that failed, the number whose outcome is not known, and the review's call. Queued saves SHALL count with the second number. One sentence SHALL ask to tell the person only beside a save or when asked, and to look in the review before one is called saved or sent again. `save_notice` SHALL be absent, and `user_summary` SHALL say nothing of saves.
+When a compact recall is cut beside its whole notices, and these, read in full, hold nothing but failures past their window, one sentence SHALL replace both: in `unsettled_writes`, or in `save_notice` where the block counts none. It SHALL say how many failed in the last seven days ("at least" where coverage is partial), maybe in another conversation, to mention them only beside a save or if asked, and the review's call. `diagnostics` SHALL keep the other logins' count. Other states keep both.
 
-#### Scenario: Old failures alone
+#### Scenario: Old failures beside a question
 
 - **WHEN** three saves failed days ago, and the login recalls about something else in a reply that is cut
-- **THEN** the field holds `failed: 3` and `unconfirmed: 0`, names the review's call, and asks to tell the person only beside a save or when asked
-- **AND** no other field of the reply speaks of saves
+- **THEN** `unsettled_writes` holds one sentence with the number three, the seven days and the review's call, and the reply has no `save_notice`
+- **AND** the number is the block's own count, as before
+- **AND** `user_summary` says nothing of saves
 
-#### Scenario: A save that may have landed
+#### Scenario: Other logins and older access identifiers
 
-- **WHEN** two saves failed, a third may have landed, and the reply is cut
-- **THEN** the field holds `failed: 2` and `unconfirmed: 1`, and asks to look in the review before one is called saved or sent again
-- **AND** no words in the reply ask to send the third save again without that look
+- **WHEN** other logins of the owner also have failed saves, and the caller's list may leave out saves of older access identifiers
+- **THEN** the sentence says that at least three saves failed, and `diagnostics` beside it gives the number for the other logins without a next step
 
-#### Scenario: Only the policy was shortened
+#### Scenario: A later sign-in counts the failures of an earlier one
 
-- **WHEN** nothing but the longer text of the saving policy has no room beside the whole notices
-- **THEN** the reply is a cut one and holds the short field
+- **WHEN** the old failures came from an earlier sign-in of the same client, so that the notice counts them and the block counts them for another login only
+- **THEN** `save_notice` holds the sentence with the notice's number, and `unsettled_writes` holds only the number for the other logins
+
+#### Scenario: Another save beside the old failures
+
+- **WHEN** the login also has a failure inside its window, a save whose outcome is not known, a landed save whose follow-up failed, a queued save that waited too long, a failure that no login owns yet or a full kept cap, or a read did not end
+- **THEN** both notices stand in the forms of "Save notices give way to a recall's answer"
 
 #### Scenario: The short field makes the reply fit
 
 - **WHEN** a reply is cut beside the whole notices, and nothing is cut beside the short field
 - **THEN** the reply holds the short field and names nothing in `omitted`
+- **AND** a reply that is not cut beside the whole notices keeps them
 
-#### Scenario: No room for new kept saves
+#### Scenario: The last login check withholds the block
 
-- **WHEN** the kept saves have reached their limit and the reply is cut
-- **THEN** the field also says that they are full
+- **WHEN** the final login check of a signed login cannot confirm the login
+- **THEN** `save_notice` holds the same sentence with the notice's number, and the reply is no longer than with the block
 
-### Requirement: A cut recall names the newest save of the naming window
+#### Scenario: Two processes answer one recall
 
-In a cut compact recall, `unsettled_writes` SHALL name one save: the newest that failed, or whose outcome was lost, inside the naming window. It SHALL give the save's title, its state, why it failed and its reference, for a kept save as the call that sends it again. It SHALL ask to tell the person of this save. The counts SHALL hold it too. When there is no such save, the field SHALL name none.
-
-#### Scenario: A save refused a minute ago
-
-- **WHEN** the save "Bread for the week" was refused a minute ago because its field `baked_on` holds no date, and the reply is cut
-- **THEN** the field gives that title, that it failed, that reason and the save's reference, and asks to tell the person of it
-
-#### Scenario: A kept save
-
-- **WHEN** the newest save inside the window is kept
-- **THEN** its entry holds the call that sends it again, and the reference stands in that call alone
-
-#### Scenario: A long title and a long reason
-
-- **WHEN** the title or the reason of the newest save is longer than the short field allows
-- **THEN** it ends with a mark that it was cut
-- **AND** the field gives no part of an instruction on what to change, and the review gives the whole one
-
-#### Scenario: Two saves inside the window
-
-- **WHEN** two saves failed in the last minutes and the reply is cut
-- **THEN** the newer one is named, the count holds both, and the review's call stands beside them
-
-#### Scenario: An unconfirmed save of this morning
-
-- **WHEN** the outcome of a save was lost hours ago, and nobody has looked since
-- **THEN** a cut recall counts it under `unconfirmed` and does not name it
-- **AND** a recall that is not cut names it as before
-
-### Requirement: A cut recall says when saves were not checked
-
-When a read of the caller's saves did not end, `unsettled_writes` of a cut compact recall SHALL hold `state: unknown` and one sentence that asks to call no earlier save saved. It SHALL hold no count, and no zero. A save inside the naming window that the other read found SHALL still be named.
-
-#### Scenario: Neither read ended
-
-- **WHEN** neither the block nor the notice could be read, and the reply is cut
-- **THEN** the field holds the unknown state and its sentence, and no number
-
-#### Scenario: One read ended
-
-- **WHEN** the notice found a save that failed a minute ago, and the block's read did not end
-- **THEN** the field holds the unknown state, and it names that save
-
-### Requirement: A short notice uses up nothing
-
-The short field SHALL change no save's state, naming window or retirement, and SHALL NOT count as telling the person. The whole notices SHALL still stand in each of these: the reply to a save, a recall in full detail and, while the save is counted, every recall that is not cut. The queued-write review SHALL list every counted save with its title, its reference and why it failed.
-
-#### Scenario: A cut recall and then a save
-
-- **WHEN** a cut recall counted a failed save without its name, and the same login saves something next
-- **THEN** the reply to that save holds the whole notice, as it does without the recall before it
-
-#### Scenario: A cut recall and then one with room
-
-- **WHEN** a cut recall shortened the notice of a save that failed a minute ago, and the next recall inside the window is not cut
-- **THEN** that recall names the save in the whole notices
-
-### Requirement: Two read processes compare the short field
-
-Where two processes answer one recall, the comparison of their replies SHALL read the short field back into its counts, its named save and its unknown state. It SHALL call two short fields equal only when all three agree. A short field beside whole notices SHALL be a difference only where both give a count or a named save and these differ. Otherwise the comparison SHALL stay undecided.
-
-#### Scenario: Another count
-
-- **WHEN** one process counts two failed saves in its short field and the other counts three in whole notices
-- **THEN** the replies differ
-
-#### Scenario: Only the form differs
-
-- **WHEN** both processes count the same saves, and only one reply was cut
-- **THEN** the comparison is undecided, and `user_summary` is compared without what it says of saves
+- **WHEN** the short fields of two processes give different numbers
+- **THEN** the comparison of their replies says that they differ
+- **AND** a short field beside whole notices with the same number leaves it undecided

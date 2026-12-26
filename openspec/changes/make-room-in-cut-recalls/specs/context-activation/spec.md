@@ -34,7 +34,7 @@ Unless the disposition is `off`, the `capture_policy` block SHALL carry one sent
 - **WHEN** the server attaches a block that carries the key `durable`
 - **THEN** it reserves the key's characters from the map's room and counts them in `budget.used_chars`
 
-#### Scenario: The sentence gives way to a wish
+#### Scenario: The sentence gives way to the stance's first half
 
 - **WHEN** a cut reply holds the shortest form of the policy, and a line of the stance's first half fits only without the key `durable`
 - **THEN** the reply holds that line, and the policy without the key
@@ -49,6 +49,12 @@ Unless the disposition is `off`, the `capture_policy` block SHALL carry one sent
 - **WHEN** a recall names a size that holds a reply without the key `durable` but not with it
 - **THEN** the reply comes without the key and is no `RECALL_NEEDS_ROOM`
 - **AND** `omitted` names `capture_policy`, as it does for each shorter form
+
+#### Scenario: A day with plans keeps its dates
+
+- **WHEN** a cut reply with the dates of the items for today and overdue holds every owed line, and only the key `durable` is missing
+- **THEN** the items keep their dates, and the reply comes without the key
+- **AND** when an owed line is missing too, the dates go for that line, also where the key took its room
 
 ### Requirement: Every reply says what may be saved unasked
 
@@ -116,7 +122,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   24. the owed stance lines beyond the first half;
   25. the third lead;
   26. the owed profile entries;
-  27. the key `durable` of `capture_policy`;
+  27. the key `durable` of `capture_policy`; the dates of 23 do not go for the key itself, and it does not count in the comparison that decides on them;
   28. the first half of the owed stance;
   29. the second lead;
   30. a rules block that holds no rule;
@@ -190,90 +196,3 @@ A default reply SHALL hold the owed stance and profile entries whole when they f
 
 - **WHEN** the packet holds leads and a stance, and the reply has room for stance lines but for nothing that the turn reached
 - **THEN** the reply is the refusal `RECALL_NEEDS_ROOM`
-
-### Requirement: The day's items shorten for an owed line
-
-Where a cut reply would lack an owed line or the key `durable`, its agenda rows for `today` and `overdue` SHALL keep only `title`, `state` and `id`, if the reply then holds more of what follows these dates in "The complete order", compared from its end, and no less of the owed lines and the key that go after the third lead. Else the rows SHALL stay as released. Freed room SHALL bring the dates back first. `limits` SHALL say that they stand without dates and plan, or that only titles are shown.
-
-#### Scenario: The person's wishes and a day with plans
-
-- **WHEN** the packet holds a stance of three lines, three items for today, three overdue ones and ten leads, and the three lines fit beside two leads only without the dates of the items
-- **THEN** the reply holds the three lines, the first two leads and all six items, each with its title, state and id
-- **AND** the agenda's counts stay exact, `omitted` names `agenda`, and `limits` says that the agenda shows only item titles for today or overdue
-
-#### Scenario: A whole profile goes before the third lead
-
-- **WHEN** a reply with the dates of the day's items holds three leads and the whole stance but not the owed Cooking profile, and without these dates that profile fits beside two leads and the first half of the stance
-- **THEN** the reply holds the whole profile, two leads, the first half of the stance and the items without their dates, and as much of the rest of the stance as fits
-
-#### Scenario: The dates would free too little
-
-- **WHEN** an owed line is missing, and without the dates of the day's items the reply would hold no more of the first two leads, the owed lines, the key `durable` and the third lead
-- **THEN** the reply holds the items as released, and `limits` counts the missing line
-
-#### Scenario: A second lead does not take the room of the wishes
-
-- **WHEN** a reply with the dates of the day's items holds one lead and two owed lines of the stance's first half, and without the dates it would hold two leads and neither line
-- **THEN** the reply holds the items as released, the one lead and both lines
-
-#### Scenario: Nothing is owed on a day with plans
-
-- **WHEN** the caller holds the stance and the saving policy, asks "What do I have on today?", and the reply is too long
-- **THEN** no item for today or overdue lacks its dates, also where the second or third lead goes for them
-
-#### Scenario: Room comes back to the day
-
-- **WHEN** a long profile entry that did not fit leaves room for the dates of the day's items
-- **THEN** the dates come back before the third lead and the rest of the stance
-
-#### Scenario: The sentence on ideas and a day with plans
-
-- **WHEN** a caller holds the stance but not the saving policy, and the key `durable` fits only without the dates of the day's items
-- **THEN** the reply holds the key, and the items with title, state and id
-
-### Requirement: A fitted reply keeps its status
-
-A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the field on unsettled saves, an order to discard skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only for a find, the first lead or a rule: first those rows go, then the three texts shorten. The sentence on missing lines MAY for the second lead, the day's dates for owed lines or `durable`.
-
-#### Scenario: The words of the status are short
-
-- **WHEN** `user_summary`, `limits` and `next_action` take their short sentences
-- **THEN** an update notice waits for a later reply
-
-#### Scenario: The agenda gives up its rows
-
-- **WHEN** the agenda's rows leave no room for anything that the turn reached
-- **THEN** the agenda keeps its counts, the number of rows not shown and its unchecked coverage
-
-#### Scenario: The day's items outlive the later leads and the standing lines
-
-- **WHEN** the owner asks "What do I have on today?", the packet holds two items for today, one overdue item, five for the next days, a full stance and ten leads, and the reply is too long
-- **THEN** the two items for today and the overdue one stay, each with its title, state and id, before the second and third lead and before any owed line
-- **AND** the five for the next days become a count before an owed line goes
-
-#### Scenario: Some of the agenda's rows are gone
-
-- **WHEN** the agenda holds only its rows for `today` and `overdue`
-- **THEN** its counts for the dated parts stay exact, it gives the number of rows not shown, and `limits` does not say that it shows a plan's other dated or waiting items
-
-#### Scenario: The first recall of a conversation on a chat surface
-
-- **WHEN** a packet carries `later_turns` and the reply is cut at any size
-- **THEN** the reply holds `later_turns`, because the engine does not offer it to a call with a token
-
-#### Scenario: A limit names query_records and the status is short
-
-- **WHEN** a released limit says that rows were not searched or may be missing, and `limits` takes its short form
-- **THEN** `limits` still sends the agent to `query_records`, with the names of collections that were not searched
-
-#### Scenario: Agreed follow-ups without their rule
-
-- **WHEN** no row of the agreed follow-ups fits, and so their rule on when to raise them leaves
-- **THEN** the agenda gives how many there are, with the short rule never to raise them in a crisis turn or an autonomous or agent-only session, before a lead after the third comes back
-- **AND** where that does not fit beside the agenda's other rows that came back, neither its counts nor `user_summary` counts them, and `limits` does not say that the agenda gives counts for the rest
-
-#### Scenario: Failed saves beside a cut reply
-
-- **WHEN** the caller has failed saves and the reply is cut at any size
-- **THEN** `unsettled_writes` holds the short field of `busy-write-intake`, and the reply has no `save_notice`
-- **AND** `user_summary` says nothing of saves
