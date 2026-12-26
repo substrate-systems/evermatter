@@ -232,6 +232,11 @@ _RELOCATION_FIELDS = (
     "path", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason", "validate_only",
     "transition_token",
 )
+# nosemgrep: ep-word-set -- closed tool-schema field names of observe_memory's remove.
+_REMOVAL_FIELDS = (
+    "path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason",
+    "relation_disposition", "relation_review_reason", "validate_only", "transition_token",
+)
 # The same arguments on an append pin the page or unit it adds to.
 _UNIT_PINS = ("expected_hash", "expected_fingerprint", "expected_revision")
 
@@ -1109,7 +1114,8 @@ _REMAINING = {
         _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason", "relation_disposition", "relation_review_reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("remove", "change_observations", _REMOVAL_FIELDS, ("path",), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),
+        _row("remove", "prepare_note", _REMOVAL_FIELDS, ("path",), kind="validate-remove", constraints=(_literal("validate_only", True, implied=True),)),
         # An embed or a move previews with validate_only, as a claim correction does, and commits with its token.
         _row("embed", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("append", "path", "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("embed", "prepare_note", _RELOCATION_FIELDS, ("path", "unit_ref"), kind="validate-embed", constraints=(_literal("validate_only", True, implied=True),)),

@@ -12,9 +12,9 @@ A skill that looks for `send.shell` is out of date: the plugin needs an update.
 ## Set up once
 
 1. Make a private folder: `mkdir -p "$HOME/.evermatter" && chmod 700 "$HOME/.evermatter"`
-2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-47cf366cebcb.sh`. When
+2. Copy the block below, exactly as it stands, into `$HOME/.evermatter/upload-block-532609239295.sh`. When
    this file is on your disk, copy it with your shell from this file's own path, so that no file tool has to ask:
-   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-47cf366cebcb.sh"`.
+   `sed -n '/^```sh upload-block$/,/^```$/{//!p;}' '/path/of/this/upload-block.md' > "$HOME/.evermatter/upload-block-532609239295.sh"`.
    Otherwise write it with your file tool.
 3. Run the command under "Run it" with the values of the reply.
 
@@ -35,7 +35,7 @@ Check every value that you copy from the reply before you run anything. Do not r
 `-._:/[]`. Ask for a new reply instead.
 
 ```sh
-( f="$HOME/.evermatter/upload-block-47cf366cebcb.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 47cf366cebcbfbe75ee8688d230374d31261a7626b77c6db24081acbb6dc4781*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-532609239295.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; 532609239295be9b59e32bb82dde2f099028b50b6ebaa34f26d94a9c337a2e6f*) T='TICKET' sh -c "$s" evermatter 'URL' '/absolute/path/of/the/file' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are the reply's `send.url` and `send.ticket`. The ticket sits in the `T=` word, so the
@@ -55,7 +55,8 @@ Name no step.
 
 The block prints the server's answer as it stands, and nothing else when the server answered. The answer is JSON
 that leads with `outcome`. Repeat the `outcome` sentence to the person in your own words. Take the `file` handle or
-the `receipt` that the next call needs from the same answer. When the block prints a single sentence of its own,
+the `receipt` that the next call needs from the same answer. When the answer holds `next`, do that step
+before you answer the person. When the block prints a single sentence of its own,
 repeat that sentence.
 
 | Exit | Meaning |
@@ -362,7 +363,12 @@ elif [ "$n" != "$r" ]; then
 fi
 case $lane in *[!a-z_-]*) not_kept 'the upload lane was not valid' ;; esac
 command -v curl >/dev/null 2>&1 || not_kept 'this sandbox has no curl'
-case $f in /*) ;; *) f=$(pwd)/$f ;; esac
+case $f in
+  /*) ;;
+  # Git Bash on Windows: a drive path is absolute too. Every tool there takes it with forward slashes.
+  [A-Za-z]:[\\/]*) f=$(printf %s "$f" | tr '\\' /) ;;
+  *) f=$(pwd)/$f ;;
+esac
 [ -f "$f" ] && [ -r "$f" ] || not_kept 'the file could not be read'
 s=$({ wc -c <"$f"; } 2>/dev/null | tr -d '[:space:]')
 case $s in ''|*[!0-9]*) not_kept 'the file could not be read' ;; esac

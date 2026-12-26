@@ -39,7 +39,7 @@
 - [x] 4.3 Before merge: the Antigravity CLI, installed only from the generated edition, with a local server in a throwaway memory in place of Cloud: pass^3 on recall on a work question and the episode ask at `maximal`, where each run starts without a stored level and also checks that the level file then holds the saved level and that the Stop hook fired the ask; one run each at `off` and `light`, for a subagent's save (counts for the root), an interrupted turn (no count, no ask) and a Stop continuation (no second ask)
 - [x] 4.4 Before any setup text or user note announces the edition, and before it is submitted: Grok Build, installed only from the edition, with a server in a throwaway memory: one real conversation at `maximal` that recalls on a work question with only the skill and server instructions, saves a decision that nobody asked it to save, and in which the stored level file holds the saved level and the Stop hook fires the ask. A failure is fixed and the conversation repeated before the submission
 - [ ] 4.5 Before Antigravity and Grok Build are submitted: each edition unmodified, signed in to an Evermatter Cloud account: the sign-in, one save and its recall, the context in which the gateway places the client, and the stored level
-- [ ] 4.6 Grok Build: record the payloads of a turn in which a subagent runs, and check that a save by the subagent counts for the turn and that its own end asks for nothing
+- [ ] 4.6 Before Grok Build is submitted: record the payloads of a turn in which a subagent runs, and check that a save by the subagent counts for the turn and that its own end asks for nothing
 
 ## 5. Corrections after the blind review of 2026-12-22
 

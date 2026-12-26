@@ -760,6 +760,7 @@ _CONTRACTS = {"records.import": _import_contract, "media.image": _image_features
 
 def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
     """Describe the caller's registry choices without changing the validators or shared listing."""
+    from .planning import COMMITMENT_FIELD, inbox_way
     from .planning_values import PlanningValues
     from .structured_collections import PLAN_REF_PREFIX
 
@@ -778,11 +779,20 @@ def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path 
         parents = registry.find("kind", kind).attributes["parents"]
         allowed = ", ".join(dict.fromkeys(parents)) if parents else "no parent"
         parent_rules.append(f"{kind}: {allowed}")
+    # A vault entry can take `agreed` from every commitment value; the help then says nothing about the inbox.
+    agreed = next(
+        (name for name in fields[COMMITMENT_FIELD] if registry.find(COMMITMENT_FIELD, name).attributes.get("agreed")), None,
+    )
+    way = None if agreed is None else inbox_way(registry, {"lifecycle": "active", COMMITMENT_FIELD: agreed})
+    inbox = "" if way is None else (
+        f"Without a parent, save a commitment with {COMMITMENT_FIELD} {agreed}, horizon {way[0]} and status "
+        f"{' or '.join(way[1])}, and its dates in window_start and window_end. "
+    )
     field_schemas["parent"] = {
         "description": (
             f"Use a {PLAN_REF_PREFIX}<collection-id>/<item-key> reference in the same collection. "
-            "An active committed item requires a parent if its kind takes one. Otherwise, a kind that takes a parent "
-            "can omit it. Active items need active parents. Parent and child must agree when both name an area. "
+            f"An active committed item requires a parent if its kind takes one. {inbox}Otherwise, a kind that takes a "
+            "parent can omit it. Active items need active parents. Parent and child must agree when both name an area. "
             "Areas take neither a parent nor an area. Parent links cannot form a cycle. "
             "Parent kinds by child kind: " + "; ".join(parent_rules) + "."
         ),

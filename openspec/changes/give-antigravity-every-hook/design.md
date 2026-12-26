@@ -55,7 +55,7 @@ A running client keeps its old server for a time after such a change, but the ho
 
 At level `off` it adds only the level, and it asks at most once in five minutes. The start text comes when the level is on again. When the service gave no start text, the hook asks for it once more, at the next message and not at the calls between. A client that ends the hook for its time thus makes the person wait twice at most. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
-**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says.
+**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sent eight messages that need a recall, each on another subject with its own made-up note, in two conversations, one of them after a long piece of other work. If the assistant had missed more than one, the full text would come at each message, found as decision 2 says. It passed, so the rule stays.
 
 ### 2. One module translates, the shared hooks decide
 
@@ -130,7 +130,7 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
   - self-hosted, the saved level when a conversation goes on after days, and `off` that another client saved;
   - a plugin of another server or vault than this machine's service: no question to that service, no start text, and only the level that its own server told;
   - only the level at `off`; a hook that crashes leaves the conversation alone.
-- **The live run** uses the real model, eight made-up notes on different subjects and one save. It settles decision 1, and the notes are deleted afterwards.
+- **The live run** used the real model, eight made-up notes on different subjects and one save. It passed and settled decision 1. The notes are deleted after such a run.
 
 ## Risks / Trade-offs
 
@@ -139,7 +139,7 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
 - **The port is taken as the service of this machine.** A person who gives the hooks a port with `EVERMATTER_REST_PORT` vouches for what listens there. The hooks send the key of the service to loopback only, as in Claude Code.
 - **An edited connection.** The hooks read the new connection at once, the client only when it starts again or its `/mcp` panel is opened. Decision 1 covers a conversation that was open before the change. A new conversation in a client that was not started again can still get this machine's memory while its tools go to the old server. A level that the old server tells there is kept for the new connection until the new server tells its own, for a day at most. So the guide and the installer say to close Antigravity before the change and to start it again. After a sign-in with another account at the same address, which the file does not show, a level is kept in the same way. A conversation without saved hook state counts as new: for example one that was open before these hooks existed, if a running client picks them up without a restart.
 - **Disable in the client's `/mcp` panel turns off only the tools.** It is kept in the person's own `mcp_config.json`, which the hooks do not read, so they go on. `agy plugin disable evermatter` turns off both.
-- **What real helpers write is not known yet.** The stand-in's messages are ours. The live run looks at one real helper.
+- **What real helpers write is not known yet.** The stand-in's messages are ours, and the live run settled only decision 1.
 - **A person who updates from the Marketplace must review changed hooks.** The hooks therefore ship before the plugin is listed.
 - **A helper that reports and then goes on working.** The check can name a file that the helper still changes. The cost is one early reminder.
 - **`/rewind`** can give a new message the place of an old one. The next change of level or context then still comes, because the hook compares content and not only the place.

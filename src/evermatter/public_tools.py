@@ -692,9 +692,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     # A page id names the version the agent read; the leaf compares it after the write is admitted.
     guard = {"expected_hash": wire["note"]} if _is_id(wire["note"]) else {}
     if action in {"edit_observation", "remove_observation"}:
-        if action == "remove_observation" and wire.get("preview"):
-            raise Refusal("INVALID_ARGUMENT", "remove_observation has no preview.")
-        # The leaf previews an edit of one unit as `validate` with that unit.
+        # The leaf previews an edit of one unit as `validate` with that unit, and its removal with `validate_only`.
+        previewed_removal = {"validate_only": True} if action == "remove_observation" and wire.get("preview") else {}
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
         observation = wire["observation"]
         # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
@@ -708,7 +707,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "verdict": wire.get("verdict"),
                 "expected_revision": wire.get("expected_revision"),
             }),
-            **_given(_unlinked(wire)), **_edit_review(wire), **guard, **detail,
+            **_given(_unlinked(wire)), **_edit_review(wire), **previewed_removal, **guard, **detail,
         }
         return "observe_memory", leaf
     if action in {"supersede_observation", "assess_observation", "link_observation"}:
@@ -1654,7 +1653,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
            Route("observe_memory", when={"operation": "assess"}, reverse=_spell_claim_edit)],
           destructive=True,
           example={"note": "Retry policy", "why": "Cap changed after the outage review", "action": "replace_text", "old_text": "cap at 30 s", "new_text": "cap at 10 s"},
-          claims=(("observe_memory", "update"), ("observe_memory", "remove"),
+          claims=(("observe_memory", "update"), ("observe_memory", "remove"), ("observe_memory", "validate-remove"),
                   ("observe_memory", "supersede"), ("observe_memory", "validate-supersede"),
                   ("observe_memory", "assess"), ("observe_memory", "validate-assess")),
           captures=True,

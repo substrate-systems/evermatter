@@ -9521,8 +9521,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "add": "mutation",
         "insert": "mutation",
         "update": "mutation",
-        "remove": "mutation",
-        # A claim correction or a relocation with `validate_only` is its preview, which writes nothing.
+        # A removal, a claim correction or a relocation with `validate_only` is its preview, which writes nothing.
+        "remove": "validation",
         "embed": "validation",
         "move": "validation",
         # "structure-preview": a read that only validates a write; a read-only vault refuses it as it refuses the write.

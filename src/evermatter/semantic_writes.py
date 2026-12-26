@@ -66,6 +66,7 @@ from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
 if TYPE_CHECKING:
+    from . import profile_lines
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
     from .vocabulary_auxiliaries import PrimaryAdmission
@@ -1035,6 +1036,8 @@ class CreationPreflight:
     #: The edges a `leave_out_refused` preflight found that the writer must leave out of the draft. A
     #: draft that still holds one never commits (`_refuse_blocked_creation`).
     left_out: tuple[relation_barrier.LeftOutEdge, ...] = ()
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     @property
     def draft_hash(self) -> str | None:
@@ -1075,6 +1078,7 @@ class CreationPreflight:
         if next_action := _review_next_action(self.profile, self.weak_relations):
             value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -1219,6 +1223,8 @@ class ExistingPreflight:
     #: how many it adds; a commit never carries them, because it refuses or has been reviewed.
     weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
     weak_relation_count: int = 0
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     def primary_write(self, root: Path) -> vault.PlannedWrite:
         return vault.PlannedWrite(root / self.path, self.after_source, guard=self.primary_guard)
@@ -1257,6 +1263,7 @@ class ExistingPreflight:
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -2086,6 +2093,16 @@ def _review_next_action(
     return " ".join(steps) or None
 
 
+def _existing_lines_fields(existing: profile_lines.Existing | None, next_action: str | None) -> dict[str, Any]:
+    """The preview fields that name the lines a profile already has; what they say leads the `next_action`."""
+    if existing is None:
+        return {}
+    fields: dict[str, Any] = {"next_action": f"{existing.say} {next_action}" if next_action else existing.say}
+    if existing.lines:
+        fields["existing_lines"] = list(existing.lines)
+    return fields
+
+
 def _weak_relations_fields(weak: Sequence[relation_barrier.WeakEdge], count: int) -> dict[str, Any]:
     """The preview fields that name the weak relations a write adds; none when it adds none."""
     if not weak:
@@ -2121,8 +2138,7 @@ def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis |
 _PROFILE_PREVIEW_STEPS = {
     ("public", "edit"): (
         "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
-        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
-        "that deletes it."
+        "call with `review` set to the preview's `review_token`."
     ),
     ("grouped", "edit"): (
         "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
@@ -2133,7 +2149,7 @@ _PROFILE_PREVIEW_STEPS = {
         'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
         "then send the same call with `transition_token` set to the preview's `transition_token`."
     ),
-    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    # A supersede, an assess or a remove previews with `validate_only`; `operation="validate"` would preview another change.
     ("grouped", "observe_claim"): (
         "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
         "then send the same call with `transition_token` set to the preview's `transition_token`."
@@ -2146,7 +2162,7 @@ _PROFILE_PREVIEW_STEPS = {
         "preview it first by sending the same operation and arguments to inspect_memory. "
         "Follow the preview's `next_action` for when to commit."
     ),
-    # An insert or a remove has no preview of its own.
+    # An insert has no preview of its own.
     ("grouped", "observe_other"): (
         "this observation has no preview of its own: preview the same change as an edit_memory change "
         "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "
@@ -2352,6 +2368,7 @@ def preflight_existing(
     accepted_relation: tuple[str, str] | None = None,
     profile_step: str | None = None,
     profile_pages: tuple[str, ...] = (),
+    about_unit: semantic_units.SemanticUnit | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2360,6 +2377,7 @@ def preflight_existing(
     returned payload changes. `accepted_relation` is internal: only the relation
     queue's accept step sets it, never a wire parameter. `profile_pages` names the pages of
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
+    `about_unit` is the unit that the change is about, which a profile's preview does not list beside the new one.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     if validate_only:
@@ -2394,6 +2412,13 @@ def preflight_existing(
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
         # reads as a success. Leaf validation keeps reporting the findings: curation sets some aside for a later step.
         raise _contract_blocked(preflight.contract_result)
+    # A relocation can put a line on a profile too, and its preview shows only the changed lines of every page.
+    if validate_only and preflight.profile and profile_step != "relocate":
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.beside_change(
+            Path(vault_root), preflight.before, preflight.after, about_unit,
+        ))
     return preflight
 
 
@@ -6121,7 +6146,7 @@ def preflight_creation(
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
     with call_spans.span("preflight.creation", {}) as measured:
-        return _preflight_creation(
+        preflight = _preflight_creation(
             vault_root,
             measured,
             path=path,
@@ -6144,6 +6169,11 @@ def preflight_creation(
             reviewed_draft_hash=reviewed_draft_hash,
             leave_out_refused=leave_out_refused,
         )
+    if validate_only and preflight.profile:
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.of_domain(Path(vault_root), preflight.semantic_state))
+    return preflight
 
 
 def _preflight_creation(

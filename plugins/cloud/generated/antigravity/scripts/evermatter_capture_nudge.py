@@ -209,12 +209,16 @@ _KB_WRITES = (
 #: The hook is structural; it does not carry the doctrine.
 REMINDER_SHORT = (
     "[Evermatter capture check] saving_without_asking in memory_settings governs saves. "
-    "Rules: "
+    "Rules from past save mistakes: "
     "no chat transcripts; edit_note or supersede_note what the user corrects or says failed, at once; "
     "supersede replaced decisions/rules; "
     "intent->Planning, outcome->Records; no transient code/test/CI. Nothing durable: stay silent. "
     "See read_instructions."
 )
+
+#: The last line of every text that keeps a turn going. The person has the answer already, and without this line the
+#: agent often says it again or reports that there was nothing to save.
+HELD_TURN = "Your answer already reached the user. Do not repeat it: do what this asks, then close in at most one short line."
 
 #: The episode ask. `{key}` is the session's episode key.
 EPISODE_ASK = (
@@ -664,8 +668,29 @@ def _nested(value: object) -> Iterator[object]:
 _OBJECT_START = re.compile(r'\{\s*"')
 
 
+class _Cut(dict):
+    """The fields that stand whole at the start of a JSON object whose end is missing."""
+
+
+#: What stands between the parts of a JSON object. The JSON decoder skips none of it by itself.
+_COLON, _COMMA = re.compile(r"\s*:\s*"), re.compile(r"\s*,\s*")
+
+
+def _cut_object(text: str, start: int) -> _Cut:
+    """Read an object that breaks off, such as an answer that a shell printed only in part."""
+    decoder, found, at = json.JSONDecoder(), _Cut(), re.compile(r"\{\s*").match(text, start)
+    with suppress(ValueError, RecursionError):
+        while at:
+            key, end = decoder.raw_decode(text, at.end())
+            if not isinstance(key, str) or not (at := _COLON.match(text, end)):
+                break
+            value, end = decoder.raw_decode(text, at.end())
+            found[key], at = value, _COMMA.match(text, end)
+    return found
+
+
 def _reply_objects(result: object) -> Iterator[dict]:
-    """Every JSON object in a tool result, also one that a shell printed between other text."""
+    """Every JSON object in a tool result, also one that a shell printed between other text or cut off."""
     for value in _nested(result):
         if isinstance(value, dict):
             yield value
@@ -676,6 +701,7 @@ def _reply_objects(result: object) -> Iterator[dict]:
                     found, end = decoder.raw_decode(value, start.start())
                     yield from _reply_objects(found)
                 except (ValueError, RecursionError):
+                    yield _cut_object(value, start.start())
                     end = start.start() + 1
                 start = _OBJECT_START.search(value, end)
 
@@ -691,6 +717,8 @@ def _proofs(result: object) -> Iterator[str]:
     for found in _reply_objects(result):
         if found.get("stored_path") and found.get("hash"):
             yield str(found["hash"])
+        elif isinstance(found, _Cut) and not (found.get("ref") or found.get("cite")):
+            continue  # the page of an upload ticket is where to send the file, and what tells so can be cut off
         elif str(found.get("status")).startswith("upload-") and "send" not in found and any(
             part.get("ref") or part.get("page") or part.get("cite") or part.get("state") == "already_stored"
             for part in (found, found.get("receipt")) if isinstance(part, dict)
@@ -2292,7 +2320,8 @@ def _stop_event(data: dict) -> _StopEvent | None:
     `terminationReason` is `NO_TOOL_CALL`. A subagent's Stop, a cancel, a limit, an error, a conversation of another
     connection and a client without `rootConversationId` get nothing. Its `lastUserInput` is the latest prompt of the conversation. A server or a
     helper in the background keeps `fullyIdle` false, so only a log that shows no message waits for it: such a turn
-    could not be told from the next Stop of the same one. Grok Build counts only `reason` `end_turn`.
+    could not be told from the next Stop of the same one. Grok Build counts only `reason` `end_turn`, and never a
+    helper's Stop, which `subagentType` names: a helper reports to the turn that started it.
     """
     client = _hook_client()
     if client == "antigravity":
@@ -2311,7 +2340,7 @@ def _stop_event(data: dict) -> _StopEvent | None:
             return None
         typed = _typed_prompt(data.get("lastUserInput")) and (turn is None or turn.is_new())
         return _StopEvent(root, data.get("continuationActive") is True, typed, turn)
-    if client == "grok" and data.get("reason") != "end_turn":
+    if client == "grok" and (data.get("reason") != "end_turn" or data.get("subagentType")):
         return None
     session_id = str(data.get("session_id") or data.get("sessionId") or "")
     return _StopEvent(session_id, bool(data.get("stop_hook_active") or data.get("stopHookActive")), None)
@@ -2463,7 +2492,7 @@ def _stop(argv: list[str] | None) -> int:
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
-    _continue_turn(_capture_reason(reason), tpath)
+    _continue_turn(f"{_capture_reason(reason)}\n{HELD_TURN}", tpath)
     return 0
 
 

@@ -212,8 +212,8 @@ _MCP_ACTIVATION_TAIL = (
 # `balanced` and `maximal` carry it (`light` captures only on request): the full capture rule reaches the agent only through a recall it may no
 # longer hold after a compaction, so this sentence states the rule itself rather than pointing at it.
 _MCP_CAPTURE = (
-    "Whatever the task, save lasting facts the user mentions about their aims, priorities, people they know, belongings "
-    "or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
+    "Whatever the task, save lasting facts the user mentions or shows, also in a picture, about their aims, priorities, "
+    "people they know and how to reach them, belongings or past at true strength that turn as capture allows, skipping momentary reactions; a goal you offer as a "
     "profile line is saved when the profiles block says."
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
@@ -1185,6 +1185,28 @@ def _mcp_activation_text() -> str:
     if level == "light":
         return " ".join((_MCP_ACTIVATION_HEAD, _MCP_ACTIVATION_TAIL))
     return _MCP_ACTIVATION
+
+
+#: How Claude Code and Codex mark a picture that the person pasted into a prompt.
+_PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
+#: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
+#: that nobody saves is lost, and its text alone does not say why the person showed it.
+_PICTURE_CAPTURE = (
+    "This message carries a picture that only a temporary folder holds. As capture allows, unless it shows a "
+    "secret: 1. Keep its exact bytes: call save_source with title, source_kind, why and upload {path}, or, for proof "
+    "such as a receipt or label, save_evidence with title, scope, category and upload {path}. Then send it as the "
+    "answer says; until that send reports it, it is not kept. No path? Do only 2 and say the picture was not kept. "
+    "2. When it says something a later session needs, save what it means on the page of each person and work it "
+    "concerns: who is in it, when, why the user showed it, what was decided or promised and what followed. Put a "
+    "[[link]] to the kept picture's page into that text."
+)
+
+
+def _picture_capture(prompt: str) -> str:
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none."""
+    if _prominence() not in ("balanced", "maximal") or not _PASTED_PICTURE.search(prompt):
+        return ""
+    return _PICTURE_CAPTURE
 
 
 def _mcp_activation_context() -> str:
@@ -6141,7 +6163,9 @@ def _fetch_context(
                     packet["domain_profiles"] = _without_profiles(
                         packet.get("domain_profiles"), _printed_profiles(session_id, started_at),
                     )
-                tail = 0 if start_budget is not None else _client_size(_mcp_activation_context()) + 2 + _HOOK_CONTEXT_EXTRAS_CHARS
+                tail = 0 if start_budget is not None else _client_size(
+                    _mcp_activation_context() + _picture_capture(_prompt(data))
+                ) + 3 + _HOOK_CONTEXT_EXTRAS_CHARS
                 block, complete, stance_complete, map_shown = _format_session_context(
                     packet, render_cap, last_generation, last_stance,
                     client_max_chars=HOOK_CONTEXT_MAX_CHARS - tail
@@ -6613,7 +6637,9 @@ def _prompt_context(data: dict) -> str:
     # gates below drop them — and they are precisely the turns a compiled
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
-    referential = mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt)
+    # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
+    picture = _picture_capture(prompt) if mode in {_WORKING_SET_MODE, _MCP_MODE} else ""
+    referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
         mode == _MCP_MODE and "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS" in os.environ
@@ -6714,6 +6740,8 @@ def _prompt_context(data: dict) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
+    if picture:
+        additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session
     # stamp moves after every fetch, printed or not, so an unreachable service

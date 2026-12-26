@@ -11,6 +11,7 @@ import errno
 import hashlib
 import json
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -43,6 +44,7 @@ from evermatter import (
     commands,
     public_tools,
     server,
+    server_transfer,
     upload_handoff,
     upload_sessions,
     upload_tokens,
@@ -809,6 +811,21 @@ def test_a_save_reply_names_where_the_block_lives_and_asks_for_no_lane(upload_en
     assert "no lane" in step["text"] and "that you asked for in this call" not in step["text"], step
     assert set(reply["send"]) == {"url", "ticket"}, reply
 
+
+def test_a_picture_save_reply_says_what_a_client_that_cannot_send_does(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    """Catches a reply whose only step needs a shell and the skill: another client then drops the picture's meaning."""
+    file = tmp_path / "chat.png"
+    file.write_bytes(_payload(KIB))
+
+    with _personal(upload_env, monkeypatch, tmp_path, server_one=64 * KIB, block_one=16 * KIB, part=16 * KIB):
+        reply = _ask(upload_env, monkeypatch, tmp_path, "save_source", {
+            "title": "Chat", "source_kind": "session", "upload": {"path": str(file)}})
+
+    send, other = reply["next"]
+    assert send["step"] == "send", send
+    assert "save what the picture means" in other["text"] and "was not kept" in other["text"], other
+
+
 # A held lane ends committed, with the receipt of the bytes that arrived.
 
 @needs_shell
@@ -1152,13 +1169,47 @@ def test_a_path_with_quotes_and_a_random_looking_folder_reaches_the_block_and_sa
 
 
 @needs_shell
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("given, opened", [
+    ("/pictures/x.png", "/pictures/x.png"), (r"/pictures/a\b.png", r"/pictures/a\b.png"),
+    # The privacy gate refuses a whole drive path in a repository file, so the drive stands apart.
+    ("C:" + r"\files\a chat.png", "C:" + "/files/a chat.png"), ("c:" + "/files/x.png", "c:" + "/files/x.png"),
+    ("/c/files/x.png", "/c/files/x.png"), ("x.png", "/work/x.png"), ("C:x.png", "/work/C:x.png"),
+])
+def test_the_block_reads_a_drive_path_as_absolute(shell, given, opened):
+    """Defect: the block put its folder before a Windows drive path, so every such send from Git Bash failed.
+
+    Only the block's own rule runs here. That Git Bash and its curl then open the path needs a real Windows machine.
+    """
+    text = built()
+    start = text.index("case $f in")
+    rule = text[start:text.index("\n[ -f", start)]
+    script = f'pwd() {{ echo /work; }}\nf=$1\n{rule}\nprintf %s "$f"'
+    ran = subprocess.run([shell, "-c", script, "sh", given], capture_output=True, text=True, check=True)
+    assert ran.stdout == opened
+
+
+@pytest.mark.parametrize("name, picture", [
+    ("chat.webp", True), ("chat.dng", True), ("chat.PNG", True), ("chat.pdf", False), ("chat", False)])
+def test_every_kind_of_picture_gets_the_step_on_its_meaning(name, picture):
+    """Defect: the ticket and the answer to its send each had a rule of their own for what a picture is."""
+    asked = upload_handoff._bound_reply("source", "https://memory.example/upload", name, "upload-0123456789abcdef", 8, 60,
+                                        credential="t", cloud=False)
+    answered = server_transfer._saved_answer({"outcome": "Saved.", "diagnostics": {
+        "status": "upload-0123456789abcdef", "receipt": {"page": f"Knowledge Base/Sources/{name}.md"}}})
+
+    assert (upload_handoff._NO_SEND_STEP in asked["next"]) == picture
+    assert ("next" in answered) == picture
+    # The server cannot see whether the agent saved the meaning before it sent the picture.
+    assert not picture or "Unless you saved what it says" in answered["next"][0]["text"]
+
+
+@needs_shell
 def test_the_skills_shell_copy_of_the_block_matches_the_run_commands_digest(tmp_path):
     # The skill copies the block with this shell line, so no file tool has to ask; the copy must pass the digest check.
     reference = Path(__file__).resolve().parents[1] / "plugins/claude-code/skills/evermatter/references/upload-block.md"
     text = reference.read_text(encoding="utf-8")
     copy = tmp_path / "upload-block.sh"
-    import subprocess
-
     subprocess.run(["sh", "-c", "sed -n '/^```sh upload-block$/,/^```$/{//!p;}' \"$1\" > \"$2\"", "sh",
                     str(reference), str(copy)], check=True)
     normal = copy.read_bytes().replace(b"\r", b"").rstrip(b"\n") + b"\n"

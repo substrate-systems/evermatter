@@ -23,6 +23,6 @@
 - [ ] 4.1 The client test passes on the built plugin, for Cloud and for self-hosted. Its result, with the client's version, stands in the pull request.
 - [ ] 4.2 Strict gate, public-artifact gate, the changed test modules, and a blind review with a second pass for credentials.
 - [ ] 4.3 After the release, install the published plugin with the documented line and run the client test on it.
-- [ ] 4.4 The live run on the real model. Settle decision 1 by its result.
+- [x] 4.4 The live run on the real model. Settle decision 1 by its result.
 - [ ] 4.5 The App: a message, a start, the end of a turn. Then change what the pages say about it.
 - [ ] 4.6 Before the plugin is listed: no notice for a plugin from the Marketplace (decision 7), in the code and in the requirement.
