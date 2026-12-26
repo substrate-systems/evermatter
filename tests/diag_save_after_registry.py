@@ -161,15 +161,32 @@ class Bench:
 
     def settled(self, seconds=LIMIT):
         """Wait until the registry pass has ended and the corpus is current; the time it took, or None."""
-        began = time.monotonic()
+        began, reflected_at, asked = time.monotonic(), None, False
         while time.monotonic() - began < seconds:
             meta = dict(store_rows(self.root, "SELECT key, value FROM store_meta WHERE key IN (?, ?)",
                                    rederive.OVERLAY_REVISION, rederive.REGISTRY_REVISION))
             reflected = int(meta.get(rederive.REGISTRY_REVISION) or 0) >= int(meta.get(rederive.OVERLAY_REVISION) or 0)
             if reflected and self.resident() is not None:
                 return time.monotonic() - began
+            if reflected and reflected_at is None:
+                reflected_at = time.monotonic()
+            if reflected_at is not None and not asked and time.monotonic() - reflected_at > 3:
+                # Nobody asks for a build after the pass's own end, so the next save meets a stale corpus.
+                asked = True
+                print(f"E corpus stale {time.monotonic() - reflected_at:.1f} s after the registry pass ended, and nobody rebuilds it", flush=True)
+                runtime.request_corpus_warm(self.root)
             time.sleep(0.25)
         return None
+
+    def pass_ended(self, seconds=LIMIT):
+        began = time.monotonic()
+        while time.monotonic() - began < seconds:
+            meta = dict(store_rows(self.root, "SELECT key, value FROM store_meta WHERE key IN (?, ?)",
+                                   rederive.OVERLAY_REVISION, rederive.REGISTRY_REVISION))
+            if int(meta.get(rederive.REGISTRY_REVISION) or 0) >= int(meta.get(rederive.OVERLAY_REVISION) or 0):
+                return True
+            time.sleep(0.05)
+        return False
 
     def delta(self):
         self.relations += 1
@@ -235,7 +252,7 @@ class Bench:
         held = [e for e in self.trees.events if e[0] == "ATTEMPT" and e[1] >= zero - 0.05]
         print(f"E store thread held by saves {sum(e[2] - e[1] for e in held):.1f} s, cpu {sum(e[3] for e in held):.1f}", flush=True)
 
-    def scene(self, name, save=None, *, busy=0, wait=False):
+    def scene(self, name, save=None, *, busy=0, wait=False, again=False):
         assert self.settled() is not None, "the vault did not settle before the scene"
         print(f"S {name}", flush=True)
         self.trees.events.clear()
@@ -249,6 +266,9 @@ class Bench:
             if save is not None:
                 self.attempts(name, save, zero=zero)
             landed = time.monotonic() - zero
+            if again and self.pass_ended():
+                print(f"A registry pass ended at {time.monotonic() - zero:.1f}; the same save again", flush=True)
+                self.attempts(name + ", after the pass", save, zero=zero)
             whole = self.settled()
             print(f"E saves ended {landed:.1f}; corpus and rows current at "
                   f"{'never' if whole is None else round(time.monotonic() - zero, 1)}")
@@ -265,7 +285,9 @@ def test_saves(stored, monkeypatch):
     stop = threading.Event()
     with store_thread(root, startup_seconds=300):
         began = time.monotonic()
-        puts = [write.PagePut(PLAIN, (front("Plain") + "The tide rose 0 times.\n").encode())]
+        puts = [write.PagePut(PLAIN, (
+            front("Plain") + "The tide rose 0 times.\n\n## Observations\n\n- [finding] The lens was clean.\n\n"
+            f"## Relations\n\n- supports [[{base_rel(1)[:-3]}]]\n").encode())]
         puts += [write.PagePut(person_rel(i), person(i)) for i in range(min(400, PAGES))]
         puts += [write.PagePut(base_rel(i), base_page(i, PAGES)) for i in range(PAGES)]
         for start in range(0, len(puts), 100):
@@ -329,7 +351,8 @@ def run_scenes(root, monkeypatch):
         return spent < UNTIL
 
     before = bench.resident()
-    bench.scene("edit", bench.edit)
+    bench.scene("edit", bench.edit, again=True)
+    assert bench.settled() is not None
     compare(before, bench.resident())
     for key, memo in semantic_contract._ENRICHED_CONTEXT_MEMO.items():
         other = sum(1 for path, state in memo[3].items() if state.document is not memo[0].pages[path].document)
