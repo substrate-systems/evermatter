@@ -8,19 +8,22 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from hard_kill import kill_self
+from record_fixtures import ledger_item
 from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
 from test_collection_store_migration import LEDGER_ID, legacy_vault
 from test_collection_store_service import Service, call
-from record_fixtures import ledger_item
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
 from evermatter import cell_lease, cell_store, writer_lease
-from evermatter.collection_store import capability, connection, custody, runtime
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import authority, capability, connection, custody, runtime, schema
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import availability, default_migration, mode
 
@@ -59,7 +62,12 @@ def _own_process(monkeypatch) -> None:
 def served(root: Path, monkeypatch, *, save: str | None = None) -> set[str]:
     """The slugs of the ledger's rows from a serving process that starts as `server_runtime` starts it."""
     _own_process(monkeypatch)
-    cell_lease.embed_for_store("serve", root)
+    cell_store.embed_for_serving(root)
+    return served_now(root, save=save)
+
+
+def served_now(root: Path, *, save: str | None = None) -> set[str]:
+    """`served` in the process as it is, after its coordinator started."""
     availability.require_servable(root)
     service = Service(root, writer_lease.start_server_lifecycle())
     runtime.serve(root, service.manager)
@@ -147,16 +155,69 @@ def test_a_build_without_the_release_still_takes_a_moved_cell_back(cell, monkeyp
     assert step(root, host, f"rollback:{SECOND}", monkeypatch)["last_outcome"] == cell_store.ROLLED_BACK
 
 
-def test_a_file_mode_cell_starts_when_its_collection_store_does_not_open(cell, monkeypatch):
-    """Defect: a damaged collection store keeps a cell down whose pages are in files."""
-    from evermatter.collection_store import admission
+def _damage(root: Path, what: str) -> None:
+    store, leases = connection.store_path(root), cell_lease.database_path(root)
+    marker = authority.marker_path(root)
+    if what == "the store is no database":
+        store.write_bytes(b"not a database " * 500)
+    elif what == "the store is empty":
+        store.write_bytes(b"")
+    elif what == "the store is damaged inside":
+        body = bytearray(store.read_bytes())
+        body[8192:-4096] = os.urandom(len(body) - 12288)
+        store.write_bytes(body)
+    elif what == "the store cannot be written":
+        store.chmod(0o400)
+    elif what == "the store has a newer schema":
+        with closing(sqlite3.connect(store)) as db, db:
+            assert db.execute("UPDATE store_meta SET value = '999' WHERE key = ?", (schema.META_SCHEMA_VERSION,)).rowcount == 1
+    elif what == "the lease database is damaged":
+        leases.write_bytes(b"not a database " * 500)
+    else:
+        marker.unlink()
+        marker.mkdir()
 
+
+@pytest.mark.parametrize("what", [
+    "the store is no database", "the store is empty", "the store is damaged inside", "the store cannot be written",
+    "the store has a newer schema", "the lease database is damaged", "the marker is a folder",
+])
+def test_a_file_mode_cell_serves_its_pages_whatever_its_collection_store_does(cell, monkeypatch, what):
+    """Defect: a damaged collection store keeps a cell down, or refuses its saves, although its pages are in files."""
     root, host = cell
-    (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
+    twin = (root / ALPHA).with_name("alpha.md")
+    twin.write_text("# Twin\n")
     step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink()
+    for suffix in ("-wal", "-shm"):
+        Path(f"{connection.store_path(root)}{suffix}").unlink(missing_ok=True)
+    _damage(root, what)
 
-    def refuses(*args, **kwargs):
-        raise connection.CollectionStoreError("COLLECTION_STORE_UNAVAILABLE", "damaged")
-
-    monkeypatch.setattr(admission, "store_mode_route", refuses)
+    _own_process(monkeypatch)
     assert step(root, host, None, monkeypatch)["mode"] == mode.FILE_MODE
+    _own_process(monkeypatch)
+    cell_store.embed_for_serving(root)
+    availability.require_servable(root)
+    if what == "the marker is a folder":
+        return  # a marker that is no file refuses saves in every release: the vault's own check, not the cell's start
+    call(root, "edit_memory", path=ALPHA, why="A save beside a damaged store",
+         operation={"kind": "replace_string", "old_string": "Body.", "new_string": "Body, saved."})
+    assert "Body, saved." in (root / ALPHA).read_text()
+
+
+def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(cell, monkeypatch):
+    """Defect: a serving process that starts beside an export Job gives up its records until the next restart."""
+    root, host = cell
+    twin = (root / ALPHA).with_name("alpha.md")
+    twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink()
+
+    def held(*args, **kwargs):
+        raise OpError("WRITER_LEASE_REQUIRED", "another process holds the lease")
+
+    _own_process(monkeypatch)
+    with monkeypatch.context() as beside:
+        beside.setattr(cell_store, "_open_store", held)
+        cell_store.embed_for_serving(root)
+    assert served_now(root, save="after") >= {"after"}
