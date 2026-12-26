@@ -605,42 +605,49 @@ def _handle(record: dict, secret: str, key: str) -> dict:
     }
 
 
-@contextmanager
-def transfer_to_session(vault_root: Path, held: dict, status: str, part: Path) -> Iterator[str]:
-    """Keep the original hold redeemable until the session has published its own durable name."""
+def retain_arrival(vault_root: Path, held: dict, part: Path) -> None:
+    """Give the service its own durable name before the save can claim the private hold."""
     store = _store(vault_root)
     secret = _reference_secret(held["file"]["download_url"])
+    payload = store / f"{_key(secret)}.bin"
+    # This handle is still private to the receiver. An exclusive create also protects
+    # a previous owner's part when a link fails because the target already exists.
+    if not _linked(payload, part):
+        with payload.open("rb") as source, part.open("xb") as target:
+            shutil.copyfileobj(source, target, _CHUNK)
+    with part.open("r+b") as durable:
+        if os.fstat(durable.fileno()).st_size != held["size"]:
+            raise _unavailable()
+        os.fsync(durable.fileno())
+    private_state.sync_directory(part.parent)
+    private_state.sync_directory(part.parent.parent)
+
+
+def arrival_hold(vault_root: Path, held: dict, status: str, part: Path) -> dict:
+    """Give the sender a fresh hold window once, after admission, even if the save lost the hold."""
+    reference = held["file"]["download_url"]
+    store, secret = _store(vault_root), _reference_secret(reference)
     key = _key(secret)
     with FileLock(store / ".lock"):
-        metadata, marker, size = _owned(store, key, _bindings())
-        record = json.loads(metadata.read_text(encoding="utf-8"))
-        if (metadata == marker or record.get("status") != status or record["sha256"] != held["hash"]
-                or size != held["size"] or record["expires"] <= _now()):
-            raise _unavailable()
-
-        def renew() -> None:
+        if live(vault_root, reference):
+            record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
+            if record.get("status") != status or record["sha256"] != held["hash"]:
+                raise _unavailable()
             record["expires"] = _now() + HOLD_TTL_SECONDS
-            private_state.write_record(store, key, record, temp_suffix=".part", durable=True)
-            private_state.sync_directory(store)
-
-        payload = store / f"{key}.bin"
-        # A stop during a slow copy must leave time to redeem. No sweep can take the
-        # hold under this lock, so rollback can restore its full window even after a long copy.
-        renew()
-        try:
-            if not _linked(payload, part):
-                with payload.open("rb") as source, part.open("xb") as target:
-                    shutil.copyfileobj(source, target, _CHUNK)
-            with part.open("r+b") as durable:
-                if os.fstat(durable.fileno()).st_size != size:
-                    raise _unavailable()
-                os.fsync(durable.fileno())
-            private_state.sync_directory(part.parent)
-            yield secret
-        except Exception:
-            renew()
-            raise
-        _remove(metadata, payload)
+            try:
+                private_state.write_record(store, key, record, temp_suffix=".part", durable=True)
+                private_state.sync_directory(store)
+            except OSError:
+                # A full disk can still leave the original remedy usable.
+                if current := live(vault_root, reference):
+                    return current
+            else:
+                return _handle(record, secret, key)
+    return hold_verified_file(
+        vault_root, part, sha256=held["hash"], lane=held["lane"], filename=held["file"]["file_name"],
+        content_type=held["content_type"], max_bytes=hold_limit(session=True),
+        secret=secret, status=status, part_sent=True,
+    )
 
 
 def release_arrival(vault_root: Path, secret: str, *, status: str) -> None:

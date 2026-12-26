@@ -169,7 +169,7 @@ def _retry_park(record: dict) -> bool:
     """Only a transferred arrival promises to wait for room to recreate its original hold."""
     code = record.get("code")
     return retries_itself(code) or (
-        bool(record.get("arrival")) and code in ("HELD_UPLOAD_QUOTA", "HELD_UPLOAD_NO_SPACE")
+        bool(record.get("arrival")) and code in ("HELD_UPLOAD_QUOTA", "HELD_UPLOAD_NO_SPACE", "UPLOAD_STATUS_UNAVAILABLE")
     )
 
 
@@ -405,7 +405,11 @@ def _finish(store: Path, record: dict, vault_root: Path | None) -> None:
         os.replace(store / leaf, receipts / leaf)
         private_state.sync_directory(receipts)
         private_state.sync_directory(store)
-    _remove_session_payloads(store, record["id"])
+    # Unknown ends automatic saving, but proves no other copy. Keep the part
+    # under the existing terminal-receipt sweep until its original lifetime ends.
+    if not (record.get("arrival") and
+            record.get("receipt", {}).get("diagnostics", {}).get("save", {}).get("state") == "unknown"):
+        _remove_session_payloads(store, record["id"])
     _release_credit(vault_root, record["id"])
     _forget(record["id"])
 
@@ -960,23 +964,28 @@ def _create_locked(
     return Session(store, record, vault_root), secret
 
 
+def arrival_part(vault_root: Path, ticket_sha256: str) -> Path:
+    """The same verified payload before the first save, during a park and after a restart."""
+    return _store(vault_root, delegated=True) / f"{_bound_session_id(ticket_sha256)}.part"
+
+
 def park_arrival(
     vault_root: Path, held: dict, save: dict, handoff: dict, refusal: dict, committer: Committer,
 ) -> float | None:
-    """Give a complete one-shot send to the same worker that commits a ticket sent in parts."""
+    """Publish a retry owner for the service's already durable copy of this one-request upload."""
     from . import held_uploads, upload_handoff
 
     binding, name = handoff["binding"], handoff["status"]
-    session_id = _bound_session_id(handoff["ticket_sha256"])
-    store = _store(vault_root, delegated=True)
-    part = store / f"{session_id}.part"
+    part = arrival_part(vault_root, handoff["ticket_sha256"])
+    session_id, store = part.stem, part.parent
     length = held["size"]
+    secret = held_uploads._reference_secret(held["file"]["download_url"])  # noqa: SLF001 - preserve the replay identity
     with FileLock(_store(vault_root) / ".create.lock", timeout=_LOCK_WAIT_SECONDS), _session_lock(store, session_id):
         now = _now()
         expires = now + TTL_SECONDS
-        # Record the private fallback before admission. Until the session record lands,
-        # a stop leaves the hold and its remedy. After the rename only the session retries,
-        # even if both filenames survive. The lock hides the remedy throughout the transfer.
+        # A stop before the wait leaves an arriving status and a sweepable part. After
+        # the wait but before the session rename only the fallback may redeem. From
+        # the rename on, the session owns the part even if the old hold is gone.
         upload_handoff.prepare_arrival(vault_root, name, session_id, expires, held, refusal)
         try:
             upload_handoff.source_principal(vault_root, {"binding": binding, "source_handoff": handoff})
@@ -989,29 +998,29 @@ def park_arrival(
         with _vault_upload_room(vault_root) as room:
             if room is not None:
                 room.require(length + reserved, upload_size=length)
-        private_state.sync_directory(store.parent)
+        record = {
+            "id": session_id, "binding": binding, "source_handoff": handoff, "arrival": True,
+            "length": length, "durable_offset": length, "sha256": held["hash"],
+            "target": {"hold": True, "hold_secret": secret, "lane": held["lane"],
+                       "filename": held["file"]["file_name"], "content_type": held["content_type"],
+                       "save": save},
+            "state": RETRYABLE, "created": now, "expires": expires,
+            "code": refusal["code"], "reason": refusal.get("reason"),
+        }
         try:
-            with held_uploads.transfer_to_session(vault_root, held, name, part) as secret:
-                record = {
-                    "id": session_id, "binding": binding, "source_handoff": handoff, "arrival": True,
-                    "length": length, "durable_offset": length, "sha256": held["hash"],
-                    "target": {"hold": True, "hold_secret": secret, "lane": held["lane"],
-                               "filename": held["file"]["file_name"], "content_type": held["content_type"],
-                               "save": save},
-                    "state": RETRYABLE, "created": now, "expires": expires,
-                    "code": refusal["code"], "reason": refusal.get("reason"),
-                }
-                _write_record(store, record)
-                _running(session_id)
-                _schedule_reattempt(store, session_id, committer, vault_root, record=record)
+            _write_record(store, record)
+            _running(session_id)
+            _schedule_reattempt(store, session_id, committer, vault_root, record=record)
         except Exception:
-            # Even a directory sync or timer start can fail after the rename. No commit can
-            # have acquired the session lock yet, and the hold has not been released.
+            # No worker owns the lock yet. Keep the part until the fallback is live and recorded.
             _forget(session_id)
             (store / f"{session_id}.json").unlink(missing_ok=True)
             private_state.sync_directory(store)
-            _remove(part)
             raise
+        try:
+            held_uploads.release_arrival(vault_root, secret, status=name)
+        except (OSError, ValueError):
+            log.warning("the original hold will expire while its session owns the upload", exc_info=True)
         return expires
 
 
@@ -1514,7 +1523,9 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
-    if vault_root is not None and (name := _ticket_status_name(record)) is not None:
+    # A one-request arrival already published its wait. Never turn a later manual
+    # remedy back into a wait while retrying a failed status read.
+    if not record.get("arrival") and vault_root is not None and (name := _ticket_status_name(record)) is not None:
         from . import upload_handoff
 
         upload_handoff.wait_for_save(vault_root, name, code=code, reason=reason)

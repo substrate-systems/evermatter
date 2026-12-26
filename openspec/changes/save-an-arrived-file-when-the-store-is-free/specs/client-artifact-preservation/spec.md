@@ -21,6 +21,7 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 - **WHEN** the service takes responsibility for the retry
 - **THEN** HTTP 202 and the `waiting` status say in one sentence that the file arrived, it is not saved yet and the service will retry automatically until the stated deadline
 - **AND** neither tells the sender to send or redeem the file
+- **AND** the service keeps the verified bytes before the first save and throughout each retry, even if the temporary hold expires or cannot be restored
 - **AND** neither the first refusal nor a retry creates a redeemable save or a separate pin
 - **AND** if the hold quota or free space prevents a retry, the service tries again until the deadline
 - **AND** the service saves it without a further request and the status reads `saved`
@@ -37,6 +38,13 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 - **WHEN** the service cannot tell whether the save committed
 - **THEN** the status read settles the outcome and the service starts no new save, even after a restart
 
+#### Scenario: The worker checks who owns the save
+
+- **WHEN** a timer or restart wakes a waiting session
+- **THEN** it starts a save only if the status assigns that session the retry
+- **AND** if the status is missing or unreadable, it keeps the file and checks again until the deadline
+- **AND** if the status names a held file or a kept save, the worker verifies that remedy before releasing its copy
+
 #### Scenario: A retry ends without a save
 
 - **WHEN** the personal server finds the issuing login ended or the session expires before the save can run
@@ -51,4 +59,5 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 
 - **WHEN** the sender lacks authority for a background save, the separate arrival limit is full, disk space runs out or the transfer fails
 - **THEN** the reply and status retain the refusal and the existing way to redeem the file
+- **AND** after admission the service checks the hold, renews it once if still live or restores it from its copy before offering redemption
 - **AND** arrived files take no open upload slots, even when five files arrive together

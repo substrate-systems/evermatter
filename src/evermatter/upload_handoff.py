@@ -261,7 +261,8 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
             # A redeem may save while the arrival is still publishing its earlier refusal.
             if changed is None or (record.get("state") == "saved" and changed.get("state") != "saved"):
                 return record
-            durable = "arrival_fallback" in changed or "arrival_fallback" in record
+            durable = ("arrival_fallback" in changed or "arrival_fallback" in record
+                       or (terminal and record.get("save_bound") and changed.get("state") in _FINAL_STATES))
             private_state.write_record(store, name, changed, temp_suffix=".part", durable=durable)
             if durable:
                 private_state.sync_directory(store)
@@ -472,7 +473,7 @@ def mark_saved(vault_root: Path, name: str, receipt: Mapping[str, Any]) -> None:
         {"state": "saved", "receipt": dict(receipt)}), terminal=True)
 
 
-def mark_saved_pending(vault_root: Path, name: str) -> None:
+def mark_saved_pending(vault_root: Path, name: str) -> dict | None:
     """Say that the arrival save committed while its receipt was withheld; a receipt already written stays."""
     def pending(record: dict) -> dict | None:
         if record.get("state") == "saved" and isinstance(record.get("receipt"), Mapping):
@@ -480,7 +481,7 @@ def mark_saved_pending(vault_root: Path, name: str) -> None:
         return {**{key: value for key, value in record.items() if key not in (*_UNSAVED_FIELDS, *_WAITING_FIELDS)},
                 "state": "saved", "receipt": "pending"}
 
-    _change_status(vault_root, name, pending, terminal=True)
+    return _change_status(vault_root, name, pending, terminal=True)
 
 
 def mark_redeeming(vault_root: Path, name: str) -> None:
@@ -597,11 +598,15 @@ def _status_record(vault_root: Path, name: object, *, for_retry: bool = False) -
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
-            if for_retry and record.get("state") == "unknown":
-                # Even a read that now proves nothing committed cannot authorise another attempt.
-                return {"status": name, "state": "unknown"}
+            if for_retry and record.get("state") in ("unknown", "held", "kept"):
+                # The worker must check the recorded remedy itself. A projection for
+                # a reader (for example an expired hold) cannot grant another attempt.
+                return {"status": name, "state": record["state"], "file": record.get("file"),
+                        "kept_as": record.get("kept_as")}
             fallback = record.pop("arrival_fallback", None)
-            if fallback and not upload_sessions.arrival_published(vault_root, fallback["session"]):
+            if for_retry and record.get("state") == "waiting" and isinstance(fallback, dict):
+                record["retry_owner"] = fallback.get("session")
+            elif fallback and not upload_sessions.arrival_published(vault_root, fallback["session"]):
                 record.pop("retry_until", None)
                 record.update(fallback["fields"])
                 # The copy may have renewed the hold after its fallback was recorded.
