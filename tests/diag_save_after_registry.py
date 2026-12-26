@@ -52,7 +52,9 @@ from evermatter.vault_store import derive, projector, rederive, write
 
 stored = read_write.stored
 PLAIN = f"{KB}/Notes/Insights/Plain.md"
-LIMIT = float(os.environ.get("DIAG_LIMIT", "300"))
+LIMIT = float(os.environ.get("DIAG_LIMIT", "120"))
+UNTIL = float(os.environ.get("DIAG_UNTIL", "900"))
+STARTED = time.monotonic()
 
 
 class Trees:
@@ -321,9 +323,77 @@ def run_scenes(root, monkeypatch):
         bench.attempts(name, save, tries=20, trees=1)
         bench.settled()
 
+    def left():
+        spent = time.monotonic() - STARTED
+        print(f"S --- {spent:.0f} s since the start", flush=True)
+        return spent < UNTIL
+
     before = bench.resident()
-    bench.scene("registry change, no save")
-    after = bench.resident()
+    bench.scene("edit", bench.edit)
+    compare(before, bench.resident())
+    for key, memo in semantic_contract._ENRICHED_CONTEXT_MEMO.items():
+        other = sum(1 for path, state in memo[3].items() if state.document is not memo[0].pages[path].document)
+        print(f"X enrichment memo supplied={key[1]} pages {len(memo[3])}, whose parse the added relations changed {other}", flush=True)
+
+    # The cost that stays when the save comes after the corpus is current, and where it can go instead.
+    if left():
+        bench.scene("edit after the corpus is current", bench.edit, wait=True)
+    publish = semantic_contract.publish_store_corpus
+
+    def publish_then_enrich(vault_root):
+        done = publish(vault_root)
+        if done:
+            semantic_contract.warm_writer_enrichment(vault_root)
+        return done
+
+    if left():
+        with monkeypatch.context() as patch:
+            patch.setattr(semantic_contract, "publish_store_corpus", publish_then_enrich)
+            bench.scene("edit after the builder also enriched", bench.edit, wait=True)
+
+    build = vault_module.WikilinkResolver._build
+
+    def no_build_on_store_thread(self):
+        if runtime.on_store_thread(root):
+            raise semantic_contract._store_corpus_warming(root)
+        return build(self)
+
+    if left():
+        with monkeypatch.context() as patch:
+            patch.setattr(vault_module.WikilinkResolver, "_build", no_build_on_store_thread)
+            bench.scene("edit, whole read refused on the store thread", bench.edit)
+
+    entries = semantic_contract._configuration_entries
+
+    def without_registry_revisions(*args):
+        found = entries(*args)
+        return None if found is None else tuple(e for e in found if e[0] not in (
+            f"<store:{rederive.OVERLAY_REVISION}>", f"<store:{rederive.REGISTRY_REVISION}>"))
+
+    if left():
+        with monkeypatch.context() as patch:
+            patch.setattr(semantic_contract, "_configuration_entries", without_registry_revisions)
+            runtime.request_corpus_warm(root)
+            bench.scene("edit, corpus key without the two registry revisions", bench.edit)
+        runtime.request_corpus_warm(root)
+    if left():
+        bench.scene("registry change, no save")
+    if left():
+        bench.scene("edit, 4 busy threads", bench.edit, busy=4)
+    if left():
+        with monkeypatch.context() as patch:
+            patch.setenv(foreground_priority.WAIT_SHARE_ENV, "0")
+            bench.scene("edit, builder never waits", bench.edit)
+    if left():
+        bench.scene("remember", bench.remember)
+    if left():
+        bench.scene("observe", bench.observe)
+    if left():
+        bench.scene("edit, 1 busy thread", bench.edit, busy=1)
+    left()
+
+
+def compare(before, after):
     fields = [f.name for f in dataclasses.fields(before[1])
               if f.compare and getattr(before[1], f.name) != getattr(after[1], f.name)]
     if "pages" in fields:
@@ -334,55 +404,7 @@ def run_scenes(root, monkeypatch):
             if one != two:
                 parts["one side only" if one is None or two is None else ",".join(
                     f.name for f in dataclasses.fields(one) if f.compare and getattr(one, f.name) != getattr(two, f.name))] += 1
-        print("X pages that differ", dict(parts))
+        print("X structural pages that differ", dict(parts))
     moved = sorted({item[0] for item in set(before[0]) ^ set(after[0])})
-    print(f"X corpus rebuilt {before[1] is not after[1]}, fields that differ {fields}, census entries that differ {moved[:6]}", flush=True)
-
-    bench.scene("edit", bench.edit)
-    bench.scene("remember", bench.remember)
-    bench.scene("observe", bench.observe)
-
-    # The cost that stays when the save comes after the corpus is current, and where it can go instead.
-    bench.scene("edit after the corpus is current", bench.edit, wait=True)
-    publish = semantic_contract.publish_store_corpus
-
-    def publish_then_enrich(vault_root):
-        done = publish(vault_root)
-        if done:
-            semantic_contract.warm_writer_enrichment(vault_root)
-        return done
-
-    with monkeypatch.context() as patch:
-        patch.setattr(semantic_contract, "publish_store_corpus", publish_then_enrich)
-        bench.scene("edit after the builder also enriched", bench.edit, wait=True)
-
-    build = vault_module.WikilinkResolver._build
-
-    def no_build_on_store_thread(self):
-        if runtime.on_store_thread(root):
-            raise semantic_contract._store_corpus_warming(root)
-        return build(self)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(vault_module.WikilinkResolver, "_build", no_build_on_store_thread)
-        bench.scene("edit, whole read refused on the store thread", bench.edit)
-
-    with monkeypatch.context() as patch:
-        patch.setenv(foreground_priority.WAIT_SHARE_ENV, "0")
-        bench.scene("edit, builder never waits", bench.edit)
-
-    entries = semantic_contract._configuration_entries
-
-    def without_registry_revisions(*args):
-        found = entries(*args)
-        return None if found is None else tuple(e for e in found if e[0] not in (
-            f"<store:{rederive.OVERLAY_REVISION}>", f"<store:{rederive.REGISTRY_REVISION}>"))
-
-    with monkeypatch.context() as patch:
-        patch.setattr(semantic_contract, "_configuration_entries", without_registry_revisions)
-        runtime.request_corpus_warm(root)
-        bench.scene("edit, corpus key without the two registry revisions", bench.edit)
-    runtime.request_corpus_warm(root)
-
-    for threads in (1, 4):
-        bench.scene(f"edit, {threads} busy threads", bench.edit, busy=threads)
+    print(f"X structural corpus rebuilt {before[1] is not after[1]}, fields that differ {fields}, "
+          f"census entries that differ {len(moved)} {moved[:6]}", flush=True)
