@@ -2348,6 +2348,20 @@ def test_the_face_search_cell_list_is_validated_and_delivered_to_cellctl() -> No
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_closed_secret_policy_admits_the_keys_that_create_and_move_a_store() -> None:
+    """Defect: with closed pod templates the API server refuses the Secret, so a listed cell never moves."""
+    from cellctl.manifests import STORE_CREATE_KEY, STORE_MIGRATION_KEY
+
+    policies = [doc for doc in _helm_template(*CLOSED_WORKLOAD_ARGS)
+                if doc["kind"] == "ValidatingAdmissionPolicy"]
+    allowed = [rule["expression"] for policy in policies for rule in policy["spec"]["validations"]
+               if "'cell-token-previous'" in rule["expression"] and "'encryption-passphrase'" in rule["expression"]]
+    assert allowed
+    for expression in allowed:
+        assert f"'{STORE_CREATE_KEY}'" in expression and f"'{STORE_MIGRATION_KEY}'" in expression
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(monkeypatch) -> None:
     """Catches a value that never reaches cellctl, so a listed canary never migrates or a listed rollback cell
     keeps migrating, and a default that admits a cell before the operator names one or before cellctl stops
