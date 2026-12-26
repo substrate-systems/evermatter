@@ -88,7 +88,8 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
 
 
 def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
-    from . import write_intake_kept
+    from . import save_settle, write_intake_kept
+    from .cli_ops import OpError
 
     claims = manager.idempotency.dead_claims_with_input(str(root), limit=limit)
     if not claims:
@@ -100,7 +101,14 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
             continue  # its open receipt or its redeem settles it
         key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
         evidence = partial(manager.exact_commit_evidence, root, key_digest)
-        committed = manager.idempotency.claim_committed(row, evidence)
+        token = row[8]
+        proof = None
+        if save_settle.current(token, manager.idempotency.clock()):
+            try:
+                proof = save_settle.settle(root, token)
+            except OpError:
+                continue  # Keep the input on the open claim until the store can answer.
+        committed = proof.saved if proof is not None else manager.idempotency.claim_committed(row, evidence)
         # The executing timestamp bounds inference after a create's owner disappeared.
         started = row[3]
         expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
@@ -108,15 +116,18 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
         def within_window(start: float = started, end: float = expires) -> bool:
             return start <= manager.idempotency.clock() <= end
 
-        if not _keep_claim(root, key, stored, committed, within_window=within_window):
+        if not _keep_claim(root, key, stored, committed, within_window=within_window, proven=proof is not None):
             continue  # no row was written: the claim keeps its input for the next pass
-        manager.idempotency.settle_dead_claim(key, evidence)
+        if proof is None:
+            manager.idempotency.settle_dead_claim(key, evidence)
+        else:
+            manager.idempotency.settle_dead_claim(key, evidence, settled=proof)
         settled += 1
     return settled
 
 
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
-                within_window: Callable[[], bool]) -> bool:
+                within_window: Callable[[], bool], proven: bool = False) -> bool:
     """Write the claim's row; whether the row exists now.
 
     Commit evidence gives `applied` with no input. A target that holds what the save sent gives
@@ -127,7 +138,7 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
     captured = write_intake_kept.Capture.decode(stored)
     unknown = writer_lease._mutation_outcome_unknown_error()  # noqa: SLF001
     ended = cli_ops.public_refusal(unknown) or {}
-    target = "unknown" if committed else _target_verdict(vault_root, captured, within_window=within_window)
+    target = "unknown" if committed or proven else _target_verdict(vault_root, captured, within_window=within_window)
     if committed:
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "committed": True})
@@ -135,9 +146,9 @@ def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
     elif target == "match":
         attempt = captured.attempted(ended, told=False, claim_key=key, state=write_intake.APPLIED,
                                      outcome={"swept": True, "inferred": True})
-    elif target == "absent" and within_window():
+    elif proven or (target == "absent" and within_window()):
         uncommitted = cli_ops.OpError(
-            write_intake_settle.NOT_LANDED_CODE, "The save did not create its destination.",
+            write_intake_settle.NOT_LANDED_CODE, "The save did not commit." if proven else "The save did not create its destination.",
             "Send the save again.", details={"committed": False},
         )
         attempt = captured.attempted(cli_ops.public_refusal(uncommitted) or {}, told=False, claim_key=key,

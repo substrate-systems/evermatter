@@ -311,7 +311,10 @@ class CollectionWriter:
             raise
 
     @contextmanager
-    def _mutation(self, *, reconcile=False, stop=None, _prepare=None, defer_physical=False):
+    def _mutation(self, *, reconcile=False, stop=None, _prepare=None, defer_physical=False,
+                  record=False, first=False):
+        from .. import save_settle
+
         batch = None
         recovery_only = False
         preparation = {}
@@ -319,7 +322,12 @@ class CollectionWriter:
             # Direct preparation lends its authorization only until this mutation ends, before advisory reads.
             authorization = self._record_authorization or nullcontext()
             self._record_authorization = None
+            proof = save_settle.prepare(self.root, record=True, requested=first) if (
+                (record or first) and _prepare is None
+            ) else None
             with self.handle.transaction(), authorization, self._authorization():
+                if proof is not None:
+                    proof.begin(self.connection)
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
@@ -375,6 +383,8 @@ class CollectionWriter:
                     raise collections.CollectionError(
                         "RECORD_PREPARE_INCOMPLETE", "preparation must stop before the transaction commits"
                     )
+                if proof is not None:
+                    proof.record(self.connection, preparation.get("_save_receipt"))
             batch.committed = True
             batch.publish()
             if recovery_only:
@@ -2611,7 +2621,8 @@ class CollectionWriter:
                            request_id, admission=None, automatic=False):
         records._validate_why(why)
         appended = None
-        with self._mutation() as preparation:
+        first = automatic_collection.carried_row(manifest_path)
+        with self._mutation(first=first is not None) as preparation:
             identity, digest, replay = self._identity(
                 "create", manifest_path, self.create_arguments(manifest_text, why, scaffold, automatic), request_id,
             )
@@ -2709,7 +2720,6 @@ class CollectionWriter:
                 for warning in (*records.ignored_recipe_warnings(manifest), *planning.core_fields_warnings(supplied))])
             self._precommit(manifest)
             self._insert_txn(txn, receipt)
-            first = automatic_collection.carried_row(manifest.path)
             if first is not None and admission is not None and not admission.carries_row():
                 # Refused before the commit: only a routine create confirms its head before it answers (design D11).
                 # A store with no marker (no admission) reports no head, so its create carries the row.
@@ -3517,7 +3527,7 @@ class CollectionWriter:
             item=item, item_key=item_key, expected_container_hash=expected_container_hash, why=why, body=body,
             delivery=delivery, hold=hold, held=held, sources=sources, effective_at=effective_at,
         )
-        with self._mutation(_prepare=_prepare) as preparation:
+        with self._mutation(_prepare=_prepare, record=True) as preparation:
             if _validate_inputs is not None:
                 preparation["_input_checks"] = [_validate_inputs]
             appended = self._append(preparation, collection, arguments, request_id, _prepare=_prepare)
@@ -3676,6 +3686,7 @@ class CollectionWriter:
                 for guard in source_guards:
                     self._recheck_guard(guard)
                 self._insert_txn(txn, result)
+                preparation["_save_receipt"] = result
         return _Appended(result=result, manifest=manifest, key=key, values=values, candidate=candidate)
 
     def _append_reply(self, appended):
@@ -3747,7 +3758,7 @@ class CollectionWriter:
             sources=list(sources),
             **record_inputs.when_given(effective_at=effective_at, corrects=corrects),
         )
-        with self._mutation(_prepare=_prepare) as preparation:
+        with self._mutation(_prepare=_prepare, record=True) as preparation:
             if _validate_inputs is not None:
                 preparation["_input_checks"] = [_validate_inputs]
             identity, digest, replay, row, manifest, declared = self._identified_collection(
@@ -3832,6 +3843,7 @@ class CollectionWriter:
                 for guard in source_guards:
                     self._recheck_guard(guard)
                 self._insert_txn(txn, result)
+                preparation["_save_receipt"] = result
         if isinstance(result, collections.CollectionError):
             raise result
         carried = self._item_carriers(

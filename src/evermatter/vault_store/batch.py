@@ -540,7 +540,11 @@ def _commit(
             anchor_landings=anchor_landings,
         )
         try:
-            store_write.commit(writer, change)
+            # A sealed batch names its primary even when the save rewrites indexes and backlinks.
+            primary = getattr(vocabulary_auxiliaries, "primary_path", None)
+            if primary is None and len(change.puts) == 1:
+                primary = change.puts[0].rel
+            store_write.commit(writer, change, primary=primary if commit_point else None)
         except StoreConflict as conflict:
             if conflict.path not in change.expect or conflict.path in plan.lifecycle.expect:
                 raise

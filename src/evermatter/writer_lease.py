@@ -55,6 +55,7 @@ from . import (
     read_gate,
     request_budget,
     save_answer,
+    save_settle,
     sidecar_store,
     write_advice,
 )
@@ -1803,6 +1804,11 @@ def mark_active_mutation_committed(*, requested: bool = False) -> None:
             _ACTIVE_REQUESTED_COMMIT.set(True)
 
 
+def in_mutation_step() -> bool:
+    """Whether this transaction is an earlier step of the command."""
+    return _ACTIVE_MUTATION_STEP.get()
+
+
 def active_requested_commit() -> bool:
     """Whether this invocation already made the commit its caller asked for; see `mark_active_mutation_committed`."""
     return _ACTIVE_REQUESTED_COMMIT.get()
@@ -2145,6 +2151,7 @@ class _ExecutionAttempt:
     reconciling: bool = False
     #: The unknown terminal that this attempt replaced, as the row stood; it stands again if the attempt writes nothing.
     replaced: tuple[Any, ...] | None = None
+    core_token: str | None = None
 
 
 class _WindowsDPAPISecretProtector:
@@ -4098,6 +4105,8 @@ class IdempotencyStore:
                         conn.execute("ALTER TABLE mutations ADD COLUMN arguments TEXT")
                     if "receipt_root" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN receipt_root TEXT")
+                    if "core_token" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN core_token TEXT")
                     # The dead-claim sweep's read: only a covered save in flight holds an input.
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS mutations_open_input "
@@ -4693,6 +4702,7 @@ class IdempotencyStore:
         receipted: Callable[[], bool] | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         head_receipt: Callable[[str], Any] | None = None,
+        settle: Callable[[str], save_settle.Settled] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
@@ -4738,6 +4748,7 @@ class IdempotencyStore:
                     existing_only=existing_only,
                     claim_input=claim_input,
                     replace_unknown=replace_unknown,
+                    settle=settle,
                 )
             if disposition == "owner":
                 break
@@ -4765,6 +4776,7 @@ class IdempotencyStore:
                     reconcile_abandoned=reconcile_abandoned,
                     existing_only=existing_only,
                     claim_input=claim_input,
+                    settle=settle,
                 )
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
@@ -5073,6 +5085,7 @@ class IdempotencyStore:
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         replace_unknown: bool = False,
+        settle: Callable[[str], save_settle.Settled] | None = None,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -5099,6 +5112,9 @@ class IdempotencyStore:
                 conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
                 row = None
             if row is not None:
+                # A dead claim with no store commit can be reclaimed only by the same input.
+                if row[0] != digest:
+                    raise key_reused_refusal()
                 row = self._abandon_if_dead(
                     conn,
                     key,
@@ -5106,6 +5122,7 @@ class IdempotencyStore:
                     now,
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
+                    settle=settle,
                 )
                 if row is not None:
                     from . import source_result_custody
@@ -5162,7 +5179,7 @@ class IdempotencyStore:
                     cursor = conn.execute(
                         "UPDATE mutations SET state = 'reserved', result = NULL, updated_at = ?, "
                         "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ?, "
-                        "arguments = ?, receipt_root = ? "
+                        "arguments = ?, receipt_root = ?, core_token = NULL "
                         "WHERE key = ? AND digest = ? AND state = ?",
                         (now, attempt.attempt_id, attempt.attempt_id, attempt.commit_token,
                          stored_commit_secret, stored_input, stored_root, key, digest, row[1]),
@@ -5190,6 +5207,21 @@ class IdempotencyStore:
             self._attempts[key] = attempt
         _log_mutation_event("executing", receipt=_receipt_tag(key))
         return "owner", None
+
+    def ask_core(self, key: str, token: str, root: Path | None = None) -> bool:
+        """Attach the save token to this attempt before opening the page or record transaction."""
+        attempt = self._attempts.get(key)
+        if attempt is None or attempt.reconciling or attempt.core_token is not None:
+            return False
+        with self._connect() as conn:
+            asked = conn.execute(
+                "UPDATE mutations SET core_token = ?, receipt_root = COALESCE(receipt_root, ?) "
+                "WHERE key = ? AND state = 'executing' AND attempt_id = ? AND core_token IS NULL",
+                (token, str(root) if root is not None else None, key, attempt.attempt_id),
+            ).rowcount == 1
+        if asked:
+            attempt.core_token = token
+        return asked
 
     def _owner_dead(self, row: tuple[Any, ...], now: float) -> bool:
         """Whether the owner of an open claim `row` is provably gone.
@@ -5275,9 +5307,8 @@ class IdempotencyStore:
     def _claim_standing(self, row: tuple[Any, ...], commit_evidence: Any) -> tuple[str, Any]:
         """How the claim `row` stands and its evidence, as `dead_redeem_claim` names them; "owed" gives its record.
 
-        `committed_uncertain` proves a whole commit. Its two writers record it only after the commit was proven
-        (`_persist_committed_uncertain`, after `_commit_proven` and never for a partial save) or once the coordinator
-        holds the head of a commit that was read from its transaction (`_record_head_reported`).
+        `committed_uncertain` proves a whole commit. It requires a proven commit, a reported head or
+        a saved store outcome whose terminal was lost.
         """
         try:
             disposition, stored = self._decode_disposition(
@@ -5321,12 +5352,12 @@ class IdempotencyStore:
         with self._connect() as conn:
             found = conn.execute(
                 "SELECT key, digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret, arguments FROM mutations INDEXED BY mutations_open_input "
+                "commit_secret, core_token, arguments FROM mutations INDEXED BY mutations_open_input "
                 "WHERE receipt_root = ? AND arguments IS NOT NULL AND state = 'executing' "
                 "ORDER BY updated_at LIMIT ?",
                 (receipt_root, limit),
             ).fetchall()
-        claims = [(item[0], tuple(item[1:9]), item[9]) for item in found]
+        claims = [(item[0], tuple(item[1:-1]), item[-1]) for item in found]
         return [claim for claim in claims if self._owner_dead(claim[1], now)]
 
     def claim_committed(self, row: tuple[Any, ...], commit_evidence: Any) -> bool:
@@ -5339,7 +5370,7 @@ class IdempotencyStore:
         )
         return self._exact_evidence(commit_evidence, row[0], attempt)
 
-    def settle_dead_claim(self, key: str, commit_evidence: Any) -> None:
+    def settle_dead_claim(self, key: str, commit_evidence: Any, *, settled: save_settle.Settled | None = None) -> None:
         """Apply the retry path's transition to a dead owner's `executing` claim.
 
         Its terminal update clears the claim's input.
@@ -5347,13 +5378,22 @@ class IdempotencyStore:
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if settled is not None and not settled.saved:
+                # The intake now holds the input. Preserve the digest until an identical retry
+                # replaces this dead attempt, so a changed call cannot take its key.
+                conn.execute(
+                    "UPDATE mutations SET arguments = NULL WHERE key = ? AND state = 'executing' AND core_token = ?",
+                    (key, settled.token),
+                )
+                return
             row = conn.execute(
                 "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
                 "commit_secret FROM mutations WHERE key = ?",
                 (key,),
             ).fetchone()
             if row is not None and row[1] == "executing":
-                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence,
+                                      settle=(lambda _token: settled) if settled is not None else None)
 
     def _abandon_if_dead(
         self,
@@ -5364,6 +5404,7 @@ class IdempotencyStore:
         *,
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
+        settle: Callable[[str], save_settle.Settled] | None = None,
     ) -> tuple[Any, ...] | None:
         """Resolve proven-dead idempotency ownership without replaying a leaf.
         Fail-closed: an inconclusive liveness probe leaves the row `pending`.
@@ -5450,7 +5491,24 @@ class IdempotencyStore:
                 (key,),
             )
             return None if cursor.rowcount == 1 else row
-        if row[1] == "executing" and self.claim_committed(row, commit_evidence):
+        settled = None
+        if row[1] == "executing":
+            token, root = conn.execute("SELECT core_token, receipt_root FROM mutations WHERE key = ?", (key,)).fetchone()
+            if save_settle.current(token, now):
+                if settle is None:
+                    if not root:
+                        raise save_settle.not_known()
+                    settle = partial(save_settle.settle, Path(root))
+                settled = settle(token)
+                if settled.token != token:
+                    raise save_settle.not_known()
+                if not settled.saved:
+                    conn.execute("DELETE FROM mutations WHERE key = ? AND core_token = ?", (key, token))
+                    self._notify_waiters()
+                    return None
+        # A graph receipt deliberately omits page details. Ask for it only when the store has no terminal.
+        if (row[1] == "executing" and (settled is None or settled.result is None)
+                and self.claim_committed(row, commit_evidence)):
             cursor = conn.execute(
                 "UPDATE mutations SET state = 'canonically_committed', owner = NULL, updated_at = ? "
                 "WHERE key = ? AND state IN ('pending', 'reserved', 'executing')",
@@ -5459,6 +5517,16 @@ class IdempotencyStore:
             if cursor.rowcount == 1:
                 self._notify_waiters()
                 return (row[0], "canonically_committed", row[2], now, None, row[5], row[6], row[7])
+        elif settled is not None:
+            state = "completed" if settled.result is not None else "committed_uncertain"
+            result = pickle.dumps(settled.result) if settled.result is not None else None
+            conn.execute(
+                "UPDATE mutations SET state = ?, result = ?, owner = NULL, arguments = NULL, "
+                "receipt_root = NULL, updated_at = ? WHERE key = ? AND core_token = ?",
+                (state, result, now, key, settled.token),
+            )
+            self._notify_waiters()
+            return (row[0], state, result, now, None, *row[5:])
         else:
             try:
                 cursor = conn.execute(
@@ -5726,6 +5794,7 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
+        settle: Callable[[str], save_settle.Settled] | None = None,
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
@@ -5746,6 +5815,7 @@ class IdempotencyStore:
                 reconcile_abandoned=reconcile_abandoned,
                 existing_only=existing_only,
                 claim_input=claim_input,
+                settle=settle,
             )
             if disposition == "owner":
                 return _RETRY_IDEMPOTENCY_CLAIM
@@ -6169,7 +6239,7 @@ class IdempotencyStore:
         with self._connect() as conn:
             conn.execute(
                 "UPDATE mutations SET state = ?, result = ?, updated_at = ?, owner = ?, attempt_id = ?, "
-                "commit_token = ?, commit_secret = ?, arguments = NULL "
+                "commit_token = ?, commit_secret = ?, arguments = NULL, core_token = NULL "
                 "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
                 (*attempt.replaced[1:], key, digest, attempt.attempt_id),
             )
@@ -8470,6 +8540,8 @@ class LeaseManager:
                     with (
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
+                        save_settle.serving(partial(self.idempotency.ask_core, key) if key else None,
+                                            request_id, receipt, command.name),
                     ):
                         leaf_result = command.leaf(*injected, **kwargs)
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():

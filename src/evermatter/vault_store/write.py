@@ -1035,7 +1035,7 @@ def derived_room(
 
 def commit(
     writer: CollectionWriter, change: StoreChange, *, before_move_commit: Callable[[], None] | None = None,
-    layout_transfer: LayoutTransfer | None = None,
+    layout_transfer: LayoutTransfer | None = None, primary: str | None = None,
 ) -> CommitResult:
     """Apply ``change`` in one transaction on the store thread's writer, and return its revision.
 
@@ -1050,6 +1050,8 @@ def commit(
     the store thread derives the rows from it after this transaction (``derivation``). The writing
     request derives its own intents once it has released the vault mutation boundary.
     """
+    from .. import save_settle
+
     _require_owned(change, layout_transfer)
     if derivation.in_scope():
         raise connection.CollectionStoreError(
@@ -1070,7 +1072,10 @@ def commit(
     transaction = writer.handle.transaction(
         before_commit=before_move_commit, collection_free=not overlay and collections is None,
     )
+    proof = save_settle.prepare(writer.root) if primary else None
     with ExitStack() as allocations, transaction as tx:
+        if proof is not None:
+            proof.begin(tx)
         row = tx.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
         if row is None or row[0] != mode.STORE_MODE:
             raise connection.CollectionStoreError(NOT_ACTIVE, "this vault is not in store mode")
@@ -1234,6 +1239,8 @@ def commit(
         )
         tx.executemany("DELETE FROM store_meta WHERE key = ?", ((key,) for key in change.meta_removals))
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
+        if proof is not None and primary is not None:
+            proof.page(tx, revision, primary)
         after = read.vault_triple(tx, revision)
     # Relayout settles its queued pages after it establishes the destination layout and policy on disk.
     if layout_transfer is None:

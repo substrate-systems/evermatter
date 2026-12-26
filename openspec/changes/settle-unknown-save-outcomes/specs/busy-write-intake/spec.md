@@ -1,5 +1,52 @@
 ## ADDED Requirements
 
+### Requirement: A store save carries its own proof
+
+In store mode a keyed note, observation or record save SHALL claim its attempt token with the first write and commit the outcome and reply with the content. The reply SHALL identify the revision and the page or row without storing its body. For six days a retry or sweep SHALL check a dead owner's token before any receipt or intake inference. Only a readable store with no commit permits another attempt. Replay SHALL use the original caller scope and current access checks.
+
+#### Scenario: The owner dies immediately after committing
+
+- **WHEN** a caller repeats a save with the same key and input after its owner died just after commit
+- **THEN** the reply names the saved page or row and the save does not run again
+- **AND** a sweep before the retry finds the same outcome
+
+#### Scenario: A receipt exists but the claim still runs
+
+- **WHEN** the owner dies after writing the graph receipt and before completing the claim
+- **THEN** the stored reply supplies the identity and title even though the receipt omits them
+
+#### Scenario: The transaction rolls back
+
+- **WHEN** the owner dies before commit and the store has no outcome for its token
+- **THEN** the same call can run and commit once
+
+#### Scenario: The store cannot answer
+
+- **WHEN** the store cannot be read after the owner dies
+- **THEN** the outcome stays unknown and no save runs until the store can answer
+
+#### Scenario: The owner may still commit
+
+- **WHEN** the claim owner is alive or its death cannot be proved
+- **THEN** a missing outcome does not permit a second attempt
+
+#### Scenario: A token already belongs to a save
+
+- **WHEN** a second transaction tries the same attempt token
+- **THEN** it stops before changing the page or row
+
+#### Scenario: A retry changes the input or caller
+
+- **WHEN** a caller changes the input under the same key
+- **THEN** the call is refused
+- **AND** another caller scope using that key gets none of the first caller's reply
+
+#### Scenario: A commit prunes old proof
+
+- **WHEN** a Python save commits after seven days of inactivity
+- **THEN** it prunes a bounded batch of expired rows
+- **AND** the newest 6,000 metadata row numbers protect outcomes and the newest 600 protect results
+
 ### Requirement: An identical call runs again once a save's unknown outcome is recorded
 
 Once an intake row records that a save's effect is unknown, an identical call SHALL NOT be held for that save. The call SHALL run as a new save and lead with its own outcome, unless the earlier save is read-first or a claim of it may still commit. When the call applies, it SHALL close the earlier save. When the earlier save adds content, the reply SHALL tell the agent once to tell the person if the target now holds it twice.
@@ -34,7 +81,7 @@ Once an intake row records that a save's effect is unknown, an identical call SH
 
 ### Requirement: The idempotency claim of an unknown save holds only while a row holds the save
 
-When an identical call of a save that the intake can keep meets the unknown idempotency claim of its own identity, the claim SHALL end and the call SHALL run, unless a row of that call in the claim's client registration holds it: a read-first save within its window, a save applied within the call's retry window from its settlement, or a claim that may still commit. A call that the intake cannot keep SHALL keep its fail-closed claim.
+When no current store token decides a claim and an identical call of a save that the intake can keep meets its unknown claim, the claim SHALL end and the call SHALL run, unless a row of that call in the claim's client registration holds it: a read-first save within its window, a save applied within the call's retry window from its settlement, or a claim that may still commit. A call that the intake cannot keep SHALL keep its fail-closed claim.
 
 #### Scenario: A kept save whose outcome is unknown runs again
 
@@ -399,7 +446,7 @@ A reply to a call that runs nothing because of an earlier identical save, and th
 
 ### Requirement: The originating login owns connector receipt disclosure
 
-A signed personal receipt SHALL be available only to its originating owner account, client, and login, or to local administrative recovery. The issuer SHALL verify the login before connector release, except for a new save's own reference in the reply that accepts it. Lookup SHALL give identical results for missing and out-of-scope receipts. Lists, counts, and `unsettled_writes` SHALL apply the same authority, except that every verified owner login receives the count of failed saves that other logins sent, with no detail of those saves.
+Only the originating owner account, client and login or local administrative recovery SHALL see a signed personal receipt. The issuer SHALL verify the login before connector release, except for a new save's reference in its acceptance reply. Missing and out-of-scope receipts SHALL look identical. Lists, counts and `unsettled_writes` SHALL apply the same rule, except that each verified owner login gets the count alone of other logins' failed saves.
 
 #### Scenario: Another owner client checks a receipt
 

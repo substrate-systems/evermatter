@@ -55,11 +55,19 @@ These take the hold's place:
 - An edit that states a version is refused by its guard when its target changed since the call was made.
 - When the earlier save adds content, the reply that closes it tells the agent once to tell the person if the target holds it twice.
 
-What remains is a blind identical retry of an append or a create that carries no pin, after its earlier attempt landed. It writes a second copy, and the reply says so. Today the same save is lost for good, because nothing can send it again.
+Without a current store proof (decision 2), what remains is a blind identical retry of an append or a create that carries no pin, after its earlier attempt landed. It writes a second copy, and the reply says so. Today the same save is lost for good, because nothing can send it again.
 
 The projection keeps storing an unbounded deadline for an unresolved row, so no trigger changes and no stored row is rewritten. The drainer keeps unresolved origins in its cache (`write_intake.py:1414-1444`), so an identical call still reads the row and finds whether it is read-first or has a claim that may still commit. A rollback restores today's permanent hold for rows that are still unresolved.
 
-### 2. An unknown claim ends on the identical call unless a row holds it
+### 2. Check the store before ending an unknown claim
+
+For a keyed note, observation or record save in store mode, the claim holds a time-ordered attempt token before the writer starts the transaction. Its first write inserts `core.outcome.<token>` as `saved`. A conflict stops the attempt. The same transaction writes `core.result.<token>` with the reply, revision, intents and the Python writer mark. It keeps only the primary page identity and title or the row receipt, never the body.
+
+The retry checks the claim scope, input and owner first. Once the owner is provably dead, the retry and the sweep read both rows in one fresh snapshot. A saved result supplies the reply even when the graph receipt exists. The usual access checks still apply. A saved outcome without a terminal falls back to the receipt or reports a lost reply. An unreadable store leaves the claim open. Only a successful read showing no commit permits another attempt.
+
+The claim consults the token for six days. Both writers keep the rows for seven days. The newest 6,000 store metadata row numbers protect outcomes and the newest 600 protect results even after that. Each Python commit removes at most 32 expired rows of each kind.
+
+The intake rules below apply where no current store token decides the claim, including file mode and earlier releases.
 
 The idempotency claim of a call that the intake can keep no longer stays fail-closed on its own. When the identical call meets its unknown terminal, the dispatcher reads the intake for a hold before it takes the claim again. Two reads look for one:
 
@@ -85,7 +93,7 @@ A call that the intake cannot keep keeps today's fail-closed claim, because no r
 
 No time is compared with the claim's terminal. A late abandonment writes that terminal after the row (`writer_lease.py:4874-4878`), and that changes nothing here.
 
-**Why a call with no row runs.** A row is missing when keeping failed (`kept: unavailable`), or when an identical call abandons a dead claim before the sweep writes its crash row. A rule that ended the claim only where a row records it would not hold either call for good. The fail-closed refusal passes the seam (`writer_lease.py:10296-10304`), which keeps a new unknown row for it (`write_intake_kept.py:1118-1120`). So such a claim refuses one identical call, then lets the next one run. It also brings back a save that the person dismissed or superseded, as a new not-confirmed row. Running at once follows the save's own next step (decision 7). It is the blind case that decision 1 accepts: a stated version refuses a changed target, and the reply names a possible second copy.
+**Why a call with no row or current proof runs.** A row is missing when keeping failed (`kept: unavailable`), or when an identical call abandons a dead claim before the sweep writes its crash row. A rule that ended the claim only where a row records it would not hold either call for good. The fail-closed refusal passes the seam (`writer_lease.py:10296-10304`), which keeps a new unknown row for it (`write_intake_kept.py:1118-1120`). So such a claim refuses one identical call, then lets the next one run. It also brings back a save that the person dismissed or superseded, as a new not-confirmed row. Running at once follows the save's own next step (decision 7). It is the blind case that decision 1 accepts: a stated version refuses a changed target, and the reply names a possible second copy.
 
 **One attempt, one row.** `_keep` returns the row that a claim key names and writes no second row (`write_intake_kept.py:624-629`). That stops a sweep that resumes after a crash from writing its row twice. A claim can now take new attempts, so that return would also fold a later attempt's outcome into an earlier row, which may be closed. The return now requires the row's `write_attempt` to be the attempt's own, as the fold below it does (`write_intake_kept.py:645-646`). A capture carries one attempt id, and a resumed sweep decodes the same one (`write_intake_kept.py:1084`, `write_intake_kept.py:937-949`). The fold of identical attempts into one row (`write_intake_kept.py:638-653`) records no key, and needs none: the hold read finds the row by its call.
 
@@ -235,7 +243,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 - **A crash between the verdict and the target check** leaves the row applying with its commit reached. The drainer replays the same identity, which answers unknown again, and the check runs then.
 - **A crash between a definite claim and its settlement** leaves the row unknown for the next resend or sweep pass.
 - **A crash after the new save commits and before the closing write** leaves the unknown row named. The next identical call replays the stored result within the window under the shared key, so it writes nothing twice. The settlement then closes the row. The bookkeeping bound can also miss, as `name-every-failed-save` states.
-- **A late abandonment.** The first identical call of a claim left `executing` with its owner released abandons it, then reads for a hold as for any unknown terminal (decision 2).
+- **A late abandonment.** The first identical call after the owner dies checks the store proof before it can abandon the claim and read for a hold (decision 2).
 - **Two identical calls at once.** The drainer admits one send of an origin at a time in a process (`write_intake.py:1313-1354`). The idempotency claim is exclusive across processes, so the second call waits and replays the first call's result.
 - **The drainer takes a queued row while another sign-in ends it.** The conditional write misses, and the answer is "being applied".
 - **A dismissal and an identical call at once.** The call meets the row, which holds it only as decision 3 says, or no row, which holds nothing.
@@ -245,7 +253,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 
 ## Load
 
-- A save that meets no retained row reads nothing more. The uncontended path adds no read.
+- A covered store commit adds two proof rows and bounded pruning. Recovery reads both keys together. The intake adds no read for a save that meets no retained row.
 - An identical call of an unresolved row reads that row, as today, with three more columns. Claim checks at resend or replay take one namespace lookup and up to two claim reads, all indexed and bounded by one deadline. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
 - An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. Legacy classification can recheck both claim keys within the same deadline before it records the mark.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.
@@ -257,7 +265,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 
 ## Risks / Trade-offs
 
-- **A second copy after a blind retry.** An identical retry of an append or a create without a pin, sent without the read, writes a second copy when the earlier attempt landed. This also holds where no row recorded the earlier attempt. The reply then tells the agent once to tell the person.
+- **A second copy after a blind retry.** Without a current store proof, an identical retry of an append or a create without a pin, sent without the read, writes a second copy when the earlier attempt landed. This also holds where no row recorded the earlier attempt. The reply then tells the agent once to tell the person.
 - **A wrong settlement.** A `landed` settlement of a save that did not land, or a `superseded` settlement sent without telling the person, closes a save that the person may still want. The row keeps its arguments and stays readable by its reference, and the agent's reason is on it.
 - **Superseded rows hold space.** A `superseded` row keeps its arguments, so it counts in the kept caps until the person dismisses it, as a superseded kept row does under decision 15.
 - **A hold that no read finds.** A read-first save holds its call only through its row. A save that could not be kept holds nothing, and its identical call runs. So does an earlier release's row written past a cap, which has no argument digest and no claim key. Both need a failed or capped keep first.
