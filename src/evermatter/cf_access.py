@@ -15,6 +15,9 @@ removed after the security review.
 from __future__ import annotations
 
 import logging
+import os
+from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +57,24 @@ def verified_claims(
     except Exception as e:  # noqa: BLE001 — any verification failure must deny
         log.info("CF Access JWT rejected: %s", type(e).__name__)
         return None
+
+
+def from_another_site(headers: Mapping[str, str]) -> bool:
+    """Whether a browser says that a page of another site sent this request.
+
+    A browser adds the Access assertion to every request for this service, whichever page asks, so the assertion
+    counts only for a page of the service itself. `Sec-Fetch-Site` is the browser's own word on that. A browser that
+    sends none sends `Origin`, which must be the service's public address. A request with neither header comes from
+    no page.
+    """
+    site = headers.get("sec-fetch-site")
+    if site is not None:
+        return site.strip().lower() not in ("same-origin", "none")
+    origin = headers.get("origin")
+    if origin is None:
+        return False
+    own = urlsplit(os.environ.get("EVERMATTER_BASE_URL", "").strip().lower())
+    return origin.strip().lower() != f"{own.scheme}://{own.netloc}"
 
 
 def verify(token: str | None, *, jwks_client, team_domain: str, audience: str) -> bool:
