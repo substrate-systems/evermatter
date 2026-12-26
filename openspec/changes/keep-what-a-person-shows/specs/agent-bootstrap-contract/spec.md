@@ -59,11 +59,11 @@ What a picture means SHALL be saved as who is in it, when, why the person showed
 
 ### Requirement: The prompt hook asks for a pasted picture's bytes and meaning
 
-While the level that it knows is `balanced` or `maximal`, the prompt hook SHALL add one text, in its modes `mcp` and `working_set`, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At another level or an unknown one, in another mode, or without the mark, it SHALL NOT add it.
+While the level that it knows is `balanced` or `maximal`, the prompt hook of Claude Code and Codex SHALL add one text, in its modes `mcp` and `working_set`, to a prompt that carries the client's mark for a pasted picture. The text SHALL ask for the exact bytes and for the meaning. The hook SHALL add it once for a prompt with several pictures, and also when the mark is the whole prompt. At another level or an unknown one, in another mode, or without the mark, it SHALL NOT add it.
 
 #### Scenario: The whole prompt is a picture
 
-- **WHEN** at `balanced`, in the mode `mcp`, the person sends a pasted picture and no words
+- **WHEN** the hook knows that the level is `balanced`, its mode is `mcp`, and the person sends a pasted picture and no words
 - **THEN** the hook adds the picture text to that prompt
 
 #### Scenario: The hook runs in its default mode
@@ -73,7 +73,7 @@ While the level that it knows is `balanced` or `maximal`, the prompt hook SHALL 
 
 #### Scenario: The level is not known
 
-- **WHEN** the hook of a Cloud plugin holds no level that the account's server reported, or only one that is too old to count, and the person sends a pasted picture
+- **WHEN** the hook of a Cloud plugin holds no level that the account's server reported, or only one that is too old to count, no variable sets one, and the person sends a pasted picture
 - **THEN** the hook does not add the picture text
 
 #### Scenario: The person limits the hook

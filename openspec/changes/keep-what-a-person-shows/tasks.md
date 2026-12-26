@@ -4,7 +4,7 @@
 
 ## 2. Reminder
 
-- [x] 2.1 In the modes `mcp` and `working_set`, the prompt hook adds the picture text to a prompt with a pasted picture while the level that it knows is `balanced` or `maximal`, once, also when the picture is the whole prompt.
+- [x] 2.1 In the modes `mcp` and `working_set`, the prompt hook of Claude Code and Codex adds the picture text to a prompt with a pasted picture while the level that it knows is `balanced` or `maximal`, once, also when the picture is the whole prompt.
 - [x] 2.2 The generated plugin copies carry the new texts.
 - [x] 2.3 The answer to a picture that is sent for a `save_source` or `save_evidence` call names its meaning as the next step, with the link.
 - [x] 2.4 The tool-result hook of Claude Code can set up the upload block and give the finished send command.
@@ -13,7 +13,7 @@
 
 ## 3. Proof
 
-- [x] 3.1 Real assistants ran the cases, several runs for each case, with the old and the new texts, with the hooks and through the connector alone. A positive case passes when the file is kept, where there is one, and the meaning is saved. A control fails on a note, or on a page other than the Source page of the kept file. Three positive cases have a picture: a username that stands only in a picture, a pasted chat without a word beside it and a pasted chat with one line. The fourth, a number said in passing, has no file to keep. The controls are the picture with nothing lasting in it and the thread by strangers.
+- [x] 3.1 Real assistants ran the cases, several runs for each case, with the old and the new texts, with the hooks (as the design's section on proof defines it) and through the connector alone. A positive case passes when the file is kept, where there is one, and the meaning is saved. A control fails on a note, or on a page other than the Source page of the kept file. Three positive cases have a picture: a username that stands only in a picture, a pasted chat without a word beside it and a pasted chat with one line. The fourth, a number said in passing, has no file to keep. The controls are the picture with nothing lasting in it and the thread by strangers.
   - With the new texts and the hooks, every run of the three cases with a picture kept the file and saved the meaning. The number case passed in all runs but one. In that one the number stood on the right page, and the judge failed it. Both controls passed in every run: no note, and no page other than the Source page of a kept file.
   - With the new texts through the connector alone, no run of a case with a picture kept the file. The meaning was saved in every run of the pasted chat with one line. It was saved in a minority of the runs of the pasted chat without a word, and in no run of the username case. There the assistant made no call and said that it could not see the picture. So in this test that case does not reach Evermatter without the hooks. The number was saved in every run. Both controls saved nothing in every run.
   - With the old texts and the hooks, no positive case passed in more than a minority of the runs. Both controls passed in every run.
