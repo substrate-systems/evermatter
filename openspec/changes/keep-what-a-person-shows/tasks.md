@@ -4,7 +4,7 @@
 
 ## 2. Reminder
 
-- [x] 2.1 In the modes `mcp` and `working_set`, the prompt hook of Claude Code and Codex adds the picture text to a prompt with a pasted picture while the level that it knows is `balanced` or `maximal`, once, also when the picture is the whole prompt.
+- [x] 2.1 In each of its modes, the prompt hook of Claude Code and Codex adds the picture text to a prompt with a pasted picture, once, also when the picture is the whole prompt. It adds none at the levels `off` and `light`, or where the prompt only quotes the client's mark.
 - [x] 2.2 The generated plugin copies carry the new texts.
 - [x] 2.3 The answer to a picture that is sent for a `save_source` or `save_evidence` call names its meaning as the next step, with the link.
 - [x] 2.4 The tool-result hook of Claude Code can set up the upload block and give the finished send command.
