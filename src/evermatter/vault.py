@@ -26,6 +26,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unicodedata
 import uuid
 from collections import deque
@@ -591,6 +592,14 @@ _FM_OPEN = "(?:\ufeff)?---\\r?\\n"
 # An empty YAML block shares the opening fence's newline with the closing fence.
 _FM_CLOSE = r"(?:\r?\n|(?<=\n))---(?:\r?\n|\Z)"
 _FM_PATTERN = re.compile(r"^" + _FM_OPEN + r"(.*?)" + _FM_CLOSE + r"(.*)", re.DOTALL)
+
+
+@functools.lru_cache(maxsize=1)
+def frontmatter_match(text: str) -> re.Match[str] | None:
+    """The frontmatter block of `text` and its body, which the parse and the baseline hash of a page both ask for."""
+    return _FM_PATTERN.match(text)
+
+
 _FM_OPEN_BYTES = re.compile((r"^" + _FM_OPEN).encode("utf-8"))
 _BYTE_ORDER_MARK = b"\xef\xbb\xbf"
 _FM_CLOSE_BYTES = re.compile(_FM_CLOSE.encode("utf-8"))
@@ -9241,6 +9250,7 @@ _SKILL_FRONTMATTER_DEPTH = 64
 # PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
 _YAML_MERGE_PAIRS = 64 * 1024
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+_YAML_VALUE_TAG = "tag:yaml.org,2002:value"
 
 
 def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
@@ -9268,16 +9278,43 @@ def _merge_pairs(root: yaml.MappingNode, limit: int) -> int:
     return count(root)
 
 
+@functools.lru_cache(maxsize=16_384)
+def _plain_scalar_tag(value: str) -> str:
+    """The tag that the safe schema reads from an unquoted scalar's text, which decides it alone."""
+    return _YAML_SAFE_LOADER.resolve(_NO_PATH_RESOLVERS, yaml.ScalarNode, value, (True, False))
+
+
+#: What `resolve` reads of a loader: the schema's patterns, and no resolver by path.
+_NO_PATH_RESOLVERS = types.SimpleNamespace(
+    yaml_implicit_resolvers=_YAML_SAFE_LOADER.yaml_implicit_resolvers, yaml_path_resolvers={},
+    DEFAULT_SCALAR_TAG=yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG,
+)
+#: Longer scalars are prose, which no page repeats.
+_PLAIN_TAG_CHARS = 64
+
+
 class _BoundedMergeSafeLoader(_YAML_SAFE_LOADER):
     def __init__(self, stream):
         super().__init__(stream)
         self._merge_pairs_left = _YAML_MERGE_PAIRS
 
+    def resolve(self, kind, value, implicit):
+        # The pages of a vault repeat the same keys, types, tags and dates.
+        if kind is yaml.ScalarNode:
+            if not implicit[0]:
+                return self.DEFAULT_SCALAR_TAG
+            if len(value) <= _PLAIN_TAG_CHARS:
+                return _plain_scalar_tag(value)
+        return super().resolve(kind, value, implicit)
+
     def flatten_mapping(self, node):
-        if any(key.tag == _YAML_MERGE_TAG for key, _value in node.value):
+        tags = {key.tag for key, _value in node.value}
+        if _YAML_MERGE_TAG in tags:
             self._merge_pairs_left -= _merge_pairs(node, self._merge_pairs_left)
             if self._merge_pairs_left < 0:
                 raise FrontmatterWorkLimit("frontmatter exceeds its YAML merge limit")
+        elif _YAML_VALUE_TAG not in tags:
+            return  # The base method changes nothing but a merge key and a value key.
         super().flatten_mapping(node)
 
 
@@ -9319,16 +9356,22 @@ class _UniqueKeySafeLoader(_BoundedMergeSafeLoader):
     pass
 
 
+def _construct_member(loader: _UniqueKeySafeLoader, node: yaml.Node, deep: bool) -> Any:
+    """`construct_object` for a key or a value of a mapping. A plain string is its node's own text."""
+    if type(node) is yaml.ScalarNode and node.tag == yaml.resolver.BaseResolver.DEFAULT_SCALAR_TAG:
+        return node.value
+    return loader.construct_object(node, deep=deep)
+
+
 def _construct_unique_mapping(
     loader: _UniqueKeySafeLoader, node: yaml.MappingNode, deep: bool = False
 ) -> dict[Any, Any]:
     loader.flatten_mapping(node)
     result: dict[Any, Any] = {}
-    seen: set[Any] = set()
     for key_node, value_node in node.value:
-        key = loader.construct_object(key_node, deep=deep)
+        key = _construct_member(loader, key_node, deep)
         try:
-            duplicate = key in seen
+            duplicate = key in result
         except TypeError as error:
             raise yaml.constructor.ConstructorError(
                 "while constructing a mapping",
@@ -9338,8 +9381,7 @@ def _construct_unique_mapping(
             ) from error
         if duplicate:
             raise _DuplicateYamlKey("duplicate mapping key", key_node.start_mark)
-        seen.add(key)
-        result[key] = loader.construct_object(value_node, deep=deep)
+        result[key] = _construct_member(loader, value_node, deep)
     return result
 
 
@@ -9539,7 +9581,7 @@ def parse_frontmatter(
     mapping still reads as empty, as in a lenient read.
     """
     strict = strict or custody
-    m = _FM_PATTERN.match(text)
+    m = frontmatter_match(text)
     if not m:
         # These delimiters are the fixed frontmatter format, not a rule about prose meaning.
         if custody and opens_frontmatter_fence(text, custody=True):
@@ -11456,6 +11498,14 @@ def _keyed_title(title: object) -> tuple[str | None, str | None]:
     return title_key(str(title)), str(title).strip()
 
 
+def _resolver_entries(
+    entries: Iterable[tuple[str, str | None]],
+) -> Iterator[tuple[str, str | None, str | None]]:
+    """Each entry as the resolver files it: its path, its title's key, and the title as spelled."""
+    for rel_path, title in entries:
+        yield (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
+
+
 #: The folders that Obsidian shows and the resolver's corpus skips: a name of `CORPUS_EXCLUDED_DIR_NAMES` with
 #: no leading dot, because Obsidian hides a dot-named folder.
 _MACHINERY_FOLDER_NAMES = tuple(
@@ -11711,14 +11761,37 @@ class WikilinkResolver:
             candidates_by_key={},
             link_index={},
         )
-        normalized = sorted(
-            (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
-            for rel_path, title in entries
-        )
-        for rel_path, title_lower, display in normalized:
+        for rel_path, title_lower, display in sorted(_resolver_entries(entries)):
             request_budget.checkpoint()
             resolver._add_entry(rel_path, title_lower, display)
         return resolver
+
+    def holds_build_of(self, entries: Iterable[tuple[str, str | None]]) -> bool:
+        """Whether `from_entries` would build these very maps from `entries`, so the resolver can serve in its place.
+
+        A candidate holds its page's path and title, and every other map follows from the candidates and
+        the managed root's name. A patch may run on another thread meanwhile, which the caller must rule
+        out afterwards.
+        """
+        groups, stripped = dict(self.candidates_by_key), set(self.kb_stripped)
+        held = {candidate.path: candidate for group in groups.values() for candidate in group}
+        asked: set[str] = set()
+        for rel_path, title_lower, display in _resolver_entries(entries):
+            request_budget.checkpoint()
+            candidate = held.get(rel_path)
+            if candidate is None or (candidate.title_key, candidate.display_title) != (
+                title_lower, display
+            ):
+                return False
+            asked.add(rel_path)
+        root = managed_join("")
+        return len(asked) == len(held) and stripped == {key.removeprefix(root) for key in groups}
+
+    def drop_kept_reads(self) -> None:
+        """Drop what was read from the vault or the index beside these maps, which a build of them would lack."""
+        self._prior_claims = None
+        self._link_names = None
+        self.folder_memo = {}
 
     def _build(self) -> None:
         from . import find_corpus, foreground_priority, runtime_resources
@@ -12671,6 +12744,9 @@ def _mask_code_spans(text: str, *, check: Callable[[], None] | None = None) -> s
     """
     if check is not None:
         check()
+    # Every region below opens with one of these, so a text without them is its own mask.
+    if "`" not in text and "~~~" not in text:
+        return text
     out = list(text)
     # Fenced code blocks (``` or ~~~), allowing up to 3 leading spaces per CommonMark.
     fence_open = re.compile(r"^( {0,3})(`{3,}|~{3,})[^\n]*$", re.MULTILINE)

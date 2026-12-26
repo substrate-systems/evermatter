@@ -68,14 +68,21 @@ COUNT_TTL_SECONDS = 1800.0
 #: Most carrier counts one process keeps; the oldest goes first. A memory bound, not vocabulary.
 COUNT_LIMIT = 512
 #: Wall seconds a save waits for the aggregate guard, which in a store decides every collection view. A guard
-#: that needs longer costs the save its optional offer and is not asked again for that caller until
-#: `COUNT_TTL_SECONDS` pass (`_stopped_before`); explicit review asks it without this limit.
+#: that needs longer costs the save its optional offer and is not asked again for that caller during a
+#: pause (`_stopped_before`); explicit review asks it without this limit.
 GUARD_SECONDS = 0.5
+#: Seconds of the pause after a guard's first stop, and what each further stop multiplies it by, up to
+#: `COUNT_TTL_SECONDS`. A stopped guard keeps the views it decided, so in a vault of middle size it ends at the
+#: second or third question: the first pauses are short enough that one working session reaches that question.
+#: A guard that never ends uses up the short pauses quickly: it is asked four times in `COUNT_TTL_SECONDS`, then once.
+STOP_PAUSE_SECONDS = 30.0
+STOP_PAUSE_GROWTH = 4
 _COUNTS: dict[tuple[str, str], tuple[float, str, Candidate | None, str]] = {}
 _COUNTS_LOCK = threading.Lock()
-#: (vault, caller) -> (when its guard was last stopped by `GUARD_SECONDS`, the state it was stopped under).
+#: (vault, caller) -> (when its guard was last stopped by `GUARD_SECONDS`, the state it was stopped under, the
+#: pause since then). An entry outlives its pause, so that the next stop lengthens it; an answer removes it.
 #: It can only withhold an offer: nothing here says that a guard would serve. Bounded by `COUNT_LIMIT`.
-_STOPS: dict[tuple[str, tuple[Any, ...]], tuple[float, tuple[Any, ...]]] = {}
+_STOPS: dict[tuple[str, tuple[Any, ...]], tuple[float, tuple[Any, ...], float]] = {}
 _STOPS_LOCK = threading.Lock()
 
 
@@ -125,7 +132,7 @@ def _aggregate_served(vault_root: Path, *, check: request_budget.ReadCheckpoint 
     try:
         # Bound as well as passed: the decision of one view asks the bound checkpoint.
         with nullcontext() if check is None else request_budget.checking(check):
-            return egress.owner_only_aggregate(Path(vault_root), checkpoint=check) is None
+            served = egress.owner_only_aggregate(Path(vault_root), checkpoint=check) is None
     except (ValueError, OSError):
         return False
     except request_budget.ReadBudgetExhausted:
@@ -135,6 +142,10 @@ def _aggregate_served(vault_root: Path, *, check: request_budget.ReadCheckpoint 
             # The guard's own limit. A stop by the call's nearer deadline says nothing about the guard's length.
             _remember_stop(vault_root)
         return False
+    if check is not None:
+        # Yes or no, it ended inside its limit. An answer without a limit does not show that.
+        _forget_stops(vault_root)
+    return served
 
 
 def _stop_basis(vault_root: Path) -> tuple[tuple[str, tuple[Any, ...]], tuple[Any, ...]] | None:
@@ -161,21 +172,34 @@ def _remember_stop(vault_root: Path) -> None:
     if basis is None:
         return
     key, state = basis
+    now, pause = time.monotonic(), STOP_PAUSE_SECONDS
     with _STOPS_LOCK:
-        _STOPS.pop(key, None)
-        _STOPS[key] = (time.monotonic(), state)
+        before = _STOPS.pop(key, None)
+        if before is not None and before[1] == state:
+            # Saves that waited for the guard at the same time are one stop.
+            waited_together = now - before[0] < before[2]
+            pause = before[2] if waited_together else min(before[2] * STOP_PAUSE_GROWTH, COUNT_TTL_SECONDS)
+        _STOPS[key] = (now, state, pause)
         while len(_STOPS) > COUNT_LIMIT:
             _STOPS.pop(next(iter(_STOPS)))
 
 
+def _forget_stops(vault_root: Path) -> None:
+    """End this caller's series of stops, so that a later stop starts again at the short pause."""
+    if not _STOPS or (basis := _stop_basis(vault_root)) is None:
+        return
+    with _STOPS_LOCK:
+        _STOPS.pop(basis[0], None)
+
+
 def _stopped_before(vault_root: Path) -> bool:
-    """Whether this caller's guard was stopped lately under the present state, so that asking again only waits."""
+    """Whether this caller's guard was stopped under the present state and the pause after that stop still runs."""
     if not _STOPS or (basis := _stop_basis(vault_root)) is None:
         return False
     key, state = basis
     with _STOPS_LOCK:
         stop = _STOPS.get(key)
-    return stop is not None and stop[1] == state and time.monotonic() - stop[0] < COUNT_TTL_SECONDS
+    return stop is not None and stop[1] == state and time.monotonic() - stop[0] < stop[2]
 
 
 def _guard_check() -> request_budget.ReadCheckpoint:
@@ -368,7 +392,8 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
     filed by construction. The remaining counts come from a cache that lasts about a session;
     the carriers that missed it are counted over one load that leaves out filed entries. The
     owner-only aggregate guard is asked before a consideration is given, for at most `GUARD_SECONDS`.
-    After that limit stopped it, this caller is offered nothing, and nothing is counted, for a while.
+    After that limit stopped it, this caller is offered nothing, and nothing is counted, for a pause
+    that grows with each further stop.
     Never ranks the vault.
     """
     root = Path(vault_root)

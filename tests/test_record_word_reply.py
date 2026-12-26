@@ -535,7 +535,7 @@ def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
         assert (fired - {"incomplete_records"}, len(limits) <= recall_summary._LIMIT_CAP) == (set(names), True)
         unsaid = {name for name in names if not any(causes[name][0] in limit for limit in limits)}
         dropped += bool(unsaid)
-        assert "words_unchecked" not in unsaid and "words_unshown" not in unsaid, names
+        assert not unsaid & {"words_unchecked", "words_unshown", "stale", "collections_reached"}, names
         assert bool(unsaid and words) == any(recall_summary._ALSO_UNCHECKED in limit for limit in limits), names
     assert dropped, "no combination reached the cap"
 

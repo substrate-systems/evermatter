@@ -637,9 +637,11 @@ with the next try or upgrade.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
 waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
 to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
-searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+searches and recalls, 1,000 ms (`budget_1000`) for page reads and records queries, and 300 ms (`budget_300`) for the
+recalls over REST that the hook of a coding agent makes (`activate_context_rest`). `means` names the limit of the
 command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
-limit is under one second and not above that of `worker`.
+limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
+`move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
@@ -651,13 +653,13 @@ limit is under one second and not above that of `worker`.
    ```
 
    `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. The other commands
-   are `record_memory`, `ask_memory` and `activate_context`. The answer lists the command under `withdrawn`. This holds
+   are `record_memory`, `ask_memory`, `activate_context` and `activate_context_rest`. The answer lists the command under `withdrawn`. This holds
    after a restart too, for the rest of the release. The service does the same by itself when it finds and confirms a
    wrong reply.
 
    The next release starts with that command in the shadow, although its setting says `on`. It serves the command once
-   `blocks_a_switch` for that release is empty, or once you post the name (step 3). Until then the status names the
-   command, the release that gave it back and what still forbids it.
+   `blocks_a_switch` for that release is empty and no difference in what a caller may see is still undecided, or once you
+   post the name (step 3). Until then the status names the command, the release that gave it back and what still forbids it.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
    has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
@@ -665,9 +667,9 @@ limit is under one second and not above that of `worker`.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the requests whose
-   replies differed, without what looks like a credential. Of a turn, a conversation and the people of a search it holds
-   only the length. Once every command is `off` and the service has restarted, delete it with its `-wal` and `-shm` files.
-   That also clears every withdrawn command and every count.
+   replies differed, without what looks like a credential. Of a turn, a conversation and the people and speakers of a
+   search it holds only the length. Once every command is `off` and the service has restarted, delete it with its `-wal`
+   and `-shm` files. That also clears every withdrawn command and every count.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.

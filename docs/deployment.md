@@ -1301,7 +1301,10 @@ not turn the vault's summary collections back on.
 
 ### Store mode for vault pages
 
-New vaults start in file mode. An owner can opt in with `evermatter store-mode migrate`.
+On Linux and macOS a new vault starts in store mode when its service uses a loopback lease coordinator;
+otherwise it starts in file mode. A managed upgrade moves a file-mode vault to store mode after a verified
+backup, and leaves it in file mode when a check refuses. On Windows every vault stays in file mode. An owner can
+also move a vault with `evermatter store-mode migrate`, or return with `store-mode rollback`.
 Store mode uses SQLite as the source for vault pages and indexes. The service
 projects the stored pages back to Markdown. Migration has been tested on
 Linux. Windows migration awaits NTFS acceptance.

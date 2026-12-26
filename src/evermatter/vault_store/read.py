@@ -877,15 +877,16 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
         return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
-def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+def request_held_back_file(vault_root: Path, file_name: str, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
-    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    left behind (``request_held_back``), so that page's rows may not show it yet. With ``seen``, only a page that it
+    admits counts."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
         return False
-    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name, seen)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -1303,6 +1304,58 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 
 def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, int, str]:
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
+
+
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
+def pages_changed_after(vault_root: Path, key: str, entry: str | None = None) -> frozenset[str] | None:
+    """The pages that commits changed since the state that a freshness key names, both paths of a move.
+
+    `entry` is the log's entry that a build recorded beside its key (`log_entry_at`); None is for a key that this
+    request read itself. None when the log cannot name the pages, or when the store went another way since. A build
+    can land while a request reads its own snapshot. The log is then read from the older of the two states on, as it
+    is now.
+    """
+    revision = recorded_revision(key)
+    if revision is None:
+        return None
+    newest = f"SELECT seq, {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1"
+    with snapshot(vault_root) as asked, snapshot(vault_root, join_request=False) as now:
+        found = now.connection.execute(newest, (revision,)).fetchone()
+        if found is None or revision > now.revision or entry not in (None, found[1]):
+            return None
+        if asked.revision < revision:
+            found = now.connection.execute(newest, (asked.revision,)).fetchone()
+        named = None if found is None else now.pages_changed_since(found[0])
+    return None if named is None else named[1]
 
 
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
@@ -2116,7 +2169,8 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
     if unread:
         with snapshot(root) as view:
             found = view.held_pages(unread)
-        held.update((rel, rel in found) for rel in unread)
+        held.update(dict.fromkeys(unread, False))
+        held.update(dict.fromkeys(found, True))
 
     def lookup(rel: str) -> bool | None:
         served = classified.get(rel)

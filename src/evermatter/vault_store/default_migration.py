@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
-from .. import cloud_cell, state_paths, vault_backup
+from .. import cloud_cell, state_paths, vault_backup, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
 from ..collection_store import capability, connection, preflight
@@ -92,7 +92,9 @@ def new_vault_admitted() -> bool:
         return False
     try:
         availability.require_supported_lease()
-    except connection.CollectionStoreError:
+        # Creating the store sets the coordinator's fence, which only the operator credential may do.
+        writer_lease.configured_schema_fence_operator_client()
+    except (connection.CollectionStoreError, OpError):
         return False
     return True
 

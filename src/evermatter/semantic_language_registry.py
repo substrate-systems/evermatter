@@ -320,6 +320,13 @@ def unit_query_plan(
     )
 
 
+#: The labels one registry keeps resolved. A vault's headings are prose, so their number has no bound of its own.
+#: Threads that resolve at the same moment can each add one more: the entries are pure, so no lock guards them.
+_RESOLUTIONS_MAX = 8_192
+#: Longer labels are prose, which no page repeats, so they are resolved each time and not kept.
+_KEPT_LABEL_CHARS = 64
+
+
 @dataclass(frozen=True, slots=True)
 class SemanticLanguageRegistry:
     schema_version: int
@@ -348,6 +355,10 @@ class SemanticLanguageRegistry:
     # resolves by one lookup instead of a rebuild. The kinds are one more entry under
     # `_KINDS_CACHE_KEY`, indexed by heading form.
     _label_cache: dict[str, tuple[dict[str, LabelDefinition], dict[str, str]]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    # What `AttachedProjectsLanguageRegistry` resolved, by surface, label, projects and page type.
+    _resolution_cache: dict[tuple[str, str, tuple[str, ...], str | None], LabelResolution] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     # `beside_headings_digest`, once per instance: every activation index open compares it, several
@@ -795,18 +806,26 @@ class AttachedProjectsLanguageRegistry:
         *,
         page_type: str | None,
     ) -> LabelResolution:
-        resolutions = tuple(
-            resolver(raw, project=project, page_type=page_type)
-            for project in self.projects or (None,)
-        )
-        return next(
-            (
-                resolution
-                for resolution in resolutions
-                if resolution.status != "scope_violation"
-            ),
-            resolutions[0],
-        )
+        # The pages of a vault repeat their labels, and a registry and its resolutions never change.
+        asked = (resolver.__name__, raw, self.projects, page_type)
+        cache = self.registry._resolution_cache
+        resolution = cache.get(asked)
+        if resolution is None:
+            resolutions = tuple(
+                resolver(raw, project=project, page_type=page_type)
+                for project in self.projects or (None,)
+            )
+            resolution = next(
+                (
+                    resolution
+                    for resolution in resolutions
+                    if resolution.status != "scope_violation"
+                ),
+                resolutions[0],
+            )
+            if len(raw) <= _KEPT_LABEL_CHARS and len(cache) < _RESOLUTIONS_MAX:
+                cache[asked] = resolution
+        return resolution
 
 
 def for_attached_projects(

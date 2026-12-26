@@ -29,6 +29,7 @@ from evermatter import (
     foreground_priority,
     mutation_lock,
     request_budget,
+    warmup,
 )
 
 
@@ -199,6 +200,28 @@ def test_a_keyed_wait_releases_only_the_awaited_pass_beside_another_request() ->
         finish.set()
         for thread in threads:
             thread.join(5)
+
+
+def test_the_warm_up_collects_only_after_the_request_in_flight(monkeypatch) -> None:
+    """Defect: the collection that ends a warm-up stopped a search in the middle."""
+    order: list[str] = []
+    monkeypatch.setattr(warmup.gc, "collect", lambda: order.append("collected"))
+    monkeypatch.setattr(warmup.gc, "freeze", lambda: None)
+    entered = threading.Event()
+
+    def request() -> None:
+        with foreground_priority.foreground():
+            entered.set()
+            time.sleep(0.2)
+            order.append("answered")
+
+    reader = threading.Thread(target=request)
+    reader.start()
+    assert entered.wait(5)
+    warmup._settle_heap()
+    reader.join()
+
+    assert order == ["answered", "collected"]
 
 
 def test_a_request_never_waits_on_itself() -> None:
@@ -923,6 +946,30 @@ def test_a_parked_pass_ends_when_its_scope_stops_without_waiting_out_the_cap() -
     kind, elapsed = outcome[0]
     assert kind == "cancelled"
     assert elapsed < foreground_priority.MAX_YIELD_SECONDS / 2, elapsed
+
+
+def test_a_pass_parked_behind_the_request_that_needs_its_slot_gives_way_at_once() -> None:
+    """The request that asks for the slot is in flight, and the pass parks for it: both would wait out the cap."""
+    awaited = foreground_priority.StopEvent()
+    parked = threading.Event()
+    outcome: list[str] = []
+
+    def giving_way() -> None:
+        try:
+            with foreground_priority.bulk(), foreground_priority.giving_way(awaited):
+                parked.set()
+                foreground_priority.yield_to_foreground(max_wait=30.0)
+            outcome.append("finished")
+        except foreground_priority.GaveWay:
+            outcome.append("gave way")
+
+    with foreground_priority.foreground():
+        worker = threading.Thread(target=giving_way, name="parked-pass", daemon=True)
+        worker.start()
+        assert parked.wait(5)
+        awaited.set()
+        worker.join(foreground_priority.MAX_YIELD_SECONDS / 2)
+        assert outcome == ["gave way"]
 
 
 def test_recorded_waits_separate_a_pass_waiting_from_a_pass_working() -> None:
