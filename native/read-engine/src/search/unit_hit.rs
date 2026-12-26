@@ -771,7 +771,7 @@ mod tests {
         let statements = Arc::new(AtomicUsize::new(0));
         let traced = statements.clone();
         conn.trace_v2(
-            TraceEventCodes::STMT,
+            TraceEventCodes::SQLITE_TRACE_STMT,
             Some(move |_: TraceEvent<'_>| {
                 traced.fetch_add(1, Ordering::Relaxed);
             }),
