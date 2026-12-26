@@ -853,12 +853,20 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
 def test_a_repeat_save_right_after_the_job_closed_its_record_opens_it_again(saves, video, monkeypatch):
     """Defect: the closed job is still in the index, so the repeat save joins it and nothing reads the comments."""
     video.behave(answers={"text": text_answer(), "comments": failure("extractor")})
-    leave = link_acquisition.Acquirer._leave_index
-    monkeypatch.setattr(link_acquisition.Acquirer, "_leave_index", lambda self, job: (time.sleep(1.5), leave(self, job))[1])
+    leave, ask = link_acquisition.Acquirer._leave_index, link_acquisition.Acquirer.open_comments
+    asked_again = threading.Event()
+
+    def leave_late(self, job_id):
+        if job_id == link_comments.record_id(ADDRESS) and asked_again.wait(30):
+            time.sleep(0.5)  # the repeat save has met the closed record in the index by now
+        return leave(self, job_id)
+
+    monkeypatch.setattr(link_acquisition.Acquirer, "_leave_index", leave_late)
     saves.save()
     _until(lambda: saves.parts()["comments"]["state"] == "failed")
 
     video.behave(answers=ANSWERS)
+    monkeypatch.setattr(link_acquisition.Acquirer, "open_comments", lambda self, fresh: (asked_again.set(), ask(self, fresh))[1])
     assert saves.save()["parts"]["comments"]["state"] == "present"
 
 
