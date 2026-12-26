@@ -660,8 +660,8 @@ def test_a_notice_names_the_newest_five_and_reads_the_same_statements_however_ma
     assert statements[0] == statements[1]
     lines = notice.splitlines()
     assert _counts(notice) == "50 saves not confirmed; see review."
-    assert [line.split('"')[1] for line in lines[1:6]] == [f"Note {n}" for n in range(49, 44, -1)]
-    assert lines[6] == "And 45 more; see review."
+    assert lines[1].startswith("Not confirmed: " + ", ".join(f'"Note {n}"' for n in range(49, 44, -1)) + ". Each may")
+    assert lines[2] == "And 45 more; see review."
 
 
 def test_a_save_with_neither_title_nor_note_is_named_plainly_and_its_tool_is_the_one_the_caller_sees(
@@ -1057,6 +1057,35 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     assert not any(word in line for line in said.values() for word in ("SCHEMA_ENUM", "remember", refused, unconfirmed))
     for ref in (refused, unconfirmed):
         assert ref in notice[-1]
+
+
+def _unconfirmed(number: int, label: str | None, *, read_first: bool = True) -> write_intake_notice.Named:
+    return write_intake_notice.Named(
+        ref=f"evermatter://queued-write/{number}", seq=number, outcome=write_intake_notice.NOT_CONFIRMED,
+        command="preserve", label=label, code="MUTATION_OUTCOME_UNKNOWN", message="the outcome is not known",
+        remediation=None, held=None, told_at=None, read_first=read_first,
+    )
+
+
+def test_several_unconfirmed_saves_share_one_instruction() -> None:
+    """Defect: five files of one send gave five copies of one long instruction, on every reply."""
+    saves = (*(_unconfirmed(number, "Garden") for number in range(3)), _unconfirmed(3, "Tool list"), _unconfirmed(4, None))
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(unconfirmed=5, named=saves))
+
+    [line] = [line for line in said if line.startswith("Not confirmed")]
+    assert line.startswith('Not confirmed: 3 saves titled "Garden", "Tool list", a save with no title. Each may have landed.')
+    assert line.count(write_intake_settle.READ_FIRST_PAUSE) == 1
+    assert all(save.ref in said[-1] for save in saves) and said[-1].count("the outcome is not known") == 1
+
+
+def test_unconfirmed_saves_with_different_steps_keep_a_line_each() -> None:
+    saves = (_unconfirmed(1, "Garden"), _unconfirmed(2, "Tool list", read_first=False))
+
+    said = write_intake_notice.lines(write_intake_notice.Counts(unconfirmed=2, named=saves))
+
+    assert [line.split(".")[0] for line in said if line.startswith("Not confirmed")] == [
+        'Not confirmed: "Garden"', 'Not confirmed: "Tool list"']
 
 
 def test_a_long_remediation_is_named_whole() -> None:
