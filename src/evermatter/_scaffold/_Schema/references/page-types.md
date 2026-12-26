@@ -586,6 +586,19 @@ name is also an everyday word and those links point at the wrong thing, turn the
 `edit_note(note=<the Entity page>, action="set_fields", fields={"name_mentions": "skip"}, why="<why>")`. Only the
 exact value `skip` turns them off. Remove the field to bring the links back.
 
+### Life dates
+
+Save a stated birthday or age in `birth_date`. Save a stated death in `death_date`. Use a day
+(`2011-05-03`), a month (`2011-05`) or a year (`2011`). Append `~` for an estimate.
+If you only know the death had occurred by a certain day, use `../YYYY-MM-DD`.
+
+When someone states an age, use the birth year whose midpoint gives that age on the stated day.
+For example, age 12 on 3 May 2024 gives `2011~`. Pass the date in `facets` when you create the
+entity. Use `set_fields` on an existing page. Page reads work out the age from the dates.
+
+An entity type can opt out with `life_span: false`. A type that already declared a life date as
+a facet still accepts the dates.
+
 ### People
 
 Optional fields: `affiliation`, `relationship` (the user's own words for how this person relates to

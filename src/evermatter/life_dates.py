@@ -57,6 +57,23 @@ def forms(bound: str) -> str:
     return text
 
 
+def bootstrap_rule(fields: Mapping[str, str]) -> str | None:
+    birth = fields.get(LIFE_DATE_START)
+    death = fields.get(LIFE_DATE_END)
+    targets = [target for target in (
+        f"birthdays and stated ages in {birth}" if birth else None,
+        f"deaths in {death}" if death else None,
+    ) if target]
+    if not targets:
+        return None
+    rule = f"Save {' and '.join(targets)}. Use YYYY[-MM[-DD]][~] (~ means estimated)."
+    if birth:
+        rule += " For an age, use the year whose midpoint gives it today."
+    if death:
+        rule += " Death also takes ../YYYY-MM-DD."
+    return rule
+
+
 def parse(value: object, bound: str) -> LifeDate:
     """Parse one ISO period or a year/day typed by YAML."""
     if type(value) is date:

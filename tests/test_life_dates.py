@@ -8,8 +8,17 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import audit, commands, entity_types, life_dates, page_fields, vault as vault_module
-from evermatter import read_engine_client, temporal, time_zone_setting
+from evermatter import (
+    audit,
+    commands,
+    entity_types,
+    life_dates,
+    page_fields,
+    read_engine_client,
+    temporal,
+    time_zone_setting,
+)
+from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress, principal
 from evermatter.vocabulary import registry

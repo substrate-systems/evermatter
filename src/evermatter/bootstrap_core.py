@@ -269,6 +269,8 @@ def _capture_semantics(reference: dict) -> dict:
             out[key] = compact[key]
     if "rule" in unit:
         out["minimum_unit"] = unit["rule"]
+    if life_dates := reference.get("entity_registry", {}).get("life_dates"):
+        out["life_dates"] = life_dates
     # The entity capture rule stays in section `vocabulary` (`entity_registry`), which `vocabulary`
     # names: the core keeps room for the `store` block that the MCP seam adds.
     if "vocabulary" in reference:

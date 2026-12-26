@@ -199,6 +199,14 @@ def _text(value: object) -> str:
 
 #: id -> (levels that must carry it, predicate over the served core).
 CORE_RULES: dict[str, tuple[tuple[str, ...], Callable[[dict], bool]]] = {
+    # An age saved as prose goes stale. A life date lets every page read work it out.
+    "life-dates": (
+        prominence.CANON,
+        lambda core: all(
+            text in core["capture_semantics"]["life_dates"]
+            for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "midpoint")
+        ),
+    ),
     "source-kind-migration": (
         prominence.CANON,
         lambda core: core["capture_semantics"]["kind_rule"] == source_taxonomy.CAPTURE_KIND_RULE

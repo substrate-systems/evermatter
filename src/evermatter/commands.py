@@ -1211,12 +1211,25 @@ def op_bootstrap(
             "resolution_required": workflow_resolution_required,
             "status": workflow_public_status,
         }
+    from . import life_dates, page_fields
     from .vocabulary.contract import selected_admission_refusal
 
     entity_registry_refusal = selected_admission_refusal(vault_root, entity_types_module.SPEC)
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
+    date_fields = page_fields.life_date_fields(vault_root)
+    date_rule = life_dates.bootstrap_rule(date_fields)
+    life_date_names = set(date_fields.values())
+    entity_facets = {
+        definition.id: facets
+        for definition in entity_type_registry.active_definitions
+        if (facets := {
+            facet.name: f"{facet.cardinality} {facet.value}"
+            for facet in entity_type_registry.facets_for(definition.id)
+            if facet.name not in life_date_names
+        })
+    }
     entity_recurrence_available = listed("review_memory")
     if entity_recurrence_available:
         ordinary_mode = (
@@ -1917,18 +1930,9 @@ def op_bootstrap(
         "entity_registry": entity_registry_refusal or {
             # The live types are in `vocabulary` (by use); a compact payload lists
             # here only what that block does not carry: declared facets.
-            **({
-                "facets": {
-                    definition.id: {
-                        facet.name: f"{facet.cardinality} {facet.value}"
-                        for facet in entity_type_registry.facets_for(definition.id)
-                    }
-                    for definition in entity_type_registry.active_definitions
-                    if entity_type_registry.facets_for(definition.id)
-                }
-            } if vocabulary_projection is not None and profile == "compact"
-            and any(entity_type_registry.facets_for(item) for item in entity_type_registry.active_ids)
-            else {}),
+            **({"life_dates": date_rule} if date_rule else {}),
+            **({"facets": entity_facets} if vocabulary_projection is not None and profile == "compact"
+               and entity_facets else {}),
             **({} if vocabulary_projection is not None and profile == "compact" else {"types": [
                 {
                     **({
@@ -1945,13 +1949,7 @@ def op_bootstrap(
                         "label": definition.label,
                         "capture_guidance": definition.capture_guidance,
                     }),
-                    # Only a type with vault-declared facets carries this key.
-                    **({
-                        "facets": {
-                            facet.name: f"{facet.cardinality} {facet.value}"
-                            for facet in entity_type_registry.facets_for(definition.id)
-                        }
-                    } if entity_type_registry.facets_for(definition.id) else {}),
+                    **({"facets": entity_facets[definition.id]} if definition.id in entity_facets else {}),
                 }
                 for definition in entity_type_registry.active_definitions
             ]}),
