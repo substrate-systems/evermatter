@@ -54,6 +54,13 @@ _Item = TypeVar("_Item")
 class WidenedListTooLong(RuntimeError):
     """The store cannot page this widened list, and it has more than `WIDENED_WHOLE_MAX` candidates."""
 
+    @staticmethod
+    def reason() -> str:
+        return (
+            f"the search would have to check more than {WIDENED_WHOLE_MAX:,} matches; "
+            "narrow it with a project, a page type or fewer categories"
+        )
+
 
 class Tiering(Protocol):
     """How a widened search puts a unit in a tier (`category_ties.Expansion`)."""
@@ -382,12 +389,16 @@ def for_request(
 ) -> UnitListing:
     """The page request of an owner search: its digest, its page size and, when continued, its cursor.
 
-    A widened search passes its `tiering`; a `more` value continues only a list of its own kind.
+    A widened search passes its `tiering`; a `more` value continues only a list of its own kind. The digest
+    tells a widened request from an exact one, so a value without a tier under a widened request continues the
+    exact list that `WidenedListTooLong` fell back to, and the page has no `tiering`.
     """
     request = request_digest(fields)
     page_size = min(max(int(limit), 1), PAGE_CAP)
     cursor = decode(continuation, request) if continuation is not None else None
-    if cursor is not None and (cursor.tier is None) != (tiering is None):
+    if cursor is not None and cursor.tier is None:
+        tiering = None
+    elif cursor is not None and tiering is None:
         raise different_search()
     return UnitListing(
         request=request, page_size=page_size, cursor=cursor, tiering=tiering, whole=whole_requested(),

@@ -3373,6 +3373,12 @@ def op_find(
             unit_listing = unit_listing_module.for_request(
                 listing_request, limit=limit, continuation=continuation, tiering=widening,
             )
+            if widening is not None and unit_listing.tiering is None:
+                # The first page was too long to widen, so the walk goes on over the exact list.
+                widening = None
+                widening_note = (
+                    f"Related categories were not added because {unit_listing_module.WidenedListTooLong.reason()}."
+                )
     elif continuation is not None and projection_runtime is None:
         raise projection_runtime_module.ProjectedContinuationUnavailable(
             "INVALID_CONTINUATION: continuation is invalid or expired"
@@ -3614,10 +3620,7 @@ def op_find(
                 hits = run_find(categories if widening is None else list(widening.categories))
             except unit_listing_module.WidenedListTooLong:
                 hits = []
-                unlisted = (
-                    f"the search would have to check more than {unit_listing_module.WIDENED_WHOLE_MAX:,} matches; "
-                    "narrow it with a project, a page type or fewer categories"
-                )
+                unlisted = unit_listing_module.WidenedListTooLong.reason()
             if (
                 widening is not None and unit_listing is not None
                 and unit_listing.cursor is None and not unit_listing.applied

@@ -341,11 +341,12 @@ A widened search SHALL count and seek its two tiers in the store where the store
 - **THEN** both tiers of the project's statements are served
 
 ### Requirement: A Widened List Past The Bound Is Served Exactly
-A widened search whose candidates pass the bound SHALL run once as an exact search. Its first line SHALL say that related categories were not added, name the bound and say what narrows the search.
+A widened search whose candidates pass the bound SHALL run once as an exact search. Its first line SHALL say that related categories were not added, name the bound and say what narrows the search. Its `more` value SHALL continue that exact list, and each later page SHALL say the same.
 
 #### Scenario: A long list that the store cannot seek
 - **WHEN** a widened search has more than 1,000 candidates and one of their pages holds a statement written as a heading
 - **THEN** it returns the exact hits, and its first line says that the search would have to check more than 1,000 matches and how to narrow it
+- **AND** its `more` value with the same arguments returns the next exact hits
 
 ### Requirement: A Widened Reply Counts Each Tier
 A widened reply SHALL add `tiers` with the `exact` and `related` counts, whose sum is `total`, and its first line SHALL state both counts.

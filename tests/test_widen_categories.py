@@ -484,6 +484,12 @@ def test_a_long_list_the_store_cannot_seek_is_served_exactly(tmp_path: Path, mon
     )
     assert max(reads) <= 8
 
+    # The next page goes on over the same exact list and says the same.
+    second = search(vault, ["goal"], widen=True, limit=1, more=reply["continuation"])
+    assert sorted([*lines(reply), *lines(second)]) == ["A goal told at length.", "a compact goal"]
+    assert (second["total"], "continuation" in second, "tiers" in second) == (2, False, False)
+    assert "Related categories were not added because" in second["user_summary"]
+
 
 @pytest.mark.parametrize("narrow", [{"projects": ["bakery"]}, {"filters": {"page.project": {"$contains": "bakery"}}}])
 def test_a_page_filter_narrows_the_list_before_the_bound(
