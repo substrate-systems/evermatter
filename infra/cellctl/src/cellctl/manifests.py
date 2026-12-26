@@ -257,6 +257,8 @@ STORE_RESTORE_POINT_ANNOTATION = "exomem.io/store-restore-point"
 # hosted-tenant-cell: marks an upgrade hold that changes no image and exists for its store action alone. Equal images
 # do not say so: an ordinary recovery can also end on the image that the cell ran before.
 STORE_MOVE_ANNOTATION = "exomem.io/store-move"
+# hosted-tenant-cell: this attempt's store action ended and the cell served, so its restore point may be behind saves.
+STORE_SERVED_ANNOTATION = "exomem.io/store-served"
 # D4: the cell's upgrade window ("<hour> history" or "<hour> default"), its UTC
 # day, and when the cell first fell behind its target. They sit on the
 # StatefulSet's metadata, never its pod template, so writing them restarts no
@@ -477,6 +479,7 @@ class CellManifestSpec:
     store_migration: str | None = None
     store_restore_point: str | None = None
     store_move: bool = False
+    store_served: bool = False
     # D4: the window and candidate-since annotations, copied from the live
     # object (or this pass's new values) into every render, because server-side
     # apply drops an annotation its manager stops sending.
@@ -1375,6 +1378,8 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
             annotations[STORE_RESTORE_POINT_ANNOTATION] = spec.store_restore_point
         if spec.store_move:
             annotations[STORE_MOVE_ANNOTATION] = "true"
+        if spec.store_served:
+            annotations[STORE_SERVED_ANNOTATION] = "true"
     annotations.update(spec.rollout_annotations)
 
     # D6/D8: the backup-retry-after backoff must survive a hold ending, so

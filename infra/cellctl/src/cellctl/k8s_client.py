@@ -87,6 +87,7 @@ from .manifests import (
     STORE_MIGRATION_ANNOTATION,
     STORE_MOVE_ANNOTATION,
     STORE_RESTORE_POINT_ANNOTATION,
+    STORE_SERVED_ANNOTATION,
     TARGET_APPLIED_ANNOTATION,
     UPGRADE_PHASE_ANNOTATION,
     UPGRADE_START_ANNOTATION_KEYS,
@@ -1098,7 +1099,7 @@ class ClusterClient:
         media_engines_rendered = liveness_timing = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         store_migration = store_restore_point = None
-        store_move = False
+        store_move = store_served = False
         started_raw = None
         patched_hold: frozenset[str] = frozenset()
         if statefulset is not None:
@@ -1150,6 +1151,7 @@ class ClusterClient:
             store_migration = annotations.get(STORE_MIGRATION_ANNOTATION) or None
             store_restore_point = annotations.get(STORE_RESTORE_POINT_ANNOTATION) or None
             store_move = STORE_MOVE_ANNOTATION in annotations
+            store_served = STORE_SERVED_ANNOTATION in annotations
             upgrade_window = annotations.get(UPGRADE_WINDOW_ANNOTATION) or None
             upgrade_window_at = annotations.get(UPGRADE_WINDOW_AT_ANNOTATION) or None
             candidate_since = _parse_timestamp(annotations.get(CANDIDATE_SINCE_ANNOTATION))
@@ -1301,6 +1303,7 @@ class ClusterClient:
             statefulset_upgrade_phase=upgrade_phase,
             statefulset_store_migration=store_migration,
             statefulset_store_move=store_move,
+            statefulset_store_served=store_served,
             statefulset_store_restore_point=store_restore_point,
             statefulset_upgrade_window=upgrade_window,
             statefulset_upgrade_window_at=upgrade_window_at,

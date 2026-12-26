@@ -202,7 +202,8 @@ cellctl:
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
-  # There is no fleet default: every cell not named here keeps erasure off.
+  # There is no fleet default: every cell not named here keeps erasure off. A cell that already moved into the vault
+  # store refuses every erasure, so take it back to files first.
   sourceErasureCellIds: {}
   # The cells where the operator enabled face search (add-face-search), e.g. ["<cell id>"].
   # Faces stay unavailable in every other cell, whatever its owner chooses. A change
@@ -213,6 +214,7 @@ cellctl:
   # A named cell moves in its own upgrade window on the image it runs, one cell at a time in this order, and no
   # upgrade starts meanwhile. The database row's custody_observation.store_move says listed, moving, moved, failed
   # or unclear. With upgrade windows off, a cell moves only when an image update restarts it. E.g. ["<cell id>"]:
+  # The chart refuses a cell that sourceErasureCellIds names, because store mode refuses every erasure.
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check. The chart refuses a listed
   # migration cell or creation image without it.

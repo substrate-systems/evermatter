@@ -964,14 +964,17 @@ def test_observe_reads_the_row_generation_annotation() -> None:
     assert client.observe(CELL_ID, NAMESPACE).statefulset_row_generation == 4
 
 
-def test_observe_reads_the_mark_of_a_store_move() -> None:
-    """Defect: the live hold loses its mark on the way in, and a move that starts by patch stays stopped."""
-    from cellctl.manifests import STORE_MOVE_ANNOTATION
+def test_observe_reads_the_marks_of_a_store_action() -> None:
+    """Defect: the live hold loses a mark on the way in. A move that starts by patch then stays stopped, and a cell
+    that already served is restored over its saves."""
+    from cellctl.manifests import STORE_MOVE_ANNOTATION, STORE_SERVED_ANNOTATION
 
     client = _client(hold_started_at=None, jobs={}, pods=[])
-    for annotations, marked in (({STORE_MOVE_ANNOTATION: "true"}, True), ({HOLD_ANNOTATION: "upgrade"}, False)):
-        client._apps = _Apps(None, annotations=annotations)
-        assert client.observe(CELL_ID, NAMESPACE).statefulset_store_move is marked
+    for annotation, expected in ((STORE_MOVE_ANNOTATION, (True, False)), (STORE_SERVED_ANNOTATION, (False, True)),
+                                 (HOLD_ANNOTATION, (False, False))):
+        client._apps = _Apps(None, annotations={annotation: "true"})
+        seen = client.observe(CELL_ID, NAMESPACE)
+        assert (seen.statefulset_store_move, seen.statefulset_store_served) == expected
 
 
 def test_observe_reads_the_render_digest_applied_at_annotation() -> None:

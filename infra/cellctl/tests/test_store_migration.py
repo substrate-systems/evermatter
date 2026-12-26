@@ -113,6 +113,14 @@ async def test_only_listed_cells_pin_migrate() -> None:
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
 
 
+def test_a_cell_that_erases_sources_is_not_named_for_the_store() -> None:
+    """Defect: a move takes erasure away from an owner who enabled it. The way back to files stays open."""
+    erasing = {"source_erasure_cell_ids": {"identity": (CELL,)}}
+    with pytest.raises(ValueError, match="erasure"):
+        store_config(store_migration_cell_ids=(OTHER, CELL), **erasing)
+    store_config(store_migration_cell_ids=(OTHER,), store_migration_rollback_cell_ids=(CELL,), **erasing)
+
+
 @pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)}])
 def test_a_store_needs_the_backup_checks(changes) -> None:
     """Defect: a cell moves to a store whose backups nobody checks. The way back needs no check."""
@@ -512,6 +520,8 @@ async def test_an_attempt_that_a_restore_undid_counts_as_failed(mode, outcome, l
     block = {"mode": mode, "last_outcome": outcome, "retry_after": POINT}
     answer = json.dumps({"vault_store": block}).encode()
     assert await pins(config, {CELL: answer}) == {}
+    silent = json.dumps({"vault_store": {"mode": mode, "last_outcome": outcome}}).encode()
+    assert await pins(config, {CELL: silent}) == {}, "without a reference nothing permits another attempt"
     named = dataclasses.replace(config, store_migration_retry_after={CELL: POINT})
     action = "migrate" if mode == "file" else "rollback"
     assert await pins(named, {CELL: answer}) == {CELL: f"{action}:{POINT}"}
@@ -657,7 +667,9 @@ def test_store_migration_adds_conversion_time_only_to_the_target(local) -> None:
     config = cluster.migration_timing(CONFIG, CELL, observation)
     assert config.upgrade_ready_deadline == CONFIG.upgrade_ready_deadline + timedelta(seconds=12)
     assert cluster.migration_timing(CONFIG, OTHER, observation) == CONFIG
-    for changes in (dict(statefulset_store_migration="rollback"), dict(statefulset_store_restore_point=None),
+    rollback = dataclasses.replace(observation, statefulset_store_migration="rollback")
+    assert cluster.migration_timing(CONFIG, CELL, rollback) == config
+    for changes in (dict(statefulset_store_migration=None), dict(statefulset_store_restore_point=None),
                     dict(statefulset_hold_kind=None)):
         assert cluster.migration_timing(CONFIG, CELL, dataclasses.replace(observation, **changes)) == CONFIG
     shortened = dataclasses.replace(CONFIG, upgrade_rebuild_deadline=CONFIG.upgrade_ready_deadline + timedelta(seconds=1))
@@ -906,6 +918,21 @@ def test_a_move_that_started_by_patch_stops_the_cell_before_anything_else() -> N
     for stopped in (step(restic_hold(**patched)), local_step(local_hold(**patched, snapshot_exists=False))):
         assert (stopped.hold_kind, stopped.replicas, stopped.rollout_updates) == ("upgrade", 0, {})
         assert stopped.store_move and stopped.store_migration == "migrate"
+
+
+def test_a_cell_that_served_after_its_move_is_never_restored_over_its_saves() -> None:
+    """Defect: the pod is lost after the deadline while the snapshot is still being deleted, and the restore drops
+    everything the customer saved since the move."""
+    applied = dict(statefulset_upgrade_target=IMAGE_A, statefulset_store_move=True, statefulset_store_restore_point=POINT,
+                   statefulset_pre_upgrade_snapshot=POINT, statefulset_replicas=1, pod_exists=True,
+                   statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline - timedelta(minutes=1))
+    serving = local_step(local_hold(**applied, pod_ready=True))
+    assert serving.store_served and serving.hold_kind == "upgrade"
+    lost = local_step(local_hold(**applied, pod_ready=False, statefulset_store_served=True))
+    assert (lost.hold_kind, lost.replicas, lost.store_served) == ("upgrade", 1, True)
+    assert lost.rollout_updates["paused"] is True and lost.row_updates["last_error_code"] == "UPGRADE_READINESS_TIMEOUT"
+    never_served = local_step(local_hold(**applied, pod_ready=False))
+    assert never_served.hold_kind == "restore"
 
 
 def test_a_recovery_that_ends_on_the_previous_image_is_no_store_move() -> None:

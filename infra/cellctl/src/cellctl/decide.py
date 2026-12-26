@@ -768,6 +768,7 @@ def _continue_upgrade(
         fields.setdefault("store_migration", observation.statefulset_store_migration)
         fields.setdefault("store_restore_point", observation.statefulset_store_restore_point)
         fields.setdefault("store_move", observation.statefulset_store_move)
+        fields.setdefault("store_served", observation.statefulset_store_served)
         return Decision(apply_manifests=True, read_only=read_only, hold_kind="upgrade",
                         hold_started_at=hold_started_at, previous_image=previous_image,
                         upgrade_target=target, **fields)
@@ -1133,6 +1134,15 @@ def _continue_upgrade_local(
         # Step 4/6: the readiness deadline runs from when the target was
         # actually applied, as on the restic path.
         deadline_anchor = observation.statefulset_target_applied_at or hold_started_at
+        if observation.statefulset_store_served and _readiness_missed(observation, now, deadline_anchor, config):
+            # hosted-tenant-cell: the cell served after its store action, so a restore could drop acknowledged saves.
+            # The target keeps its replica and may recover; the paused rollout calls a person.
+            return step(
+                {"observed_state": "provisioning", "last_error_code": "UPGRADE_READINESS_TIMEOUT"},
+                replicas=1, image=target, **backup_steps,
+                rollout_updates={"paused": True, "error_code": "UPGRADE_READINESS_TIMEOUT",
+                                 "held_cell_id": row.cell_id},
+            )
         if _readiness_missed(observation, now, deadline_anchor, config) and crossing:
             # automate-cloud-releases D3: the forward-only hold keeps the
             # attempt's whole restore point -- snapshot and clone included.
@@ -1193,6 +1203,8 @@ def _continue_upgrade_local(
         if backup_done:
             fields["delete_snapshot_backup"] = True
             fields["delete_backup_job"] = not job_over
+        if restore_point is not None:
+            fields["store_served"] = True
         return step({"observed_state": "provisioning"}, replicas=1, image=target, **fields)
 
     rollout_updates: dict[str, object] = {}

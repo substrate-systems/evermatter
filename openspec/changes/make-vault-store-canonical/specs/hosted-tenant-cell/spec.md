@@ -94,6 +94,21 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **THEN** that conversion SHALL count as failed, readiness SHALL supply its `retry_after` reference, and no new attempt starts until the operator names it
 - **AND** the same rule applies to a rollback that a restore undid
 
+#### Scenario: A used retry entry stays in the values
+
+- **WHEN** a listed cell's last outcome succeeded, no attempt is open and a retry reference is still configured for it
+- **THEN** cellctl ignores the reference, and the next listed migration or rollback starts without it
+
+#### Scenario: A list without backup checks is refused
+
+- **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
+- **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
+
+#### Scenario: A cell with Source erasure is listed
+
+- **WHEN** the operator lists a cell to migrate whose owner enabled captured-Source erasure
+- **THEN** the chart and cellctl refuse the configuration, because store mode refuses every erasure
+
 ### Requirement: A named cell changes its store mode on the image it runs
 
 cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window and never while the rollout is paused. A named cell that waits for another image SHALL start no such hold: the upgrade hold that changes its image SHALL carry the action.
@@ -107,12 +122,18 @@ cellctl SHALL start an upgrade hold for a cell that the operator names for migra
 #### Scenario: The restore point cannot be taken
 
 - **WHEN** the restore point of a hold that keeps the cell's image fails
-- **THEN** the hold ends without applying a key, the cell serves as before and the backup backoff delays the next attempt
+- **THEN** the hold ends without applying a key and the cell serves as before
+- **AND** the row records the move as failed with the reason, and no named cell starts until the operator takes that cell off the list
 
 #### Scenario: A move misses its readiness deadline
 
 - **WHEN** a cell does not become ready in time after the migrate key was applied on its own image
 - **THEN** cellctl restores the restore point on that image and pauses the rollout, and no other named cell starts
+
+#### Scenario: A cell is lost after it served in its new mode
+
+- **WHEN** a cell became ready after its store action and its pod is lost before the hold ends
+- **THEN** cellctl pauses the rollout and keeps the target running, and restores nothing over the saves made since
 
 ### Requirement: Named cells change their store mode one after another
 
@@ -136,16 +157,6 @@ The upgrade hold of a store move SHALL carry its own mark that it changes no ima
 
 - **WHEN** a cell named for rollback serves the store after an attempt that a restore put back
 - **THEN** its record says `failed` with the action `rollback`
-
-#### Scenario: A used retry entry stays in the values
-
-- **WHEN** a listed cell's last outcome succeeded, no attempt is open and a retry reference is still configured for it
-- **THEN** cellctl ignores the reference, and the next listed migration or rollback starts without it
-
-#### Scenario: A list without backup checks is refused
-
-- **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
-- **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
 
 ### Requirement: cell-init acts at most once on each key on one volume
 

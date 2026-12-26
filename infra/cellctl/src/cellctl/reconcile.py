@@ -959,6 +959,8 @@ class ClusterConfig:
             raise ValueError("store migration retries must map cell IDs to failure references")
         if (self.store_migration_cell_ids or images) and not self.store_backup_checks:
             raise ValueError("listed store migration cells and store creation images require the store backup checks")
+        if any(self.source_erasure_policy_for_cell(cell) for cell in self.store_migration_cell_ids):
+            raise ValueError("a cell with captured-Source erasure stays on files: store mode refuses every erasure")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:
@@ -1067,11 +1069,12 @@ class ClusterConfig:
     def migration_timing(
         self, config: ReconcileConfig, cell_id: str, observation: ClusterObservation,
     ) -> ReconcileConfig:
-        """Add conversion time to the ordinary target startup budget, within the absolute rebuild cap."""
+        """Add the time of a move or a rollback to the ordinary target startup budget, within the absolute rebuild
+        cap."""
         estimate = self.store_migration_estimates.get(cell_id)
         action = observation.statefulset_store_migration
         if (not estimate or observation.statefulset_hold_kind != "upgrade" or not action
-                or action.partition(":")[0] != STORE_MIGRATE or not observation.statefulset_store_restore_point):
+                or not observation.statefulset_store_restore_point):
             return config
         room = config.upgrade_rebuild_deadline - config.upgrade_ready_deadline
         extra = estimate["pages"] * estimate["millisecondsPerPage"]
@@ -2806,7 +2809,10 @@ async def reconcile_once(
             busy=beside_another,
             refused=refused, due=due, exporting=frozenset(packing_cells),
         )
-        movable = [cell_id for cell_id in movable if not unsettled - {cell_id}]
+        # A cell whose attempt never reached its store action has no retry reference: it stays out until the operator
+        # takes it off the list.
+        ended = {row.cell_id for row in non_deleted_rows if (_recorded_move(row) or {}).get("error")}
+        movable = [cell_id for cell_id in movable if not unsettled - {cell_id} and cell_id not in ended]
         attempts = _store_attempts(non_deleted_rows)
         move_pins = await _store_migration_pins(cluster, cluster_config, observations, set(movable), attempts=attempts)
         store_move = next((cell_id for cell_id in movable if cell_id in move_pins), None)
@@ -2839,7 +2845,7 @@ async def reconcile_once(
         # Beside another cell's hold or relocation, the image update goes on without the action.
         upgrade_pins = {} if moving or beside_another else await _store_migration_pins(
             cluster, cluster_config, observations,
-            {cell_id for cell_id in upgrade_candidates if not unsettled - {cell_id}}, attempts=attempts)
+            {cell_id for cell_id in upgrade_candidates - ended if not unsettled - {cell_id}}, attempts=attempts)
         if upgrade_pins:
             ranks = {cell_id: rank for rank, cell_id in enumerate(named_moves)}
             first = min((row for row in non_deleted_rows if row.cell_id in upgrade_pins),
@@ -3974,10 +3980,18 @@ def _store_move_record(
         STORE_ROLLBACK if row.cell_id in config.store_migration_rollback_cell_ids else STORE_MIGRATE)
     if previous is not None and previous["action"] != action:
         previous = None  # the operator now wants the other mode; the record starts again
+    if previous is not None and previous.get("error") and not named:
+        return None  # nothing was tried on the vault, so a later entry in the list starts afresh
     if _active_hold(row, observation) == "upgrade" and observation.statefulset_store_migration is not None:
         state = cell_readiness.MOVE_RUNNING
         # What was read before the attempt says nothing about its result, so the record waits for the next read.
         memory.vault_store_states.pop(row.cell_id, None)
+    elif (previous is not None and previous["state"] == cell_readiness.MOVE_RUNNING
+            and _active_hold(row, observation) is None and observation.statefulset_backup_retry_after is not None
+            and observation.statefulset_backup_retry_after > now):
+        # The attempt ended with the backup backoff: its restore point failed, so the store action never ran.
+        logger.warning("cellctl: cell %s store %s: failed (%s)", row.cell_id, action, BACKUP_FAILED)
+        return {"action": action, "state": cell_readiness.MOVE_FAILED, "error": BACKUP_FAILED, "at": now.isoformat()}
     elif _active_hold(row, observation) is not None or row.cell_id not in memory.vault_store_states:
         # A restore that follows a missed deadline is part of the attempt; its result is read when the cell serves.
         state = previous["state"] if previous else cell_readiness.MOVE_LISTED
@@ -3987,6 +4001,9 @@ def _store_move_record(
         state = cell_readiness.store_move_state(wanted, mode, outcome)
         if state == cell_readiness.MOVE_LISTED and _recorded_retry(attempt, mode) is not None:
             state = cell_readiness.MOVE_FAILED  # a new volume lost the cell's own record of it
+        if previous is not None and previous.get("error") and state in (
+                cell_readiness.MOVE_LISTED, cell_readiness.MOVE_UNCLEAR):
+            state = previous["state"]  # one answer without a mode must not start the cell again
     if state == cell_readiness.MOVE_LISTED and not named:
         return None  # nothing was tried, and nobody asks for it any more
     if previous is not None and previous["state"] == state:
@@ -4701,7 +4718,10 @@ async def _reconcile_row(
 
     if decision.storage_growth is not None:
         _note_growth(memory, row, observation, decision)
-    if decision.row_updates.get("last_error_code") == BACKUP_FAILED and observation.backup_job_failure_code:
+    action_dropped = observation.statefulset_store_migration is not None and (
+        decision.hold_kind == "upgrade" and decision.store_migration is None)
+    if observation.backup_job_failure_code and (
+            action_dropped or decision.row_updates.get("last_error_code") == BACKUP_FAILED):
         # D5: the failed Job's own code, value-free; the Job goes a pass later.
         logger.warning("cellctl: cell %s's backup failed: %s", row.cell_id, observation.backup_job_failure_code)
 
@@ -4914,6 +4934,7 @@ async def _reconcile_row(
             store_migration=decision.store_migration,
             store_restore_point=decision.store_restore_point,
             store_move=decision.store_move,
+            store_served=decision.store_served,
             rollout_annotations=_rollout_annotation_items(observation),
             grow_storage_gib=decision.grow_storage_gib,
             backup_family_request=decision.backup_family_request,
@@ -5001,6 +5022,7 @@ async def _reconcile_row(
                 store_migration=None,
                 store_restore_point=None,
                 store_move=False,
+                store_served=False,
             )
             reject_refused, reject_applied = _apply_cell_manifests(
                 cluster, row.cell_id, render_cell_manifests(reject_spec), hold_active=True, statefulset_exists=True,
