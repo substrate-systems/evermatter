@@ -1225,7 +1225,8 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
         unflushed.discard("workspace")
         unflushed.add("replica")
 
-    flush, bookkeeping, probe = filesystem_type.flush_directory, replica._Publisher.bookkeeping, held_fs.probe
+    backend = held_fs._backend()
+    flush, bookkeeping, probe = filesystem_type.flush_directory, replica._Publisher.bookkeeping, backend.probe
 
     def flushed(filesystem, directory):
         result = flush(filesystem, directory)
@@ -1250,7 +1251,7 @@ def test_a_filesystem_whose_renames_do_not_flush_gets_each_rename_flushed_before
     monkeypatch.setattr(filesystem_type, "unlink_directory", changes(filesystem_type.unlink_directory, removed))
     monkeypatch.setattr(filesystem_type, "flush_directory", flushed)
     monkeypatch.setattr(replica._Publisher, "bookkeeping", recorded)
-    monkeypatch.setattr(held_fs, "probe", probed)
+    monkeypatch.setattr(backend, "probe", probed)
     assert _publish(root, writer).status == "published"
     assert [name for name, _ in ordered].count("rename") == 2
     assert [(name, waiting) for name, waiting in ordered if waiting] == []

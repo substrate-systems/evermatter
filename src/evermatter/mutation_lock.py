@@ -2453,8 +2453,12 @@ if hasattr(os, "register_at_fork"):
 
 def _open_lock_handle(path: Path) -> BinaryIO:
     """Open one lock file, creating it with a single byte for the OS lock to cover."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = path.open("a+b")
+    try:
+        handle = path.open("a+b")
+    except FileNotFoundError:
+        # An append open already creates the file when the lock directory exists.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+b")
     handle.seek(0, os.SEEK_END)
     if handle.tell() == 0:
         handle.write(b"\0")
