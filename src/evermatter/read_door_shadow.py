@@ -133,8 +133,10 @@ FIRST_REPLY_GONE = "first_reply_gone"
 #: The verdict on a read that the door answered and whose caller the worker did not let in, when the door does not let that
 #: login in either once both are asked again: it ended between the two reads.
 LOGIN_ENDED = "login_ended"
+#: A possible title substitution is no proof. Only Python with a current table can confirm the original packet.
+TITLES_UNKNOWN = "titles_unverified"
 #: Those of them after which a second read decides.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
+_ASKED_AGAIN = (TITLES_UNKNOWN, STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
@@ -307,9 +309,11 @@ def _reordered(left: Any, right: Any) -> bool:
     return False
 
 
-def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """The reply ``mine`` of a worker without a resolver as one with a resolver may give it, and the classes of the
-    differences from ``its`` that this takes away. Whatever else differs still does.
+def _possible_titles(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Isolate a possible title change so a different fact still counts while Python has no table.
+
+    The engine cannot prove any title, even a link that it left as stored. Gate keeps its original reply
+    for Python to check in full, with the current table and without this projection.
 
     Titles stand where ``commands._show_links_by_title`` puts them: in the body, in the whole file that ends with it, and
     in the text of each unit. And in the name of a page that takes it from a heading of the body."""
@@ -334,6 +338,13 @@ def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], li
     if "pictures_unchecked" not in its and mine.get("pictures_unchecked") == picture_pointers.NOT_READY:
         del warm["pictures_unchecked"]
         classes.append("$.reply.pictures_unchecked:missing")
+    if not classes and mine == its:
+        from . import vault
+
+        # A cold read also cannot prove that a link should stay in path form.
+        texts = [mine.get("body"), *(unit.get("text") for unit in units or () if isinstance(unit, dict))]
+        if any(isinstance(text, str) and "[[" in text and vault._rewritable_wikilinks(text) for text in texts):  # noqa: SLF001
+            classes.append("$.reply:links")
     return warm, classes
 
 
@@ -699,7 +710,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             # A line that only the engine could quote is a release of its own.
             left, kept = ([mark for mark in found if not mark.startswith("receipt:")] for found in (left, kept))
     elif cold:
-        mine, titles = _warm(mine, its)
+        mine, titles = _possible_titles(mine, its)
         if titles:
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
@@ -741,7 +752,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice,
                         let_go=bool(beyond) and harmless)
     explained = [cls for classes in excused.values() for cls in classes]
-    return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
+    verdict = TITLES_UNKNOWN if read_door.COLD_TITLES in excused else next(iter(excused), "same")
+    return Compared(verdict, tuple(dict.fromkeys([*explained, *apart])), notice)
 
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_once: bool = True) -> Compared:

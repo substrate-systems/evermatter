@@ -455,9 +455,9 @@ SHOWN = "See [[Retries#Limits|the limits]], `[[code]]` and [[Cap]]."
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
-    ({}, {}, "python_cold_titles", ("$.reply.body:value",)),
-    ({}, {"body": STORED}, "same", ()),
-    ({"pictures_unchecked": picture_pointers.NOT_READY}, {}, "python_cold_titles",
+    ({}, {}, "titles_unverified", ("$.reply.body:value",)),
+    ({}, {"body": STORED}, "titles_unverified", ("$.reply:links",)),
+    ({"pictures_unchecked": picture_pointers.NOT_READY}, {}, "titles_unverified",
      ("$.reply.body:value", "$.reply.pictures_unchecked:missing")),
     ({"pictures_unchecked": picture_pointers.FAILED}, {}, "differs",
      ("$.reply.pictures_unchecked:missing", "python_cold_titles")),
@@ -494,21 +494,21 @@ def headed(text, *, title=None, frontmatter=None):
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
-    ({"units": units("Plain.", STORED)}, {"units": units("Plain.", SHOWN)}, "python_cold_titles",
+    ({"units": units("Plain.", STORED)}, {"units": units("Plain.", SHOWN)}, "titles_unverified",
      ("$.reply.body:value", "$.reply.units[].text:value")),
     ({"units": units(STORED)}, {"units": units(SHOWN + " More.")}, "differs",
      ("truth", "$.reply.units[].text:value", "python_cold_titles")),
     ({"units": units(STORED)}, {"units": [{**units(SHOWN)[0], "category": "rule"}]}, "differs", None),
     ({"units": units(STORED, STORED)}, {"units": units(SHOWN)}, "differs", None),
     ({"units": units(STORED)}, {"units": units(SHOWN, SHOWN)}, "differs", None),
-    ({"content": HEAD + STORED}, {"content": HEAD + SHOWN}, "python_cold_titles", ("$.reply.body:value", "$.reply.content:value")),
+    ({"content": HEAD + STORED}, {"content": HEAD + SHOWN}, "titles_unverified", ("$.reply.body:value", "$.reply.content:value")),
     ({"content": HEAD + STORED}, {"content": HEAD + STORED}, "differs", None),
     ({"content": HEAD + STORED}, {"content": HEAD.replace("Knowledge Base/Notes/", "") + SHOWN}, "differs", None),
     ({"units": units(STORED)}, {"units": units(SHOWN.replace("[[Cap]]", "[[Fog log]]"))}, "differs",
      ("truth", "$.reply.units[].text:value", "python_cold_titles")),
     ({"units": units(STORED)}, {"units": units(STORED)}, "differs", None),
     ({"body": STORED + STORED}, {"body": SHOWN + SHOWN.replace("[[Cap]]", "[[Fog log]]")}, "differs", None),
-    (headed(STORED), headed(SHOWN), "python_cold_titles", ("$.reply.body:value", "$.reply.title:value")),
+    (headed(STORED), headed(SHOWN), "titles_unverified", ("$.reply.body:value", "$.reply.title:value")),
     (headed(STORED), headed(SHOWN, title=STORED), "differs", None),
     (headed(STORED), headed(SHOWN, title="Fog log"), "differs", None),
     (headed(STORED, title=STORED, frontmatter={"title": STORED}), headed(SHOWN, frontmatter={"title": STORED}), "differs", None),
@@ -2022,3 +2022,34 @@ def test_retries_keep_the_first_timing_and_spend_one_place_after_rotation(shadow
     shadow.keep([], [])
     found = shadow.summary()["record_memory"]
     assert found["population"] == 1 and found["not_wholly_compared"] == {"count": 1, "share": 1.0}
+
+
+@pytest.mark.parametrize("later", ["ready", "still cold", "changed", "lost", "picture", "wrong picture"])
+def test_only_the_workers_current_table_can_confirm_a_title(halves, monkeypatch, later):
+    from evermatter import vault
+
+    stored = "[[Knowledge Base/Notes/rope#Size|size]]"
+    resolver = vault.WikilinkResolver.from_entries(halves.vault, [("Knowledge Base/Notes/rope.md", "Rope guide")])
+    shown = vault.render_title_links(stored, halves.vault, resolver=resolver).text
+    assert shown == "[[Rope guide#Size|size]]"
+    cold = read_door.mark({"kind": read_door.COLD_TITLES})
+    monkeypatch.setattr(DOOR.link, "marks", lambda copy: [cold] if not halves.repeats or later == "still cold" else [])
+    monkeypatch.setattr(read_door_shadow, "moment", lambda root: ())
+    if later == "changed":
+        moves(monkeypatch, False, False)
+    if later == "lost":
+        monkeypatch.setattr(DOOR, "hold", lambda copy, served: None)
+    worker = {**REPLY, "body": stored}
+    if "picture" in later:
+        worker["pictures_unchecked"] = picture_pointers.NOT_READY
+    warm = {**REPLY, "body": shown}
+    halves.answer = lambda attempt: mcp(warm)
+    halves.again = 200, mcp(worker if later == "still cold" else
+                            {**warm, "pictures": [{"label": "Knot"}]} if later == "wrong picture" else warm)
+    asyncio.run(halves.read(reply=mcp(worker)))
+    found = halves.counted()
+    assert len(halves.repeats) == 1 and found["same"]["count"] == 0
+    assert found["python_cold_titles"]["count"] == int(later in ("ready", "picture"))
+    assert found["differs"]["count"] == int(later == "wrong picture")
+    if later in ("changed", "lost", "still cold"):
+        assert found["not_compared"] == {"titles_unverified": 1}

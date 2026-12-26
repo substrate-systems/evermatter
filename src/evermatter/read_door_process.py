@@ -572,10 +572,10 @@ class Gate:
             return
         arguments = read_door_shadow.asked(scope, body)
         before, later, newer = self._moment(command), attempt, []
-        without_a_map = first is not None and held is not None
-        if without_a_map and held.before != before:
+        rechecking = first is not None and held is not None
+        if rechecking and held.before != before:
             held = None
-        if held is None or without_a_map and held.notice:
+        if held is None or rechecking and held.notice:
             if media_brakes.short_of_memory():
                 later.reason = "memory"
             elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
@@ -641,6 +641,11 @@ class Gate:
                     # Preserve a first blocking class even when the second reply fails differently.
                     prior = read_door_shadow.forbidding(earlier.verdict, earlier.classes)
                     decision = dataclasses.replace(compared, classes=tuple(dict.fromkeys([*prior, *compared.classes])))
+                elif (held is not None and earlier.verdict == read_door_shadow.TITLES_UNKNOWN and not moved
+                      and compared.verdict == "same" and marks is not None
+                      and read_door.mark({"kind": read_door.COLD_TITLES}) not in marks[0]):
+                    # Only a warm Python answer at the same store can vouch for the original titles and pictures.
+                    decision = read_door_shadow.Compared(read_door.COLD_TITLES, earlier.classes)
                 elif (held is not None and earlier.verdict == read_door_shadow.WORKER_BEHIND
                       and compared.verdict == "same"):
                     # This is the original engine packet, checked against Python without its stale map.
@@ -665,7 +670,7 @@ class Gate:
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
                 return False
-            if behind:  # whatever else explains the difference as well
+            if behind or compared is not None and compared.verdict == read_door_shadow.TITLES_UNKNOWN and not moved:
                 DOOR.hold(copy, Served(attempt, reply, before, took, uneven))
             return bool(wrong) or compared is not None and (
                 read_door_shadow.asks_again(compared) or moved and reply_judge.GOVERNANCE in compared.classes)
