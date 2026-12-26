@@ -3203,6 +3203,48 @@ def every_prompt(monkeypatch: pytest.MonkeyPatch, working_set_mode) -> None:
     monkeypatch.setenv("EVERMATTER_PROMINENCE", "maximal")
 
 
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("skill_count", [17, 24], ids=["rules-give-way", "context-gives-way"])
+def test_crowded_working_set_fits_without_acknowledging_hidden_content(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    every_prompt: None, client: str, skill_count: int,
+) -> None:
+    from evermatter import prominence
+
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    _serve(monkeypatch, _shaped_packet("map", None))
+    assert "Depot Ledger 0" in _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    packet = _shaped_packet("map", _DELTA)
+    packet["map"]["generation"] = "map-2"
+    packet["continuity"] = "new-token"
+    policy = prominence.capture_policy("silent", "advisory")
+    rule = "é" * (900 if client == "codex" else 1800)
+    packet["capture_policy"] = {**policy, "rules": rule}
+    packet["skills"] = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+        for at in range(skill_count)
+    ]}
+    if skill_count == 24:
+        packet["task_context"] = {"methods": {"reset": True}}
+    seen = _serve(monkeypatch, packet)
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path))
+    _context(_run(monkeypatch, capsys, _event(), tmp_path))
+
+    size = len(context.encode()) if client == "codex" else len(context)
+    assert size <= 10_000
+    assert policy["say"] in context and "vault.hosts" in context
+    assert rule[:20] not in context and "response_detail='full'" in context
+    assert "Omit `continuity`" in context
+    if skill_count == 17:
+        assert "Depot Ledger 0" in context and "skill-016" in context
+    else:
+        assert "recalled context" in context and "skill-000" not in context
+        assert "discard the skills, collections and approaches" in context
+    assert [request["continuity"] for request in seen] == ["opaque-token", "opaque-token"]
+
+
 @pytest.mark.parametrize("shape", ["anchors", "map"])
 def test_new_vocabulary_is_rendered_whole_and_the_body_is_cut_around_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,

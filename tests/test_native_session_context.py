@@ -27,6 +27,7 @@ import pytest
 from hook_requests import answer_requests
 
 from evermatter import context_refs, prominence, server
+from evermatter._hooks import evermatter_capture_nudge as capture_hook
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -219,7 +220,16 @@ def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
 ) -> None:
     """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy,
     also when the person pastes a long log into the prompt."""
-    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    policy = prominence.capture_policy("silent", "advisory")
+    rules = "x" * 2400
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 16, "ref": f"exomem://skill/{at}"}
+        for at in range(120)
+    ]}
+    _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
+    reason = "[Evermatter pending] " + "Check the file. " * 35
+    assert capture_hook._defer_reminder(SESSION, reason)
+    assert hook._deferred_capture_reminder({"session_id": SESSION}, max_chars=32) == ""
     event = {
         "hook_event_name": "UserPromptSubmit",
         "prompt": SUBJECT + "\n" + pasted,
@@ -233,8 +243,10 @@ def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
 
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
 
-    assert "Capture is explicit-only." in context
-    assert "Depot Ledger" in context
+    assert len(context) <= 10_000
+    assert policy["say"] in context and rules in context
+    assert "Depot Ledger" in context and "skill-000" in context
+    assert reason in context
 
 
 def _state_files(tmp_path: Path) -> list[str]:
@@ -881,9 +893,10 @@ def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
     skills = {"state": "ready", "items": [
         {"name": f"skill-{at:03d}", "summary": "Stock control. " * 8, "ref": f"exomem://skill/{at}"}
         for at in range(120)]}
-    _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
+    bodies = _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
 
     context = _prompt(monkeypatch, capsys)
+    _prompt(monkeypatch, capsys, "And the winter schedule for the depot")
 
     assert context.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
     assert context.endswith(hook._mcp_activation_context())
@@ -899,6 +912,7 @@ def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
     else:
         assert rule_line == rules
         assert hook._CONTEXT_CUT_LINE in context
+    assert "continuity" not in bodies[1], "the new token would attest omitted rules or skill details"
 
 
 def test_codex_context_fits_its_cap_in_bytes(
