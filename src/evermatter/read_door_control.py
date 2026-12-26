@@ -116,7 +116,7 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
                     _send(sock, {"marks": read_door.marks_of(json.loads(line)["copy"])})
             else:
                 for line in lines:
-                    _record(vault_root(), json.loads(line))
+                    record(vault_root(), json.loads(line))
         except (OSError, ValueError):
             return  # the door ended; its lease ended with it
         except Exception:  # noqa: BLE001 - a door's link never takes the worker with it
@@ -185,7 +185,7 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             _count_half_recorded(vault_root)
 
 
-def _record(root: Path, intent: dict[str, Any]) -> None:
+def record(root: Path, intent: dict[str, Any]) -> None:
     """Record one thing a door-served request left to record, through the function the worker's own read calls."""
     from . import (
         call_ledger,

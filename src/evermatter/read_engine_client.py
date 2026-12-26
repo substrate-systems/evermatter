@@ -310,11 +310,13 @@ def _listening(path: Path) -> bool:
     return True
 
 
-def probe(path: str | os.PathLike[str], timeout: float = 1.0) -> dict[str, Any]:
+def probe(path: str | os.PathLike[str], timeout: float = 1.0, *, release: str | None = None) -> dict[str, Any]:
     """Handshake and read the engine's status on a fresh connection. Raises ``EngineFailure``."""
     deadline = time.monotonic() + timeout
     connection = _connect(Path(path), deadline)
     try:
+        if release is not None and connection.release != release:
+            raise EngineFailure("engine_version")
         answer = connection.call({"op": "status", "id": "status"}, deadline)
         return {**answer, "pid": connection.pid}
     finally:
@@ -583,11 +585,15 @@ class ReadEngineClient:
 
 _client: ReadEngineClient | None = None
 _client_lock = threading.Lock()
+# The cell owns its socket for one HTTP lifespan. Store replacement must close this client too.
+cell_client: ReadEngineClient | None = None
 
 
 def client() -> ReadEngineClient | None:
     """This process's client, when the manager supervises an engine for it and the switch allows one."""
     global _client
+    if cell_client is not None:
+        return cell_client
     path = os.environ.get(SOCKET_ENV)
     if not path:
         return None
@@ -615,7 +621,12 @@ def open_store() -> None:
     """Grant the engine the store. The worker repeats it with each lease renewal, so a restarted engine, or one
     that ``close_store`` closed, opens again; the engine reads nothing while the read gate is closed."""
     current = client()
-    if current is not None:
+    if current is not None and current is cell_client:
+        # A cell opens a fresh connection inside each gate window. Its handshake sends the
+        # grant if needed, under the read's own deadline, including after a child restart.
+        with current._grant_lock:
+            current._epoch = _EPOCH
+    elif current is not None:
         current.reopen_store(_EPOCH)
 
 

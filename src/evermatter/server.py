@@ -1418,6 +1418,10 @@ def build_server(
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
         if http_host is not None:
+            if cloud_cell.read_engine_enabled() and worker_socket is None and not standby:
+                from . import cell_read_engine
+
+                lifespan = cell_read_engine.lifespan(lifespan, runtime.vault_root)
             lifespan = identity_rewrite_listener(lifespan, runtime.vault_root, credentials.cell_id)
         if cloud_origin.verification_enabled():
             import_registration = ServingImportRegistration.from_env()
