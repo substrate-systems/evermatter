@@ -282,6 +282,17 @@ def life_date_fields(vault_root: Path | None) -> dict[str, str]:
     }
 
 
+def admitted_life_date_fields(vault_root: Path | None) -> dict[str, str]:
+    """`life_date_fields` for guidance text: a caller who may not read the vault's registry gets the shipped fields.
+
+    Guidance that followed a withheld overlay would tell that caller which fields the vault retired.
+    """
+    from .vocabulary.contract import selected_admission_refusal
+
+    withheld = vault_root is not None and selected_admission_refusal(vault_root, SPEC) is not None
+    return life_date_fields(None if withheld else vault_root)
+
+
 def pointer_fields(vault_root: Path | None) -> frozenset[str]:
     """The frontmatter keys a governed pointer write may change."""
     return fields_with_role(vault_root, POINTER_ROLE)

@@ -125,3 +125,10 @@ When a typed note names an active entity type or the entity page type, the refus
 #### Scenario: A type without a life span
 - **WHEN** an agent creates a note with the type `library`
 - **THEN** the refusal names the entity operation and no life date
+
+### Requirement: Date Guidance Follows The Caller's Access To The Registry
+The bootstrap and the refusal of an entity type SHALL name the life-date fields of the page-field registry only for a caller who may read that registry. Any other caller SHALL get the shipped fields, whatever the vault changed.
+
+#### Scenario: A withheld registry retires a field
+- **WHEN** the vault retires `death_date` in a registry that the caller may not read
+- **THEN** the bootstrap and the refusal give that caller the same text as before

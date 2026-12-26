@@ -358,6 +358,45 @@ def test_restricted_reader_sees_neither_the_date_nor_the_age(vault: Path, reader
     assert "life_date_warning" not in reply
 
 
+@pytest.mark.parametrize("withheld", [("page-fields",), ("page-fields", "entity-types")])
+def test_guidance_never_shows_a_restricted_caller_that_a_life_date_was_retired(vault: Path, withheld: tuple) -> None:
+    """The refusal of a person note and the bootstrap name the date fields; a withheld registry must not shape either."""
+    scope_id = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+    audience = principal.normalize_audience(subject="fictional-reader", issuer="https://issuer.example")
+    governance = vault / "Knowledge Base" / "_Governance"
+    for folder in ("scopes", "rules"):
+        (governance / folder).mkdir(parents=True, exist_ok=True)
+    paths = ", ".join(f'"_Schema/{name}.yaml"' for name in withheld)
+    (governance / "scopes" / "vocabulary.yaml").write_text(
+        f"governance_version: 1\nid: {scope_id}\nname: Vocabulary\npaths: [{paths}]\n", encoding="utf-8",
+    )
+    (governance / "rules" / "vocabulary.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        f'scope_ids: ["{scope_id}"]\naudience: "{audience}"\nceiling: {egress.LEVEL_EXCERPT}\n', encoding="utf-8",
+    )
+    (vault / "Knowledge Base" / "_Schema").mkdir(parents=True, exist_ok=True)
+    (vault / "Knowledge Base" / "_Schema" / "entity-types.yaml").write_text(
+        "schema_version: 1\nentity_types: {}\n", encoding="utf-8",
+    )
+    reader = principal.RequestPrincipal(audience_id=audience, surface="mcp", resolved=True)
+
+    def guidance(who: principal.RequestPrincipal) -> tuple[str, object]:
+        with principal.request_scope(who):
+            with pytest.raises(Exception, match="is an entity page") as refused:
+                commands.op_note(vault, content="A neighbour.", note_type="person", title="Tomas Quill")
+            return str(refused.value), commands.op_bootstrap(vault, section="all")["entity_registry"]
+
+    seen = {}
+    for status in ("active", "deprecated"):
+        page_fields.registry_path(vault).write_text(
+            f"schema_version: 1\nentries:\n  death-date: {{status: {status}}}\n", encoding="utf-8",
+        )
+        seen[status] = guidance(reader), guidance(principal.owner_principal())
+    assert seen["active"][0] == seen["deprecated"][0]
+    assert "deaths in death_date" in seen["active"][1][0]
+    assert "death_date" not in seen["deprecated"][1][0]
+
+
 def test_read_reports_an_old_invalid_date_and_keeps_non_entity_keys(vault: Path) -> None:
     person = _page(vault, _PERSON, {**_FRONT, "birth_date": "spring 2011"})
     invalid = _read_entity(vault, "full")

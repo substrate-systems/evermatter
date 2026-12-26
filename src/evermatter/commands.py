@@ -1218,7 +1218,7 @@ def op_bootstrap(
     entity_type_registry = entity_types_module.load_entity_types(
         None if entity_registry_refusal else vault_root
     )
-    date_fields = page_fields.life_date_fields(vault_root)
+    date_fields = page_fields.admitted_life_date_fields(vault_root)
     date_rule = life_dates.bootstrap_rule(date_fields)
     life_date_names = set(date_fields.values())
     entity_facets = {

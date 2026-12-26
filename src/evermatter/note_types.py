@@ -1051,7 +1051,7 @@ def _life_date_rule(basis: Basis) -> str:
     """How the entity takes a birthday, an age or a death; an agent that lands here has not read the vocabulary."""
     from . import life_dates, page_fields
 
-    rule = life_dates.bootstrap_rule(page_fields.life_date_fields(basis.root))
+    rule = life_dates.bootstrap_rule(page_fields.admitted_life_date_fields(basis.root))
     return f" Life dates go in facets, not only in the text. {rule}" if rule else ""
 
 
