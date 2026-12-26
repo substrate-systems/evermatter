@@ -2,13 +2,23 @@
 
 ### Requirement: A store-mode cell coordinates its writers on its own volume
 
-Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. A file-mode cell's serving process SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
+Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. So does each process of a file-mode cell that opens a collection store, because a move that stops after its collection step, and a rollback, leave Records and Planning collections in the store. The serving process of a cell without a store SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
 
 #### Scenario: A second writer on the same volume is refused
 
 - **WHEN** a process on a store-mode cell's volume holds the writer lease and a second process on that volume asks for it
 - **THEN** the second process is refused with `WRITER_LEASE_REQUIRED`
 - **AND** the holder keeps its lease and its writes
+
+#### Scenario: A move stops between the collections and the pages
+
+- **WHEN** a move put the cell's collections in the store and then refused or was killed before the pages moved
+- **THEN** the cell serves its pages from files and answers and saves Records and Planning rows from the store
+
+#### Scenario: A rolled back cell keeps its records
+
+- **WHEN** a cell with Records collections moved and an operator's rollback returned its pages to files
+- **THEN** the cell answers every Records row, those saved in store mode included
 
 #### Scenario: A restarted process waits out its predecessor
 
@@ -64,6 +74,15 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 
 - **WHEN** cell-init is killed during a migration and the cell starts again
 - **THEN** the cell serves in one mode, readiness reports `CELL_STORE_INTERRUPTED`, and nothing migrates a second time under that id
+
+### Requirement: An import does not take a store-mode cell back to files
+
+An import that replaces a cell's whole vault SHALL refuse with `IMPORT_REPLACES_STORE_VAULT` while the vault is in store mode, before it moves anything. An import into a folder of the vault SHALL keep working.
+
+#### Scenario: An owner restores an archive over a moved cell
+
+- **WHEN** an import of kind `restore` runs on a cell whose vault is in store mode
+- **THEN** it refuses, names the folder import as the way, and leaves the vault and its state as they were
 
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
