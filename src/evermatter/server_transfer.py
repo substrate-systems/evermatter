@@ -496,6 +496,7 @@ def _capture_source_under_guard(
     """
     from . import table_calls, writer_lease
 
+    kind_missing = not (source_type or "").strip()
     source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
     inspected: list[Any] = [None]
     captured: list[dict] = []
@@ -537,9 +538,9 @@ def _capture_source_under_guard(
     # even for bytes already stored, so a digest hit names another capture. The capture itself says what
     # it filed, and the receipt takes only the closed upload fields from it, as where no release runs.
     receipt = _committed_reply_receipt(result, recover=lambda: (
-        _source_upload_receipt(vault_root, captured[0], inspected[0]) if captured else None))
+        _source_upload_receipt(vault_root, captured[0], inspected[0], kind_missing=kind_missing) if captured else None))
     if receipt is None:
-        receipt = _source_upload_receipt(vault_root, result, inspected[0])
+        receipt = _source_upload_receipt(vault_root, result, inspected[0], kind_missing=kind_missing)
     return {**receipt, "derived_sync": fanout.derived_sync}
 
 
@@ -581,10 +582,11 @@ def _source_session_destination(vault_root: Path, target: dict, *, size: int, sh
     return folder.relative_to(vault_root).as_posix()
 
 
-def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = None) -> dict:
+def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = None, *, kind_missing: bool) -> dict:
     """Return custody without exposing the canonical writer's corpus advisories.
 
     `inspection` is the staged file's (`table_calls.file_inspection`), from which the receipt names a data file's tables.
+    `kind_missing` is the capture's own finding that the upload named no kind.
     """
     from . import source_coverage, table_calls
 
@@ -596,7 +598,15 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
         tables := table_calls.save_reply(vault_root, source_ref=artifact, inspection=inspection)
     ) is not None:
         receipt["tables"] = tables
+    # An upload with no agent files an unnamed kind as `unclassified`, so its receipt says so: nothing else would.
+    if kind_missing:
+        receipt["kind_missing"] = "The file is stored without a kind. Ask your assistant to set what it is."
     return receipt
+
+
+def _session_kind_missing(record: dict) -> bool:
+    """Whether the session's upload named no kind. A session opened by an older release did not record it."""
+    return record.get("kind_missing") is True
 
 
 def _source_outcome_unknown() -> upload_sessions.CommitFailed:
@@ -640,7 +650,10 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         if recovered is None:
             return None
         # A recovered receipt replays an earlier commit, so this attempt cannot know its derived work.
-        return {**_source_upload_receipt(vault_root, recovered), "derived_sync": "pending"}
+        return {
+            **_source_upload_receipt(vault_root, recovered, kind_missing=_session_kind_missing(record)),
+            "derived_sync": "pending",
+        }
 
     def publish(root: Path, *, target: dict, length: int, sha256: str, session_id: str) -> dict:
         def confirm_origin() -> None:
@@ -671,7 +684,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
                 # Canonical bytes may remain, so the replay store must never execute this leaf again.
                 raise _PostCommitOutcomeUncertain() from error
             raise
-        published[:] = [_source_upload_receipt(root, result)]
+        published[:] = [_source_upload_receipt(root, result, kind_missing=_session_kind_missing(record))]
         return dict(published[0])
 
     if (recovered := recovered_receipt()) is not None:
@@ -717,7 +730,10 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
             raise _source_outcome_unknown()
         result = published[0]
     # Also project older cached results before they leave the transfer principal's scope.
-    return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}
+    return {
+        **_source_upload_receipt(vault_root, result, inspection, kind_missing=_session_kind_missing(record)),
+        "derived_sync": fanout.derived_sync,
+    }
 
 
 def _require_source_origin(vault_root: Path, record: dict) -> principal_module.RequestPrincipal:
@@ -1109,6 +1125,8 @@ _RECOVERY_HEADERS = {
     "referrer-policy": "no-referrer",
     "x-content-type-options": "nosniff",
 }
+# A media element plays an attachment, but a page that isolates itself (COEP) loads it only with this header.
+_PLAYS_IN_A_PAGE = {"cross-origin-resource-policy": "cross-origin"}
 
 
 def repr_digest(sha256_hex: str) -> str:
@@ -1306,8 +1324,7 @@ async def _send_derivative(vault_root: Path, capability: str, found: tuple, scop
     def allows_pixels(copy: reserved_paths.GenericFileCopy) -> bool:
         return artifact_recovery.permits_pixels(vault_root, who, copy)
 
-    def possible() -> bool:
-        path = descriptor["path"]
+    def possible(path: str) -> bool:
         with principal_module.request_scope(who):
             return (egress.preview_may_materialize(vault_root, path, who)
                     and egress.release_allows_download(vault_root, path, principal=who))
@@ -1466,11 +1483,11 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
         # The audio read's own gate: audio, like frames, is a direct representation of the original.
         return egress.release_allows_frames(vault_root, copy.relative_path, principal=who, artifact_copy=copy)
 
-    def possible() -> bool:
+    def possible(path: str) -> bool:
         # Before any restore starts: a holder who lost release must not set a restore of the original going.
         with principal_module.request_scope(who):
-            return (egress.release_allows_download(vault_root, descriptor["path"], principal=who)
-                    and egress.release_allows_frames(vault_root, descriptor["path"], principal=who))
+            return (egress.release_allows_download(vault_root, path, principal=who)
+                    and egress.release_allows_frames(vault_root, path, principal=who))
 
     def refusal(status: int, body: dict, retry_after: int | None = None) -> JSONResponse:
         headers = dict(_RECOVERY_HEADERS)
@@ -1541,7 +1558,7 @@ async def _send_excerpt(vault_root: Path, capability: str, found: tuple, scope, 
         name = artifact_recovery.excerpt_file_name(descriptor["file_name"], start, end)
         response = Response(body, media_type="audio/flac", headers={
             # Inline: a phone or browser plays the server-encoded FLAC instead of only saving it.
-            **_RECOVERY_HEADERS, "content-disposition": "inline; filename*=utf-8''" + quote(name, safe="")})
+            **_RECOVERY_HEADERS, **_PLAYS_IN_A_PAGE, "content-disposition": "inline; filename*=utf-8''" + quote(name, safe="")})
     await response(scope, receive, send)
 
 
@@ -1584,6 +1601,8 @@ class _OriginalDownloadResponse(Response):
                 # Only a verified original receives an attachment disposition.
                 del response.headers["content-disposition"]
                 response.headers["content-disposition"] = "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe="")
+                if descriptor["mime_type"].lower().startswith(("audio/", "video/")):
+                    response.headers.update(_PLAYS_IN_A_PAGE)
 
                 async def checked_send(message):
                     nonlocal started
@@ -2875,6 +2894,7 @@ async def _serve_session_create(
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
             recover_open=bound_ticket,
             supersede=supersede_older,
+            kind_missing=lane == "source" and not metadata.get("source_kind", "").strip(),
         )
     except preserve_module.PreserveError as exc:
         return await refused(exc.code, exc.reason, 400)

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -258,7 +259,7 @@ def recover(
 
 def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadline: float) -> bytes:
     """Run one codec with a bounded private stdout and the original as seekable stdin."""
-    from . import media_brakes
+    from . import image_view, media_brakes
 
     if os.name != "posix":
         raise OSError("preview codec limits are unavailable on this platform")
@@ -272,7 +273,7 @@ def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadlin
     with tempfile.TemporaryFile() as output:
         subprocess.run(
             command, stdin=source, stdout=output, stderr=subprocess.DEVNULL, check=True,
-            env={**os.environ, "OPENBLAS_NUM_THREADS": "1"},
+            env=image_view.child_environment(Path(tempfile.gettempdir())),
             timeout=max(0, latest - time.monotonic()),
         )
         output.seek(0)
@@ -281,6 +282,42 @@ def _decode(source: BinaryIO, kind: str, suffix: str, inline_bytes: int, deadlin
         if len(jpeg) > max_bytes or not (jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")):
             raise ValueError("invalid preview codec output")
         return jpeg
+
+
+def _preview_record(relative: str, digest: str, receipt_id: str) -> dict:
+    return {"version": _FORMAT, "path": relative, "sha256": digest, "receipt_id": receipt_id, "jpeg": ""}
+
+
+def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[bytes | None, str | None]:
+    from .image_view import MAX_ORIGINAL_BYTES
+    from .media_preview_child import PdfFailure
+
+    if not held.size:
+        return None, "The PDF is empty."
+    if held.size > MAX_ORIGINAL_BYTES:
+        return None, "The PDF is too large to preview."
+    if held.held is None:
+        raise reserved_paths.ReservedPathLeafError("IO_REFUSED")
+    # Reserve room for a worker receipt in the same record budget as image previews.
+    record = _preview_record(held.relative_path, held.sha256, "0" * 32)
+    inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
+    try:
+        return _decode(held.held.stream, "pdf", Path(held.relative_path).suffix, inline_bytes, deadline), None
+    except subprocess.CalledProcessError as error:
+        return None, {
+            PdfFailure.NO_RENDERER: "This server cannot draw PDFs.",
+            PdfFailure.ENCRYPTED: "The PDF is encrypted.",
+            # PDFium refuses to open a PDF without pages and gives no reason of its own for it.
+            PdfFailure.UNREADABLE: "The PDF is damaged or has no pages.",
+            PdfFailure.TOO_LARGE: "The PDF is too large to render within the preview limits.",
+            -signal.SIGALRM: "The PDF took too long to render.",
+        }.get(error.returncode, "The PDF renderer stopped before producing a preview.")
+    except subprocess.TimeoutExpired:
+        return None, "The PDF took too long to render."
+    except OSError:
+        return None, "This server cannot draw PDFs right now."
+    except ValueError:
+        return None, "The PDF could not be rendered within the preview limits."
 
 
 def _sync_record(path: Path, *, existing: bool) -> None:
@@ -363,7 +400,7 @@ def generate(
         )
         if (held.sha256, held.size) != (expected.sha256, expected.size):
             return False
-        record = {"version": _FORMAT, "path": relative, "sha256": held.sha256, "receipt_id": receipt_id, "jpeg": ""}
+        record = _preview_record(relative, held.sha256, receipt_id)
         inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
         max_jpeg_bytes = (inline_bytes // 4) * 3
         if jpeg is None or len(jpeg) > max_jpeg_bytes:
@@ -407,7 +444,7 @@ def generate(
 
 
 def show(vault: Path, selected: str) -> tuple[dict, bytes | None]:
-    """Return a stored JPEG only after a live authorization for its original and pixels."""
+    """Return a JPEG only after a live authorization for its original and pixels."""
     from . import access, artifact_recovery
     from .governance import egress
     from .governance.principal import request_scope
@@ -416,13 +453,13 @@ def show(vault: Path, selected: str) -> tuple[dict, bytes | None]:
     proofs: dict = {}
 
     path = PurePosixPath(selected)
-    if (path.is_absolute() or path.as_posix() != selected or ".." in path.parts
-            or "\\" in selected or not supports(selected) or not who.resolved):
+    if (not path.parts or path.is_absolute() or path.as_posix() != selected or ".." in path.parts
+            or "\\" in selected or "\0" in selected or not who.resolved):
         raise artifact_recovery.RecoveryUnavailable
 
-    def possible() -> bool:
+    def possible(relative: str) -> bool:
         with request_scope(who):
-            return egress.preview_may_materialize(vault, selected, who)
+            return egress.preview_may_materialize(vault, relative, who)
 
     def allows_pixels(held: reserved_paths.GenericFileCopy) -> bool:
         relative = held.relative_path
@@ -432,11 +469,29 @@ def show(vault: Path, selected: str) -> tuple[dict, bytes | None]:
             return egress.release_allows_frames(vault, relative, principal=who, artifact_copy=held)
         return egress.content_permits(vault, relative, who, derived=True, artifact_copy=held)
 
-    with artifact_recovery.stage(
-        vault, selected, who, byte_proofs=proofs, canonical=True, strict_exit=True,
-        preflight=possible, additional_release=allows_pixels,
-    ) as (held, descriptor):
-        jpeg = read(vault, selected, held.sha256)
+    reason = None
+    try:
+        with request_scope(who), artifact_recovery.stage(
+            vault, selected, who, byte_proofs=proofs, canonical=True, strict_exit=True,
+            preflight=possible, additional_release=allows_pixels,
+        ) as (held, descriptor):
+            relative = held.relative_path
+            if supports(relative):
+                jpeg = read(vault, relative, held.sha256)
+            elif media_types.media_type_for(relative) == "pdf":
+                jpeg, reason = _draw_pdf(held, artifact_recovery.request_deadline())
+            else:
+                jpeg = None
+                format_name = PurePosixPath(relative).suffix or descriptor["mime_type"]
+                reason = f"Previews are unavailable for {format_name} files."
+    except artifact_recovery.RecoveryUnavailable as error:
+        # Busy says nothing about the path, and a deferred restore checks the caller again before it says anything.
+        if supports(selected) or isinstance(error, (artifact_recovery.RecoveryBusy, artifact_recovery.RecoveryDeferred)):
+            raise
+        # A newly accepted selector preserves the previous public refusal on failed recovery.
+        raise artifact_recovery.RecoveryUnavailable from error
+    if reason is not None:
+        descriptor = {**descriptor, "reason": reason}
     return descriptor, jpeg
 
 
