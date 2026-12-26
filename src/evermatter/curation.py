@@ -3652,9 +3652,10 @@ def preview(
     title, candidate = plan["title"], None if limited else plan.get("entity_candidate")
     steps, bindings = _shown_steps(root, plan, lambda: _committed_step_ids(store.reconstruct(run_id)))
     if steps != plan["steps"]:
-        # What stands beside a step can name its page in plain words: the title and the reason of a blocker. While a
-        # step is hidden, only the codes of the blockers show.
-        title = egress.UNAVAILABLE_REFERENCE
+        # What stands beside a step can name its page in plain words: the title, the entity that the plan is about and
+        # the reason of a blocker. While a step is hidden, only the codes of the blockers show, also to the owner,
+        # because a closed folder hides its pages from everyone.
+        title, candidate = egress.UNAVAILABLE_REFERENCE, None
         blockers = [{"code": blocker["code"]} for blocker in blockers]
     return {
         "action": "preview",
