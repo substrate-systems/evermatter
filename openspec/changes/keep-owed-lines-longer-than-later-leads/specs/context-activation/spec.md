@@ -233,7 +233,7 @@ The sentence on missing standing lines SHALL take its short form before the seco
 
 ### Requirement: The day's items shorten for an owed line
 
-Where a cut reply would lack an owed line, its agenda rows for `today` and `overdue` SHALL keep only `title`, `state` and `id`, if the reply then holds more of what stands after these dates in "The complete order", compared from its end, and no less of the owed lines that go after the third lead. Otherwise the rows SHALL stay as released. Freed room SHALL bring the dates back before anything else. `limits` SHALL say that the items stand without dates and plan, or that only titles are shown.
+Where a cut reply would lack an owed line, its agenda rows for `today` and `overdue` SHALL keep only `title`, `state` and `id`, if the reply then holds more of what stands after these dates in "The complete order", compared from its end, with no loss in the first half of the stance or, where that is equal, in the profile entries. Otherwise the rows SHALL stay as released. Freed room SHALL bring dates back first. `limits` SHALL say that dates and plan are missing, or only titles shown.
 
 #### Scenario: The person's wishes and a day with plans
 
