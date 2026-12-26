@@ -113,6 +113,14 @@ async def test_only_listed_cells_pin_migrate() -> None:
     assert await pins(config, {CELL: readiness("file"), OTHER: readiness("file")}) == {CELL: "migrate"}
 
 
+def test_a_cell_that_erases_sources_is_not_named_for_the_store() -> None:
+    """Defect: a move takes erasure away from an owner who enabled it. The way back to files stays open."""
+    erasing = {"source_erasure_cell_ids": {"identity": (CELL,)}}
+    with pytest.raises(ValueError, match="erasure"):
+        store_config(store_migration_cell_ids=(OTHER, CELL), **erasing)
+    store_config(store_migration_cell_ids=(OTHER,), store_migration_rollback_cell_ids=(CELL,), **erasing)
+
+
 @pytest.mark.parametrize("changes", [{"store_migration_cell_ids": (CELL,)}, {"store_creation_images": (IMAGE_B,)}])
 def test_a_store_needs_the_backup_checks(changes) -> None:
     """Defect: a cell moves to a store whose backups nobody checks. The way back needs no check."""

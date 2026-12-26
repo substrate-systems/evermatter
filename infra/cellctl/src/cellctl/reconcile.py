@@ -959,6 +959,8 @@ class ClusterConfig:
             raise ValueError("store migration retries must map cell IDs to failure references")
         if (self.store_migration_cell_ids or images) and not self.store_backup_checks:
             raise ValueError("listed store migration cells and store creation images require the store backup checks")
+        if any(self.source_erasure_policy_for_cell(cell) for cell in self.store_migration_cell_ids):
+            raise ValueError("a cell with captured-Source erasure stays on files: store mode refuses every erasure")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:

@@ -2413,6 +2413,12 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         result = _helm_render("--set-json", f"cellctl.{value}={json.dumps(listed_value)}")
         assert result.returncode != 0 and "storeBackupChecks" in result.stderr, (value, result.stderr)
     assert _helm_render("--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}").returncode == 0
+    # Store mode refuses every erasure, so a cell whose owner enabled it is not named.
+    erasing = ("--set-json", "cellctl.sourceErasureCellIds=" + json.dumps({"identity": [canary]}),
+               "--set", "cellctl.storeBackupChecks=true")
+    result = _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}")
+    assert result.returncode != 0 and "sourceErasureCellIds" in result.stderr, result.stderr
+    assert _helm_render(*erasing, "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([rollback])}").returncode == 0
     # The fleet stays off even when a cell can retry.
     for value, bad in (("storeCreationImages", ["mutable"]), ("storeMigrationCellIds", ["not-a-cell"]), ("storeMigrationFleetDefault", "yes"),
                        ("storeMigrationFleetDefault", True), ("storeMigrationRollbackCellIds", [canary, canary])):

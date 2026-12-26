@@ -213,6 +213,7 @@ cellctl:
   # A named cell moves in its own upgrade window on the image it runs, one cell at a time in this order, and no
   # upgrade starts meanwhile. The database row's custody_observation.store_move says listed, moving, moved, failed
   # or unclear. With upgrade windows off, a cell moves only when an image update restarts it. E.g. ["<cell id>"]:
+  # The chart refuses a cell that sourceErasureCellIds names, because store mode refuses every erasure.
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check. The chart refuses a listed
   # migration cell or creation image without it.

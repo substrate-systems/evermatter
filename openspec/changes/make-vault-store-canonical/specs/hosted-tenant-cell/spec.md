@@ -104,6 +104,11 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off
 - **THEN** the chart and cellctl refuse the configuration, and a rollback list alone stays valid
 
+#### Scenario: A cell with Source erasure is listed
+
+- **WHEN** the operator lists a cell to migrate whose owner enabled captured-Source erasure
+- **THEN** the chart and cellctl refuse the configuration, because store mode refuses every erasure
+
 ### Requirement: A named cell changes its store mode on the image it runs
 
 cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window and never while the rollout is paused. A named cell that waits for another image SHALL start no such hold: the upgrade hold that changes its image SHALL carry the action.

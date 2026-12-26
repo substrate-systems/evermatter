@@ -1451,11 +1451,13 @@ move then starts outside its window. To keep a move in the window, name the cell
    as a failed attempt.
 2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
    restarts it.
-3. In the private values, set `cellctl.storeBackupChecks` to `true` and add the cell to
+3. Check that `cellctl.sourceErasureCellIds` does not name the cell. Store mode refuses every Source erasure, so the
+   chart refuses such a cell.
+4. In the private values, set `cellctl.storeBackupChecks` to `true` and add the cell to
    `cellctl.storeMigrationCellIds`. Give its page count and time budget in `cellctl.storeMigrationEstimates`, so that
    the readiness deadline allows for the move.
-4. Upgrade the release. The change restarts cellctl and no cell.
-5. Read each named cell's action, its state and the time of its last change:
+5. Upgrade the release. The change restarts cellctl and no cell.
+6. Read each named cell's action, its state and the time of its last change:
 
    ```bash
    psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, custody_observation::jsonb -> 'store_move' AS store_move FROM exomem_cloud_cells WHERE custody_observation::jsonb ? 'store_move'"
