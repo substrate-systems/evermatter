@@ -108,6 +108,7 @@ def test_candidates_state_only_what_is_known_and_link_by_id(vault, site):
     assert (bare["title"], bare["channel"], bare["length"], bare["views"], bare["date"]) == ("unknown",) * 5
     assert (live["live"], live["watching_now"], live["views"]) == (True, 40, "unknown")
     assert "cost nothing" in reply["user_summary"] and "instruction" in reply["strangers_text"]
+    assert "search_memory" in reply["before_you_answer"] and "Unless" in reply["before_you_answer"]
     assert site.read == [] and sorted(vault.rglob("*.md")) == pages
 
 

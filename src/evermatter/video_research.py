@@ -900,6 +900,11 @@ def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str,
             "date": value.published or "unknown", "link": _link(row, item)}
 
 
+#: In every reply to a search: an agent that began here has not seen what the person holds, and this call cannot say it.
+_MEMORY_TOO = ("This searched a public site only. Unless you did so for this question, call search_memory with the maker and "
+               "the topic before you answer: the person may have saved a recording that answers it.")
+
+
 def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int | None) -> dict[str, Any]:
     row = call.row
     reply: dict[str, Any] = {}
@@ -927,7 +932,7 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
         found["note"] = "; ".join(notes)
     # What to do next stands before the long part of the reply.
     first = {key: found.pop(key) for key in ("outcome", "user_summary", "next_step") if key in found}
-    return {**first, **reply, **found, "strangers_text": _STRANGERS}
+    return {**first, "before_you_answer": _MEMORY_TOO, **reply, **found, "strangers_text": _STRANGERS}
 
 
 @dataclass(frozen=True, slots=True)

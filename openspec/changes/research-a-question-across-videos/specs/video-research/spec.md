@@ -155,6 +155,16 @@ The tool description, the opening instructions and the media skill SHALL send a 
 - **WHEN** a person asks what was agreed in a call
 - **THEN** the agent searches memory and calls no public search
 
+### Requirement: A Public Search Sends The Agent Back To Memory
+
+The reply to a search that found videos SHALL say that only a public site was searched, and SHALL ask the agent to search memory for the maker and the topic before it answers, unless it did so for this question. The reply SHALL NOT say whether memory holds such a recording.
+
+#### Scenario: The agent began with the public search
+
+- **WHEN** an agent calls the public search first, and the person has saved a recording of the same maker
+- **THEN** the reply asks for a search of memory before the answer
+- **AND** the answer names what the person saved apart from what the public search found
+
 ### Requirement: A Returned Video Names Its Saved Source
 
 Each returned passage and candidate SHALL name the saved Source of its video when the caller may read one. A reply SHALL NOT claim that a video is not saved.

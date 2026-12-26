@@ -183,6 +183,8 @@ A person asks what somebody said. They do not know, and need not know, whether t
 
 One tool for both was the closest alternative. It would let one call send a private question to a site, it would repeat `search_memory`, and it would mix the person's words with strangers'. It stays open for one case: fresh chats show that agents skip the saved transcripts although the tool text, the opening instructions and the skill name them first.
 
+Fresh chats did skip them when the question named a maker: the agent called the public search first and never looked at memory. So each reply to a search asks for that look before the answer. In repeated chats the agent then read the saved recording and told the two apart. The tools stay apart, and the case for one tool stays open only if chats skip memory in spite of the reply.
+
 The name says what is searched and where, not that the result is a video, so a podcast row can join later without a new tool. `link` replaces `video` for the same reason. Reading is the default, because the words are what a person asks for.
 
 Each returned passage and candidate carries `saved`, the Source of that video, when the caller may read one. The lookup uses the index of saved addresses and the caller's own read permission. When the index cannot answer, the field is absent, and the reply never says that a video is not saved.
