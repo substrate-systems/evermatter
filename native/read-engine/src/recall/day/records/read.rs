@@ -63,6 +63,9 @@ pub struct Row {
     pub changed: String,
     pub bound: bool,
     pub id: String,
+    /// The key and the version of the row in the store, which its record names.
+    pub item: String,
+    pub version: i64,
     pub values: Vec<(String, J)>,
     /// The dates of the row, its key's included, as a note reads them.
     pub dates: Vec<(String, String)>,
@@ -159,6 +162,16 @@ pub fn read(
             fragment: String::new(),
             whole: false,
         });
+        // A row can stand in the block with its short id alone, so the door needs the row that the id is made of.
+        if let Found::Rows(page) = &found {
+            records.extend(page.rows.iter().map(|row| Record {
+                path: source.path.clone(),
+                unit: row.item.clone(),
+                revision: row.version,
+                fragment: String::new(),
+                whole: false,
+            }));
+        }
         reads.push(Some(Read { title: manifest.title.clone(), found }));
     }
     Ok((reads, records))
@@ -489,7 +502,7 @@ fn served(
             return Err(Reason::PageUnported);
         }
         let (version, payload): (i64, String) = (row.get(2).map_err(&fail)?, row.get(3).map_err(&fail)?);
-        let version = ["exomem-collection-row:v1", id, &item, &version.to_string(), &payload].join("\0");
+        let named = ["exomem-collection-row:v1", id, &item, &version.to_string(), &payload].join("\0");
         let cells = stored.cells(row, 7, &fields, DECODED).map_err(&fault)?;
         let mut values = Vec::with_capacity(fields.len());
         for (at, name) in fields.iter().enumerate() {
@@ -523,7 +536,9 @@ fn served(
             reference: links::row_ref("records", id, &item),
             changed: row.get(4).map_err(&fail)?,
             bound: held(5).map_err(&fail)?,
-            id: part_id(&item, &sha256::hex_digest(version.as_bytes())),
+            id: part_id(&item, &sha256::hex_digest(named.as_bytes())),
+            item,
+            version,
             values: told,
             dates,
         };

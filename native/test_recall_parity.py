@@ -47,7 +47,7 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
     vault_root,  # noqa: F401
 )
-from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
+from test_search_parity import BENCHMARK, proven, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
 from test_working_set_carry import _ORDINARY_NOTES, seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
@@ -394,8 +394,14 @@ def recall_frame(root: Path, args: dict) -> dict:
 
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine as the door will."""
-    answer = read_engine_recall_day.answers(root, args.get("purpose"))
-    return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
+    answer, due_rows = read_engine_recall_day.answers(root, args.get("purpose")), []
+
+    def told(question: str, about: dict) -> dict:
+        said = answer(question, about)
+        due_rows.extend(said["rows"])
+        return said
+
+    return proven(root, engine_client.request("recall", args, answer=told, **recall_frame(root, args)), due_rows=due_rows)
 
 
 class Unnamed(dict):
