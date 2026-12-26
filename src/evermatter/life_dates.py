@@ -44,8 +44,11 @@ class LifeDate:
 
     def counted_bounds(self, through: date) -> tuple[date, date]:
         if self.estimated:
-            midpoint = self.earliest + (self.latest - self.earliest) // 2
-            day = min(midpoint, through)
+            if len(self.period) == 4:
+                middle = date(self.earliest.year, 7, 1)
+            else:
+                middle = self.earliest + (self.latest - self.earliest) // 2
+            day = min(middle, through)
             return day, day
         return min(self.earliest, through), min(self.latest, through)
 
@@ -68,7 +71,7 @@ def bootstrap_rule(fields: Mapping[str, str]) -> str | None:
         return None
     rule = f"Save {' and '.join(targets)}. Use YYYY[-MM[-DD]][~] (~ means estimated)."
     if birth:
-        rule += " For an age, use the year whose midpoint gives it today."
+        rule += " For an age stated on a day: that day's year minus the age, one less before 1 July, with ~."
     if death:
         rule += " Death also takes ../YYYY-MM-DD."
     return rule

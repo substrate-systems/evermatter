@@ -35,7 +35,7 @@ A write that changes a life date or the page's type SHALL be refused, before any
 - **THEN** the observation is saved
 
 ### Requirement: Facets Take The Life Dates
-The `facets` argument SHALL take the life dates on every type with a life span, declared or not, and SHALL check them as any other write of a life date. A vault facet named as a life date SHALL stay valid, its values SHALL read as the shipped field, and its type SHALL take life dates whatever its `life_span`. The audit SHALL report the facet as no longer needed, and SHALL NOT report it as a registry finding.
+The `facets` argument SHALL take the life dates on every type with a life span, declared or not, and SHALL check them as any other write of a life date. A vault facet named as a life date SHALL stay valid, its values SHALL read as the shipped field, and its type SHALL take life dates whatever its `life_span`. The audit SHALL report the facet as no longer needed, or as one to keep when its type has `life_span: false`, and SHALL NOT report it as a registry finding.
 
 #### Scenario: A new person with an estimated birth
 - **WHEN** a caller creates a person with `facets: {birth_date: "2011~"}` and the type declares no such facet
@@ -61,7 +61,7 @@ The `facets` argument SHALL take the life dates on every type with a life span, 
 - **THEN** the reply holds neither the date nor the age
 
 ### Requirement: An Age Says No More Than Its Date
-The earliest and the latest possible birth SHALL each be counted, and the latest SHALL NOT be after the day counted to. The age SHALL be one value when they agree, "X or Y" when they are one apart, and "from X to Y" otherwise. An estimated date SHALL count as the middle of its period and SHALL mark the age "about". An age SHALL never be below zero, and zero SHALL read as "under 1".
+The earliest and the latest possible birth SHALL each be counted, and the latest SHALL NOT be after the day counted to. The age SHALL be one value when they agree, "X or Y" when they are one apart, and "from X to Y" otherwise. An estimated date SHALL count as the middle of its period, a year as 1 July, and SHALL mark the age "about". An age SHALL never be below zero, and zero SHALL read as "under 1".
 
 #### Scenario: Only the year is known
 - **WHEN** a page has `birth_date: 1990` and it is read on 1 March 2026
@@ -91,7 +91,7 @@ When a page has a death date, the age SHALL be the age at death, from the earlie
 - **THEN** a read shows that the death came by that day and gives no age
 
 ### Requirement: Agents Learn The Fields Without The Skill
-The bootstrap SHALL name the life dates and their accepted forms once. The guidance SHALL say that an age, a birthday or a death that the person states is saved as a life date, and how a stated age becomes an estimate.
+The first bootstrap SHALL name the section that says how to save a birthday or an age. That section SHALL give the fields and their accepted forms once. The guidance SHALL say that an age, a birthday or a death that the person states is saved as a life date, and how a stated age becomes an estimate.
 
 #### Scenario: A stated age
 - **WHEN** a person says on 3 May 2024 that their horse is 12, and the agent saves it

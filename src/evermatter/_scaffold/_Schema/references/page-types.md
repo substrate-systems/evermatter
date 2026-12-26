@@ -592,8 +592,8 @@ Save a stated birthday or age in `birth_date`. Save a stated death in `death_dat
 (`2011-05-03`), a month (`2011-05`) or a year (`2011`). Append `~` for an estimate.
 If you only know the death had occurred by a certain day, use `../YYYY-MM-DD`.
 
-When someone states an age, use the birth year whose midpoint gives that age on the stated day.
-For example, age 12 on 3 May 2024 gives `2011~`. Pass the date in `facets` when you create the
+When someone states an age, take the year of that day minus the age, and one less before 1 July.
+Append `~`. For example, age 12 on 3 May 2024 gives `2011~`. Pass the date in `facets` when you create the
 entity. Use `set_fields` on an existing page. Page reads work out the age from the dates.
 
 An entity type can opt out with `life_span: false`. A type that already declared a life date as

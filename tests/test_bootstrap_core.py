@@ -460,9 +460,11 @@ def test_vocabulary_bootstrap_teaches_life_dates_once(monkeypatch):
     rule = vocabulary["entity_registry"]["life_dates"]
     assert all(
         text in rule
-        for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "midpoint")
+        for text in ("birth_date", "death_date", "YYYY[-MM[-DD]][~]", "../YYYY-MM-DD", "before 1 July")
     )
     assert _text(vocabulary).count("birth_date") == _text(vocabulary).count("death_date") == 1
+    core = _bootstrap(monkeypatch, "balanced", None)
+    assert core["capture_semantics"]["vocabulary"] == "section=vocabulary, also for birthdays and ages"
 
 
 # --------------------------------------------------------------------------- #
