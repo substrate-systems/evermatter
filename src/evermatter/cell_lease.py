@@ -30,6 +30,12 @@ log = logging.getLogger(__name__)
 #: as a non-rebuildable family, so the cell backup carries it with the store whose fence it holds.
 DATABASE_NAME = "writer-leases.sqlite"
 
+#: The variables that `embed_over` sets for its process.
+LEASE_SETTINGS = (
+    "EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+    "EVERMATTER_WRITER_LEASE_REPLICA_ID", "EVERMATTER_WRITER_LEASE_TOKEN", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN",
+)
+
 _EMBEDDED: EmbeddedCoordinator | None = None
 
 
@@ -86,6 +92,17 @@ def embed_for_store(role: str, vault_root: Path, *, operator: bool = False) -> E
     if not cloud_cell.cloud_mode_enabled() or not holds_store(vault_root):
         return None
     return embed(role, vault_root, operator=operator)
+
+
+def withdraw() -> None:
+    """Stop this process's coordinator and drop its lease settings: the process then saves without a lease."""
+    global _EMBEDDED
+    coordinator, _EMBEDDED = _EMBEDDED, None
+    if coordinator is None:
+        return
+    for name in LEASE_SETTINGS:
+        os.environ.pop(name, None)
+    coordinator.close()
 
 
 def embed_over(database: Path, *, role: str, vault_id: str, operator: bool,

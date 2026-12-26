@@ -211,12 +211,12 @@ def _rollback(vault_root: Path, host_root: Path, key: Key) -> str:
 
 
 def required_bytes(vault_root: Path) -> int:
-    """What a migration adds to the state directory at its peak.
+    """The room a migration asks for in the state directory. A close estimate, not a bound.
 
     The staged store, the live store and the live store's write-ahead log each hold every page and the copied
     sidecar rows, because the install is one transaction. The verification projects every page once more. The
-    derivation it verifies against is gone before the install. An estimate that errs high: a shortfall keeps
-    file mode, which costs only a later hold.
+    derivation it verifies against is gone before the install. SQLite's checkpoint after the commit can add more,
+    and it waits when there is no room. A shortfall keeps file mode, which costs only a later hold.
     """
     from . import epistemic_graph, lexstore, memory_refs
     from .vault_store import ownership
@@ -272,27 +272,89 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     A store-mode vault whose store cannot open refuses the start with its own code, as the service would. A
     file-mode vault starts all the same: its pages are in files, and only its store collections stay refused.
     """
-    from . import cell_lease, cloud_cell
-    from .collection_store import admission
+    from . import cell_lease
     from .collection_store.connection import CollectionStoreError
-    from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
     from .vault_store import cli_fence, mode
 
-    if not (key and key.strip()) and not cell_lease.holds_store(vault_root):
+    if (key and key.strip()) or _may_hold_store(vault_root):
+        with _cell_owner("cell-init"):
+            run(vault_root, host_root=host_root, key=key)
+    else:
         # Nothing acts and no store opens, so the start needs no owner identity (nor the cell id it names).
         run(vault_root, host_root=host_root, key=key)
+    if not mode.store_mode_active(vault_root):
+        open_collections_of_files(vault_root, "init", operator=True)
         return readiness_block(vault_root)
-    principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
-                                 issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
-    with request_scope(principal):
-        run(vault_root, host_root=host_root, key=key)
-        if cell_lease.holds_store(vault_root):
-            cell_lease.embed("init", vault_root, operator=True)
-            try:
-                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
-            except CollectionStoreError as refused:
-                if not mode.store_mode_active(vault_root):
-                    log.error("cell-init: the collection store of a file-mode vault did not open: %s", refused.code)
-                    return readiness_block(vault_root)
-                raise cli_fence.StoreFenceRefusal(refused.code, refused.reason) from None
+    cell_lease.embed("init", vault_root, operator=True)
+    try:
+        _open_store(vault_root, "cell-init", operator=True)
+    except CollectionStoreError as refused:
+        raise cli_fence.StoreFenceRefusal(refused.code, refused.reason) from None
     return readiness_block(vault_root)
+
+
+#: What a sound store answers while another process of the cell writes it. The next save asks again.
+STORE_HELD = frozenset({"WRITER_LEASE_REQUIRED", "COLLECTION_STORE_BUSY"})
+
+
+def _may_hold_store(vault_root: Path) -> bool:
+    """`cell_lease.holds_store`, false when a file-mode vault's marker cannot be read."""
+    from . import cell_lease
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        return True
+    try:
+        return cell_lease.holds_store(vault_root)
+    except Exception:  # noqa: BLE001 - `open_collections_of_files` logs the cause
+        return False
+
+
+def _cell_owner(surface: str):
+    """Act as the cell's owner on this surface."""
+    from . import cloud_cell
+    from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+
+    return request_scope(RequestPrincipal(audience_id=OWNER_AUDIENCE, surface=surface,
+                                          issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}"))
+
+
+def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
+    """Admit the vault's store under this process's coordinator, and hand it back."""
+    from .collection_store import admission
+
+    with _cell_owner(surface):
+        admission.store_mode_route(vault_root, surface, lambda session, token, writer: None, operator=operator)
+
+
+def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = False) -> None:
+    """Start this process's coordinator for a file-mode vault whose collections are in its store.
+
+    The pages are in files. So whatever is wrong with the store, its marker, its lease database or the volume, this
+    logs it and leaves the process without a coordinator: pages are read and saved, and the store's collections
+    stay refused. A store that another process of the cell holds is not broken, so its coordinator stays.
+    """
+    from . import cell_lease
+
+    try:
+        if cell_lease.holds_store(vault_root):
+            cell_lease.embed(role, vault_root, operator=operator)
+            _open_store(vault_root, f"cell-{role}", operator=operator)
+    except Exception as error:  # noqa: BLE001 - a file-mode cell serves its pages whatever its store does
+        code = getattr(error, "code", None) or type(error).__name__
+        if code in STORE_HELD:
+            log.warning("cell store: another process holds the collection store of a file-mode vault: %s", code)
+            return
+        log.error("cell store: the collection store of a file-mode vault did not open: %s", code)
+        cell_lease.withdraw()
+
+
+def embed_for_serving(vault_root: Path) -> None:
+    """Start the serving process's coordinator, when the vault's pages or collections are in its store."""
+    from . import cell_lease
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        cell_lease.embed("serve", vault_root)
+    else:
+        open_collections_of_files(vault_root, "serve")

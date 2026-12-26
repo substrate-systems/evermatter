@@ -15,6 +15,12 @@ Every cell process that writes the vault store SHALL run an embedded writer-leas
 - **WHEN** a move put the cell's collections in the store and then refused or was killed before the pages moved
 - **THEN** the cell serves its pages from files and answers and saves Records and Planning rows from the store
 
+#### Scenario: The collection store of a file-mode cell does not open
+
+- **WHEN** a file-mode cell starts and its collection store, its lease database or its marker is damaged
+- **THEN** the cell starts, serves its pages from files and saves them as a cell without a store does
+- **AND** it logs the cause, and Records and Planning in that store stay refused
+
 #### Scenario: A rolled back cell keeps its records
 
 - **WHEN** a cell with Records collections moved and an operator's rollback returned its pages to files
