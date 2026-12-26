@@ -458,16 +458,18 @@ def _private_stdin() -> Iterator[BinaryIO]:
         yield sys.stdin.buffer
         return
     private = os.dup(0)
+    os.set_inheritable(private, False)  # on Windows a copy of descriptor 0 is inheritable by default
     null = os.open(os.devnull, os.O_RDONLY)
     os.dup2(null, 0)
     os.close(null)
     with suppress(OSError):
         rebind_std_handle_to_fd(0)
     try:
-        # A worker thread can still wait on this descriptor after the transport ends, so it stays open.
         yield os.fdopen(private, "rb", closefd=False)
     finally:
+        # The transport ends only after its reader has returned, so nothing reads the copy any more.
         os.dup2(private, 0)
+        os.close(private)
         with suppress(OSError):
             rebind_std_handle_to_fd(0)
 

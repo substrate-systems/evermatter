@@ -387,6 +387,7 @@ def test_a_child_process_never_waits_on_the_client_pipe() -> None:
     # child reads the end of an empty input at once, and the later message still reaches the server.
     import subprocess
     import sys
+    import threading
 
     script = """
 import subprocess, sys
@@ -411,6 +412,8 @@ anyio.run(main)
         [sys.executable, "-c", script],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
     )
+    deadline = threading.Timer(90, server.kill)  # ends the first read when the server stalls before it prints
+    deadline.start()
     try:
         server.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
         server.stdin.flush()
@@ -424,5 +427,28 @@ anyio.run(main)
         assert "2" in rest.split(), rest
         assert server.returncode == 0, rest
     finally:
+        deadline.cancel()
         server.kill()
         server.wait()
+
+
+def test_the_private_copy_of_stdin_is_not_inherited_and_is_closed() -> None:
+    import subprocess
+    import sys
+
+    script = """
+import os
+from evermatter.governance.authorization_transport import _private_stdin
+
+with _private_stdin() as pipe:
+    private = pipe.fileno()
+    print(private != 0, os.get_inheritable(private), os.read(0, 1), pipe.readline())
+try:
+    os.fstat(private)
+except OSError:
+    print("closed", os.read(0, 5))
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", script], input=b"first\n", capture_output=True, timeout=60,
+    )
+    assert done.stdout.decode().splitlines() == ["True False b'' b'first\\n'", "closed b''"], done.stderr
