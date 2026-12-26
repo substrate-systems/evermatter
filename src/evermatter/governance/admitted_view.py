@@ -13,7 +13,7 @@ The view hands SQL three things, and SQL decides every common row from them with
   says: a tombstone (none, for every caller, the unfiltered owner included) and a named exception, which the
   per-path chain decides before the first governed statement (D4): a page with no simple facts, a failed
   intent, a page that an active session grant of the caller names, or, for a caller that something can be
-  withheld from, a captured Markdown file with a page beside it, which is decided with that page.
+  withheld from, a captured Markdown file that the page beside it withholds.
 
 A page with a current row takes its set's level. A simple page whose row fails only the epoch check takes the
 stale route (D4): Python evaluates its stored subject under the current policy, once for each distinct
@@ -242,9 +242,13 @@ class AdmittedView:
         # Grants that cannot be read count as none, as the per-path chain counts an unavailable grant store
         # (`_active_grants_for_snapshot`): each page keeps its scope set's level and no grant raises it.
         granted = egress.session_grant_paths(self._root, basis) or frozenset()
+        levels = egress.path_levels(self._root, basis, wanted | granted)
         if egress.caller_restricted(self._root, principal=basis.who):
-            wanted |= described_captures(conn)
-        return egress.path_levels(self._root, basis, wanted | granted)
+            files = described_captures(conn) - levels.keys()
+            with egress.release_decision_context(self._root):
+                shown = egress.release_among(self._root, files, level=egress.DISCLOSURE_MIN + 1)
+            levels.update(dict.fromkeys(files - shown, egress.DISCLOSURE_MIN))
+        return levels
 
     def close(self) -> None:
         """End the request's view and drop what it holds. A later `ensure_built` (a worker that kept the request's

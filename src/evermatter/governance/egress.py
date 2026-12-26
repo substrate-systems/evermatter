@@ -2961,7 +2961,7 @@ def container_parent_allows(
         parent = binding if binding is not None else document_containers.parent_binding_for_path(
             vault_root, rel_path, content=content, artifact_copy=artifact_copy)
         if parent is None:
-            return artifact_copy is not None or _captured_page_permits(vault_root, rel_path, principal, purpose=purpose)
+            return artifact_copy is not None or captured_page_permits(vault_root, rel_path, principal, purpose=purpose)
         # Recheck the validated binding before using its fingerprint without a local inode.
         parent = document_containers._require_identity(vault_root, parent.path, parent.sha256, parent.size)
     except (ValueError, OSError, reserved_paths.ReservedPathLeafError):
@@ -3148,12 +3148,26 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
+    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy, described=True)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
     access_withholds = _access_withholds_filter(root, who)
     answers = {}
+    # A restricted caller gets a captured file only with the page beside it. A page that is released whole takes
+    # nothing from the file, so the file's own class answers; any other page is weighed by the scalar chain.
+    beside = page_admission.pages_beside(root, scope_sets) if caller_restricted(root, principal=who) else {}
+    pages = dict.fromkeys(page for found in beside.values() for page in found)
+    whole = set()
+    if pages and not content_only:
+        page_sets = page_admission.scopes_many(root, list(pages), policy)
+        wholly = {
+            scopes: connector_boundary.permits_scopes(bound, scopes) and _decision_from_scopes(
+                scopes, policy=policy, audience=who.audience_id, purpose=purpose, active_grants=policy.grants,
+            ).level >= LEVEL_FULL for scopes in set(page_sets.values())
+        }
+        whole = {page for page, scopes in page_sets.items() if wholly[scopes] and not access_withholds(page)
+                 and not lifecycle.is_tombstoned_in(tombstones, page)}
     for path in paths:
         scopes = scope_sets.get(path)
         if scopes is None:
@@ -3171,6 +3185,9 @@ def _stored_admission_many(
                 permitted = decision.level >= minimum_level
             classes[scopes] = (permitted, decision)
         permitted, decision = classes[scopes]
+        if permitted and not whole.issuperset(beside.get(path, ())):
+            answers[path] = scalar(path, publish)
+            continue
         # A deletion and `_access.yaml` decide by the path, before the scopes of the page.
         floored = access_withholds(path) or (
             check_tombstones and lifecycle.is_tombstoned_in(tombstones, path))
@@ -3184,7 +3201,7 @@ def _stored_admission_many(
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
                 principal=who, purpose=purpose, content_hash=content_hash, size=size,
             )
-        answers[path] = (allowed, publish)
+        answers[path] = (allowed, publish and path not in beside)
     return answers
 
 
@@ -3289,7 +3306,7 @@ def _decide_path(
             binding=held.parent if held is not None else None):
         return Decision(DISCLOSURE_MIN)
     # The check of a parent asks this too. Held evidence without a parent skips that check.
-    if held is not None and held.parent is None and not _captured_page_permits(vault_root, rel_path, who, purpose=purpose):
+    if held is not None and held.parent is None and not captured_page_permits(vault_root, rel_path, who, purpose=purpose):
         return Decision(DISCLOSURE_MIN)
     canonical = projection_decision(
         vault_root, rel_path, policy=policy, audience=audience, purpose=purpose,
@@ -7269,6 +7286,8 @@ def _release_level_for_markdown_snapshot(
         return DISCLOSURE_MIN
     if not content_permits(vault_root, rel_path, principal, snapshot=raw):
         return DISCLOSURE_MIN
+    if not captured_page_permits(vault_root, rel_path, principal, purpose=purpose):
+        return DISCLOSURE_MIN
     if _file_policy_empty(vault_root, policy, rel_path=rel_path):
         return DISCLOSURE_MAX
     if policy.blocked or not principal.resolved:
@@ -10537,9 +10556,9 @@ def _release_level_for_path_only_snapshot(
     return decision.level
 
 
-def _captured_page_permits(vault_root: Path, rel_path: str, who: RequestPrincipal, *, purpose: str | None) -> bool:
+def captured_page_permits(vault_root: Path, rel_path: str, who: RequestPrincipal, *, purpose: str | None) -> bool:
     """`_page_beside_permits` for a read of a page. Only the folders of captured material hold a Markdown original."""
-    return not membership_module.has_page_beside(vault_root, rel_path) or _page_beside_permits(
+    return not membership_module.is_captured_text(rel_path) or _page_beside_permits(
         vault_root, rel_path, who, minimum_level=LEVEL_FULL, purpose=purpose, proven=True)
 
 

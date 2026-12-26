@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import time
+import unicodedata
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -891,12 +892,22 @@ def _path_only_outcome(
     return described(classified(matched), None)
 
 
+def _read_spelled(root: Path, path: str) -> reserved_paths.GenericFileSnapshot:
+    """The bytes at `path`. A name that the disk holds in another Unicode form than the one doors open is read as written."""
+    try:
+        return reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code != "MISSING" or path.isascii():
+            raise
+    return reserved_paths.read_generic_bytes(root, path, physical=True, retries=reserved_paths.FLOOR_READ_RETRIES)
+
+
 def _read_parent_path(root: Path, path: str) -> ParsedPage:
     staged = document_containers.staged_page(root, path)
     if staged is not None:
         return staged
     try:
-        snapshot = reserved_paths.read_generic_bytes(root, path, retries=reserved_paths.FLOOR_READ_RETRIES)
+        snapshot = _read_spelled(root, path)
         page = find_corpus.parse_page(root / path, snapshot.mtime, root, content=snapshot.data)
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("container parent page is unavailable") from error
@@ -990,12 +1001,18 @@ def page_places(rel_path: str) -> tuple[str, ...]:
 
 
 def has_page_beside(root: Path, rel_path: str) -> bool:
-    """Whether a captured Markdown file may be decided with a page beside it, so not by its own bytes alone."""
+    """Whether a captured Markdown file may be decided with a page beside it, so not by its own bytes alone.
+
+    It says which answers may be kept, and it decides none: `describing_pages` finds the page.
+    """
     from ..vault_store import read
 
-    return is_captured_text(rel_path) and any(
+    if not is_captured_text(rel_path):
+        return False
+    names = dict.fromkeys((rel_path, reserved_paths.open_spelling(rel_path), unicodedata.normalize("NFD", rel_path)))
+    return any(
         read.page_exists(root, place) if read.serves(root, place) else _may_be_there(Path(root) / place)
-        for place in page_places(rel_path))
+        for name in names for place in page_places(name))
 
 
 def describing_pages(
@@ -1043,7 +1060,7 @@ def _is_ordinary_note(root: Path, page: ParsedPage, *, any_type: bool) -> bool:
 def _page_bytes(root: Path, page: ParsedPage) -> bytes:
     """The exact bytes that `page` was parsed from."""
     try:
-        data = reserved_paths.read_generic_bytes(root, page.rel_path, retries=reserved_paths.FLOOR_READ_RETRIES).data
+        data = _read_spelled(root, page.rel_path).data
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
         raise MembershipUnresolved("the page of the original is unavailable") from error
     if hashlib.sha256(data).hexdigest() != page.snapshot_hash:
@@ -1064,7 +1081,8 @@ def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, 
     try:
         if not proven:
             _require_usable_file(root, rel_path)
-        found = tuple(path for path in page_places(rel_path) if _page_is_there(root, path))
+        places = (_page_at(root, path) for path in page_places(rel_path))
+        found = tuple(dict.fromkeys(path for path in places if path is not None))
     except reserved_paths.ReservedPathLeafError as error:
         if _is_folder(root, rel_path):
             return ()
@@ -1093,6 +1111,23 @@ def _require_usable_file(root: Path, rel_path: str) -> None:
     except reserved_paths.ReservedPathLeafError as error:
         if error.code != "MISSING":
             raise
+
+
+def _page_at(root: Path, path: str) -> str | None:
+    """The path of the page at `path`, or None: as a door opens it, else as the disk spells it."""
+    from ..vault_store import read
+
+    served = read.serves(root, path)
+    if _page_is_there(root, path):
+        return path if served else reserved_paths.open_spelling(path)
+    if path.isascii() or served:
+        return None
+    try:
+        return reserved_paths.resolve_physical_relative(root, path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING" or not _may_be_there((Path(root) / path).parent):
+            return None
+        raise
 
 
 def _page_is_there(root: Path, path: str) -> bool:

@@ -10,8 +10,9 @@ each save decided every page again. This memo keeps a page's verdict while every
 - An entry names the hash of the page's stored bytes and of each other page whose bytes its decision
   reads (`page_admission.scope_parents`). A verdict is used only while every one of those hashes is
   the current one in the request's pinned store snapshot.
-- A captured Markdown file with no page beside it names each place where one may be, so a page that
-  comes there ends the entry. With one, it is never kept: that page has inputs of its own.
+- For a caller that something can be withheld from, a captured Markdown file with no page beside it names
+  each place where one may be, so a page that comes there ends the entry. With one, it is never kept: that
+  page has inputs of its own. Any other caller gets the file whatever the page says.
 - A page whose decision reads anything else is never kept: a page that the store does not hold, a
   container claim, a bridge, a collection-relevant path, a parent with parents of its own, and a RAW
   release that reads its companion's or its original's bytes. Each request decides those again.
@@ -112,8 +113,10 @@ def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[s
     """The pages of `paths` whose verdict reads only the key, their own bytes and the parents named,
     each with `((parent path, parent hash or None), ...)`. `paths` are pages that the store holds."""
     from ..vault_store import read
+    from . import egress
 
-    simple = page_admission.proven_simple(root, paths)
+    restricted = egress.caller_restricted(root, principal=who)
+    simple = page_admission.proven_simple(root, paths, described=not restricted)
     found: dict[str, tuple] = dict.fromkeys(simple, ())
     claims = {}
     for path, parents in _scope_parents(root, [path for path in paths if path not in simple]).items():
@@ -121,7 +124,8 @@ def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[s
         if raw_protection.marked(path) and raw_protection.permits(root, path, who, resolve_bytes=False) is None:
             continue
         claims[path] = parents
-    places = {path: membership.page_places(path) for path in (*simple, *claims) if membership.is_captured_text(path)}
+    places = {path: membership.page_places(path) for path in (*simple, *claims)
+              if restricted and membership.is_captured_text(path)}
     named = list(dict.fromkeys(parent for group in (claims, places) for parents in group.values() for parent in parents))
     current: dict[str, str] = {}
     leaves: set[str] = set()
@@ -129,7 +133,7 @@ def _dependencies(root: Path, paths: list[str], who: RequestPrincipal) -> dict[s
         with read.snapshot(root) as view:
             current = view.page_hashes(named)
         present = [parent for parent in named if parent in current]
-        leaves.update(page_admission.proven_simple(root, present))
+        leaves.update(page_admission.proven_simple(root, present, described=True))
         leaves.update(parent for parent, own in _scope_parents(root, [p for p in present if p not in leaves]).items()
                       if own == ())
     for path, parents in claims.items():
