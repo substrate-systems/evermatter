@@ -5608,6 +5608,9 @@ class StoreServer:
         runs further windows for up to ``VIEW_SLICE_SECONDS``, so a census pays its checkout,
         policy and release checks once per slice, not once per window.
 
+        A history too long for one turn keeps its place and goes on in the next one, in a starved
+        turn too: no turn walks it to its end while a request waits.
+
         The tick reads under one view of path placement and governance policy, opened per tick
         and never kept across two. Its store writes decide live (``_write``).
 
@@ -5745,22 +5748,21 @@ class StoreServer:
                 return self._ticks["views"] - time.monotonic()
             with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
                 # Finish one path even under continuous demand; release its boundary before checking for readers.
-                pause = self._window_stop(STARVED_WALK_SECONDS if starved else None)
-                for index in range(VIEW_BATCH_PATHS):
+                pause, paused = self._window_stop(STARVED_WALK_SECONDS if starved else None), False
+                for _ in range(VIEW_BATCH_PATHS):
                     result = self._write(writer.reconcile_views, limit=1,
                                          after=self._views_after, pending_only=True,
                                          # A window ends between its rows when the store is wanted, as the
-                                         # handoff drain's windows do; a starved tick still finishes a path.
+                                         # handoff drain's windows do; a starved tick finishes the path it began.
                                          stop=None if starved else self._window_stop(),
                                          # A pass over a long history keeps its place, so it gives way even then.
                                          pause=pause,
                                          missing_ready=writer.handle.census(self.root).missing_ready if views else None)
                     self._views_after = result["next_path"]
-                    if starved and not result["examined"] and pause is not None and not self._stopping():
-                        # A pause spent none of the turn's publication allowance. Look past it on the
-                        # same clock. If every candidate paused, let one finish in the last slot.
-                        if self._views_after is None or index == VIEW_BATCH_PATHS - 2:
-                            pause = None
+                    paused |= result.get("paused", False)
+                    if (starved and not result["examined"] and self._views_after is not None
+                            and not self._stopping()):
+                        # A paused history published nothing and keeps its place. Look past it on the same clock.
                         continue
                     if self._views_after is None or self._aside() or self._stopping():
                         break
@@ -5773,6 +5775,10 @@ class StoreServer:
             # owed, and the tick keeps its age, exactly as when `_aside()` fired before the pass.
             self._views_owed = True
             return self._ticks["views"] - time.monotonic()
+        if self._views_after is None and paused:
+            # A history that keeps its place is not done, so this was no completed pass: go on in the next turn.
+            self._views_owed = True
+            return min(wait, 0.0)
         if self._views_after is None:
             self._views_passes += 1
             if self._views_passes == 0:

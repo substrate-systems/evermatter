@@ -1154,7 +1154,7 @@ def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, late
     if later_list:
         store.create_collection(later, manifest_text().replace(CID, OTHER), why="create", scaffold=False)
     else:
-        # Leave just the history. Even a turn that has nowhere else to go must publish a path.
+        # Leave just the history. A turn that has nowhere else to go still gives way, and the next goes on.
         other = {p: None for p, in store.connection.execute("SELECT path FROM projection_state WHERE kind!='history'")}
         store.reconcile_views(paths=other)
         store.reconcile_views(paths=other)
@@ -1174,12 +1174,18 @@ def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, late
     runtime.StoreServer._wake_views(server)
     assert server._views_after == manifest.path
     assert not (store.root / later).exists()
+    passes = server._views_passes
     runtime.StoreServer._views_work(server)
     if later_list:
         assert (store.root / later).is_file()
         assert history_page.read_bytes() == before
     else:
-        assert history_page.read_bytes() != before
+        assert history_page.read_bytes() == before, "one turn walked the whole history while a request waited"
+        for _ in range(20):
+            assert server._views_after is None and server._views_owed and server._views_passes == passes
+            assert runtime.StoreServer._views_work(server) <= 0, "a history that is not done is due at once"
+            if history_page.read_bytes() != before:
+                break
         assert history_page.read_text() == history.render_page(
             store.connection, store.root, manifest, history.main_path(manifest))[1]
 
