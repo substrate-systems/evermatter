@@ -1558,19 +1558,20 @@ A page or file in a folder that `_access.yaml` excludes SHALL be absent from eve
 - **WHEN** a caller lists, counts, opens, decides or applies an import proposal that names a page that is hidden from them
 - **THEN** the answer is the one for a proposal that was never made
 - **AND** a restricted caller gets a proposal that names no page only when they submitted it, also when somebody else submitted an equal one
-- **AND** a new proposal that names such a page is refused as one that names a page that does not exist
+- **AND** a new proposal that names such a page is refused as one that names a page that does not exist, and its reply tells nothing of the text of that page
 
 #### Scenario: A file that left the stage
 
 - **WHEN** a restricted caller reads an import after another caller filed a file whose text hides it from them
 - **THEN** the import reads as if the file had never been staged, because the page that it was filed as is hidden
-- **AND** in a vault with rules, a file whose page has moved or gone since is left out for this caller too
+- **AND** while a rule or a closed folder can hide pages, a file whose page has moved or gone since is left out for this caller too
 
 #### Scenario: The status of an import with many files
 
-- **WHEN** a restricted caller reads the status of a folder whose files other callers filed, in a vault with rules
+- **WHEN** a restricted caller reads the status of a folder whose files other callers filed, while a rule or a closed folder can hide pages
 - **THEN** the reply lists the runs without a count of filed files, and it judges no page of the import for that
 - **AND** the status of one run judges the pages of that run only
+- **AND** the reply of a filing step counts the runs that this caller scanned and the run that it moves on, and judges the pages of no other run
 
 #### Scenario: The record that an import keeps
 

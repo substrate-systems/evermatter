@@ -274,7 +274,8 @@ def _live_bindings(root: Path, run: dict, kind: str, payload: dict) -> dict:
     """Bindings computed from live disk state: run fingerprint + per-source hash."""
     sources: dict[str, str] = {}
     for path in _binding_source_paths(kind, payload):
-        if not path:
+        # The hash of a page that is hidden from this caller would confirm the page and its text.
+        if not path or _hidden_page(root, path):
             continue
         digest = _hash_file(root, path)
         if digest is not None:
@@ -795,6 +796,7 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
     payload = store.load_proposals(run_id)
     existing = payload.get("proposals") or []
     by_id = {p.get("proposal_id"): p for p in existing}
+    shown = shown_to_caller(root)
     from .governance import egress
 
     submitted_for = _viewer() if egress.caller_restricted(root) else None
@@ -810,7 +812,9 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
 
         proposal_id = _proposal_id(kind, prop_payload, submitted_for)
         # Idempotent dedup: an identical resubmission returns the existing record.
-        if proposal_id in by_id:
+        # One whose page was hidden since is checked as a new one and changes no record.
+        unseen = proposal_id in by_id and not shown(by_id[proposal_id])
+        if proposal_id in by_id and not unseen:
             prior = by_id[proposal_id]
             results.append(
                 {
@@ -893,8 +897,9 @@ def propose(root: Path, *, run_id: str, proposals: list[dict]) -> dict:
         }
         if submitted_for is not None:
             record[_SUBMITTED_FOR] = submitted_for
-        existing.append(record)
-        by_id[proposal_id] = record
+        if not unseen:
+            existing.append(record)
+            by_id[proposal_id] = record
         results.append(
             {
                 "proposal_id": proposal_id,

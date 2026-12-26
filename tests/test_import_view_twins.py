@@ -372,7 +372,13 @@ def test_a_guest_cannot_read_the_record_that_an_import_keeps_of_every_file(way: 
     assert rows.get("total_rows"), rows
 
 
-def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file(tmp_path: Path) -> None:
+@pytest.mark.parametrize("bound", (True, False), ids=("a client with limits", "no client"))
+def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file(
+    bound: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    guest = GUEST if bound else READER
+    if not bound:
+        monkeypatch.delenv(connector_boundary.CONFIG_ENV)
     vault = _stage(tmp_path, "rule", "some")
     _to_the_end(vault, OWNER)
     listed = json.dumps(_call(vault, OWNER, "browse_memory", path=f"{KB}/_Adoption"))
@@ -380,11 +386,11 @@ def test_a_guest_cannot_read_the_report_page_of_an_import_that_counts_every_file
     assert reports, listed
     for report in reports:
         absent = f"{report[:-3]}-none.md"
-        shown, missing = (json.dumps(_call(vault, GUEST, "read_memory", path=path)) for path in (report, absent))
+        shown, missing = (json.dumps(_call(vault, guest, "read_memory", path=path)) for path in (report, absent))
         assert shown.replace(report[:-3], "<report>") == missing.replace(absent[:-3], "<report>")
         assert "Applied" in json.dumps(_call(vault, OWNER, "read_memory", path=report))
-    told = json.dumps([_call(vault, GUEST, "browse_memory", path=f"{KB}/_Adoption"),
-                       _call(vault, GUEST, "ask_memory", question="adoption run applied")])
+    told = json.dumps([_call(vault, guest, "browse_memory", path=f"{KB}/_Adoption"), _call(vault, guest, "browse_memory", path=KB),
+                       _call(vault, guest, "ask_memory", question="adoption run applied")])
     assert "-adoption-run-" not in told
 
 
@@ -456,20 +462,28 @@ def test_a_call_of_a_guest_judges_the_filed_pages_of_the_runs_that_it_shows(tmp_
     _studio(vault, READER, "status", run_id=first, view="full")
     names = {name for name in ("alder", "birch", "cedar", "douglas") if any(name in path for path in judged)}
     assert names == {"alder", "birch"} and len(judged) == len(set(judged))
+    for wanted, folder in (("one", "one"), ("two", "two")):
+        judged.clear()
+        _studio(vault, READER, "file", path=f"{STAGE}/{folder}")
+        assert len(judged) == len(set(judged)) <= 2, (wanted, judged)
 
 
-@pytest.mark.parametrize("ruled", (True, False))
-def test_a_filed_file_whose_page_is_gone_stays_in_the_import_of_a_vault_without_rules(
-    ruled: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("way", ("rule", "excluded", "none"))
+def test_a_filed_file_whose_page_has_moved_stays_in_the_import_only_while_no_page_can_be_hidden(
+    way: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
-    if not ruled:
+    if way != "rule":
         shutil.rmtree(vault / KB / "_Governance")
-    (page,) = [path for path in (vault / KB / "Sources").rglob("*lder*.md")]
-    page.unlink()
+    _reset()
+    (page,) = [path for path in source_pages(vault) if "alder" in path]
+    moved = _call(vault, OWNER, "manage_memory_file", operation="move", old_path=page, new_path=f"{KB}/Sources/Shut/alder.md", reason="Tidied away.")
+    assert "__error__" not in moved, moved
+    if way == "excluded":
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Sources/Shut\n", encoding="utf-8")
     _reset()
     told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
-    assert "birch" in told and ("alder" in told) is not ruled
+    assert "birch" in told and ("alder" in told) is (way == "none")
 
 
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:

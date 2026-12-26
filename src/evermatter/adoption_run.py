@@ -694,8 +694,8 @@ class AdoptionRunStore:
         complete = True
         opened = access.indexable_filter(self.vault_root)[1]
         restricted = _restricted_view(self.vault_root) is not None
-        # The count of filed files would judge each page of the import, so a caller under rules gets none, as for the runs.
-        counted = not (restricted and _vault_has_rules(self.vault_root))
+        # The count of filed files would judge each page of the import, so a restricted caller gets none while pages can be hidden, as for the runs.
+        counted = not (restricted and _pages_can_be_hidden(self.vault_root))
         scope = _status_path(path) if path else None
         if path and scope is None:
             raise AdoptionRunError("IMPORT_PATH_OUTSIDE_VAULT", "status takes a vault-relative subtree")
@@ -1494,7 +1494,7 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     """Whether a file that has left its stage was filed as a page that this restricted caller may not read.
 
     A rule can hide a file by what is in it, such as a tag. Once the file is filed only its page can still say so. A page
-    that has moved or gone says nothing, so its file counts as hidden while the vault has rules. A file that this caller's
+    that has moved or gone says nothing, so its file counts as hidden while a rule or a closed folder can hide pages. A file that this caller's
     own scan listed was one that they could see. The pages of one run are judged once, as one set, when a file of it is
     asked for, so a call pays for the runs that it shows and not for the whole import.
     """
@@ -1506,6 +1506,7 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     viewer, keeps = _viewer(), egress.restricted_release_filter(root)
     if keeps is None:
         return lambda _path: False
+    ruled = _pages_can_be_hidden(root)
 
     @functools.cache
     def filed() -> dict[str, tuple[int, str]]:
@@ -1520,13 +1521,12 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     @functools.cache
     def seen(number: int) -> frozenset[str]:
         indexable = access.indexable_filter(root)[1]
-        pages = sorted({page for run, page in filed().values() if run == number and (indexable is None or indexable(page))})
-        shown = egress.admitted(keeps, pages, kept=True)
-        if _vault_has_rules(root):
-            return shown
-        # Only the mark in its name protects a file in a vault without rules, so a page that is gone hides nothing else.
-        return shown | {page for page in pages if page not in shown and not raw_protection.marked(page)
-                        and not os.path.lexists(root / page) and not store_read.holds_file(root, page)}
+        pages = {page for run, page in filed().values() if run == number and (indexable is None or indexable(page))}
+        # Else only the mark in its name protects a page, so no other page has to be judged.
+        plain = frozenset() if ruled else frozenset(page for page in pages if not raw_protection.marked(page))
+        shown = egress.admitted(keeps, sorted(pages - plain), kept=True)
+        # A vault without rules admits a path that no page has, and the page may have moved into a closed folder.
+        return plain | {page for page in shown if store_read.holds_file(root, page)}
 
     def out_of_sight(path: str) -> bool:
         held = filed().get(path)
@@ -1535,8 +1535,10 @@ def _filed_out_of_sight(root: Path, source_root: str) -> Callable[[str], bool]:
     return out_of_sight
 
 
-def _vault_has_rules(root: Path) -> bool:
-    return not egress.release_basis(root, reads_pages=False).policy.empty
+def _pages_can_be_hidden(root: Path) -> bool:
+    """Whether a rule or a folder that `_access.yaml` closes can hide a page; also when the rules or the caller cannot be read."""
+    basis = egress.release_basis(root, reads_pages=False)
+    return basis.withheld or not basis.policy.empty or access.indexable_filter(root)[1] is not None
 
 
 def _viewer() -> str:
@@ -6212,19 +6214,34 @@ def _filing_summary(filing: str, filed: int, skipped: int, failed: int, remainin
     return f"Filing is {filing}: {counts}."
 
 
-def _tallies_in_view(root: Path, source_root: str, tallies: Iterable[_Tally]) -> list[_Tally]:
-    """The tallies of an import's pages, oldest first, without the outcomes that this caller may not see.
+def _counted_runs(root: Path, run: dict) -> Callable[[object, bool], bool]:
+    """Whether a reply on the page `run` counts another page of the import, by who scanned it and whether it is `run` itself.
+
+    To count what another caller filed, a restricted caller's reply would judge each page of the import again at every
+    call. While a rule or a closed folder can hide pages it counts the pages that this caller scanned, which hide nothing from them, and `run`.
+    """
+    if _restricted_view(root) is None or not _pages_can_be_hidden(root):
+        return lambda _scanned_for, _current: True
+    viewer = _viewer()
+    return lambda scanned_for, current: current or scanned_for == viewer
+
+
+def _tallies_in_view(root: Path, run: dict, tallies: Iterable[_Tally]) -> list[_Tally]:
+    """The tallies of the import of the page `run`, oldest first, without the outcomes that this caller may not see.
 
     A page that this caller's own audience scanned holds none, so a long import by one restricted caller judges no
-    path again at every call. A page that holds only such outcomes is left out whole.
+    path again at every call. A page that holds only such outcomes is left out whole, and so is one that the reply does
+    not count (`_counted_runs`).
     """
     ordered = sorted(tallies, key=lambda tally: tally.created)
-    hidden = _restricted_view(root, source_root)
+    hidden = _restricted_view(root, run["source_root"])
     if hidden is None:
         return ordered
-    audience = _viewer()
+    audience, counted, current = _viewer(), _counted_runs(root, run), _Tally.of(run)
     seen: list[_Tally] = []
     for tally in ordered:
+        if not counted(tally.scanned_for, tally == current):
+            continue
         if tally.scanned_for != audience and tally.outcomes:
             outcomes = {path: marks for path, marks in tally.outcomes.items() if not hidden(path)}
             if not outcomes:
@@ -6247,7 +6264,7 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
     filing, derived, space = _filing_state(root, store, run)
     if stop is not None:
         filing, derived = _STOPPED, stop
-    scans = _tallies_in_view(root, run["source_root"], store.tallies_at(run["source_root"], current=run))
+    scans = _tallies_in_view(root, run, store.tallies_at(run["source_root"], current=run))
     seen = in_view(root, run, residual=False)
     newest = {path: marks for tally in scans for path, marks in tally.outcomes.items()}
     # A skipped duplicate is a file whose newest outcome names the Source that already held its bytes, as
@@ -6308,11 +6325,12 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
         reply["filed"] = done
         from . import table_calls
 
-        # Every file that a run of the import filed, in the order it was filed: each outcome records when.
-        hidden = _restricted_view(root, run["source_root"])
+        # Every file that a counted run of the import filed, in the order it was filed: each outcome records when.
+        hidden, counted = _restricted_view(root, run["source_root"]), _counted_runs(root, run)
         filed_files = sorted(
             (str(outcome.get("at") or ""), Path(path).name, outcome["target_path"], outcome.get("artifact_path"))
             for page in (store.runs_of_stage(stage_id) if stage_id is not None else pages)
+            if counted(page.get(_SCANNED_FOR), page["run_id"] == run["run_id"])
             for path, outcome in (page.get("outcomes") or {}).items()
             if (hidden is None or not hidden(path)) and isinstance(outcome, dict) and outcome.get("status") == "applied" and isinstance(outcome.get("target_path"), str)
         )

@@ -16,6 +16,9 @@ from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import KB, NOTES, _call, _materialize, _page, _reset, _writer
 from test_derived_identifier_egress import granted_writer as granted_writer
 
+from evermatter import adoption_proposals
+from evermatter.governance.principal import library_scope, request_scope
+
 GUEST = _writer("external")
 SHUT, OPEN = f"{KB}/Sources/Shut/marmot plan.md", f"{KB}/Sources/Open/plain.md"
 HIDDEN_WORDS = ("Marmot", "marmot", "Marmalade", "Shut")
@@ -124,11 +127,16 @@ def test_a_proposal_that_names_a_hidden_page_is_checked_as_one_that_names_no_pag
         ]
         told = []
         for kind, payload in payloads:
-            offer = {"kind": kind, "why": "they belong together", "bindings": {"run_fingerprint": mark}, "payload": payload}
+            read = {path: "0" * 64 for path in (payload.get("old_path"), *payload.get("sources", ())) if path}
+            bindings = {"run_fingerprint": mark, **({"sources": read} if read else {})}
+            offer = {"kind": kind, "why": "they belong together", "bindings": bindings, "payload": payload}
             reply = _full(vault, who, "adoption_studio", action="propose", run_id=run_id, proposals=[offer])
             row = reply["proposals"][0]
             assert row["status"] != "proposed", (kind, row)
             told.append({"status": row["status"], "findings": row["findings"]})
+            # The fingerprint covers the names that the caller sent, and nothing that the vault holds of a hidden page.
+            with library_scope() if who is None else request_scope(who):
+                assert not adoption_proposals._live_bindings(vault, {}, kind, payload)["sources"]
         return json.dumps(told).replace(name or "taken", "<name>")
 
     # The hidden Source has another file name than the hidden page, and no answer may give either.

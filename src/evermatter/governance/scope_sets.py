@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .. import find_corpus, layout, state_paths
 from ..find_types import ParsedPage
+from ..kbdir import managed_join
 from ..vault_store import sensitivity_lineage
 from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
@@ -408,14 +409,21 @@ WHERE d.failed_code IS NOT NULL
 def named_exception_paths(conn: sqlite3.Connection) -> frozenset[str]:
     """The stored pages that no row answers for and that the per-path chain decides, at `conn`'s snapshot (D4).
 
-    One statement over the facts and the derivation queue: it reads no page and decides no caller.
+    One statement over the facts and the derivation queue, and one over the folder of the import reports, which only the
+    owner may know of whatever their rows say (`raw_protection.owner_only`): it reads no page and decides no caller.
     """
     sources = {
         table: trusted_views.source(conn, table)
         for table in ("page_admission", "store_pages", "page_scope_set", "scope_set_queue")
     }
     sql = _NAMED_EXCEPTIONS.format(**sources)
-    return frozenset(path for (path,) in conn.execute(sql, (page_admission.FACTS_VERSION,)))
+    folder = managed_join("_Adoption/")
+    reports = conn.execute(
+        f"SELECT path FROM {sources['store_pages']} WHERE path >= ? AND path < ?",  # noqa: S608
+        (folder, folder[:-1] + chr(ord("/") + 1)),
+    )
+    owner_only = frozenset(path for (path,) in reports if raw_protection.owner_only(path))
+    return owner_only.union(path for (path,) in conn.execute(sql, (page_admission.FACTS_VERSION,)))
 
 
 def unresolved_paths(conn: sqlite3.Connection) -> frozenset[str]:
