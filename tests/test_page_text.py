@@ -21,7 +21,7 @@ PAGE = "<html><head><meta charset='{}'></head><body><p>Café 潮 tide</p></body>
     (PAGE.replace("潮", "").encode("cp1252"), True),
     (PAGE.replace("é", "e").encode("shift_jis"), True),
     (PAGE.replace("é", "e").encode("iso2022_jp"), True),
-    (gzip.compress(PAGE.encode() * 9), False),
+    (gzip.compress(PAGE.encode() * 9, mtime=0), False),
     (zlib.compress(PAGE.encode() * 9), False),
 ])
 def test_a_body_is_text_or_not(body, expected):
@@ -38,6 +38,6 @@ def test_a_page_is_decoded_in_its_own_encoding(encoding, word):
 
 def test_the_background_reader_finds_no_text_in_a_page_that_is_not_text(tmp_path):
     path = tmp_path / "page.html"
-    path.write_bytes(gzip.compress(PAGE.encode()))
+    path.write_bytes(gzip.compress(PAGE.encode(), mtime=0))
 
     assert extract._extract_document(path, "html").text == ""
