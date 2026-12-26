@@ -605,6 +605,45 @@ def _handle(record: dict, secret: str, key: str) -> dict:
     }
 
 
+@contextmanager
+def transfer_to_session(vault_root: Path, held: dict, status: str, part: Path) -> Iterator[str]:
+    """Keep the original hold redeemable until the session has published its own durable name."""
+    store = _store(vault_root)
+    secret = _reference_secret(held["file"]["download_url"])
+    key = _key(secret)
+    with FileLock(store / ".lock"):
+        metadata, marker, size = _owned(store, key, _bindings())
+        record = json.loads(metadata.read_text(encoding="utf-8"))
+        if (metadata == marker or record.get("status") != status or record["sha256"] != held["hash"]
+                or size != held["size"] or record["expires"] <= _now()):
+            raise _unavailable()
+        payload = store / f"{key}.bin"
+        if not _linked(payload, part):
+            with payload.open("rb") as source, part.open("xb") as target:
+                shutil.copyfileobj(source, target, _CHUNK)
+        with part.open("r+b") as durable:
+            if os.fstat(durable.fileno()).st_size != size:
+                raise _unavailable()
+            os.fsync(durable.fileno())
+        private_state.sync_directory(part.parent)
+        yield secret
+        _remove(metadata, payload)
+
+
+def release_arrival(vault_root: Path, secret: str, *, status: str) -> None:
+    """Drop the temporary hold recreated by a retry, even if its issuing login has since ended."""
+    store = _store(vault_root)
+    key = _key(secret)
+    with FileLock(store / ".lock"):
+        metadata = store / f"{key}.json"
+        try:
+            record = json.loads(metadata.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        if record.get("status") == status:
+            _remove(metadata, store / f"{key}.bin")
+
+
 def session_secret(session_id: str) -> str:
     """The secret of the hold that one upload session becomes, derived so a repeated commit names the same hold."""
     digest = hashlib.sha256(f"exomem-session-hold:{session_id}".encode("ascii")).digest()

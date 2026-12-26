@@ -845,6 +845,11 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     handoff = record["source_handoff"]
     status = upload_handoff.status_name_of(handoff["ticket_sha256"]) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
+    if record.get("arrival"):
+        # A stop after the save but before the session receipt must not create another hold.
+        current = upload_handoff._status_record(vault_root, status)  # noqa: SLF001 - internal receipt
+        if recovered := _saved_send_outcome(status, current):
+            return recovered
     handle = held_uploads.existing(vault_root, secret)
     try:
         if handle is None:
@@ -1769,6 +1774,8 @@ def _bound_verdict(save: object) -> str:
     state = save.get("state") if isinstance(save, Mapping) else "committed"
     if state == "committed":
         return upload_sessions.STATE_SAVED
+    if state == "waiting":
+        return state
     if state == "kept":
         return upload_sessions.STATE_KEPT
     if state == "unknown":
@@ -1784,6 +1791,9 @@ def _record_send_outcome(vault_root: Path, name: str, status: int, body: dict) -
         fields = {"state": "refused", "code": body.get("code"), "reason": body.get("reason")}
     elif save is None:
         upload_handoff.update_status(vault_root, name, state="saved", receipt=details.get("receipt", body))
+        return None
+    elif save.get("state") == "waiting":
+        # The session already published this wait and may even have finished.
         return None
     elif save.get("state") == "committed":
         upload_handoff.mark_saved_pending(vault_root, name)
@@ -1929,7 +1939,7 @@ async def _hold_ticket_upload(
                 if save_bound:
                     return 201, await run_in_threadpool(functools.partial(
                         _save_bound_on_arrival, vault_root, held, ticket["save"], name,
-                        ticket_key=ticket_key)), False, {}
+                        ticket_key=ticket_key, handoff=ticket["source_handoff"])), False, {}
         return 201, held, False, {}
     except (MultiPartException, HTTPException, ClientDisconnect):
         if cut:
@@ -2269,7 +2279,9 @@ def _arrival_key(ticket_key: str) -> str:
     return _ARRIVAL_KEY_PREFIX + ticket_key
 
 
-def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str) -> dict:
+def _save_bound_on_arrival(
+    vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str, handoff: dict | None = None,
+) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
     from . import held_uploads
     from .client_artifacts import reused_copy
@@ -2296,6 +2308,18 @@ def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, 
         return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
                 "diagnostics": {"receipt": "pending", "status": name, "save": refusal}}
     if refusal is not None:
+        # Only a one-request send supplies a handoff. A parts commit already owns its retry.
+        if (handoff is not None and refusal.get("state") in ("failed", "kept")
+                and upload_sessions.retries_itself(str(refusal.get("code")))):
+            try:
+                expires = upload_sessions.park_arrival(
+                    vault_root, held, save, handoff, refusal, _admitted_committer(vault_root))
+            except Exception:  # noqa: BLE001 - a failed transfer leaves the original remedy intact
+                log.warning("could not park an arrived upload", exc_info=True)
+            else:
+                if expires is not None:
+                    return {"outcome": upload_handoff.arrival_wait(expires),
+                            "diagnostics": {"status": name, "save": {"state": "waiting", "code": refusal["code"]}}}
         # The person hears the refusal's public reason; its code and the step that saves the file are the
         # agent's, in diagnostics, where the line's run text sends it.
         reason = str(refusal.get("reason") or "the save refused the file").rstrip(".")
