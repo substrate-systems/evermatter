@@ -887,7 +887,7 @@ def _window(lines: list[str], shown: list[int]) -> str:
 
 
 def _hit(
-    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis
+    vault_root: Path, card: Card, match: _Match, needles: _Needles, type_basis: note_types.Basis, query: str
 ) -> Hit | None:
     from .find_types import Hit
 
@@ -913,7 +913,7 @@ def _hit(
         scope=page.scope_under(type_basis),
         title=page.title,
         updated=page.updated,
-        excerpt=find_results.collapse("\n".join(lines[shown[0] :]))[: find_results.EXCERPT_MAX_LEN],
+        excerpt=find_results.collapsed_excerpt("\n".join(lines[shown[0] :]), query.lower().strip()),
         outside_kb=managed_split(card.original) is None,
         # No `matched_part`, offset or length: they would point a page read into a rendering
         # that no tool serves. The passage ends in the call that does read the rows.
@@ -1027,7 +1027,7 @@ def _search(
     for original, match in ordered:
         if request_budget.cut_at_deadline(LANE):
             break
-        if (hit := _hit(vault_root, cards[original], match, needles, type_basis)) is not None:
+        if (hit := _hit(vault_root, cards[original], match, needles, type_basis, query)) is not None:
             hits.append(hit)
     if _cut_at_deadline():
         return Lane(hits)

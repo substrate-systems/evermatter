@@ -3596,6 +3596,7 @@ def op_find(
         hit_dicts = egress_module.project_hits(
             hits,
             compact=(detail == "compact"),
+            query_norm=query.strip().lower(),
             withheld_paths=release.withheld_paths,
         )
         if restricted:
