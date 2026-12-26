@@ -1,0 +1,272 @@
+"""A new Cloud cell starts in the store, and a cell that was created there never serves files again."""
+
+from __future__ import annotations
+
+import json
+import multiprocessing
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+from hard_kill import kill_self
+from test_cell_store import CELL, CELL_RELEASED, FIRST, LEASE_VARIABLES, SECOND
+
+from evermatter import __main__ as cli
+from evermatter import (
+    cell_init,
+    cell_lease,
+    cell_store,
+    cloud_import,
+    cloud_import_job,
+    server_runtime,
+)
+from evermatter.collection_store import capability, connection
+from evermatter.vault import _is_vault
+from evermatter.vault_store import availability, mode
+
+
+@pytest.fixture
+def volume(tmp_path, monkeypatch):
+    """An empty cell volume: Cloud mode, the cell's id, the creation signal, and no lease variables."""
+    for name in LEASE_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    data = tmp_path / "data"
+    host = data / "host"
+    host.mkdir(parents=True)
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(host / "state"))
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
+    monkeypatch.setenv(cell_store.CREATE_ENV, "1")
+    monkeypatch.setattr(cell_init, "account_home", lambda: host)
+    monkeypatch.setattr(cell_init, "TERMINATION_LOG", tmp_path / "termination-log")
+    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    monkeypatch.setattr(capability, "RELEASED", CELL_RELEASED)
+    return data / "vault"
+
+
+def start(root: Path, monkeypatch, capsys) -> tuple[int, dict]:
+    """One cell-init run through the CLI entry, with its own embedded coordinator; its exit code and JSON line."""
+    monkeypatch.setattr(cell_lease, "_EMBEDDED", None)
+    for name in LEASE_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    capsys.readouterr()
+    code = cli._dispatch_main(["cell-init", "--vault", str(root), "--json"])
+    return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+
+def created(root: Path, monkeypatch, capsys) -> None:
+    code, report = start(root, monkeypatch, capsys)
+    assert (code, report) == (0, {"vault_created": True, "vault_store": {"mode": mode.STORE_MODE, "last_outcome": None}})
+    assert cell_store.creation_state(root) == cell_store.DONE
+
+
+def lose_the_store(root: Path) -> None:
+    path = connection.store_path(root)
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def test_a_new_cell_starts_in_the_store_and_stays_there_on_a_restart(volume, monkeypatch, capsys):
+    """Defect: a new cell gets a file vault, and only a later upgrade could move it."""
+    created(volume, monkeypatch, capsys)
+    availability.require_servable(volume)
+
+    monkeypatch.delenv(cell_store.CREATE_ENV)
+    calls = []
+    monkeypatch.setattr("evermatter.vault_store.default_migration.migrate_on_cell", lambda *a, **kw: calls.append(a))
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["vault_created"], report["vault_store"]["mode"]) == (0, False, mode.STORE_MODE)
+    assert calls == []
+
+
+def _start_and_die(environment: dict, released: frozenset, root: str, point: str) -> None:
+    """A first cell-init that is killed right after ``point``."""
+    os.environ.clear()
+    os.environ.update(environment)
+    from evermatter import records
+    from evermatter.vault_store import default_migration, migrate
+
+    capability.RELEASED = released
+    records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
+    host = Path(environment["EVERMATTER_STATE_ROOT"]).parent
+    cell_init.account_home = lambda: host
+
+    def die_after(owner, name):
+        original = getattr(owner, name)
+
+        def step(*arguments, **options):
+            original(*arguments, **options)
+            kill_self()
+
+        setattr(owner, name, step)
+
+    die_after(*{
+        "pending": (cell_store, "begin_creation"),
+        "renamed": (cell_init, "_ensure_vault"),
+        "collections": (default_migration.collection_admission, "migrate_route"),
+        "pages": (migrate, "_cutover"),
+        "store": (default_migration, "migrate_on_cell"),
+    }[point])
+    cli._dispatch_main(["cell-init", "--vault", root, "--json"])
+
+
+@pytest.mark.timeout(300)  # a killed cell-init, its lease's lapse and the next start
+@pytest.mark.parametrize("point", ["pending", "renamed", "collections", "pages", "store"])
+def test_a_kill_at_each_step_ends_in_the_store_at_the_next_start(volume, monkeypatch, capsys, point):
+    """Defect: a kill after the vault took its path leaves a vault that the next start takes for an old file cell."""
+    child = multiprocessing.get_context("spawn").Process(
+        target=_start_and_die, args=(dict(os.environ), CELL_RELEASED, str(volume), point))
+    child.start()
+    child.join(240)
+    assert child.exitcode not in (0, None), "cell-init was not killed"
+    assert cell_store.creation_state(volume) == cell_store.PENDING
+    was_store = mode.store_mode_active(volume) if _is_vault(volume) else False
+    assert was_store == (point in ("pages", "store"))
+    # The signal goes when the controller sees the cell served; the record alone must carry the start on.
+    monkeypatch.delenv(cell_store.CREATE_ENV)
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["vault_store"]["mode"]) == (0, mode.STORE_MODE)
+    assert cell_store.creation_state(volume) == cell_store.DONE
+    availability.require_servable(volume)
+
+
+def test_a_failed_move_fails_the_start_and_the_next_start_goes_on(volume, monkeypatch, capsys):
+    """Defect: a new cell whose move failed completes cell-init, so the service takes saves on files."""
+    from evermatter.cli_ops import OpError
+    from evermatter.vault_store import default_migration
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("VAULT_STORE_VERIFY_FAILED", "the tables differ")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(default_migration, "migrate_on_cell", refuse)
+        code, report = start(volume, monkeypatch, capsys)
+    assert (code, report) == (1, {"ok": False, "step": "vault_store", "error_code": "VAULT_STORE_VERIFY_FAILED"})
+    with pytest.raises(cell_store.CreationRefused):
+        cell_store.require_created_store(volume)
+
+    assert start(volume, monkeypatch, capsys)[0] == 0
+    assert mode.store_mode_active(volume)
+
+
+def test_the_signal_leaves_a_volume_that_holds_a_vault_as_it_is(volume, monkeypatch, capsys):
+    """Defect: a wrong signal converts a cell that already served, without its restore point."""
+    monkeypatch.delenv(cell_store.CREATE_ENV)
+    assert start(volume, monkeypatch, capsys)[0] == 0
+    assert not mode.store_mode_active(volume)
+    monkeypatch.setenv(cell_store.CREATE_ENV, "1")
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["vault_store"]["mode"]) == (0, mode.FILE_MODE)
+    assert cell_store.creation_state(volume) is None
+
+
+def test_a_backed_up_cell_with_an_empty_volume_is_not_created_anew(volume, monkeypatch, capsys):
+    """Defect: the creation signal wins over the recorded backup and starts a second history."""
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL_BACKED_UP", "true")
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["error_code"]) == (1, cell_init.EMPTY_VOLUME_REFUSED)
+    assert cell_store.creation_state(volume) is None and not _is_vault(volume)
+
+
+def test_a_build_without_the_cloud_step_creates_nothing(volume, monkeypatch, capsys):
+    """Defect: a build that cannot move the vault leaves a scaffold on files behind the signal."""
+    monkeypatch.setattr(capability, "RELEASED", CELL_RELEASED - {capability.VAULT_STORE_CLOUD_V1})
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["error_code"]) == (1, cell_store.NOT_RELEASED)
+    assert not _is_vault(volume) and cell_store.creation_state(volume) is None
+
+
+@pytest.mark.parametrize("lost", ["store", "vault", "host"])
+def test_a_cell_that_lost_its_store_refuses_instead_of_starting_on_files(volume, monkeypatch, capsys, lost):
+    """Defect: a missing store, vault or host root reads as file mode, or as a new cell, and saves begin a second
+    history beside the one in the backup."""
+    created(volume, monkeypatch, capsys)
+    if lost == "store":
+        lose_the_store(volume)
+    elif lost == "vault":
+        shutil.rmtree(volume)
+    else:
+        shutil.rmtree(Path(os.environ["EVERMATTER_STATE_ROOT"]))
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert code == 1 and report["ok"] is False
+    assert cell_store.creation_state(volume) == cell_store.DONE
+    if lost == "vault":
+        assert not _is_vault(volume)
+    else:
+        with pytest.raises(cell_store.CreationRefused, match=cell_store.STORE_LOST):
+            cell_store.require_created_store(volume)
+
+
+@pytest.mark.parametrize("content", ["{", json.dumps({"v": 1, "cell": "another", "state": "done"})])
+def test_an_unreadable_or_foreign_creation_record_refuses(volume, monkeypatch, capsys, content):
+    """Defect: a damaged record reads as "never created in the store"."""
+    created(volume, monkeypatch, capsys)
+    cell_store.creation_path(volume).write_text(content)
+
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["error_code"]) == (1, cell_store.CREATION_INVALID)
+
+
+def test_the_accepted_way_back_leaves_the_store_and_a_later_move_returns(volume, monkeypatch, capsys):
+    """Defect: a rollback on the cell's key strands a cell that was created in the store."""
+    created(volume, monkeypatch, capsys)
+    monkeypatch.setenv(cell_store.KEY_ENV, f"rollback:{FIRST}")
+    code, report = start(volume, monkeypatch, capsys)
+    assert (code, report["vault_store"]) == (0, {"mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK})
+    assert cell_store.creation_state(volume) == cell_store.LEAVING
+    cell_store.require_created_store(volume)
+
+    monkeypatch.setenv(cell_store.KEY_ENV, f"migrate:{SECOND}")
+    code, report = start(volume, monkeypatch, capsys)
+    assert (code, report["vault_store"]["mode"]) == (0, mode.STORE_MODE)
+    assert cell_store.creation_state(volume) == cell_store.DONE
+
+
+def test_a_rollback_that_failed_keeps_the_cell_bound_to_its_store(volume, monkeypatch, capsys):
+    """Defect: a failed rollback drops the record, so a later loss of the store starts the cell on files."""
+    from evermatter.vault_store import rollback
+
+    created(volume, monkeypatch, capsys)
+    monkeypatch.setenv(cell_store.KEY_ENV, f"rollback:{FIRST}")
+
+    def fail(*_args, **_kwargs):
+        raise RuntimeError("no route back")
+
+    monkeypatch.setattr(rollback, "apply_route", fail)
+    code, report = start(volume, monkeypatch, capsys)
+
+    assert (code, report["vault_store"]) == (0, {"mode": mode.STORE_MODE, "last_outcome": cell_store.FAILED})
+    assert cell_store.creation_state(volume) == cell_store.DONE
+
+
+def test_the_server_refuses_before_it_opens_a_lost_store(volume, monkeypatch, capsys):
+    """Defect: the serving process trusts cell-init and serves files when the store went after it."""
+    created(volume, monkeypatch, capsys)
+    lose_the_store(volume)
+    source = Path(server_runtime.__file__).read_text(encoding="utf-8")
+    assert source.index("cell_store.require_created_store(vault_root)") < source.index("cell_lease.embed_for_store(\"serve\"")
+    with pytest.raises(cell_store.CreationRefused, match=cell_store.STORE_LOST):
+        cell_store.require_created_store(volume)
+
+
+def test_a_whole_vault_import_is_refused_also_when_the_created_store_is_lost(volume, monkeypatch, capsys):
+    """Defect: a cell that must not serve files is filled with files while its store is missing."""
+    created(volume, monkeypatch, capsys)
+    lose_the_store(volume)
+    with pytest.raises(cloud_import.ArchiveRefused) as refused:
+        cloud_import_job._require_replaceable(volume)
+    assert refused.value.code == "IMPORT_REPLACES_STORE_VAULT"

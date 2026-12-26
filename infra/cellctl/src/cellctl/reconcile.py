@@ -179,6 +179,7 @@ from .rollout import (
     initial_image,
     is_candidate,
     owner_cell,
+    select_store_moves,
     select_upgrade_candidates,
     target_image,
     waiting_canary,
@@ -199,6 +200,7 @@ from .state import (
     NODE_SWAP_ACTIVE,
     RELOCATION_REFUSED,
     RESTORE_FAILED,
+    RESTORE_STORE_INCOMPLETE,
     SNAPSHOT_BACKUP,
     TARGET_REJECTED,
     UPGRADE_BACKWARD_CROSSING,
@@ -790,6 +792,10 @@ class ClusterConfig:
     # hosted-tenant-cell: store migration admission, configuration data that an upgrade hold pins at its start
     # and that no render digest includes. The canary cells, whether every cell is admitted, and the cells to
     # roll back, which stay out of `migrate` while listed.
+    store_backup_checks: bool = False
+    store_migration_estimates: dict[str, dict[str, int]] = field(default_factory=dict)
+    store_creation_images: tuple[str, ...] = ()
+    store_migration_retry_after: dict[str, str] = field(default_factory=dict)
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
@@ -929,13 +935,31 @@ class ClusterConfig:
                 or len(set(selection)) != len(selection)
             ):
                 raise ValueError("a store migration selection is a list of unique base32 cell IDs")
+        estimates = self.store_migration_estimates
+        if not isinstance(estimates, dict) or len(estimates) > 1024 or any(
+            not isinstance(cell, str) or not db.CELL_ID_RE.fullmatch(cell)
+            or not isinstance(estimate, dict) or estimate.keys() != {"pages", "millisecondsPerPage"}
+            or any(type(value) is not int or value <= 0 for value in estimate.values())
+            for cell, estimate in estimates.items()
+        ):
+            raise ValueError("store migration estimates require positive integer pages and millisecondsPerPage")
+        images = self.store_creation_images
+        if not isinstance(images, tuple) or any(
+            not isinstance(image, str) or not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image)
+            for image in images
+        ):
+            raise ValueError("store creation requires immutable image references")
+        retries = self.store_migration_retry_after
+        if not isinstance(retries, dict) or len(retries) > 1024 or any(
+            not isinstance(cell, str) or not db.CELL_ID_RE.fullmatch(cell)
+            or not isinstance(attempt, str) or not SNAPSHOT_ID_RE.fullmatch(attempt)
+            for cell, attempt in retries.items()
+        ):
+            raise ValueError("store migration retries must map cell IDs to failure references")
         if not isinstance(self.store_migration_fleet_default, bool):
             raise ValueError("the store migration fleet default is true or false")
         if self.store_migration_fleet_default:
-            # Every upgrade hold admits each file-mode cell again, so a fleet default would retry every failed
-            # cell across the fleet, each retry a new 14-day restore point. Lift this when 7.5 stops that.
-            raise ValueError("the store migration fleet default stays false until make-vault-store-canonical "
-                             "task 7.5 stops re-admitting a cell whose last attempt failed; list the cells instead")
+            raise ValueError("the store migration fleet default stays false; list the cells instead")
 
     @property
     def reads_media_keys(self) -> bool:
@@ -1036,6 +1060,26 @@ class ClusterConfig:
     def faces_hosted_for_cell(self, cell_id: str) -> bool:
         """Whether the operator enabled face search for this cell."""
         return cell_id in self.faces_hosted_cell_ids
+
+    def migration_timing(
+        self, config: ReconcileConfig, cell_id: str, observation: ClusterObservation,
+    ) -> ReconcileConfig:
+        """Add conversion time to the ordinary target startup budget, within the absolute rebuild cap."""
+        estimate = self.store_migration_estimates.get(cell_id)
+        action = observation.statefulset_store_migration
+        if (not estimate or observation.statefulset_hold_kind != "upgrade" or not action
+                or action.partition(":")[0] != STORE_MIGRATE or not observation.statefulset_store_restore_point):
+            return config
+        room = config.upgrade_rebuild_deadline - config.upgrade_ready_deadline
+        extra = estimate["pages"] * estimate["millisecondsPerPage"]
+        allowance = min(extra, room // timedelta(milliseconds=1))
+        return dataclass_replace(config, upgrade_ready_deadline=config.upgrade_ready_deadline
+                                 + timedelta(milliseconds=allowance))
+
+    @property
+    def store_move_cell_ids(self) -> tuple[str, ...]:
+        """The cells the operator named for a move or a rollback, in that order, each once."""
+        return tuple(dict.fromkeys((*self.store_migration_rollback_cell_ids, *self.store_migration_cell_ids)))
 
     def store_migration_selects(self, cell_id: str) -> bool:
         """Whether the store migration values name this cell, so its upgrade start reads its vault mode."""
@@ -1568,13 +1612,16 @@ async def _probe_upgrade_candidates(
     rows: list[CellRow],
     upgrade_candidates: set[str],
     cell_image: str | None,
+    keep_image: Mapping[str, ClusterObservation] | None = None,
 ) -> set[str]:
-    """The candidates whose target image change admission answered, bounded to one outage wait per pass."""
+    """The candidates whose target image change admission answered, bounded to one outage wait per pass.
+    With `keep_image`, the target is the image that the cell runs (hosted-tenant-cell, a store move)."""
 
     rows_by_id = {row.cell_id: row for row in rows}
     probed: set[str] = set()
     for candidate in sorted(upgrade_candidates):
-        target = target_image(rows_by_id[candidate], cell_image)
+        target = (target_image(rows_by_id[candidate], cell_image) if keep_image is None
+                  else current_image(rows_by_id[candidate], keep_image[candidate]))
         if target is None:
             continue
         try:
@@ -1690,7 +1737,7 @@ def _select_relocation_candidates(
         return (
             _active_hold(row, observation) == "restore"
             and observation.statefulset_relocation_volume is not None
-            and row.last_error_code not in (RESTORE_FAILED, RELOCATION_REFUSED)
+            and row.last_error_code not in (RESTORE_FAILED, RESTORE_STORE_INCOMPLETE, RELOCATION_REFUSED)
         )
 
     due = sorted(
@@ -2082,10 +2129,11 @@ async def _due_cells(
     render_digests: dict[str, str],
     now: datetime,
     window_config: WindowConfig | None,
+    named: frozenset[str] = frozenset(),
 ) -> frozenset[str] | None:
     """automate-cloud-releases D4: the due set, or None with windows off. Readiness is
     read only for candidates whose window is open, so a pass reads a bounded number of
-    cells; an unreadable readiness block counts as not idle."""
+    cells; an unreadable readiness block counts as not idle. `named` are the cells that a store move may restart."""
 
     if window_config is None:
         return None
@@ -2093,7 +2141,7 @@ async def _due_cells(
     for row in rows:
         observation = observations[row.cell_id]
         window = parse_window(observation.statefulset_upgrade_window)
-        wants_restart = (is_candidate(row, observation, cell_image)
+        wants_restart = (row.cell_id in named or is_candidate(row, observation, cell_image)
                          or observation.statefulset_render_digest != render_digests.get(row.cell_id))
         if window is not None and _serving(row) and wants_restart and window_open(window.hour, now):
             open_cells[row.cell_id] = window.hour
@@ -2700,6 +2748,8 @@ async def reconcile_once(
     statefulset_blocked = frozenset(cell_id for cell_id in parked if refusal_records[cell_id].statefulset_blocked)
 
     upgrade_candidates: set[str] = set()
+    store_move: str | None = None
+    move_pins: dict[str, str] = {}
     # add-cloud-media-store D8: an export in `packing` holds its node's export slot, counted from the exports
     # at the pass start. Read here so that an upgrade also waits for it: the export's transfer Jobs run the
     # image its pause ran, and the deploy tier admits no other image for them.
@@ -2722,8 +2772,9 @@ async def reconcile_once(
             len(unobserved_rows),
         )
     else:
+        named_moves = cluster_config.store_move_cell_ids
         due = await _due_cells(cluster, non_deleted_rows, observations, cell_image, render_digests, now,
-                               window_config)
+                               window_config, frozenset(named_moves))
         qualification: ImageQualification | None = None
         if cluster_config.require_qualified_images and any(
             is_candidate(row, observations[row.cell_id], cell_image) for row in non_deleted_rows
@@ -2740,7 +2791,28 @@ async def reconcile_once(
             if _active_hold(held, observations[held.cell_id]) == "upgrade":
                 node = observations[held.cell_id].pv_node
                 upgrading_per_node[node] = upgrading_per_node.get(node, 0) + 1
-        upgrade_candidates = select_upgrade_candidates(
+        # hosted-tenant-cell: a store move runs alone. It goes before an upgrade that is due in the same pass, and no
+        # upgrade starts while a hold with a store action runs. No cell starts its action while another named cell's
+        # attempt runs, failed or cannot be read, so one fault cannot take the named cells away one after another.
+        unsettled = {row.cell_id for row in non_deleted_rows if row.cell_id in named_moves
+                     and (_recorded_move(row) or {}).get("state") in cell_readiness.MOVE_UNSETTLED}
+        holds = {_active_hold(row, observations[row.cell_id]) for row in non_deleted_rows}
+        movable = select_store_moves(
+            non_deleted_rows, observations, rollout, named_moves, cell_image, now=now,
+            busy=bool(holds & _EXCLUSIVE_HOLDS or relocation_candidates),
+            refused=refused, due=due, exporting=frozenset(packing_cells),
+        )
+        movable = [cell_id for cell_id in movable if not unsettled - {cell_id}]
+        move_pins = await _store_migration_pins(cluster, cluster_config, observations, set(movable))
+        store_move = next((cell_id for cell_id in movable if cell_id in move_pins), None)
+        if store_move is not None and not await _probe_upgrade_candidates(
+            cluster, non_deleted_rows, {store_move}, cell_image, keep_image=observations,
+        ):
+            store_move = None
+        moving = store_move is not None or any(
+            _active_hold(row, observations[row.cell_id]) == "upgrade"
+            and observations[row.cell_id].statefulset_store_migration is not None for row in non_deleted_rows)
+        upgrade_candidates = set() if moving else select_upgrade_candidates(
             non_deleted_rows,
             observations,
             rollout,
@@ -2758,6 +2830,16 @@ async def reconcile_once(
         upgrade_candidates = await _probe_upgrade_candidates(
             cluster, non_deleted_rows, upgrade_candidates, cell_image,
         )
+        # An upgrade that pins an action is a store move too, so it also starts alone, in the order of the names.
+        upgrade_pins = {} if moving else await _store_migration_pins(
+            cluster, cluster_config, observations,
+            {cell_id for cell_id in upgrade_candidates if not unsettled - {cell_id}})
+        if upgrade_pins:
+            ranks = {cell_id: rank for rank, cell_id in enumerate(named_moves)}
+            first = min((row for row in non_deleted_rows if row.cell_id in upgrade_pins),
+                        key=lambda row: (ranks.get(row.cell_id, len(ranks)), row.rollout_priority, row.cell_id))
+            upgrade_candidates = {first.cell_id}
+        move_pins |= upgrade_pins
         await _publish_canary_wait(
             connection, rollout, non_deleted_rows, observations, cell_image, refused, frozenset(packing_cells),
             qualification,
@@ -2797,12 +2879,13 @@ async def reconcile_once(
                 upgrade_candidates.clear()
                 break
     crossing = {
-        row.cell_id: releases is None or crosses_forward(
+        # A store move keeps its image, so it crosses no barrier, whether or not the history could be read.
+        row.cell_id: not observations[row.cell_id].statefulset_store_move and (releases is None or crosses_forward(
             image_release(observations[row.cell_id].statefulset_previous_image or row.observed_image, releases),
             image_release(observations[row.cell_id].statefulset_upgrade_target or target_image(row, cell_image),
                      releases),
             config.upgrade_barriers,
-        )
+        ))
         for row in non_deleted_rows
         if _active_hold(row, observations[row.cell_id]) == "upgrade"
     }
@@ -2817,6 +2900,7 @@ async def reconcile_once(
         fleet_unobserved
         or media_unsettled
         or bool(upgrade_candidates)
+        or store_move is not None
         or bool(relocation_candidates)
         or bool(backup_candidates)
         or render_digest_candidate is not None
@@ -2830,7 +2914,7 @@ async def reconcile_once(
     managed_work: set[str] = set()
     default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
     await _read_waiting_targets(cluster, observations)
-    store_migrations = await _store_migration_pins(cluster, cluster_config, observations, upgrade_candidates)
+    store_migrations = {cell_id: move_pins[cell_id] for cell_id in {*upgrade_candidates, store_move} & move_pins.keys()}
     if not fleet_unobserved:
         await _vault_store_census(cluster, non_deleted_rows, observations, now, memory, answers=readiness_answers)
     for row in rows:
@@ -2848,7 +2932,8 @@ async def reconcile_once(
                 rollout,
                 cell_image,
                 render_digests[row.cell_id],
-                start_upgrade=row.cell_id in upgrade_candidates,
+                start_upgrade=row.cell_id in upgrade_candidates or row.cell_id == store_move,
+                store_move=row.cell_id == store_move,
                 start_backup=row.cell_id in backup_candidates,
                 start_relocation=row.cell_id in relocation_candidates,
                 crossing=crossing.get(row.cell_id, False),
@@ -3858,6 +3943,105 @@ async def _read_waiting_targets(cluster: ClusterGateway, observations: dict[str,
         observations[cell_id] = dataclass_replace(observations[cell_id], target_rebuild_evidence=evidence)
 
 
+# hosted-tenant-cell: no store move starts beside one of these holds of any cell.
+_EXCLUSIVE_HOLDS = frozenset({"upgrade", "restore", MOVE})
+
+
+def _recorded_move(row: CellRow) -> dict | None:
+    """The store move record on the row, or None."""
+    return json.loads(row.custody_observation or "{}").get("store_move")
+
+
+def _store_move_record(
+    row: CellRow, observation: ClusterObservation, previous: dict | None, config: ClusterConfig,
+    memory: LoopMemory, now: datetime,
+) -> dict | None:
+    """How far a named cell's store move is and since when, kept on the row for the operator who names the next one.
+
+    The record outlives the list entry and a restart of this process: a cell that was not read since the restart
+    keeps what the row says."""
+
+    named = row.cell_id in config.store_move_cell_ids
+    if not named and previous is None:
+        return None
+    action = previous["action"] if not named else (
+        STORE_ROLLBACK if row.cell_id in config.store_migration_rollback_cell_ids else STORE_MIGRATE)
+    if previous is not None and previous["action"] != action:
+        previous = None  # the operator now wants the other mode; the record starts again
+    if _active_hold(row, observation) == "upgrade" and observation.statefulset_store_migration is not None:
+        state = cell_readiness.MOVE_RUNNING
+        # What was read before the attempt says nothing about its result, so the record waits for the next read.
+        memory.vault_store_states.pop(row.cell_id, None)
+    elif _active_hold(row, observation) is not None or row.cell_id not in memory.vault_store_states:
+        # A restore that follows a missed deadline is part of the attempt; its result is read when the cell serves.
+        state = previous["state"] if previous else cell_readiness.MOVE_LISTED
+    else:
+        wanted = cell_readiness.VAULT_MODE_FILE if action == STORE_ROLLBACK else cell_readiness.VAULT_MODE_STORE
+        state = cell_readiness.store_move_state(wanted, *memory.vault_store_states[row.cell_id])
+    if state == cell_readiness.MOVE_LISTED and not named:
+        return None  # nothing was tried, and nobody asks for it any more
+    if previous is not None and previous["state"] == state:
+        return previous
+    logger.info("cellctl: cell %s store %s: %s (was %s)", row.cell_id, action, state,
+                previous["state"] if previous else "not named")
+    return {"action": action, "state": state, "at": now.isoformat()}
+
+
+def _creation_record(
+    row: CellRow, observation: ClusterObservation, previous: dict, images: tuple[str, ...],
+) -> dict | None:
+    """Reserve a new claim before applying it. Bind its UID before starting any pod.
+
+    The custody observation is written before the first apply and survives controller restarts.
+    A later empty volume, a hold, or a cell already provisioned when the setting changes
+    never acquires a creation grant. A completed init consumes it even before serving readiness.
+    """
+    record = previous.get("store_creation")
+    used = (
+        row.observed_image is not None or row.ready or row.volume_id is not None
+        or row.last_backup_snapshot is not None or row.last_backup_at is not None
+        or row.relocation_old_volume_id is not None or row.hold_kind is not None
+        or observation.statefulset_hold_kind is not None or observation.statefulset_restored_snapshot is not None
+        or observation.pod_ready or observation.pod_init_completed or observation.init_rerun
+        or row.observed_state in ("running", "read_only") or bool(previous.get("retained_volumes"))
+    )
+    if record is None:
+        if (not images or used or row.observed_generation is not None or row.observed_storage_pvc_uid
+                or row.backup_key_version is not None or observation.statefulset_exists
+                or observation.pod_exists or observation.pvc_exists or observation.pvc_bound
+                or observation.pvc_uid or observation.pvc_volume_id):
+            return None
+        return {"pending": True}
+    if used or not record.get("pending"):
+        return {"pending": False}
+    if ("claim" not in record and observation.pvc_uid and observation.statefulset_exists
+            and observation.statefulset_replicas == 0 and not observation.pod_exists):
+        return {"pending": True, "claim": observation.pvc_uid}
+    return record
+
+
+def _creation_decision(
+    decision: Decision, record: dict | None, observation: ClusterObservation, images: tuple[str, ...],
+) -> Decision:
+    if (not record or not record["pending"] or not decision.apply_manifests
+            or decision.replicas != 1 or decision.hold_kind is not None):
+        return decision
+    # Check the result of initial_image, including an explicit pin and the paused last-good path.
+    if decision.image not in images:
+        return Decision(row_updates={"ready": False, "observed_state": "provisioning",
+                                     "last_error_code": "STORE_CREATION_IMAGE_REQUIRED"})
+    if "claim" not in record:
+        # WaitForFirstConsumer claims have a UID before they bind. No first pod before that receipt.
+        decision.replicas = 0
+    elif (record["claim"] != observation.pvc_uid or observation.pvc_terminating
+          or (observation.pv_claim_ref_uid and observation.pv_claim_ref_uid != record["claim"])):
+        return Decision(row_updates={"ready": False, "observed_state": "provisioning",
+                                     "last_error_code": "STORE_CREATION_CLAIM_CHANGED"})
+    else:
+        decision.store_create = True
+    return decision
+
+
 async def _store_migration_pins(
     cluster: ClusterGateway,
     cluster_config: ClusterConfig,
@@ -3880,12 +4064,16 @@ async def _store_migration_pins(
         return {}
     pins: dict[str, str] = {}
     for cell_id in addresses:
-        mode = cell_readiness.vault_store_state(answers[cell_id])[0] if cell_id in answers else None
-        action = cluster_config.store_migration_action(cell_id, mode) if mode is not None else None
+        body = answers.get(cell_id) or b""
+        mode, outcome = cell_readiness.vault_store_state(body)
+        action = cluster_config.store_migration_action(cell_id, mode)
+        retry = cluster_config.store_migration_retry_after.get(cell_id)
+        if action and not cell_readiness.store_attempt_allowed(body, outcome, retry):
+            action = None
         logger.info("cellctl: cell %s starts an upgrade in vault mode %s; store migration: %s", cell_id,
                     mode or cell_readiness.VAULT_UNKNOWN, action or "none")
         if action is not None:
-            pins[cell_id] = action
+            pins[cell_id] = f"{action}:{retry}" if retry else action
     return pins
 
 
@@ -4027,6 +4215,7 @@ async def _reconcile_row(
     canary: bool = False,
     default_backup_retention: DefaultBackupRetention,
     store_migration: str | None = None,
+    store_move: bool = False,
 ) -> bool:
     """Returns whether the row's observation changed (and was written)."""
 
@@ -4086,6 +4275,7 @@ async def _reconcile_row(
         if limits != row.import_limits:
             await db.write_observed(connection, row.cell_id, {"import_limits": limits})
             row = dataclass_replace(row, import_limits=limits)
+    creation = None
     if row.desired_state != "deleted":
         storage_class = observation.pvc_storage_class or observation.pv_storage_class
         custody = {
@@ -4112,6 +4302,12 @@ async def _reconcile_row(
             custody[MEDIA_STORE_RECORD] = media_store
         previous = json.loads(row.custody_observation or "{}")
         previous.pop("observed_at", None)
+        creation = _creation_record(row, observation, previous, cluster_config.store_creation_images)
+        if creation is not None:
+            custody["store_creation"] = creation
+        move = _store_move_record(row, observation, previous.get("store_move"), cluster_config, memory, now)
+        if move is not None:
+            custody["store_move"] = move
         if "mode" in previous:
             custody["mode"] = previous["mode"]
         if custody != previous:
@@ -4274,7 +4470,7 @@ async def _reconcile_row(
         start_upgrade=start_upgrade,
         start_backup=start_backup,
         render_digest=render_digest,
-        config=config,
+        config=cluster_config.migration_timing(config, row.cell_id, observation),
         refusal_parked=refusal_parked,
         storage=cluster_config.storage,
         start_relocation=start_relocation,
@@ -4282,7 +4478,9 @@ async def _reconcile_row(
         crossing=crossing,
         canary=canary,
         store_migration=store_migration,
+        store_move=store_move,
     )
+    decision = _creation_decision(decision, creation, observation, cluster_config.store_creation_images)
     _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
@@ -4316,7 +4514,7 @@ async def _reconcile_row(
             await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(row.cell_id),
                                     upgrade_start_annotations(decision.hold_started_at.isoformat(),
                                                               decision.previous_image, decision.upgrade_target,
-                                                              decision.store_migration))
+                                                              decision.store_migration, decision.store_move))
             return await _write_observed(connection, row, decision.row_updates, now)
         return await _write_observed(connection, row, {}, now) or prune_snapshot_changed
     local = cluster_config.storage.local
@@ -4613,8 +4811,12 @@ async def _reconcile_row(
             relocation_volume=decision.relocation_volume,
             upgrade_target=decision.upgrade_target,
             upgrade_phase=decision.upgrade_phase,
+            store_create=decision.store_create,
+            store_create_ref=creation is not None,
+            store_backup_checks=cluster_config.store_backup_checks,
             store_migration=decision.store_migration,
             store_restore_point=decision.store_restore_point,
+            store_move=decision.store_move,
             rollout_annotations=_rollout_annotation_items(observation),
             grow_storage_gib=decision.grow_storage_gib,
             backup_family_request=decision.backup_family_request,
@@ -4694,6 +4896,7 @@ async def _reconcile_row(
                 target_applied_at=None,
                 store_migration=None,
                 store_restore_point=None,
+                store_move=False,
             )
             reject_refused, reject_applied = _apply_cell_manifests(
                 cluster, row.cell_id, render_cell_manifests(reject_spec), hold_active=True, statefulset_exists=True,

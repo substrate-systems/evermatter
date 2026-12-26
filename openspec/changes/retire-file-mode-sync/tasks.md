@@ -18,6 +18,7 @@ These tasks moved from `make-vault-store-canonical` with their text and evidence
   - `collections rollback` is `RETIRED` on a store-mode vault, and its refusal names `store-mode rollback` (10.7). If this task removes `store-mode rollback`, give `collections rollback` a store route or remove the command.
 - [ ] 1.7 Release `VAULT_STORE_FIRST_START_V1`: add it to `RELEASED` in `src/evermatter/collection_store/capability.py`, so a build after D15 step 2 migrates a file-mode vault at its first start (10.8). Release it in the release that ends file mode.
 - [ ] 1.8 Release `VAULT_STORE_CLOUD_V1` before 1.3: add it to `RELEASED`, so a Cloud cell's `cell-init` migrates or rolls back on its upgrade hold's key.
+  - Progress (2026-12-26): it is in `RELEASED`, on its own and before D15 step 1. It moves no cell by itself: cellctl renders a key only for a cell that `storeMigrationCellIds` or `storeMigrationRollbackCellIds` names. Tick this when the release that carries it is live.
 - [ ] 1.9 Meet condition 4 of D15 step 2: two minor releases ship after D15 step 1, and both releases' notes name the release that ends file mode.
 - [ ] 1.10 After 1.1 passes and before 1.6, lift `VAULT_STORE_WINDOWS_UNSUPPORTED`: `store-mode migrate` admits native Windows, and Windows takes the store-mode default.
 

@@ -19,13 +19,15 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, RELEASED, queue_writes, vault  # noqa: F401
 
 from evermatter import __main__ as cli
-from evermatter import cell_init, cell_lease, cell_store, lexstore, warmup
+from evermatter import cell_init, cell_lease, cell_store, cloud_import, cloud_import_job, lexstore, warmup
 from evermatter.collection_store import capability, custody
 from evermatter.vault_store import availability, mode
 
 CELL = "abcdefghijklmnop"
 FIRST, SECOND = "0123abcd", "4567ef01"
 CELL_RELEASED = RELEASED | {capability.VAULT_STORE_CLOUD_V1}
+#: What this build ships, read before any fixture replaces it.
+SHIPPED = capability.RELEASED
 #: Every variable that an embedded coordinator sets, so the test's monkeypatch restores each one.
 LEASE_VARIABLES = (
     "EVERMATTER_WRITER_LEASE_URL", "EVERMATTER_WRITER_LEASE_TOPOLOGY", "EVERMATTER_WRITER_LEASE_VAULT_ID",
@@ -34,11 +36,17 @@ LEASE_VARIABLES = (
 )
 
 
+def forget_lease(monkeypatch) -> None:
+    """No lease variables now, nor after the test: an embedded coordinator sets them in this process."""
+    for name in LEASE_VARIABLES:
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name)
+
+
 @pytest.fixture
 def cell(vault, tmp_path, monkeypatch):  # noqa: F811
     """The root as a cell's: Cloud mode, the cell id, a release with the Cloud step, and no lease variables."""
-    for name in LEASE_VARIABLES:
-        monkeypatch.delenv(name, raising=False)
+    forget_lease(monkeypatch)
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "3")
@@ -71,6 +79,15 @@ def test_cell_init_migrates_on_its_key_through_the_entry(cell, monkeypatch, caps
     assert mode.store_mode_active(root)
 
 
+def test_the_shipped_build_moves_only_a_cell_that_has_a_key(cell, monkeypatch):
+    """Defect: the release refuses the key that its controller renders, or moves a cell that nobody named."""
+    root, host = cell
+    monkeypatch.setattr(capability, "RELEASED", SHIPPED)
+    assert step(root, host, None, monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": None}
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
+        "mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
+
+
 def test_a_start_without_a_key_keeps_the_last_code(cell, monkeypatch):
     """Defect: a restart without the key forgets the outcome, so cellctl cannot tell a migrated cell from a new one."""
     root, host = cell
@@ -92,8 +109,13 @@ def test_a_restored_volume_with_the_same_key_does_not_migrate_again(cell, tmp_pa
     shutil.copytree(backup / "vault", root)
     shutil.copytree(backup / "state", state)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {"mode": mode.FILE_MODE, "last_outcome": cell_store.MIGRATED}
+    undone = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert undone["mode"] == mode.FILE_MODE and undone["last_outcome"] == cell_store.MIGRATED
+    # The restore undid the move, so the attempt failed: a new restore point alone starts no second one.
+    assert step(root, host, f"migrate:{SECOND}", monkeypatch) == undone
     assert not mode.store_mode_active(root)
+    retried = step(root, host, f"migrate:{undone['retry_after']}:{SECOND}", monkeypatch)
+    assert retried == {"mode": mode.STORE_MODE, "last_outcome": cell_store.MIGRATED}
 
 
 def _migrate_and_die(environment: dict, released: frozenset, root: str, host: str) -> None:
@@ -172,13 +194,35 @@ def test_a_vault_with_a_sync_plugin_migrates_on_a_cell_and_still_refuses_locally
     assert not found.verified and "remotely-save" in found.reason
 
 
+def test_a_whole_vault_import_into_a_moved_cell_is_refused_before_anything_moves(cell, monkeypatch):
+    """Defect: a restored archive replaces a store vault with files, silently or after the first rename."""
+    root, host = cell
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    before = sorted(path.relative_to(root) for path in root.rglob("*"))
+    request = cloud_import_job.CloudImportRequest.model_construct(import_id="11111111-1111-4111-8111-111111111111", kind="restore", cell_id=CELL)
+
+    with pytest.raises(cloud_import.ArchiveRefused) as refused:
+        cloud_import_job.run_import(request, root, lambda: pytest.fail("the archive was fetched"))
+
+    assert refused.value.code == "IMPORT_REPLACES_STORE_VAULT" and "nothing was changed" in refused.value.member
+    assert sorted(path.relative_to(root) for path in root.rglob("*")) == before
+    assert mode.store_mode_active(root)
+
+
 def test_low_space_keeps_file_mode_with_its_code(cell, monkeypatch):
     """Defect: a migration starts on a volume that cannot hold its staging, and fails part-way through the hold."""
     root, host = cell
     monkeypatch.setattr(cell_store, "free_bytes", lambda root: 0)
 
-    assert step(root, host, f"migrate:{FIRST}", monkeypatch) == {
-        "mode": mode.FILE_MODE, "last_outcome": cell_store.SPACE_SHORT}
+    failure = step(root, host, f"migrate:{FIRST}", monkeypatch)
+    assert failure["last_outcome"] == cell_store.SPACE_SHORT and failure["mode"] == mode.FILE_MODE
+    assert step(root, host, f"migrate:{SECOND}", monkeypatch) == failure
+    assert cell_store.read_record(root)["consumed"] == [FIRST]
+    retry = failure["retry_after"]
+    second = step(root, host, f"migrate:{retry}:{SECOND}", monkeypatch)
+    assert second["last_outcome"] == cell_store.SPACE_SHORT and second["retry_after"] != retry
+    assert step(root, host, f"migrate:{retry}:aaaaaaaa", monkeypatch) == second
+    assert cell_store.read_record(root)["consumed"] == [FIRST, SECOND]
 
 
 def test_an_unreadable_record_reads_unknown_and_acts_on_no_key(cell, monkeypatch):
