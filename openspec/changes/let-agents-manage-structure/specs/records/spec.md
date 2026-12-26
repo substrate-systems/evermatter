@@ -1,11 +1,14 @@
 ## ADDED Requirements
 
 ### Requirement: A further occurrence of an item gets its own row
-A new observation can be a further occurrence of an item whose row the natural key already names, such as a second trial or a later service. The agent SHALL keep each occurrence as its own row. It SHALL NOT overwrite the earlier row and SHALL NOT drop the new observation. Where the current key cannot tell the occurrences apart, the agent SHALL change the key through `restructure` under the served `proactive_capture` disposition and the automatic-restructure bounds. Where the server refuses that change because the list is too large for one call, is kept only in files or has a row with no value for the new key, the agent SHALL keep this and later occurrences in a list of their own whose key tells them apart, and the refusal of the taken key SHALL name that way.
+A new observation can be a further occurrence of an item whose row the natural key already names, such as a second trial or a later service. The agent SHALL keep each occurrence as its own row. It SHALL NOT overwrite the earlier row and SHALL NOT drop the new observation. Where the current key cannot tell the occurrences apart, the agent SHALL change the key through `restructure` under the served `proactive_capture` disposition and the automatic-restructure bounds.
 
 #### Scenario: A second occurrence gets its own row under silent capture
 - **WHEN** `proactive_capture` is `silent`, a collection is keyed by part, and the user reports a second service of a part on a new date
 - **THEN** the agent rekeys the collection by part and date, adds the second service as its own row, keeps the first row unchanged, and asks nothing
+
+### Requirement: A further occurrence is kept when the key cannot change
+Where the server refuses a new key because the list is too large for one call, is kept only in files or has a row with no value for the new key, the agent SHALL keep this and later occurrences in a list of their own whose key tells them apart. The refusal of the taken key SHALL name that way.
 
 #### Scenario: A list too large to rekey still keeps the occurrence
 - **WHEN** a list holds more rows than one call can move and a second occurrence of an item arrives
