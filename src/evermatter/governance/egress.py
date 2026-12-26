@@ -13059,6 +13059,28 @@ def _marker_owned_paths(vault_root: Path, policy: Policy) -> Callable[[str], boo
     return lambda rel_path: ownership.owned(vault_root, rel_path) is not None
 
 
+def due_list_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Any:
+    """Keep the strict walk where a rule, a tombstone or a blocked policy withholds a page even from the owner.
+
+    An owner without limits then also sees listed what only a check of each page finds: a bridge note whose release is
+    not valid, a page that can no longer be read, and a page of a collection whose store is away. Every other reader
+    gets the strict walk."""
+    from ..vault_store import read
+
+    who = principal if principal is not None else effective_principal()
+    policy = policy_module.load(vault_root)
+    if (policy.blocked or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)
+            or lifecycle.tombstoned_paths(vault_root)):
+        return release_walk_filter(vault_root, principal=who, purpose=purpose)
+    keep = restricted_release_filter(vault_root, principal=who, purpose=purpose)
+    if keep is not None or policy.empty:
+        return keep
+    # The governed walk also drops missing dependencies of findings that span several pages.
+    return lambda path: read.page_exists(vault_root, path)
+
+
 def restricted_release_filter(
     vault_root: Path,
     *,
