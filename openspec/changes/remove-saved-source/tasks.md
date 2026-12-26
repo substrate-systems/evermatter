@@ -22,7 +22,7 @@
 - [x] 3.1 Add the one function that says whether removal is offered. Add `sources.remove` with its plan, its link, its progress and its final reply.
 - [x] 3.2 Add the confirmation page with the set, its digest and the fragment notice.
 - [x] 3.3 Answer the old reference with the date of removal, for the owner only.
-- [ ] 3.4 Update the shipped skill, the reference page and the generated files, and add the user note.
+- [x] 3.4 Update the shipped skill, the reference page and the generated files, and add the user note.
 - [x] 3.5 Withdraw `erase-captured-source-in-store`.
 - [ ] 3.6 Let `sources.erase` use the removal's commit and work in a store-mode vault, and let the policy read answer from configuration alone (D9).
 

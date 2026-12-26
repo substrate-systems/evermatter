@@ -173,6 +173,7 @@ The link works once and ends after 24 hours. If the Source or the list changed a
 The plan and the page count every entry and show the first ten of a long list.
 
 - **Goes:** the Source's page, its originals, the further parts of a long text, the pages that only it owns, such as a discussion page, and every earlier version of these.
+- **Goes:** the text of a save that waits, failed or is kept and brings the Source again, an upload of the same file, and a fetch of the same link. This holds for each one that began before the removal. The save stays in the list of failed saves, and its error says that the Source was removed.
 - **Stays, without the copied text:** a recording that copied its text from the removed Source.
 - **Stays:** a page that cites the Source. It can still quote the Source, so the reply lists it.
 - **Stays:** the content of an original that another Source also keeps. The plan names that Source.
@@ -204,7 +205,7 @@ Scraps of the Source's text can remain inside Evermatter's database files and in
 ### When the file comes back
 
 A file with the same bytes, or a file at the old path that carries the old reference, is not adopted. The reply says that a file came back, and the owner chooses on the page to delete it or to keep it as a new Source.
-A save that waited through the removal is refused. A new save of the same file or address after the removal succeeds.
+A save that waited through the removal is refused and keeps no text. A new save of the same file or address after the removal succeeds.
 
 The record of a removal lies in the vault's store. Two copies do not have it:
 
@@ -221,7 +222,7 @@ While the earlier release runs, a file that comes back is adopted, and a queued 
 ## Erasure
 
 A service caller erases one captured Source incarnation with `manage_memory` operation `sources.erase`.
-Agents do not see this operation. It runs only in the service tier and requires the `captured_source_erasure` capability.
+Agents do not see this operation. It runs only in the service tier and requires the `captured_source_erasure` capability. It works in file mode and in store mode.
 The arguments are `operation_id`, `source_identity`, `expected_source_ref` and `expected_source_hash`.
 
 Evermatter erases per incarnation, not per identity. Each revision and each capture after an earlier erase is its own incarnation.
