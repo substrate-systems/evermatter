@@ -10452,6 +10452,7 @@ def _release_level_for_path_only_snapshot(
             return scopes
         return membership_module.evaluate_path_only(
             vault_root, rel_path, policy, resolve_bytes=resolve_bytes, unproven=unproven,
+            undecided_page_names_all=not caller_restricted(vault_root, principal=who),
         ).require_classified()
 
     try:

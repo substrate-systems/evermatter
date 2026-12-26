@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 from evermatter import artifact_recovery, preserve
-from evermatter.governance import egress, principal
+from evermatter.governance import egress, membership, policy, principal
 
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
 RULE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
@@ -176,6 +176,15 @@ def test_an_unreadable_page_keeps_its_file_from_a_limited_caller(vault, guest, s
     assert not _download(vault, saved.path, guest)
     if selector.startswith("paths"):  # No scope needs the page here, so its damage does not reach the owner.
         assert _download(vault, saved.path, principal.owner_principal())
+        listed = {who.audience_id: egress.release_level_for_path_only(vault, saved.path, principal=who)
+                  for who in (guest, principal.owner_principal())}
+        assert listed[guest.audience_id] < egress.RELEASE_FLOOR
+        assert listed[principal.owner_principal().audience_id] == egress.LEVEL_FULL
+
+
+def test_a_path_outside_the_vault_has_no_decision(vault):
+    with pytest.raises(membership.MembershipUnresolved):
+        membership.evaluate_path_only(vault, "../clay.pdf", policy.load(vault)).require_classified()
 
 
 @pytest.mark.parametrize("typed", ["{}", "./{}", "{folder}//{rest}", "{folder}/./{rest}", "{folder}/Evidence/../{rest}"])

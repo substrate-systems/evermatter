@@ -963,6 +963,8 @@ def _describing_page(root: Path, rel_path: str) -> str | None:
         if error.code == "MISSING":
             return None
         raise MembershipUnresolved("the page of the original is unavailable") from error
+    except ValueError as error:
+        raise MembershipUnresolved("the original has no place in the vault") from error
     return page
 
 
