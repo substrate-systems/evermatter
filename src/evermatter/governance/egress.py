@@ -12186,6 +12186,26 @@ class _ArtifactReferenceGate:
             return _unquoted_link(value) is None and all(map(self.reads_as_stored, value))
         return True
 
+    def all_read_as_stored(self, rows: Iterable[Any]) -> bool:
+        """Whether `reads_as_stored` holds for each of `rows`, with one search over the texts of all of them.
+
+        No mark can hold a line break, so a break between two texts neither makes a mark nor hides one, and it
+        bounds a spelled key as the end of a text does.
+        """
+        texts: dict[str, None] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                if not self.reads_as_stored(row):
+                    return False
+                continue
+            for held in (row, row.values()):
+                for value in held:
+                    if isinstance(value, str):
+                        texts[value] = None
+                    elif not self.reads_as_stored(value):
+                        return False
+        return self.reads_as_stored("\n".join(texts))
+
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
         self.prepare_text(_artifact_texts(value, scan_strings))
         return self._gate_payload(value, scan_strings=scan_strings)
@@ -12471,6 +12491,10 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     return gate.gate_payload(lines, scan_strings=True)
 
 
+#: Small enough that one row with a reference sends few others to be read alone.
+_ROWS_PER_SEARCH = 32
+
+
 class StoredValuesByView:
     """How one restricted caller reads stored values: a batch of them goes in, and each comes back with its unanswered
     references marked. The store is asked once for the whole batch. With `rows`, the values are fields of rows."""
@@ -12489,6 +12513,19 @@ class StoredValuesByView:
         self._gate.prepare_text(_artifact_texts(values, True))
         # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
         return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
+
+    def each(self, rows: list[Any]) -> list[Any]:
+        """Each of `rows` as a call with that row alone gives it. Most rows hold no reference, so one search clears
+        a batch of them, and only a batch with a mark is read row by row."""
+        marked: list[Any] = []
+        for start in range(0, len(rows), _ROWS_PER_SEARCH):
+            batch = rows[start:start + _ROWS_PER_SEARCH]
+            if not self._gate._pages and self._gate.all_read_as_stored(batch):
+                request_budget.checkpoint()
+                marked += batch
+            else:
+                marked += (self([row])[0] for row in batch)
+        return marked
 
     @property
     def policy(self) -> policy_module.Policy:

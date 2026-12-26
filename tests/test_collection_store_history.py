@@ -441,6 +441,7 @@ def test_verified_prefix_reuses_only_accounted_committed_work_and_a_new_handle_r
     manifest = store._projection_manifest(CID)
     page = history.main_path(manifest)
     rendered = history.render_page(store.connection, store.root, manifest, page, cache=store.handle.release_cache)
+    windows = store.handle.release_cache.history_windows.copy()
 
     def interrupted(writer, txn, receipt):
         insert(writer, txn, receipt)
@@ -453,10 +454,13 @@ def test_verified_prefix_reuses_only_accounted_committed_work_and_a_new_handle_r
     with pytest.raises(RuntimeError, match="interrupt"):
         _correct(store, 3)
     assert store.connection.execute("SELECT verified_through_txn FROM collections").fetchone() == watermark
-    assert history.render_page(store.connection, store.root, manifest, page, cache=store.handle.release_cache) == rendered
+    assert windows and store.handle.release_cache.history_windows == windows
     checked.clear()
+    resumed = history.render_page(store.connection, store.root, manifest, page, cache=store.handle.release_cache)
     store.inspect_collection(CID)
-    assert checked == []  # The preceding public page read already reverified the rolled-back prefix.
+    assert checked == []  # The rollback restored the proof from before the write.
+    assert resumed == rendered == history.render_page(store.connection, store.root, manifest, page)
+    checked.clear()
     store.connection.execute("UPDATE collections SET verified_through_txn=NULL")
     store.inspect_collection(CID)
     assert len(checked) == 3
@@ -968,3 +972,343 @@ def test_interrupted_discovery_keeps_negative_holes_and_page_specific_readers_pr
         with pytest.raises(ValueError, match="NOT_FOUND"):
             commands.op_get(store.root, path=second)
         assert second not in str(commands.op_list_directory(store.root, path="Knowledge Base", recursive=True))
+
+
+def _rows_of_five_kinds(store, *order):
+    """One bulk event over a summary collection, whose rows share a page, so only its own inputs tell a row apart."""
+    from test_collection_store_summary import bulk, summary_text
+    from test_collection_store_writer import manifest_path
+    from test_records_bulk_upsert import _evidence
+
+    text = summary_text(manifest_text().replace(
+        "    count:", "    tags: {type: array, items: {type: string}}\n    count:"))
+    store.create_collection(manifest_path(), text, why="create", scaffold=False)
+    _evidence(store.root)
+    receipt = bulk(store, [{"title": f"{kind} {number}", **({"tags": [kind]} if kind in ("restricted", "other") else {})}
+                           for number, kind in enumerate(order)])
+    keys = {}
+    for kind, row in zip(order, receipt["rows"], strict=True):
+        keys.setdefault(kind, []).append(row["item_key"])
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    listed = [collections.record_ref(CID, key) for key in keys.get("listed", ())]
+    scope.write_text(scope.read_text() + f"tags: [restricted]\nrefs: {listed}\n")
+    write_rule(store.root, ceiling=0)
+    return keys
+
+
+@pytest.mark.parametrize("order", [
+    ("plain", "listed", "restricted", "buried", "other", "plain", "restricted", "plain"),
+    ("listed", "buried", "restricted", "plain", "other", "plain", "restricted", "plain"),
+], ids=["a-shown-row-first", "a-withheld-row-first"])
+def test_a_history_page_shows_each_row_as_its_own_inputs_decide(store, monkeypatch, order):
+    """Rows on one page share an answer only when nothing names one of them, whichever comes first."""
+    from evermatter.collection_store import history
+    from evermatter.governance import lifecycle
+
+    keys = _rows_of_five_kinds(store, *order)
+    buried = context_refs.stored(collections.record_ref(CID, keys["buried"][0]))
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({buried}))
+    manifest = store._projection_manifest(CID)
+    path = history.main_path(manifest)
+    context = history.PageContext(store.connection, store.root, manifest)
+    readers = context.readers(path)
+    event = next(event for _, event in context.events(readers, newest=True) if event["operation"] == "bulk_upsert")
+    # Three plain rows and the one with a tag that no scope selects; no listed, restricted or tombstoned one.
+    assert event["paths"] == [manifest.path] * 4
+    assert event["why"] is None  # a row was left out, so the page keeps the reason to itself
+
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset())
+    context = history.PageContext(store.connection, store.root, manifest)
+    event = next(event for _, event in context.events(readers, newest=True) if event["operation"] == "bulk_upsert")
+    assert len(event["paths"]) == 5
+
+
+@pytest.mark.parametrize("held", [0, 2], ids=["held-first", "held-later"])
+def test_a_history_page_keeps_a_row_out_by_its_derived_class(store, monkeypatch, held):
+    """Two rows with equal metadata differ when the store derived another class for one, or could prove none."""
+    from evermatter.collection_store import history
+    from evermatter.governance import policy
+
+    _rows_of_five_kinds(store, *("plain",) * 4)
+    # A class scope selects by class alone. This store stands outside a vault, so skip the check for a vault's store.
+    monkeypatch.setattr(policy, "vault_findings", lambda *_args: [])
+    governance = store.root / "Knowledge Base/_Governance"
+    (governance / "scopes/classes.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB1\nname: Classes\nsensitivity: ["financial"]\n')
+    (governance / "rules/classes.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB3\nscope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FB1"]\n'
+        "audience: external\nceiling: 0\n")
+    manifest = store._projection_manifest(CID)
+    path, shows = history.main_path(manifest), history.PageContext._shows
+
+    def event(classes):
+        def classified(self, effects, *rest):
+            return shows(self, [(*row[:-1], classes if number == held else "[]") for number, row in enumerate(effects)],
+                         *rest)
+
+        monkeypatch.setattr(history.PageContext, "_shows", classified)
+        context = history.PageContext(store.connection, store.root, manifest)
+        found = next(event for _, event in context.events(context.readers(path), newest=True)
+                     if event["operation"] == "bulk_upsert")
+        return len(found["paths"]), context.unresolved
+
+    assert event('["household"]') == (4, False)
+    assert event('["financial"]') == (3, False)
+    assert event(None) == (3, True)  # held, and said to be unproven
+
+
+@pytest.mark.parametrize("held", [0, 2], ids=["held-first", "held-later"])
+@pytest.mark.parametrize("owed", ["row", "history"])
+def test_a_history_page_keeps_a_row_out_while_its_class_is_not_proven(store, owed, held):
+    """A row whose class the store still has to prove can look like a proven one: its stored classes are the old ones."""
+    from evermatter.collection_store import history
+    from evermatter.vault_store import sensitivity_lineage as lineage
+
+    _rows_of_five_kinds(store, *("plain",) * 4)
+    manifest = store._projection_manifest(CID)
+    rows = [row for row, in store.connection.execute("SELECT row_id FROM items ORDER BY row_id")]
+    key = lineage.row_key(rows[held]) if owed == "row" else lineage.history_key(rows[held])
+
+    def event(withheld):
+        context = history.PageContext(store.connection, store.root, manifest)
+        context.lineage = lineage.Gate(True, lineage.Overlay(None, frozenset(withheld)))
+        found = next(event for _, event in context.events(context.readers(history.main_path(manifest)), newest=True)
+                     if event["operation"] == "bulk_upsert")
+        return len(found["paths"]), context.unresolved
+
+    assert event(()) == (4, False)
+    assert event((key,)) == (3, True)
+
+
+def test_a_history_page_decides_a_kind_of_row_once(store, monkeypatch):
+    """A page over a large import decided each of its rows alone, twice for each publication."""
+    from evermatter.collection_store import history
+    from evermatter.governance import decisions, membership
+
+    _rows_of_five_kinds(store, *("plain", "restricted", "other") * 8)
+    manifest = store._projection_manifest(CID)
+    path, asked = history.main_path(manifest), []
+    for module, name in ((membership, "evaluate_metadata"), (decisions, "decide")):
+        real = getattr(module, name)
+        monkeypatch.setattr(module, name, lambda *args, real=real, name=name, **options:
+                            (asked.append(name), real(*args, **options))[1])
+    context = history.PageContext(store.connection, store.root, manifest)
+    readers = context.readers(path)
+    asked.clear()
+    assert len(next(event for _, event in context.events(readers, newest=True) if event)["paths"]) == 16
+    places = len(history.event_paths(next(history.transactions(store.connection, CID)))) + 1
+    assert asked.count("evaluate_metadata") <= 3 * places + 2 * places  # three kinds, and the create's manifest
+    assert asked.count("decide") <= 2 * len(readers)  # in the scope or in none, for each reader
+
+
+def _long_history(store, events=9):
+    create(store)
+    _append(store)
+    for count in range(2, events):
+        _correct(store, count)
+    return store._projection_manifest(CID)
+
+
+def test_two_history_pages_decide_the_same_event_for_different_readers(store, monkeypatch):
+    from evermatter.collection_store import history
+
+    manifest = _long_history(store, events=4)
+    monkeypatch.setattr(history, "MAIN_ENTRIES", 1)
+    main, older = history.main_path(manifest), history.page_path(manifest, 1)
+    write_scope(store.root, paths="Records/**/_history/0001.md")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + f"refs: [{collections.record_ref(CID, KEY)}]\n")
+    write_rule(store.root, ceiling=0, extra="kind: org_cap\n")
+    context = history.PageContext(store.connection, store.root, manifest)
+    assert context.readers(older) != context.readers(main)
+    pages = context.render_many([older, main])
+    assert KEY in pages[older][1]
+    assert KEY not in pages[main][1]
+
+
+def test_history_withholds_an_event_from_a_folder_closed_since(store, monkeypatch):
+    from evermatter.collection_store import history
+
+    manifest = _long_history(store, events=3)
+    (store.root / "Knowledge Base/_access.yaml").write_text("excluded: [Records/Former]\n")
+    # The row now lives beside the other events. Only its earlier receipt names the closed folder.
+    paths = history.event_paths
+    monkeypatch.setattr(history, "event_paths", lambda txn: (
+        ("Knowledge Base/Records/Former/item.md",) if txn["operation"] == "append" else paths(txn)))
+    content = history.render_page(store.connection, store.root, manifest, history.main_path(manifest))[1]
+    assert "correct count to 2" in content and " append\n" not in content
+
+
+@pytest.mark.parametrize("later_list", [True, False])
+def test_a_starved_tick_publishes_past_a_paused_history(store, monkeypatch, later_list):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from evermatter.collection_store import capability, history, preview, runtime
+
+    manifest = _long_history(store)
+    history_page = store.root / history.main_path(manifest)
+    before = history_page.read_bytes()
+    later = "Knowledge Base/Records/Works/_collection.md"
+    if later_list:
+        store.create_collection(later, manifest_text().replace(CID, OTHER), why="create", scaffold=False)
+    else:
+        # Leave just the history. Even a turn that has nowhere else to go must publish a path.
+        other = {p: None for p, in store.connection.execute("SELECT path FROM projection_state WHERE kind!='history'")}
+        store.reconcile_views(paths=other)
+        store.reconcile_views(paths=other)
+        assert store.connection.execute("SELECT path FROM projection_state WHERE state='pending'").fetchall() == [
+            (history.main_path(manifest),)]
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    monkeypatch.setattr(capability, "views_published", lambda *_: True)
+    monkeypatch.setattr(capability, "collection_views_enabled", lambda *args, **kwargs: False)
+    monkeypatch.setattr(preview, "preview_store", lambda *_: nullcontext(store))
+    server = SimpleNamespace(
+        root=store.root, runtime=SimpleNamespace(path=store.handle.path, reader_pool=lambda: store.handle.readers),
+        _views_owed=True, _views_after=manifest.path, _views_passes=0, _idle_released=lambda: False,
+        _condition=nullcontext(), _view_changes={}, _view_census_needed=False, _history_queued=lambda *_: True,
+        _write=lambda action, **kwargs: action(**kwargs), _starved=lambda *_: True, _aside=lambda: True,
+        _stopping=lambda: False, _window_stop=lambda *_: lambda: True,
+    )
+    runtime.StoreServer._wake_views(server)
+    assert server._views_after == manifest.path
+    assert not (store.root / later).exists()
+    runtime.StoreServer._views_work(server)
+    if later_list:
+        assert (store.root / later).is_file()
+        assert history_page.read_bytes() == before
+    else:
+        assert history_page.read_bytes() != before
+        assert history_page.read_text() == history.render_page(
+            store.connection, store.root, manifest, history.main_path(manifest))[1]
+
+
+def test_a_history_window_that_cannot_fit_still_finishes(store, monkeypatch):
+    from evermatter.collection_store import history
+
+    manifest = _long_history(store)
+    path = history.main_path(manifest)
+    expected = history.render_page(store.connection, store.root, manifest, path)
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    cache = store.handle.release_cache
+    cache.inspections.maximum_bytes = 1
+    for _ in range(10):
+        context = history.PageContext(store.connection, store.root, manifest, cache=cache, pause=lambda: True)
+        try:
+            assert context.render_many([path])[path] == expected
+            break
+        except history.Paused:
+            continue
+    else:
+        pytest.fail("the pass kept pausing at an evicted window")
+    assert not cache.history_windows
+
+
+@pytest.mark.parametrize("change", ["policy", "access", "tombstone", "metadata"])
+def test_a_paused_history_rechecks_an_earlier_event(store, monkeypatch, change):
+    from test_collection_store_writer import manifest_path
+
+    from evermatter.collection_store import history
+    from evermatter.governance import lifecycle
+
+    text = manifest_text().replace("    count:", "    tags: {type: array, items: {type: string}}\n    count:")
+    store.create_collection(manifest_path(), text, why="create", scaffold=False)
+    receipt = _append(store)
+    _correct(store, 2)
+    write_scope(store.root, paths="Unrelated/**")
+    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.write_text(scope.read_text() + "tags: [restricted]\n")
+    write_rule(store.root, ceiling=0)
+    manifest = store._projection_manifest(CID)
+    path = history.main_path(manifest)
+    cache = store.handle.release_cache
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    context = history.PageContext(store.connection, store.root, manifest, cache=cache, pause=lambda: True)
+    with pytest.raises(history.Paused):
+        context.window(path)
+    assert next(iter(cache.history_windows.values())).released_count == 2
+    if change == "policy":
+        write_scope(store.root, paths=f"Records/**/{KEY}.md")
+    elif change == "access":
+        relative = receipt["affected_paths"][0].removeprefix("Knowledge Base/")
+        (store.root / "Knowledge Base/_access.yaml").write_text(f"excluded: [{relative}]\n")
+    elif change == "tombstone":
+        withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
+    else:
+        container, version = store.current_guards(CID, KEY)
+        store.update_record(CID, item_key=KEY, changes={"tags": ["restricted"]}, why="restrict",
+                            expected_item_version=version, expected_container_hash=container)
+    fresh = history.PageContext(store.connection, store.root, manifest)
+    resumed = history.PageContext(store.connection, store.root, manifest, cache=cache)
+    assert fresh.window(path).released_count == 1
+    assert resumed.window(path) == fresh.window(path)
+    assert resumed.render_many([path]) == fresh.render_many([path])
+
+
+def test_a_pass_over_the_history_goes_on_where_it_gave_way(store, monkeypatch):
+    """Without a kept place a pass that gives way starts over, so a store that is always wanted never ends one."""
+    from evermatter.collection_store import history
+
+    manifest = _long_history(store)
+    path = history.main_path(manifest)
+    whole = history.PageContext(store.connection, store.root, manifest).window(path)
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    cache, verified, walked = store.handle.release_cache, [], []
+    cache.clear()
+    verify_event, project = history.verify_event, history.PageContext._project
+    monkeypatch.setattr(history, "verify_event",
+                        lambda conn, txn, **options: (verified.append(txn["txn_id"]), verify_event(conn, txn, **options)))
+    monkeypatch.setattr(history.PageContext, "_project",
+                        lambda self, txn, *rest: (walked.append(txn["txn_id"]), project(self, txn, *rest))[1])
+    questions, gave_way = iter(range(1000)), 0
+    while True:
+        try:
+            context = history.PageContext(store.connection, store.root, manifest, cache=cache,
+                                          pause=lambda: next(questions) % 2 == 1)
+            window = context.window(path)
+            break
+        except history.Paused:
+            gave_way += 1
+    assert gave_way > 5
+    assert verified == walked == sorted(set(verified)) and len(verified) == 9
+    assert replace(window, digests=(), queued=None) == replace(whole, digests=(), queued=None)
+
+
+def test_a_pass_that_goes_on_still_compares_the_recorded_heads(store, monkeypatch):
+    """The prefix that a pass kept when it gave way proves nothing without the end of the chain."""
+    from evermatter.collection_store import history
+
+    _long_history(store)
+    proofs = history.PrefixProofs()
+    questions = iter(range(1000))
+    with pytest.raises(history.Paused):
+        history.verify(store.connection, CID, proofs=proofs, pause=lambda: next(questions) == 14)
+    assert proofs.store[0] and proofs.collections[CID][0]
+    recorded = store.connection.execute("SELECT max(commit_seq) FROM txns").fetchone()[0]
+    monkeypatch.setattr(chain, "recorded_head", lambda conn: (recorded, "0" * 64))
+    with pytest.raises(chain.StoreChainError):
+        history.verify(store.connection, CID, proofs=proofs)
+
+
+def test_a_history_that_gave_way_keeps_its_page_pending_until_it_ends(store, monkeypatch):
+    """The store thread gives way inside a long history, and the page that a later turn publishes is the same."""
+    from evermatter.collection_store import history
+
+    manifest = _long_history(store)
+    path = history.main_path(manifest)
+    before = (store.root / path).read_text()
+    expected = history.render_page(store.connection, store.root, manifest, path)[1]
+    assert expected != before  # the saves left the page to the store thread
+    monkeypatch.setattr(history, "WALK_BATCH", 2)
+    store.handle.release_cache.clear()
+    questions, turns, after = iter(range(1000)), 0, None
+    while (store.root / path).read_text() == before:
+        assert store.connection.execute("SELECT state FROM projection_state WHERE path=?", (path,)).fetchone() == ("pending",)
+        after = store.reconcile_views(limit=1, after=after, pending_only=True,
+                                      pause=lambda: next(questions) % 2 == 1)["next_path"]
+        turns += 1
+        assert turns < 60
+    assert turns > 5
+    assert (store.root / path).read_text() == expected
