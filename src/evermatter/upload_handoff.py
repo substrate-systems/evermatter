@@ -406,13 +406,10 @@ def prepare_arrival(
 ) -> None:
     """Keep the original remedy privately until the session record makes the transfer effective."""
     def prepare(record: dict) -> dict | None:
-        if record.get("state") not in (*_UNSETTLED, "kept"):
+        if record.get("state") not in _UNSETTLED:
             return None
         fallback = {"state": "held", "file": held["file"], "next": redeem_step(held["lane"]),
                     "hold_expires": datetime.fromisoformat(held["expires_at"]).timestamp()}
-        if refusal["state"] == "kept":
-            fallback = {"state": "kept", "kept_as": refusal["kept_as"], "redeem": refusal["redeem"],
-                        "next": "the call in `redeem` saves the kept file"}
         return {**{k: v for k, v in record.items() if k not in _UNSAVED_FIELDS},
                 "state": "waiting", "code": refusal["code"], "retry_until": expires,
                 "expires": expires + held_uploads.HOLD_TTL_SECONDS,
@@ -576,7 +573,7 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
     return "Not known yet: check again shortly."
 
 
-def _status_record(vault_root: Path, name: object) -> dict:
+def _status_record(vault_root: Path, name: object, *, for_retry: bool = False) -> dict:
     """The bound session's view of one upload ticket's state, or the one shared not-found answer.
 
     Unknown, expired and other sessions' records answer identically, so a foreign session learns
@@ -600,10 +597,16 @@ def _status_record(vault_root: Path, name: object) -> dict:
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
+            if for_retry and record.get("state") == "unknown":
+                # Even a read that now proves nothing committed cannot authorise another attempt.
+                return {"status": name, "state": "unknown"}
             fallback = record.pop("arrival_fallback", None)
             if fallback and not upload_sessions.arrival_published(vault_root, fallback["session"]):
                 record.pop("retry_until", None)
                 record.update(fallback["fields"])
+                # The copy may have renewed the hold after its fallback was recorded.
+                if record["state"] == "held" and (live := held_uploads.live(vault_root, record["file"]["download_url"])):
+                    record["hold_expires"] = datetime.fromisoformat(live["expires_at"]).timestamp()
             settled = _settled(vault_root, record)
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.

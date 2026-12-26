@@ -17,4 +17,4 @@ The one-step upload change requires a manual remedy for every refused Source sav
 
 ## Impact
 
-The personal server and Cloud cell share the ticket receiver. The upload session owns retries and rechecks the issuing login. Each login has a separate limit for files that have already arrived.
+The personal server and Cloud cell share the ticket receiver. The upload session alone retries for up to 24 hours. A personal server rechecks the issuing login. A Cloud cell checks its stored binding and current access. Each login has a separate limit for files that have already arrived.

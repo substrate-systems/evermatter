@@ -617,16 +617,29 @@ def transfer_to_session(vault_root: Path, held: dict, status: str, part: Path) -
         if (metadata == marker or record.get("status") != status or record["sha256"] != held["hash"]
                 or size != held["size"] or record["expires"] <= _now()):
             raise _unavailable()
+
+        def renew() -> None:
+            record["expires"] = _now() + HOLD_TTL_SECONDS
+            private_state.write_record(store, key, record, temp_suffix=".part", durable=True)
+            private_state.sync_directory(store)
+
         payload = store / f"{key}.bin"
-        if not _linked(payload, part):
-            with payload.open("rb") as source, part.open("xb") as target:
-                shutil.copyfileobj(source, target, _CHUNK)
-        with part.open("r+b") as durable:
-            if os.fstat(durable.fileno()).st_size != size:
-                raise _unavailable()
-            os.fsync(durable.fileno())
-        private_state.sync_directory(part.parent)
-        yield secret
+        # A stop during a slow copy must leave time to redeem. No sweep can take the
+        # hold under this lock, so rollback can restore its full window even after a long copy.
+        renew()
+        try:
+            if not _linked(payload, part):
+                with payload.open("rb") as source, part.open("xb") as target:
+                    shutil.copyfileobj(source, target, _CHUNK)
+            with part.open("r+b") as durable:
+                if os.fstat(durable.fileno()).st_size != size:
+                    raise _unavailable()
+                os.fsync(durable.fileno())
+            private_state.sync_directory(part.parent)
+            yield secret
+        except Exception:
+            renew()
+            raise
         _remove(metadata, payload)
 
 

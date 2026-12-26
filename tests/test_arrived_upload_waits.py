@@ -2,9 +2,12 @@
 
 import asyncio
 import contextvars
+import errno
 import hashlib
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 import test_vault_store_served as served
@@ -31,8 +34,12 @@ from evermatter import (
     held_uploads,
     schema,
     server_transfer,
+    upload_handoff,
     upload_sessions,
     write_intake,
+    write_intake_kept,
+    write_intake_pins,
+    write_intake_redeem,
     writer_lease,
 )
 from evermatter.cli_ops import OpError
@@ -62,11 +69,15 @@ def _waiting(env, issued, response):
     return name
 
 
-def _drain(root):
+def _drain(root, pending=None):
     deadline = time.monotonic() + 60
     while upload_sessions.open_commit_count(root):
         assert time.monotonic() < deadline, "the service did not finish the save on its own"
         time.sleep(0.05)
+    if pending is not None:
+        # A terminal record stops counting before its worker finishes moving the receipt.
+        with upload_sessions._session_lock(pending.store, pending.id, timeout=10):
+            assert not pending.part.exists()
 
 
 def _stop(root):
@@ -75,20 +86,35 @@ def _stop(root):
     write_intake.stop(root)
 
 
+def _redeem_any_kept(root, who):
+    with write_intake._store(root, mode="create") as conn:
+        refs = [write_intake.ref_for(row[0]) for row in conn.execute(
+            "SELECT id FROM intake WHERE state = ?", (write_intake_kept.KEPT,))]
+    with principal.request_scope(who):
+        for ref in refs:
+            write_intake_redeem.redeem(root, ref, None)
+    assert not refs
+    assert not list(write_intake_pins._store(root).glob("*.bin"))
+
+
 class TestServedUploads:
     vault = staticmethod(served.vault)
 
-    @pytest.mark.parametrize("case", ["five", "restart", "repeat", "evidence"])
+    @pytest.mark.parametrize("case", ["five", "restart", "repeat", "evidence", "protected"])
     def test_busy_store_saves_without_another_request(self, stored, upload_env, monkeypatch, case):  # noqa: F811
         worker_writes(monkeypatch)
         monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
         restart = case == "restart"
         monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600 if restart else 0.8)
-        count = {"repeat": 2, "evidence": 1}.get(case, 5)
+        count = {"repeat": 2, "evidence": 1, "protected": 1}.get(case, 5)
         payloads = [b"\x89PNG\r\n\x1a\n sample " + bytes([0 if case == "repeat" else n]) for n in range(count)]
         before = len(store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE '%/Sources/%'"))
         with store_thread(stored):
-            issues = [_issue(upload_env, n, evidence=case == "evidence") for n in range(count)]
+            if case == "protected":
+                issues = [_save_source(upload_env, schema.load_source_schema(stored),
+                                       upload={"path": "/data/sample.png"}, raw_protection=True)]
+            else:
+                issues = [_issue(upload_env, n, evidence=case == "evidence") for n in range(count)]
             try:
                 with _store_thread_held_with_intake_on(Service(stored, writer_lease.get_manager()), monkeypatch):
                     with ThreadPoolExecutor(count) as pool:
@@ -99,6 +125,13 @@ class TestServedUploads:
                     sends = [request.result() for request in requests]
                     names = [_waiting(upload_env, issue, send) for issue, send in zip(issues, sends, strict=True)]
                     assert upload_sessions.open_commit_count(stored) == count
+                    if case == "protected":
+                        _redeem_any_kept(stored, upload_env[1])
+                        pending, = upload_sessions.startup_sweep(stored)
+                        server_transfer.resume_upload_sessions(stored)
+                        with upload_sessions._session_lock(pending.store, pending.id, timeout=6):
+                            assert _status(upload_env, names[0])["state"] == "waiting"
+                            _redeem_any_kept(stored, upload_env[1])
                 if restart:
                     # Arrivals must leave the entire allowance for open uploads available.
                     for n in range(upload_sessions.MAX_LIVE_PER_BINDING):
@@ -132,26 +165,42 @@ class TestServedUploads:
             assert after - before == (0 if case == "evidence" else len(set(payloads)))
 
 
-@pytest.mark.parametrize("case", ["fault", "timer", "limit", "expiry", "logout"])
+@pytest.mark.parametrize("case", ["fault", "timer", "limit", "expiry", "logout", "nonowner", "rollback"])
 def test_busy_arrival_custody(upload_env, monkeypatch, case):  # noqa: F811
     root, who, authority, bearer, _ = upload_env
+    if case == "nonowner":
+        who = replace(who, remote_owner=False)
+        upload_env = (root, who, *upload_env[2:])
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
     attempted = []
+    now = time.time()
+    if case == "rollback":
+        monkeypatch.setattr(held_uploads, "_now", lambda: now)
+        monkeypatch.setattr(upload_handoff, "_now", lambda: now)
+        monkeypatch.setattr(held_uploads, "_linked", lambda *_: False)
 
     def no_room(*args, **kwargs):
+        nonlocal now
+        if case == "rollback":
+            now += 10
         attempted.append(True)
         raise OSError("no space for a session")
 
     if case == "fault":
         monkeypatch.setattr(upload_sessions, "_write_record", no_room)
-    if case == "timer":
+    if case in ("timer", "rollback"):
         monkeypatch.setattr(upload_sessions, "_schedule_reattempt", no_room)
         # Lose the final status write as well. The pre-publication fallback must stand alone.
         monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *args: None)
     if case == "limit":
         monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+        # A stop during admission must also leave the original hold discoverable.
+        monkeypatch.setattr(server_transfer, "_record_send_outcome", lambda *args: None)
 
     def busy(*args, **kwargs):
+        nonlocal now
+        if case == "rollback":
+            now += held_uploads.HOLD_TTL_SECONDS - 1
         raise OpError("COLLECTION_STORE_BUSY", "the store is busy", details={"committed": False})
 
     issue = _issue(upload_env)
@@ -159,8 +208,8 @@ def test_busy_arrival_custody(upload_env, monkeypatch, case):  # noqa: F811
         with monkeypatch.context() as refusal:
             refusal.setattr(server_transfer, "_arrival_invoke", busy)
             sent = _send(upload_env, _ticket(issue), b"sample")
-        if case in ("fault", "timer", "limit"):
-            assert case == "limit" or attempted
+        if case in ("fault", "timer", "limit", "nonowner", "rollback"):
+            assert case in ("limit", "nonowner") or attempted
             assert sent.status_code == 202 and "held for now" in sent.json()["outcome"], sent.text
             status = _status(upload_env, issue["diagnostics"]["status"])
             assert status["state"] == "held" and "save_source" in status["next"]
@@ -183,11 +232,83 @@ def test_busy_arrival_custody(upload_env, monkeypatch, case):  # noqa: F811
         else:
             assert asyncio.run(authority.revoke_bearer(bearer, reason="ended"))
             server_transfer.resume_upload_sessions(root)
-            _drain(root)
+            _drain(root, pending)
             assert _status(upload_env, name)["code"] == "UPLOAD_HANDOFF_UNAVAILABLE"
         # The terminal record is visible before the worker releases its payload and lock.
         with upload_sessions._session_lock(pending.store, pending.id, timeout=10):
             assert not pending.part.exists()
             assert not list(held_uploads._store(root).glob("*.bin"))
+    finally:
+        _stop(root)
+
+
+def _park(env, monkeypatch):
+    def busy(*args, **kwargs):
+        raise OpError("COLLECTION_STORE_BUSY", "the store is busy", details={"committed": False})
+
+    issue = _issue(env)
+    with monkeypatch.context() as first:
+        first.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
+        first.setattr(server_transfer, "_arrival_invoke", busy)
+        name = _waiting(env, issue, _send(env, _ticket(issue), b"sample"))
+    pending, = upload_sessions.startup_sweep(env[0])
+    upload_sessions._forget(pending.id)
+    return name, pending
+
+
+@pytest.mark.parametrize("code", ["HELD_UPLOAD_QUOTA", "HELD_UPLOAD_NO_SPACE", "ENOSPC"])
+def test_arrival_retries_a_refused_hold(upload_env, monkeypatch, code):  # noqa: F811
+    root = upload_env[0]
+    name, pending = _park(upload_env, monkeypatch)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.1)
+    hold = held_uploads.hold_verified_file
+    retried = threading.Event()
+
+    def refuse_once(*args, **kwargs):
+        def available(*args, **kwargs):
+            retried.set()
+            return hold(*args, **kwargs)
+
+        monkeypatch.setattr(held_uploads, "hold_verified_file", available)
+        if code == "HELD_UPLOAD_QUOTA":
+            with monkeypatch.context() as full:
+                full.setattr(held_uploads, "HOLD_MAX_COUNT", 0)
+                return hold(*args, **kwargs)
+        if code == "ENOSPC":
+            raise OSError(errno.ENOSPC, "disk full during copy")
+        raise held_uploads.HeldUploadError(code, "no room for the hold")
+
+    monkeypatch.setattr(held_uploads, "hold_verified_file", refuse_once)
+    try:
+        server_transfer.resume_upload_sessions(root)
+        assert retried.wait(5), "the worker scheduled only expiry"
+        _drain(root, pending)
+        assert _status(upload_env, name)["state"] == "saved"
+    finally:
+        _stop(root)
+
+
+def test_unknown_arrival_is_not_saved_again_on_restart(upload_env, monkeypatch):  # noqa: F811
+    root = upload_env[0]
+    name, pending = _park(upload_env, monkeypatch)
+    calls = []
+
+    def uncertain(*args, **kwargs):
+        calls.append(True)
+        raise OpError("MUTATION_OUTCOME_UNKNOWN", "unknown", details={"committed": None})
+
+    monkeypatch.setattr(server_transfer, "_arrival_invoke", uncertain)
+    try:
+        with monkeypatch.context() as stop:
+            # The status landed, but the worker stopped before publishing its session receipt.
+            stop.setattr(upload_sessions, "_finish", lambda *args: None)
+            server_transfer.resume_upload_sessions(root)
+            with upload_sessions._session_lock(pending.store, pending.id, timeout=10):
+                assert _status(upload_env, name)["state"] == "unknown"
+        upload_sessions._forget(pending.id)
+        server_transfer.resume_upload_sessions(root)
+        _drain(root, pending)
+        assert len(calls) == 1
+        assert _status(upload_env, name)["state"] == "unknown"
     finally:
         _stop(root)

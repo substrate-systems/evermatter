@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import functools
 import hashlib
 import io
@@ -847,7 +848,11 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
     if record.get("arrival"):
         # A stop after the save but before the session receipt must not create another hold.
-        current = upload_handoff._status_record(vault_root, status)  # noqa: SLF001 - internal receipt
+        current = upload_handoff._status_record(vault_root, status, for_retry=True)  # noqa: SLF001
+        if current.get("state") == "unknown":
+            # Only a status read may settle this save. Finish the interrupted session as it stood.
+            return {"outcome": upload_handoff.SENT_UNKNOWN,
+                    "diagnostics": {"status": status, "save": {"state": "unknown"}}}
         if recovered := _saved_send_outcome(status, current):
             return recovered
     handle = held_uploads.existing(vault_root, secret)
@@ -864,12 +869,19 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         # The session's failure settles a destination ticket's status as refused.
         retryable = exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD")
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
+    except OSError as exc:
+        # A copy can run out of space after its preflight check.
+        if not record.get("arrival") or exc.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            raise
+        raise upload_sessions.CommitFailed(
+            "HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload", retryable=True,
+        ) from exc
     if status is None:
         return handle
     try:
         if "save" in target:
             saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
-                                           ticket_key=handoff["ticket_sha256"])
+                                           ticket_key=handoff["ticket_sha256"], retrying=bool(record.get("arrival")))
         else:
             saved = _save_on_arrival(vault_root, handle, target["destination"],
                                      key=_arrival_key(handoff["ticket_sha256"]),
@@ -884,6 +896,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         save_reply = diagnostics.get("save")
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
+            and not (record.get("arrival") and save_reply["state"] == "kept")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
         if save_reply.get("state") == "kept":
             # A concurrent redeem may have saved. Leave the arrival state open for the parked session's wait.
@@ -2281,16 +2294,21 @@ def _arrival_key(ticket_key: str) -> str:
 
 def _save_bound_on_arrival(
     vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str, handoff: dict | None = None,
+    retrying: bool = False,
 ) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
-    from . import held_uploads
+    from . import held_uploads, write_intake_kept
     from .client_artifacts import reused_copy
 
     key, remember = _arrival_key(ticket_key), _remembering(vault_root, name)
-    if save["command"] == "preserve_artifacts":
-        row = _save_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
-    else:
-        row = _save_source_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
+    # A one-request arrival keeps its own hold on contention, including during a retry.
+    # A parts upload keeps the existing intake pin and redeem behaviour.
+    retry = upload_sessions.retries_itself if handoff is not None or retrying else None
+    with write_intake_kept.retry_owner(retry):
+        if save["command"] == "preserve_artifacts":
+            row = _save_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
+        else:
+            row = _save_source_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     refusal = row.get("save")
     if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
         if (found := upload_handoff.reused_save(vault_root, name)) is not None:
@@ -2308,8 +2326,8 @@ def _save_bound_on_arrival(
         return {"outcome": upload_handoff.outcome_sentence(f"Saved {label}."),
                 "diagnostics": {"receipt": "pending", "status": name, "save": refusal}}
     if refusal is not None:
-        # Only a one-request send supplies a handoff. A parts commit already owns its retry.
-        if (handoff is not None and refusal.get("state") in ("failed", "kept")
+        # A refusal already owned by a kept row must never acquire a second owner.
+        if (handoff is not None and refusal.get("state") == "failed"
                 and upload_sessions.retries_itself(str(refusal.get("code")))):
             try:
                 expires = upload_sessions.park_arrival(

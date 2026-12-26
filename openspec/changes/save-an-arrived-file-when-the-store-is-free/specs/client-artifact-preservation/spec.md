@@ -14,33 +14,41 @@ If an Evidence destination ticket from `upload_files` fails to save, the reply S
 
 ### Requirement: A complete upload waits for a temporary refusal to clear
 
-For a one-request Source or Evidence ticket carrying a save, the service SHALL retry a failed or kept save when an upload session would retry it automatically. One session SHALL keep the verified bytes, issuing authority, save arguments, arrival key and status name. The save SHALL stay out of the write queue.
+For a one-request Source or Evidence ticket carrying a save, the service SHALL retry eligible temporary refusals for up to 24 hours. One session SHALL keep the verified bytes, issuing authority, save arguments, arrival key and status name. The save SHALL stay out of the write queue.
 
 #### Scenario: The file arrives while the store is busy
 
 - **WHEN** the service takes responsibility for the retry
 - **THEN** HTTP 202 and the `waiting` status say in one sentence that the file arrived, it is not saved yet and the service will retry automatically until the stated deadline
 - **AND** neither tells the sender to send or redeem the file
+- **AND** neither the first refusal nor a retry creates a redeemable save or a separate pin
+- **AND** if the hold quota or free space prevents a retry, the service tries again until the deadline
 - **AND** the service saves it without a further request and the status reads `saved`
 
 #### Scenario: The service restarts or the sender repeats the upload
 
 - **WHEN** the service restarts with a save pending
-- **THEN** one session resumes the save and checks the issuing login again
-- **AND** sending the same file with a new ticket before or after the save creates no second Source
+- **THEN** one session resumes the save under the same authority checks as an upload in parts
+- **AND** for files covered by duplicate lookup, sending the same file with a new ticket before or after the save creates no second Source
+- **AND** protected Sources skip duplicate lookup, so a new ticket can store another copy
 
 #### Scenario: The save outcome is uncertain
 
 - **WHEN** the service cannot tell whether the save committed
-- **THEN** it keeps the existing status check and starts no automatic retry
+- **THEN** the status read settles the outcome and the service starts no new save, even after a restart
 
 #### Scenario: A retry ends without a save
 
-- **WHEN** the login ends before the retry or the session expires before the save can run
+- **WHEN** the personal server finds the issuing login ended or the session expires before the save can run
 - **THEN** the status names the reason and the session releases its bytes
+
+#### Scenario: A Cloud cell resumes the save
+
+- **WHEN** the cell has no login to check in the background
+- **THEN** it checks the stored binding and current access as it does for an upload in parts
 
 #### Scenario: The service cannot take over
 
-- **WHEN** the separate limit for arrived files is full, disk space runs out or the transfer fails
+- **WHEN** the sender lacks authority for a background save, the separate arrival limit is full, disk space runs out or the transfer fails
 - **THEN** the reply and status retain the refusal and the existing way to redeem the file
 - **AND** arrived files take no open upload slots, even when five files arrive together

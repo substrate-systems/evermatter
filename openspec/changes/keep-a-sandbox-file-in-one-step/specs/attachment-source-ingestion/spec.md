@@ -161,21 +161,21 @@ When an arrival save finds the file's exact bytes kept by an earlier save, the s
 
 ### Requirement: A failed Source save on arrival keeps the sent bytes redeemable
 
-When a Source-bound save on arrival is refused, the send's reply SHALL carry the refusal with HTTP 202 and the sent bytes SHALL stay redeemable. A refusal whose covered save kept its input SHALL name the kept save's ref and the redeem call; a refusal that kept no input SHALL carry the held `file`, which `save_source` redeems before the hold expires. Its leading sentence SHALL omit the refusal's code, which diagnostics carries with the saving step in `next`.
+When a Source save is refused, the send SHALL answer HTTP 202 and put the code in diagnostics. If an upload session takes over the save, the reply SHALL give the automatic retry deadline and no manual step. Otherwise the bytes SHALL stay redeemable and diagnostics SHALL name the saving step in `next`.
 
 #### Scenario: The agent can still keep the file
 
-- **WHEN** the save on arrival is refused
+- **WHEN** the save on arrival is refused and no session takes over
 - **THEN** the send's reply names the refusal and either a kept save's ref and redeem call or the held `file`
 - **AND** redeeming the kept save, or `save_source` with that `file`, stores it
 
 ### Requirement: A refused arrival save says held only while its hold lives
 
-A refused arrival save's reply SHALL say that the file is held, and name the redeem call, only while its hold is still there. With the hold gone, the reply SHALL say that whether the file was saved is not known yet, and name no redeem call.
+When no session takes over and no kept save owns the file, the reply SHALL name the redeem call only while the hold lives. With the hold gone, the reply SHALL say that whether the file was saved is not known yet, and name no redeem call.
 
 #### Scenario: The hold is already spent
 
-- **WHEN** an arrival save that wrote nothing is refused and its hold is gone
+- **WHEN** an arrival save that wrote nothing is refused, its hold is gone and neither a session nor a kept save owns it
 - **THEN** the reply says whether it was saved is not known yet, with HTTP 202 and no redeem call
 
 ### Requirement: A save-bound reply's status is readable

@@ -165,6 +165,14 @@ def retries_itself(code: str) -> bool:
     return code in _REATTEMPT_CODES
 
 
+def _retry_park(record: dict) -> bool:
+    """Only a transferred arrival promises to wait for room to recreate its original hold."""
+    code = record.get("code")
+    return retries_itself(code) or (
+        bool(record.get("arrival")) and code in ("HELD_UPLOAD_QUOTA", "HELD_UPLOAD_NO_SPACE")
+    )
+
+
 class SessionError(Exception):
     """A content-free refusal with the HTTP status the route answers, and the headers that it carries."""
 
@@ -965,6 +973,15 @@ def park_arrival(
     length = held["size"]
     with FileLock(_store(vault_root) / ".create.lock", timeout=_LOCK_WAIT_SECONDS), _session_lock(store, session_id):
         now = _now()
+        expires = now + TTL_SECONDS
+        # Record the private fallback before admission. Until the session record lands,
+        # a stop leaves the hold and its remedy. After the rename only the session retries,
+        # even if both filenames survive. The lock hides the remedy throughout the transfer.
+        upload_handoff.prepare_arrival(vault_root, name, session_id, expires, held, refusal)
+        try:
+            upload_handoff.source_principal(vault_root, {"binding": binding, "source_handoff": handoff})
+        except ValueError:
+            return None
         count, reserved, _ = _open_sessions(vault_root, now, binding=binding, arrivals=True)
         if (count >= MAX_ARRIVALS_PER_BINDING or _read_record(store, session_id, strict=True)
                 or reserved + length >= shutil.disk_usage(store).free):
@@ -973,11 +990,6 @@ def park_arrival(
             if room is not None:
                 room.require(length + reserved, upload_size=length)
         private_state.sync_directory(store.parent)
-        expires = now + TTL_SECONDS
-        # The status first holds a private fallback. With no session record a crash leaves the
-        # original redeemable. Link and flush the part, then publish the record under the session
-        # lock. From that rename on only this session retries, even if the old link still exists.
-        upload_handoff.prepare_arrival(vault_root, name, session_id, expires, held, refusal)
         try:
             with held_uploads.transfer_to_session(vault_root, held, name, part) as secret:
                 record = {
@@ -1405,13 +1417,13 @@ def _schedule_reattempt(
         wait = running.reattempt_wait
         remaining = expiry - _now()
         if remaining > 0:
-            wait = min(wait, remaining) if record.get("code") in _REATTEMPT_CODES else remaining
+            wait = min(wait, remaining) if _retry_park(record) else remaining
         wake_at = time.monotonic() + wait
         if running.reattempt is not None:
             if running.reattempt_at <= wake_at:
                 return
             running.reattempt.cancel()
-        if record.get("code") in _REATTEMPT_CODES:
+        if _retry_park(record):
             running.reattempt_wait = min(running.reattempt_wait * 2, REATTEMPT_MAX_SECONDS)
         timer = threading.Timer(wait, lambda: _reattempt(store, session_id, committer, vault_root, timer))
         timer.name = f"upload-session-reattempt-{session_id[:8]}"
@@ -1448,7 +1460,7 @@ def _reattempt(
         if renewed is not None:
             _schedule_reattempt(store, session_id, committer, vault_root)
         return
-    if record.get("code") not in _REATTEMPT_CODES:
+    if not _retry_park(record):
         _schedule_reattempt(store, session_id, committer, vault_root)
         return
     # An empty context: nothing of the request that began the session, its principal included,

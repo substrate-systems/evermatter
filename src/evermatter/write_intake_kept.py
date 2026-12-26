@@ -948,6 +948,17 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
+_RETRY_OWNER: ContextVar[Callable[[str], bool] | None] = ContextVar("kept_retry_owner", default=None)
+
+
+@contextmanager
+def retry_owner(accepts: Callable[[str], bool] | None) -> Iterator[None]:
+    """Leave a definite refusal to the caller that holds the file and retries this code."""
+    reset = _RETRY_OWNER.set(accepts)
+    try:
+        yield
+    finally:
+        _RETRY_OWNER.reset(reset)
 
 
 @contextmanager
@@ -1338,6 +1349,11 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     if (partial := _partial(error)) is not None:
         return _keep_partial(vault_root, command, leaf, partial)
     if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
+        return None
+    # Keep uncertain and partial outcomes above. A second redeemable save here could
+    # race the caller's retry, even if the caller dismissed it immediately afterwards.
+    retry = _RETRY_OWNER.get()
+    if retry is not None and retry(str(refusal.get("code"))):
         return None
     held = refusal.get("held")
     if isinstance(held, Mapping) and held.get("held_id"):
