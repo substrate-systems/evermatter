@@ -31,6 +31,9 @@ NEAR_MATCHES = 3
 #: What a writer does with a unit that the vocabulary lacks; every refusal of an unknown unit ends with it.
 ADD_UNIT = ("send the number alone in a field whose name says what it counts, or add the unit to the vault overlay "
             f"_Schema/{PACK} with its symbol, quantity, factor and offset")
+#: What follows it for a unit with a slash, which may be an amount of money for each of something.
+MONEY_FOR_EACH = ("; for an amount of money, send its three-letter code alone, such as USD, and put what it is for each "
+                  "into the field's name, such as price_per_month")
 
 
 class UnitError(ValueError):
@@ -340,7 +343,8 @@ def resolve(vault_root: Path | None, named: object, declared: Unit | None = None
     # Closeness of spelling, not of meaning: the writer picks, so a calorie is never taken for a kilocalorie here.
     listed = ", ".join(f"{item.key} ({item.symbol})" if item.key in clear else item.key for item in near)
     meant = f"; the closest known units are {listed}" if near else ""
-    raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit{meant}; {ADD_UNIT}",
+    money = MONEY_FOR_EACH if "/" in text else ""
+    raise UnitError("UNIT_UNKNOWN", f"unit {text!r} is not a known unit{meant}; {ADD_UNIT}{money}",
                     tuple(item.symbol if item.key in clear else item.key for item in near))
 
 

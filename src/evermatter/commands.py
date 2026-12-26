@@ -6473,7 +6473,7 @@ def op_note(
         validation failure, raises a structured error with code=INVALID_NOTE,
         the missing fields, and the reason.
     """
-    skill_type = note_types.Basis(vault_root).resolve(note_type).note_type
+    skill_type = note_types.Basis(vault_root).resolve_input(note_type).note_type
     if skill_type is not None and note_types.agent_skill(skill_type):
         # A skill is an Agent Skills page, not a compiled note, so it takes the file writer's path.
         arguments = {name: value for name, value in locals().items() if name not in {"vault_root", "skill_type"}}
@@ -18955,7 +18955,7 @@ def _note_type_value_refusal(
     if (note_type := arguments.get("note_type")) is None:
         return None
     basis = basis or note_types.Basis(vault_root)
-    resolution = basis.resolve(note_type)
+    resolution = basis.resolve_input(note_type)
     try:
         definition = resolution.require()
     except note_types.NoteTypeUnavailable as error:
@@ -18991,9 +18991,11 @@ def _new_note_refusal(
         leaf = _arguments_with_defaults(operation, arguments)
         note_type = leaf["note_type"]
         try:
-            definition = basis.resolve(note_type).require()
+            definition = basis.resolve_input(note_type).require()
         except note_types.NoteTypeUnavailable:
             return None
+        if definition is not None and definition.key != note_type.strip().casefold():
+            note_type = definition.key
 
         def fields() -> Any:
             return note_module.type_field_refusal(
@@ -19040,7 +19042,7 @@ def _skill_type(basis: note_types.Basis, arguments: Mapping[str, Any]) -> note_t
     if (note_type := arguments.get("note_type")) is None:
         return None
     try:
-        definition = basis.resolve(note_type).require()
+        definition = basis.resolve_input(note_type).require()
     except note_types.NoteTypeUnavailable:
         return None
     return definition if definition is not None and note_types.agent_skill(definition) else None
@@ -19188,14 +19190,13 @@ def _added_relation_refusal(
     return None
 
 
-def _live_note_type(vault_root: Path, value: Any, status: Any) -> bool:
-    """Whether a page of note type `value` at `status`, or at the type's write default, is a live note, not an entity.
+def _live_note_type(vault_root: Path, definition: note_types.NoteType | None, status: Any) -> bool:
+    """Whether the resolved type is a live note at the given status or its write default.
 
     The relation barrier judges only a live page, and an edge between two entities takes other words.
     """
     from . import relation_endpoints
 
-    definition = note_types.Basis(vault_root).resolve(value).note_type
     if definition is None or definition.role == relation_endpoints.ENTITY_ROLE:
         return False
     written = status or (definition.statuses[0] if definition.statuses else None)
@@ -19241,7 +19242,8 @@ def _note_generic_lines(
         configured = instances.configuration(vault_root)
         if configured is not None and configured["private"]:
             return None
-        if not _live_note_type(vault_root, arguments.get("note_type"), arguments.get("status")):
+        definition = note_types.Basis(vault_root).resolve_input(arguments.get("note_type")).note_type
+        if not _live_note_type(vault_root, definition, arguments.get("status")):
             return None
         registry = relation_registry_module.load_admitted(vault_root) or relation_registry_module.core_registry()
     except Exception:  # noqa: BLE001 - a type, assignment or registry that cannot be read is the commit's to judge
@@ -19293,7 +19295,10 @@ def _observation_generic_lines(
         rel_path = page_names_module.resolve_reference(vault_root, path)
         source, _guard = vault.read_guarded_text(vault_root, vault_root / rel_path)
         page = semantic_contract_module.build_page_state(vault_root, rel_path, source)
-        if page.status_class != "live" or not _live_note_type(vault_root, page.page_type, page.frontmatter.get("status")):
+        if page.status_class != "live":
+            return None
+        definition = note_types.Basis(vault_root).resolve(page.page_type).note_type
+        if not _live_note_type(vault_root, definition, page.frontmatter.get("status")):
             return None
         registry = relation_registry_module.load_for_page(vault_root, rel_path, page.frontmatter)
     except Exception:  # noqa: BLE001 - a page that cannot be named or read is the commit's to judge

@@ -1188,7 +1188,7 @@ def _resolve_note_rule(root: Path, fields: Mapping[str, str]) -> dict:
     if raw is None:
         raise AdoptionRunError("NOTE_TYPE_REQUIRED", "a note rule names the note_type its files become")
     try:
-        registered = note_types.Basis(root).resolve(raw).require()
+        registered = note_types.Basis(root).resolve_input(raw).require()
     except note_types.NoteTypeUnavailable as error:
         raise AdoptionRunError("NOTE_TYPE_UNAVAILABLE", str(error)) from error
     if registered is None:

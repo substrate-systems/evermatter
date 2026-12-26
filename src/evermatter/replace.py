@@ -35,6 +35,7 @@ from . import (
     indexes,
     lifecycle_statuses,
     memory_refs,
+    note_types,
     obsidian_links,
     page_ids,
     relation_review,
@@ -742,7 +743,11 @@ def replace(
         if isinstance(topic, str) and topic.strip()
     ]
     try:
-        semantic_writes.refuse_profile_supersession(root, old_parsed.frontmatter.get("type"), note_type)
+        basis = note_types.Basis(root)
+        successor = basis.resolve_input(note_type).note_type
+        semantic_writes.refuse_profile_supersession(
+            root, old_parsed.frontmatter.get("type"), successor.key if successor is not None else note_type, basis=basis,
+        )
     except semantic_writes.SemanticWriteError as error:
         # Nothing is missing from the call, so the refusal names no field; its reason names the call to make.
         raise ReplaceError(error.code, [], error.reason) from error
