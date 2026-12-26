@@ -180,6 +180,31 @@ async def test_the_census_counts_serving_cells_by_mode_and_last_outcome(caplog: 
     assert caplog.records == []
 
 
+async def test_the_census_names_the_reference_that_a_retry_needs(caplog: pytest.LogCaptureFixture) -> None:
+    """Defect: no log or runbook tells the operator the reference, so a failed cell cannot be named for a retry."""
+    own, attempt = "e" * 64, open_attempt()
+    failed = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_INTERRUPTED",
+                                         "retry_after": own}}).encode()
+    observations = {CELL: ClusterObservation(ready_pod_ip="10.42.0.9")}
+    memory = reconcile.LoopMemory()
+
+    async def logged(answer: bytes, **row) -> list[str]:
+        caplog.clear()
+        with caplog.at_level("INFO", logger="cellctl"):
+            await reconcile._vault_store_census(FakeClusterGateway(), [dataclasses.replace(fresh(), **row)],
+                                                observations, NOW, memory, answers={CELL: answer})
+        return [record.getMessage() for record in caplog.records if f"cell {CELL}" in record.getMessage()]
+
+    first, = await logged(failed)
+    assert f"retry reference {own}" in first
+    assert await logged(failed) == []
+    # The next attempt ends with the same outcome under a new reference: the row holds the newest one.
+    second, = await logged(failed, custody_observation=json.dumps({"store_attempt": attempt}))
+    assert f"retry reference {attempt['retry_after']}" in second
+    settled, = await logged(json.dumps({"vault_store": {"mode": "store", "last_outcome": "CELL_STORE_MIGRATED"}}).encode())
+    assert "retry reference none" in settled
+
+
 async def test_the_census_counts_the_recall_reads_answers_and_sends_no_request_of_its_own() -> None:
     """Defect: the census reads every serving cell's readiness a second time in a pass whose recall read already
     holds the answers."""

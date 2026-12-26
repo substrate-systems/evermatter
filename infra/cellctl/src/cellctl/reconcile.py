@@ -554,6 +554,7 @@ class LoopMemory:
     # (mode, last outcome), and the census last logged.
     vault_store_read_at: datetime | None = None
     vault_store_states: dict[str, tuple[str, str]] = field(default_factory=dict)
+    vault_store_retries: dict[str, str | None] = field(default_factory=dict)
     vault_store_logged: str | None = None
     recall_logged: tuple[list[str], list[str]] = field(default_factory=lambda: ([], []))
     # automate-cloud-releases D4: when to read again a cell's traffic history that
@@ -4011,6 +4012,11 @@ def _started_store_attempt(spec: CellManifestSpec) -> dict | None:
         f"cell-store-retry:{spec.store_restore_point}".encode("ascii")).hexdigest()}
 
 
+def _recorded_retry(attempt: dict | None, mode: str) -> str | None:
+    """The reference that the row's open attempt needs; None when the cell reports the mode that it asked for."""
+    return attempt["retry_after"] if attempt and mode != _STORE_TARGET_MODE[attempt["action"]] else None
+
+
 async def _store_migration_pins(
     cluster: ClusterGateway,
     cluster_config: ClusterConfig,
@@ -4041,7 +4047,7 @@ async def _store_migration_pins(
         action = cluster_config.store_migration_action(cell_id, mode)
         retry = cluster_config.store_migration_retry_after.get(cell_id)
         attempt = attempts.get(cell_id)
-        recorded = attempt["retry_after"] if attempt and mode != _STORE_TARGET_MODE[attempt["action"]] else None
+        recorded = _recorded_retry(attempt, mode)
         own = cell_readiness.store_retry_after(body)
         if action and not cell_readiness.store_attempt_allowed(body, outcome, retry, recorded):
             logger.warning("cellctl: cell %s starts no store %s: its last attempt is open and needs the operator's "
@@ -4064,7 +4070,7 @@ async def _vault_store_census(
     memory: LoopMemory, *, answers: dict[str, bytes] | None = None,
 ) -> None:
     """hosted-tenant-cell: read each serving cell's vault mode and cell-init's last outcome, log each cell whose
-    pair changed, and log the count of cells by mode and by outcome whenever it changes. A cell with no ready pod
+    pair or retry reference changed, and log the count of cells by mode and by outcome whenever it changes. A cell with no ready pod
     or no answer counts as unread and keeps its last logged pair.
 
     ``answers`` are the readiness answers that the recall read took this pass: the census counts them and sends no
@@ -4084,11 +4090,17 @@ async def _vault_store_census(
             except Exception as error:  # noqa: BLE001 - every cell then counts as unread
                 logger.error("cellctl: no vault store block could be read: %s", _describe_error(error))
     read = {cell_id: cell_readiness.vault_store_state(answers[cell_id]) for cell_id in addresses if cell_id in answers}
+    attempts = _store_attempts(rows)
+    # What the operator writes in storeMigrationRetryAfter to permit one more attempt on the cell.
+    retries = {cell_id: _recorded_retry(attempts.get(cell_id), state[0])
+               or cell_readiness.store_retry_after(answers[cell_id]) for cell_id, state in read.items()}
     for cell_id, state in sorted(read.items()):
         before = memory.vault_store_states.get(cell_id)
-        if state != before:
-            logger.info("cellctl: cell %s vault mode %s, last store outcome %s (was %s)", cell_id, *state,
-                        "unread" if before is None else f"{before[0]}, {before[1]}")
+        if state != before or retries[cell_id] != memory.vault_store_retries.get(cell_id):
+            logger.info("cellctl: cell %s vault mode %s, last store outcome %s, retry reference %s (was %s)", cell_id,
+                        *state, retries[cell_id] or "none", "unread" if before is None else f"{before[0]}, {before[1]}")
+    memory.vault_store_retries = {cell_id: retry for cell_id, retry in (memory.vault_store_retries | retries).items()
+                                  if cell_id in serving}
     memory.vault_store_states = {cell_id: memory.vault_store_states[cell_id] for cell_id in serving
                                  if cell_id in memory.vault_store_states} | read
     modes = Counter(state[0] for state in read.values())
