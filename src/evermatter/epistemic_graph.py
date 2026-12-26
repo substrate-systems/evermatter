@@ -11734,7 +11734,9 @@ class EpistemicGraphIndex:
             # Without a re-derived page, the stored rows already are the reader's view.
             rederived = view.changed_sources() if keep is not None else set()
             if rederived:
-                candidates = [row for row in candidates if row[2][0] not in rederived]
+                candidates = [
+                    row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                ]
                 for page in sorted(rederived):
                     for index, edge in enumerate(view.authored_edges(page) or ()):
                         src_path = view.node_path(str(edge["src_key"]))
@@ -12181,7 +12183,9 @@ class EpistemicGraphIndex:
                                 if keep(source) and view.authored_edges(source) is not None:
                                     rederived.add(source)
                 if rederived:
-                    candidates = [row for row in candidates if row[2][0] not in rederived]
+                    candidates = [
+                        row for row in candidates if row[2][0] not in rederived or _is_stored_relationship(row[3])
+                    ]
                     for page in sorted(rederived):
                         view._check()
                         for index, authored in enumerate(view.authored_edges(page) or ()):
@@ -18785,6 +18789,11 @@ class GraphView:
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
                     return None
+                metadata.update(
+                    parent_generation=parent.metadata.get("parent_generation"),
+                    parent_source_hash=parent.metadata.get("parent_source_hash"),
+                    parser_version=parent.metadata.get("parser_version"),
+                )
             occurrence = metadata.get("occurrence_key")
             unit = parent.structure.unit(str(occurrence)) if occurrence else None
             if occurrence and unit is None:
@@ -19213,7 +19222,7 @@ class GraphView:
         return edges
 
     def page_edges(self, rel_path: str) -> list[dict[str, Any]] | None:
-        """`rel_path`'s link edges in the reader's view, or `None` when unchanged."""
+        """The link edges that replace rows in the frontier's indexed graph stream."""
         edges = self.authored_edges(rel_path)
         if edges is None:
             return None
@@ -19298,14 +19307,17 @@ class GraphView:
                             edge.review_evidence or {}, ensure_ascii=False, sort_keys=True,
                         ))
                     rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
-                # Name mentions come from the vault-wide name index, not from the reader's view of
-                # links, so the page's stored rows carry through, after its written edges as stored.
+                # Name mentions come from the name index. Stored unit links stay in the indexed
+                # adjacency streams, so re-deriving text links never spends their inspection budget.
                 stored_edges = trusted_source(self.conn, "graph_edges")
-                rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
-                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e WHERE e.source_path = ? "
-                    f"AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                with closing(self.conn.execute(
+                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e "
+                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
                     (rel_path,),
-                ))
+                )) as mentions:
+                    for row in mentions:
+                        self._check()
+                        rows.append(_edge_row_to_dict(row))
                 if prepared is not None:
                     prepared.guard.recheck(self.vault_root)
                 self._evidence[rel_path] = evidence
@@ -19670,13 +19682,20 @@ def _merge_rederived(
         while at < len(keys) and keys[at] < key:
             yield added[keys[at]]
             at += 1
-        if row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS:
+        if (
+            row.get("source_path") in affected and row.get("origin") in _RESOLVED_LINK_ORIGINS
+            and not _is_stored_relationship(row)
+        ):
             continue
         if at < len(keys) and keys[at] == key:
             at += 1
         yield row
     yield from (added[key] for key in keys[at:])
     return cut
+
+
+def _is_stored_relationship(edge: dict[str, Any]) -> bool:
+    return bool((edge.get("metadata") or {}).get("stored_relationship"))
 
 
 #: Rows per statement of a seed's derived seek: a larger page no longer speeds a withheld seek
@@ -19807,9 +19826,10 @@ def _neighbor_rows(
             affected.update(view.inbound_sources(page))
     positioned: dict[str, list[tuple[Any, ...]]] = {
         direction: [
-            ((source_path, rowid), seed_key, other_path, _edge_row_to_dict(edge_row))
+            ((source_path, rowid), seed_key, other_path, edge)
             for source_path, rowid, seed_key, other_path, *edge_row in batch
-            if source_path not in affected
+            for edge in (_edge_row_to_dict(edge_row),)
+            if source_path not in affected or _is_stored_relationship(edge)
         ]
         for direction, batch in batches.items()
     }
