@@ -10,7 +10,7 @@ cat >> native/test_cell_meaning.py <<'PY'
 
 @pytest.mark.timeout(1400)
 def test_scale(vault_root, engine, owners_searches, monkeypatch):
-    from evermatter import epistemic_graph as graph, find_corpus, lexstore
+    from evermatter import epistemic_graph as graph, find_corpus, lexstore, memory_refs
     from evermatter.collection_store import connection
     import os, hashlib
     from pathlib import Path
@@ -54,6 +54,9 @@ def test_scale(vault_root, engine, owners_searches, monkeypatch):
                         rows = lexstore.page_rows(root,path,body,page=page,state=None,mtime_ns=int(mtime*1e9),
                                                   in_kb=True,in_vault=True,owner_type_basis=basis)
                         lexstore.write_page_rows(store,rows)
+                        identity = memory_refs.identity_row(root,path,body)
+                        assert identity is not None
+                        memory_refs.replace_identity_row(store,path,identity)
                         saved(path=path,body=body,sha256=sha,size=len(body),frontmatter_json=json.dumps(dict(type="insight",title=title)))
                         manifest(path=path,sha256=sha,size=len(body))
                         disk.execute("insert into chunks values(?,0,?,?,?)",(path,text,vec.tobytes(),mtime))
@@ -63,11 +66,12 @@ def test_scale(vault_root, engine, owners_searches, monkeypatch):
                                            anchor="page",title=title,text=title,source_hash=sha,page_type=page.page_type))
                 graph._bump_generation(store)
             counts = disk.execute("select count(distinct file_path), count(*) from chunks").fetchone()
-            checked, covered = store.execute("""SELECT count(*), count(g.node_key) FROM store_pages p
+            checked, covered, identified = store.execute("""SELECT count(*), count(g.node_key), count(ids.path) FROM store_pages p
                 LEFT JOIN graph_nodes g ON p.path=g.path AND g.kind='file' AND g.source_hash=p.sha256
+                LEFT JOIN identities ids ON ids.path=p.path
                 WHERE p.path GLOB ? AND p.path != ?""", (f"{INSIGHTS}/Reading *.md",anchor)).fetchone()
-            print("CELL scale", size, "pages/chunks",counts,"graph",covered,checked,flush=True)
-            assert counts[0] == size and covered == checked and checked >= size - n
+            print("CELL scale", size, "pages/chunks",counts,"graph and identity",covered,identified,checked,flush=True)
+            assert counts[0] == size and covered == identified == checked and checked >= size - n
 
     async def scenario(client, reader, log):
         root = vault_root
@@ -75,6 +79,7 @@ def test_scale(vault_root, engine, owners_searches, monkeypatch):
         await prepare(client,root,{anchor:contents("Reading 0","kelp stone wall")})
         assert (await asyncio.to_thread(engine_search,reader,root,{"query":"lantern"})).served
         queries = [{"query": f"lantern pilot {n}", "limit": 5} for n in range(80)]
+        outcomes = []
         for size in (500,10000,30000):
             await asyncio.to_thread(enlarge,root,size,anchor)
             measured = {"rust":[], "python":[]}
@@ -110,7 +115,8 @@ def test_scale(vault_root, engine, owners_searches, monkeypatch):
             for which, times in measured.items():
                 if times:
                     print("CELL", size, which, "n",len(times),"median/p95/max", *(round(float(x),2) for x in np.percentile(times,[50,95,100])), "peak sampled RSS worker/engine/combined MiB", *(round(max(func(v) for v in peaks[which]),1) for func in (lambda v:v[0],lambda v:v[1],sum)), flush=True)
-            assert wrong == 0 and equal == 40, fall
+            outcomes.append((size,wrong,equal))
+        assert all(wrong == 0 and equal == 40 for _,wrong,equal in outcomes), outcomes
     with cell(vault_root,engine,monkeypatch,embedding_index.EmbeddingIndex.DISK_BLOCK_ROWS):
         owners_searches(scenario)
 PY
