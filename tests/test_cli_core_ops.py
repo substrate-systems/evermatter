@@ -679,9 +679,47 @@ def test_a_command_prints_plain_text_for_a_person(result, op, capsys) -> None:
 def test_plain_text_keeps_every_other_character(capsys) -> None:
     from evermatter.__main__ import _print_human
 
-    _print_human([{"path": "Notes/Über.md", "title": f"{_CODED}\t東京 \N{PARTY POPPER}"}])
+    _print_human([{"path": "Notes/Über.md", "title": f"{_CODED} 東京 \N{PARTY POPPER}"}])
 
-    assert capsys.readouterr().out == f"Notes/Über.md  {_SHOWN}\t東京 \N{PARTY POPPER}\n"
+    assert capsys.readouterr().out == f"Notes/Über.md  {_SHOWN} 東京 \N{PARTY POPPER}\n"
+
+
+#: A saved text that would add a line of its own to a list, and move the rest of it to the next column.
+_BROKEN = "Plan\n2. [HIGH] other\tend"
+
+
+@pytest.mark.parametrize(
+    ("result", "op", "lines"),
+    [
+        ([{"path": f"{_BROKEN}.md", "title": _BROKEN}], None, 1),
+        ({"user_summary": "Found 1.", "hits": [{"path": "a.md", "title": _BROKEN}], "notice": _BROKEN}, None, 2),
+        ({"hits": [{"path": "a.md", "title": _BROKEN}], "referents": {"resolved": [{"title": _BROKEN}]}}, None, 2),
+        ({"path": _BROKEN, "ref": "r", "state": "updated"}, "triage_memory", 3),
+    ],
+)
+def test_a_saved_text_stays_on_its_line_for_a_person(result, op, lines, capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human(result, op=op)
+    out = capsys.readouterr().out
+
+    assert "Plan 2. [HIGH] other end" in out
+    assert len(out.splitlines()) == lines and "\t" not in out
+
+
+def test_the_proposal_of_access_rules_keeps_a_folder_name_on_its_line() -> None:
+    from evermatter import personalize
+
+    lines: list[str] = []
+    proposal = personalize.FolderProposal(
+        folder=_BROKEN, classification=personalize.CLASS_READONLY, reason="r", files=1, markdown=1, binary=0, junk=0,
+        already_configured=None)
+    report = personalize.PersonalizeReport(
+        vault="v", access_path="_access.yaml", proposals=(proposal,), add_readonly=(_BROKEN,), add_excluded=(),
+        wrote=False, cap_omitted=0)
+    personalize._render_proposals(report, lines.append)
+
+    assert lines == [f"  Plan 2. [HIGH] other end/  -> {personalize.CLASS_READONLY}  (r)"]
 
 
 @pytest.mark.parametrize("as_json", [False, True])

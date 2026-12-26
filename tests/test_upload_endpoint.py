@@ -771,6 +771,10 @@ OWN_PAGE = {"sec-fetch-site": "same-origin", "origin": "https://kb.example"}
         pytest.param({}, 201, id="command-line"),
         pytest.param(OWN_PAGE, 201, id="own-page"),
         pytest.param({"origin": "https://kb.example"}, 201, id="own-page-by-origin"),
+        pytest.param({"origin": "https://kb.example:443"}, 201, id="own-page-by-origin-with-its-port"),
+        pytest.param({"origin": "http://kb.example"}, 401, id="own-name-without-tls"),
+        pytest.param({"origin": "https://kb.example:8443"}, 401, id="own-name-on-another-port"),
+        pytest.param({"origin": "https://kb.example:port"}, 401, id="own-name-with-a-broken-port"),
         pytest.param({"sec-fetch-site": "cross-site", "origin": "https://other.example"}, 401, id="other-site"),
         pytest.param({"sec-fetch-site": "same-site", "origin": "https://pages.kb.example"}, 401, id="sibling-name"),
         pytest.param({"origin": "https://other.example"}, 401, id="other-site-by-origin"),
@@ -801,8 +805,11 @@ def test_cf_access_uploads_come_from_the_services_own_page_or_no_page(
                 headers={**credential, **browser},
             ).status_code
         answer = client.post(path, headers={**credential, **browser, "tus-resumable": "1.0.0"})
-        # Past the credential, a session still needs its length and destination.
-        return answer.status_code if answer.status_code == 401 else 201
+        if answer.status_code == 401:
+            return 401
+        # Past the credential, a session asks for its length and destination, which this request leaves out.
+        assert (answer.status_code, "INVALID_UPLOAD" in answer.text) == (400, True), answer.text
+        return 201
 
     assert send({"cf-access-jwt-assertion": "fake.jwt.token"}) == status
     if status == 401:

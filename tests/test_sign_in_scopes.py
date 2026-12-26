@@ -108,12 +108,14 @@ async def test_an_app_writes_when_its_sign_in_allows_it(service: remote._Harness
 
     async with remote._client(service) as client:
         listed = await _ask(client, bearer, operation="list", path=NOTES)
-        checked = await _ask(client, bearer, validate_only=True, **create)
+        checked = await _ask(client, bearer, operation="create", path=f"{NOTES}/checked.md", content="# Checked\n\nText.\n",
+                             validate_only=True)
         created = await _ask(client, bearer, **create)
         deleted = await _ask(client, bearer, operation="delete", path=f"{NOTES}/kept.txt", confirm=True)
 
     assert "kept.txt" in listed
-    assert "SIGN_IN_READS_ONLY" not in listed + checked
+    assert "PLACEHOLDER" in checked and "SIGN_IN_READS_ONLY" not in listed + checked, checked
+    assert not (vault / NOTES / "checked.md").exists()
     assert (made.exists(), kept.exists()) == ((True, False) if _WRITES[how] else (False, True)), (created, deleted)
     if not _WRITES[how]:
         for refused in (created, deleted):

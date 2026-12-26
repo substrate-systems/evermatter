@@ -59,6 +59,18 @@ def verified_claims(
         return None
 
 
+def _origin_of(address: str) -> tuple[str, str, int | None] | None:
+    """The scheme, host and port of an address, None when it names no origin. A port left out is the scheme's own."""
+    try:
+        parts = urlsplit(address.strip().lower())
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.scheme or not parts.hostname:
+        return None
+    return parts.scheme, parts.hostname, port or {"http": 80, "https": 443}.get(parts.scheme)
+
+
 def from_another_site(headers: Mapping[str, str]) -> bool:
     """Whether a browser says that a page of another site sent this request.
 
@@ -73,8 +85,8 @@ def from_another_site(headers: Mapping[str, str]) -> bool:
     origin = headers.get("origin")
     if origin is None:
         return False
-    own = urlsplit(os.environ.get("EVERMATTER_BASE_URL", "").strip().lower())
-    return origin.strip().lower() != f"{own.scheme}://{own.netloc}"
+    asking = _origin_of(origin)
+    return asking is None or asking != _origin_of(os.environ.get("EVERMATTER_BASE_URL", ""))
 
 
 def verify(token: str | None, *, jwks_client, team_domain: str, audience: str) -> bool:

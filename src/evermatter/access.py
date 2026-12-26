@@ -649,9 +649,21 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     return _one_spelling(rel if below is None else "/".join(below))
 
 
+def _place(entry: str) -> str:
+    return entry.replace("\\", "/").strip("/")
+
+
+def _within(entry: str, places: set[str]) -> bool:
+    """Whether the folder that `entry` names, or one around it, is in `places`: one lookup for each level of the path."""
+    place = _place(entry)
+    while place and place not in places:
+        place = place.rpartition("/")[0]
+    return bool(place)
+
+
 def _under(prefix: str, kb_rel: str) -> bool:
     """True if `kb_rel` is the subtree `prefix` or anything inside it."""
-    p = prefix.replace("\\", "/").strip("/")
+    p = _place(prefix)
     return bool(p) and (kb_rel == p or kb_rel.startswith(p + "/"))
 
 
@@ -815,10 +827,10 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
         return (f"the new text of `{ACCESS_FILENAME}` has a fault: {after.fault}. Correct it, and keep every entry that "
                 f"the file has now. {PERSON_OPENS}")
     _fingerprint, now, fail_closed = _policy_state(root)
-    closed = layout.read_selectors(tuple(after.tiers["excluded"]))
-    held = closed + layout.read_selectors(tuple(after.tiers["readonly"]))
+    closed = {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["excluded"]))}
+    held = closed | {_place(entry) for entry in layout.read_selectors(tuple(after.tiers["readonly"]))}
     if fail_closed or any(
-        entry and not any(_under(folder, entry) for folder in kept)
+        entry and not _within(entry, kept)
         for tier, kept in (("excluded", closed), ("readonly", held))
         for entry in layout.read_selectors(tuple(now[tier]))
     ):

@@ -646,6 +646,15 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
             **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
 
 
+def one_line(value: Any) -> Any:
+    """`value` with a space for each control character of its texts, so that a stored title or path fills one line."""
+    if isinstance(value, str):
+        return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
+    if isinstance(value, Mapping):
+        return {key: one_line(item) for key, item in value.items()}
+    return [one_line(item) for item in value] if isinstance(value, (list, tuple)) else value
+
+
 def person_fate(err: Mapping[str, Any]) -> str | None:
     """A refused save's fate for a person at a terminal: the shared sentence, then the reference it is kept under.
 

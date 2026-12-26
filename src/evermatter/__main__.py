@@ -6019,6 +6019,8 @@ def _print_adopt_human(result: dict) -> None:
 
 @_plain_output()
 def _print_human(result, *, op: str | None = None) -> None:
+    from .cli_ops import one_line
+
     specialized_op = op in {"adopt", "adopt_vault", "review_memory", "triage_memory"}
     if specialized_op and isinstance(result, dict):
         # A committed write answers with an outcome sentence; its leaf is under `diagnostics`.
@@ -6037,13 +6039,13 @@ def _print_human(result, *, op: str | None = None) -> None:
             print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
             return
     if op in {"adopt", "adopt_vault"} and isinstance(result, dict):
-        _print_adopt_human(result)
+        _print_adopt_human(one_line(result))
         return
     if op == "review_memory" and isinstance(result, dict) and "items" in result:
-        _print_review_human(result)
+        _print_review_human(one_line(result))
         return
     if op == "triage_memory" and isinstance(result, dict):
-        _print_triage_human(result)
+        _print_triage_human(one_line(result))
         return
     if isinstance(result, dict) and isinstance(result.get("hits"), list) and "user_summary" in result:
         # A search reply: the human view lists the hits and then prints the notice;
@@ -6051,7 +6053,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         rest = {key: value for key, value in result.items() if key not in {"user_summary", "notice"}}
         _print_human(rest["hits"] if set(rest) == {"hits"} else rest, op=op)
         if isinstance(result.get("notice"), str):
-            print(f"note: {result['notice']}")
+            print(f"note: {one_line(result['notice'])}")
         return
     if (
         isinstance(result, dict)
@@ -6063,7 +6065,7 @@ def _print_human(result, *, op: str | None = None) -> None:
         )
     ):
         _print_human(result["hits"], op=op)
-        referents = result["referents"]
+        referents = one_line(result["referents"])
         resolved = ", ".join(
             str(item.get("title") or item.get("path") or "")
             for item in referents.get("resolved") or []
@@ -6083,8 +6085,7 @@ def _print_human(result, *, op: str | None = None) -> None:
             return
         for item in result:
             if isinstance(item, dict) and "path" in item:
-                title = item.get("title") or ""
-                print(f"{item['path']}  {title}".rstrip())
+                print(one_line(f"{item['path']}  {item.get('title') or ''}").rstrip())
             else:
                 print(json.dumps(item, ensure_ascii=False, default=str))
     else:

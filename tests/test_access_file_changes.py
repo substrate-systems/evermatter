@@ -39,14 +39,22 @@ def _asked(vault: Path, surface: str, call: tuple[str, dict[str, Any]]) -> str:
 
 
 _CLOSED = "  - Notes/Closed\n"
+#: Each change, a folder that it closes or protects, and the tier of that folder afterwards.
 _ADDS = {
-    "a folder in the last list": _file("append", path=RULES_FILE, content="  - Notes/Later\n"),
-    "a list of its own": _file("append", path=RULES_FILE, content="excluded:\n  - Notes/Later\n"),
+    "a folder in the last list": (
+        _file("append", path=RULES_FILE, content="  - Notes/Later\n"), "Notes/Later", access.TIER_READONLY),
+    "a list of its own": (
+        _file("append", path=RULES_FILE, content="excluded:\n  - Notes/Later\n"), "Notes/Later", access.TIER_EXCLUDED),
+    "a folder in the first list": (
+        _save(RULES.replace(_CLOSED, f"{_CLOSED}  - Notes/Later\n")), "Notes/Later", access.TIER_EXCLUDED),
+    "the folder around it": (
+        _save(RULES.replace("Sources/Articles/Closed", "Sources/Articles")), "Sources/Articles", access.TIER_EXCLUDED),
+    "a stricter list": (_save(RULES.replace("readonly:\n", "")), "Notes/Frozen", access.TIER_EXCLUDED),
+}
+#: Changes of the text alone.
+_REWORDS = {
     "a comment": _file("append", path=RULES_FILE, content="# note\n"),
-    "a folder in the first list": _save(RULES.replace(_CLOSED, f"{_CLOSED}  - Notes/Later\n")),
     "another spelling of the entry": _save(RULES.replace(_CLOSED, f"  - {NOTES}/Closed/\n")),
-    "the folder around it": _save(RULES.replace("Sources/Articles/Closed", "Sources/Articles")),
-    "a stricter list": _save(RULES.replace("readonly:\n", "")),
 }
 _OPENS = {
     "without the entry": _save(RULES.replace(_CLOSED, "")),
@@ -74,11 +82,27 @@ _EDITS = {
 }
 
 
+@pytest.mark.parametrize("surface", TOOLS)
 @pytest.mark.parametrize("added", _ADDS)
-def test_a_tool_adds_a_folder_to_the_access_file(ruled: Path, added: str) -> None:
-    answer = _asked(ruled, "mcp", _ADDS[added])
+def test_a_tool_adds_a_folder_to_the_access_file(ruled: Path, added: str, surface: str) -> None:
+    call, folder, tier = _ADDS[added]
+    page = f"{KB}/{folder}/page.md"
+    before = access.access_tier(ruled, page)
+    answer = _asked(ruled, surface, call)
+
+    assert (before != tier, access.access_tier(ruled, page)) == (True, tier), answer
+    _still_ruled(ruled)
+
+
+@pytest.mark.parametrize("reworded", _REWORDS)
+def test_a_tool_may_reword_the_access_file(ruled: Path, reworded: str) -> None:
+    answer = _asked(ruled, "mcp", _REWORDS[reworded])
 
     assert (ruled / RULES_FILE).read_text(encoding="utf-8") != RULES, answer
+    _still_ruled(ruled)
+
+
+def _still_ruled(ruled: Path) -> None:
     assert access.access_tier(ruled, f"{NOTES}/Closed/hidden.md") == access.TIER_EXCLUDED
     assert access.access_tier(ruled, f"{NOTES}/Frozen/deep/still.md") != access.TIER_READ_WRITE
 
