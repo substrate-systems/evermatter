@@ -12,10 +12,13 @@
 - [x] 2.3 Replace PyMuPDF with pypdfium2 (text, rendering, information dictionary, encryption) and pypdf (XMP packet) in extraction, document identity, the doctor's profile detection and dependency check, and deployment provenance; keep the memory-exhaustion outcome where the parent can tell it.
 - [x] 2.4 Port the tests and fixture builder that need PyMuPDF; confirm no new skipped tests.
 - [x] 2.5 Compare PDF extraction before and after on public text, scanned, mixed, user-password, owner-only-password, damaged and XMP-bearing PDFs; record characters, page markers, OCR page counts, refusal reasons and time per file.
-- [x] 2.6 Replace pillow-heif with pi-heif.
+- [x] 2.6 Replace pillow-heif with pi-heif (superseded by 2.10).
 - [x] 2.7 Build a decode-only LGPL FFmpeg with dav1d, and PyAV against it, in the image builder; keep the PyAV version bound; prove decoder parity with the old wheel and the audio, video-frame, preview and metadata paths in the built image; record the FFmpeg source and configure flags in the notices.
 - [x] 2.8 Add a per-release check of the published images' Python distribution licences with an off-the-shelf tool against SPDX identifiers.
 - [x] 2.9 List the shared libraries in every published image (lean, ml, cuda, cloud, cellctl) with their licences, with the operating-system layer in its own section; record the result.
+- [x] 2.10 Build a decode-only libheif (1.23.7 or newer) and libde265 (1.1.3 or newer), and pillow-heif against them, for the images that read HEIC, and install the pillow-heif wheel everywhere else; compare the pixels of both with pi-heif 1.4.0; run the build's own check in every one of those image builds.
+- [x] 2.11 Compare the libraries that the images build from source with their makers' releases once a day, FFmpeg within its major version.
+- [ ] 2.12 List the shared libraries of the eight images that D7 names again, from the first release that carries 2.10.
 
 ## 3. Licence cut (at the rename, or at the first commercial release if earlier)
 
