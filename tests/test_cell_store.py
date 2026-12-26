@@ -183,20 +183,18 @@ def test_a_vault_with_a_sync_plugin_migrates_on_a_cell_and_still_refuses_locally
     assert not found.verified and "remotely-save" in found.reason
 
 
-def test_a_whole_vault_import_into_a_moved_cell_is_refused_before_anything_moves(cell, tmp_path, monkeypatch):
+def test_a_whole_vault_import_into_a_moved_cell_is_refused_before_anything_moves(cell, monkeypatch):
     """Defect: a restored archive replaces a store vault with files, silently or after the first rename."""
     root, host = cell
-    archive = tmp_path / "staging"
-    shutil.copytree(root, archive)
     step(root, host, f"migrate:{FIRST}", monkeypatch)
-    before = sorted(path.relative_to(root.parent) for path in root.parent.rglob("*"))
-    request = cloud_import_job.CloudImportRequest.model_construct(import_id="0" * 32, kind="restore")
+    before = sorted(path.relative_to(root) for path in root.rglob("*"))
+    request = cloud_import_job.CloudImportRequest.model_construct(import_id="11111111-1111-4111-8111-111111111111", kind="restore", cell_id=CELL)
 
     with pytest.raises(cloud_import.ArchiveRefused) as refused:
-        cloud_import_job._restore(root, archive, request)
+        cloud_import_job.run_import(request, root, lambda: pytest.fail("the archive was fetched"))
 
     assert refused.value.code == "IMPORT_REPLACES_STORE_VAULT" and "nothing was changed" in refused.value.member
-    assert sorted(path.relative_to(root.parent) for path in root.parent.rglob("*")) == before
+    assert sorted(path.relative_to(root) for path in root.rglob("*")) == before
     assert mode.store_mode_active(root)
 
 
