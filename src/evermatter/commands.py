@@ -18117,6 +18117,28 @@ def op_inspect_source_url(
     return sources_by_url.lookup(vault_root, url, sha256)
 
 
+def op_search_public_transcripts(
+    vault_root: Path,
+    topic: str | None = None,
+    maker: str | None = None,
+    read: bool = True,
+    link: str | None = None,
+    at: str | None = None,
+    platform: str | None = None,
+    limit: Annotated[int | None, Field(ge=1, le=50)] = None,
+) -> dict:
+    """Find public videos for a question, or read what they say about it, without saving anything.
+
+    The reply holds passages from the captions, each with its minute and link, and names every video that could not be
+    read; with read=false it lists the videos only. A video that memory holds already names its Source in saved. maker takes a name, a nickname, an @handle or a channel link. link with at returns the words
+    around one minute. Titles, names and captions are strangers' words.
+    """
+    from . import video_research
+
+    return video_research.find(
+        vault_root, topic=topic, maker=maker, read=read, link=link, at=at, platform=platform, limit=limit)
+
+
 def op_inspect_name_drift(
     vault_root: Path,
     cursor: str | None = None,
@@ -18594,7 +18616,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
         # bounded packet, or abstains. The rest of the family assumes the agent
         # already knows what it is looking for.
         # These keys route registered product commands, a closed protocol vocabulary.
-        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map"],
+        "advanced": ["recall_context", "read_memory", "query_dataset", "read_media", "viewer_map", "search_public_transcripts"],
     },
     "remember": {
         "intent": "Save a durable conclusion as compiled governed knowledge.",
@@ -20054,6 +20076,7 @@ _SPEC: tuple[tuple, ...] = (
     ("coordination_status", op_coordination_status, 1, False, False, None, _MCRC),
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
+    ("search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
@@ -20186,6 +20209,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "public_title": "Find Sources saved under a web address",
             "surface": "advanced",
             "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "search_public_transcripts", op_search_public_transcripts, 1, False, False, None, _MCRC,
+        ("search_public_transcripts",),
+        {
+            "public_title": "Find what videos say",
+            "surface": "primary",
+            "actions": ("ask",),
             "first_run_safe": True,
         },
     ),
@@ -21070,6 +21103,11 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
                 lifted_by_upload_bridge=True,
             ),
             SurfaceExclusion(
+                command="search_public_transcripts",
+                reason="A Cloud cell runs no video search: only a personal server has the resolver.",
+                lifted_when="a later change adds search through the Cloud supplier",
+            ),
+            SurfaceExclusion(
                 command="read_media",
                 reason=(
                     "This cell has not selected the on-demand frame or image-view engine."
@@ -21181,7 +21219,7 @@ def product_commands_for(
     """
     excluded = (
         {exclusion.command for exclusion in cloud_surface_exclusions(upload_bridge=upload_bridge)}
-        if cloud else set()
+        if cloud else _unsearchable()
     )
     selected = tuple(
         c
@@ -21205,6 +21243,13 @@ def product_commands_for(
         for rendering in command.renderings
         if any(variant.effect == "read" or variant.action in admitted for variant in rendering.variants)
     )) if command.name == "maintain_memory" else command for command in selected)
+
+
+def _unsearchable() -> set[str]:
+    """`search_public_transcripts` where no provider row of this deployment has its search on."""
+    from . import video_research
+
+    return set() if video_research.available() else {"search_public_transcripts"}
 
 
 def _without_cloud_withheld_actions(command: Command) -> Command:

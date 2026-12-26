@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import itertools
+import re
+from collections.abc import Callable
 from functools import cached_property
 from http.cookiejar import Cookie
 from pathlib import Path
@@ -115,11 +118,13 @@ def new_downloader(options: dict[str, Any], cookies: tuple | None, *, cookieless
 
 def resolve(
     url: str, extractor_key: str, cookies: tuple | None, *, options: dict[str, Any] | None = None,
-    expected_id: str | None = None,
+    expected_id: str | None = None, on_refusal: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """The unprocessed result. A service read pins the extractor and requires a direct result for the checked item."""
     if expected_id is not None:
         ydl = new_downloader(options or {}, None, cookieless=True)
+        if on_refusal is not None:
+            _note_refusals(ydl.get_info_extractor(extractor_key), on_refusal)
         info = ydl.extract_info(url, download=False, process=False, ie_key=extractor_key)
         if (
             not isinstance(info, dict)
@@ -152,6 +157,33 @@ def resolve(
             }
         info = ydl.extract_info(info["url"], download=False, process=False, ie_key=extractor_key)
     raise LinkSaveError("OTHER_PROVIDER")
+
+
+def _note_refusals(extractor: Any, on_refusal: Callable[[], None]) -> None:
+    """Call `on_refusal` when the site withholds the item. With `ignore_no_formats_error` yt-dlp only warns there.
+
+    Every refusal passes through `raise_no_formats`. The stream list says nothing about it, because yt-dlp adds
+    preview images to that list after the refusal.
+    """
+    refuse = extractor.raise_no_formats
+
+    def noted(*args: Any, **kwargs: Any) -> Any:
+        on_refusal()
+        return refuse(*args, **kwargs)
+
+    extractor.raise_no_formats = noted
+
+
+def listing(address: str, extractor_key: str, options: dict[str, Any], limit: int) -> tuple[dict[str, Any], list[Any]]:
+    """One listing page: what it states about itself, and at most `limit` flat entries. No entry is opened."""
+    extractor = yt_dlp.extractor.get_info_extractor(extractor_key)
+    ydl = new_downloader(
+        {**options, "allowed_extractors": [f"^{re.escape(extractor.IE_NAME.lower())}$"], "extract_flat": True}, None, cookieless=True)
+    page = ydl.extract_info(address, download=False, process=False, ie_key=extractor_key)
+    if not isinstance(page, dict) or page.get("_type") != "playlist":
+        raise LinkSaveError("RESOLVE_FAILED", "the extractor did not return a listing")
+    entries = list(itertools.islice(page.get("entries") or (), limit))
+    return {key: value for key, value in page.items() if key != "entries"}, entries
 
 
 #: Zero-width space and byte order mark, which styled tracks scatter through their lines. The joiners U+200C and

@@ -936,6 +936,7 @@ PLANS = CommandOperations(
 # A missing field list is used only for a singleton that carries its complete signature.
 _TOOL_HELP = {
     "bootstrap": ("read", "Read setup and status", "Read instructions, saved engagement settings or writer status. The writer-status operation works without building instructions."),
+    "search_public_transcripts": ("read", "Search what public videos say", "Find what is said in public videos, or list the videos, without saving."),
     "read_memory": ("read", "Read memory", "Read a page or view, or the complete bounded graph with coverage and counts."),
     "browse_memory": ("read", "Browse memory", "Browse folders, list files or trash, or preview file reclassification without writing."),
     "prepare_note": ("read", "Prepare a note", "Prepare a sourced compilation draft or validate an observation without writing."),
@@ -992,6 +993,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "search_public_transcripts": (None, (_row("find", "search_public_transcripts"),)),
     "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
     "inspect_capture_erasure_policy": (None, (_row("erasure_policy", "read_memory"),)),
     "reserve_source_capture": (None, (_row("reserve_capture", "reserve_capture", verb="saved"),)),

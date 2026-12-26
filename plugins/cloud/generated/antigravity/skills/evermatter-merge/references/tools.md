@@ -191,8 +191,8 @@ it. Never ask the person to run `evermatter save` for a video before this call h
 3. Repeat the reply's `user_summary` to the person, then follow its `outcome`.
 4. `saved_text_only`: the video's details and its captions are kept as a text document with timed lines.
    The video file is not kept, and nobody watched or listened to it. Read the Source with `read_page`.
-5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and what the site
-   states about the video. Tell the person what `reason` says, never that the video was transcribed. A later
+5. `saved_link_only`, with `details`: no captions could be read. The Source holds the link and, for a public
+   video, what the site states about it. Tell the person what `reason` says, never that the video was transcribed. A later
    save of the same address reads the video again and files its captions beside that record.
 6. `parts` says what each part of the video is. `captions` and `comments` each hold a `state`: `present`,
    `pending`, `failed`, `unavailable` or `not_fetched`. A `failed` or `not_fetched` part carries a `reason` and a

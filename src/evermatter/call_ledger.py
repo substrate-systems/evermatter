@@ -239,7 +239,14 @@ def _clip(value: object) -> str:
 _LENGTH_ONLY_ARG_NAMES = frozenset({"conversation", "people"})
 
 
-def _argument_shape(arguments: dict[str, Any]) -> tuple[list[str], dict[str, dict], bool]:
+#: The tool whose text arguments are recorded by length only, whatever they are called: a short question about a video
+#: can be confirmed by guessing. Other tools have arguments of the same names, and their rows keep the hash.
+_LENGTH_ONLY_TOOL = "search_public_transcripts"
+# nosemgrep: ep-word-set -- argument names that the tool schema fixes, not vocabulary.
+_LENGTH_ONLY_TOOL_ARGS = frozenset({"topic", "maker", "link", "at"})
+
+
+def _argument_shape(arguments: dict[str, Any], tool: str | None = None) -> tuple[list[str], dict[str, dict], bool]:
     """Names, byte length, and sha256 per argument (length only for
     `_LENGTH_ONLY_ARG_NAMES`). Never a value.
 
@@ -268,7 +275,8 @@ def _argument_shape(arguments: dict[str, Any]) -> tuple[list[str], dict[str, dic
         key = f"arg{index}" if private else _clip(name)
         clipped_names.append(key)
         entry: dict[str, Any] = {"len": len(raw)}
-        if not private and name not in _LENGTH_ONLY_ARG_NAMES:
+        by_length = name in _LENGTH_ONLY_ARG_NAMES or (tool == _LENGTH_ONLY_TOOL and name in _LENGTH_ONLY_TOOL_ARGS)
+        if not private and not by_length:
             entry["sha256"] = hashlib.sha256(raw).hexdigest()
         shape[key] = entry
     return clipped_names, shape, truncated
@@ -528,7 +536,7 @@ def build_row(
     session_id = log_session_ref(session_id)
     client_name = log_client_label(client_name)
     client_version = log_client_version(client_version)
-    arg_names, args, args_truncated = _argument_shape(arguments or {})
+    arg_names, args, args_truncated = _argument_shape(arguments or {}, tool)
     targets, targets_truncated = _target_paths(arguments or {}, committed_targets, withheld_targets)
     shaped_spans = _shaped_spans(spans)
     row: dict[str, Any] = {

@@ -74,6 +74,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
     "inspect_source_url": "sources",
+    "search_public_transcripts": "videos",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
     "read_guarded_note": "notes", "create_guarded_note": "notes", "supersede_guarded_note": "notes",
@@ -971,7 +972,7 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
     """The FunctionTools that discovery lists for typed tools and doors."""
     from mcp.types import ToolAnnotations
 
-    from .command_surface import OPEN_WORLD_OPS
+    from .command_surface import OPEN_WORLD_OPS, PUBLIC_SITE_READS
 
     surface = public_surface()
     listed = surface.listed_names(commands)
@@ -995,7 +996,7 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
             publish(name, wire.title, wire.description, tool_schema(wire),
                     ToolAnnotations(readOnlyHint=wire.effect == "read",
                                     destructiveHint=wire.destructive, idempotentHint=wire.idempotent or wire.effect == "read",
-                                    openWorldHint=any(route.command in OPEN_WORLD_OPS for route in wire.routes)), wire.meta)
+                                    openWorldHint=any(route.command in OPEN_WORLD_OPS | PUBLIC_SITE_READS for route in wire.routes)), wire.meta)
     for effect, door in DOORS.items():
         if door not in listed:
             continue

@@ -207,11 +207,33 @@ BOOTSTRAP = textwrap.dedent('''
                 info["id"] = "zyxwvutsrqp"
             if CASE == "missing-id":
                 del info["id"]
+            if CASE in ("withheld", "withheld-with-images"):
+                self.raise_no_formats("Sign in to confirm that you are not a robot", expected=True)
+            if CASE == "withheld-with-images":
+                info["formats"] = [{"format_id": "sb0", "ext": "mhtml", "vcodec": "none", "acodec": "none"}]
             return info
+
+    class YoutubeSearchURLIE(InfoExtractor):
+        IE_NAME = "youtube:search_url"
+        _VALID_URL = r"https://www\\.youtube\\.com/results\\?(?P<id>.+)"
+
+        def _real_extract(self, url):
+            if CASE == "search-fails":
+                raise ExtractorError("no results page for " + url)
+
+            def entries():
+                for number in range(100):
+                    if number > 5:
+                        raise AssertionError("the child read past its limit")
+                    yield {"_type": "url", "ie_key": "Youtube", "id": f"video-id-{number:02}", "title": f"Talk {number}",
+                           "url": "https://elsewhere.example.test/watch", "duration": 60, "view_count": 7,
+                           "thumbnails": [{"url": "https://img.example.test/a.png"}], "description": "left out"}
+            return {"_type": "playlist", "id": url, "title": url, "entries": entries()}
 
     if CASE == "captions":
         yt_dlp.YoutubeDL.urlopen = caption_response
     extractors.value["YoutubeIE"] = YoutubeIE
+    extractors.value["YoutubeSearchURLIE"] = YoutubeSearchURLIE
     from evermatter import link_resolver_child
     sys.exit(link_resolver_child.main())
 ''')
@@ -277,6 +299,64 @@ def test_only_a_direct_result_for_the_checked_item_is_accepted(tmp_path: Path, c
 
     assert answer["ok"] is False and answer["cause"] == "extractor"
     assert "requested item" in answer["message"]
+
+
+# --- the mark of a withheld video, and the search step --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("case", ["withheld", "withheld-with-images"])
+def test_a_video_that_the_site_withholds_is_marked_beside_its_details(tmp_path: Path, case: str) -> None:
+    """A refused video that reads like one without captions, because the refusal is only a warning or images are listed."""
+    answer = _run_child(tmp_path, case, {"step": "text"})
+
+    assert (answer["ok"], answer["withheld"], answer["captions"]) == (True, True, None)
+    assert answer["details"]["title"] == "A talk"
+
+
+def test_a_video_that_only_lacks_captions_carries_no_mark(tmp_path: Path) -> None:
+    """Every video without captions reported as one that the site refused."""
+    assert _run_child(tmp_path, "details", {"step": "text"})["withheld"] is False
+
+
+SEARCH = {"step": "search", "kind": "videos", "extractor": "YoutubeSearchURL", "limit": 5, "query": "tent poles & pegs",
+          "address": "https://www.youtube.com/results?search_query={query}"}
+
+
+def test_a_search_returns_bounded_flat_entries_without_addresses(tmp_path: Path) -> None:
+    """A listing that is read past its limit, opens a video, or hands the parent an address of the page's choice."""
+    answer = _run_child(tmp_path, "search", SEARCH)
+
+    assert [entry["id"] for entry in answer["entries"]] == [f"video-id-{n:02}" for n in range(5)]
+    assert answer["entries"][0] == {"id": "video-id-00", "title": "Talk 0", "duration": 60, "view_count": 7}
+    assert "example.test" not in json.dumps(answer)
+
+
+def test_a_failed_search_never_repeats_the_question(tmp_path: Path) -> None:
+    """The words of a question that reach the diagnostics through an extractor error."""
+    answer = _run_child(tmp_path, "search-fails", SEARCH)
+
+    assert answer["ok"] is False and answer["cause"] == "extractor"
+    assert "tent" not in json.dumps(answer) and "pegs" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("change", [
+    {"query": ""}, {"query": "  "}, {"query": "x" * 201}, {"query": None}, {"limit": 0}, {"limit": 51}, {"kind": "playlists"},
+    {"kind": "uploads", "channel": "../results"}, {"kind": "uploads", "channel": None}, {"address": "https://example.test/{query}"},
+])
+def test_a_search_request_outside_its_bounds_is_refused(change: dict) -> None:
+    """A page kind, a query, a limit, a channel id or a host that nothing checked before the extractor ran."""
+    request = {**SEARCH, "hosts": HOSTS, "max_bytes": 1 << 20, **change}
+    with pytest.raises(child.ChildError) as refused:
+        child.parse_request(json.dumps(request).encode())
+    assert refused.value.cause == "malformed"
+
+
+def test_the_query_and_the_channel_fill_only_their_own_slots() -> None:
+    """A query that adds a parameter or a slot of its own to the address."""
+    request = {**SEARCH, "hosts": HOSTS, "max_bytes": 1 << 20, "kind": "channel_videos", "query": "a&b={channel}", "channel": "UC_x-1",
+               "address": "https://www.youtube.com/channel/{channel}/search?query={query}"}
+    assert child.parse_request(json.dumps(request).encode())["address"] == (
+        "https://www.youtube.com/channel/UC_x-1/search?query=a%26b%3D%7Bchannel%7D")
 
 
 def test_a_librarys_words_never_reach_the_answer(monkeypatch, tmp_path: Path) -> None:

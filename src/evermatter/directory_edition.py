@@ -398,6 +398,10 @@ _SINGLE_REWRITES = {
         (r"If `read_instructions` says this client's tool list", "If a server reply says this client's tool list"),
         (r"for proof; `upload_files` when you hold no file handle\.",
          "for proof. With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md)."),
+        # Evermatter Cloud lists no tool that searches videos.
+        (r" Also when they ask, with no link, what a video, a channel .*? does not answer\.", ""),
+        (r", or asks what public videos say about a subject\.", "."),
+        (_section("What videos say about a subject"), ""),
     ),
     "evermatter-capture": (
         (r"For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically\.",

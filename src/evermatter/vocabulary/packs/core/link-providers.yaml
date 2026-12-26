@@ -183,4 +183,17 @@ entries:
       # The embed player's two fixed words have the length of an id and name no video.
       id_shape: '^(?!(?:videoseries|live_stream)$)[A-Za-z0-9_-]{11}$'
       resolver: Youtube
+      platform: youtube
+      search:
+        deployments: {personal: "on", hosted: "off", business: "off"}
+        page_bound: 20
+        channel_id_shape: '^UC[A-Za-z0-9_-]{22}$'
+        handle_shape: '^@[^\s/?#@]{3,60}$'
+        channel_path: '/channel/{channel}'
+        moment_url: 'https://www.youtube.com/watch?v={id}&t={seconds}s'
+        pages:
+          videos: {extractor: YoutubeSearchURL, address: 'https://www.youtube.com/results?search_query={query}&sp=EgIQAQ%3D%3D'}
+          channels: {extractor: YoutubeSearchURL, address: 'https://www.youtube.com/results?search_query={query}&sp=EgIQAg%3D%3D'}
+          uploads: {extractor: YoutubeTab, address: 'https://www.youtube.com/channel/{channel}/videos'}
+          channel_videos: {extractor: YoutubeTab, address: 'https://www.youtube.com/channel/{channel}/search?query={query}'}
       reason: Links from this site are saved as links. For a video, save it with the app's own save or download, then upload the file.

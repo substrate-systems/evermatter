@@ -1368,6 +1368,20 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 
 
+class SearchPublicTranscripts(Wire):
+    topic: str | None = Field(default=None, description="A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal.")
+    maker: str | None = Field(default=None, description="Name or nickname as the person said it, @handle or channel link.")
+    read: bool | None = Field(default=None, description="false: only list videos.")
+    link: str | None = Field(default=None, description="With at: an earlier reply's link.")
+    at: str | None = Field(default=None, description="Minute to read around: 16:02.")
+    platform: str | None = None
+    limit: int | None = None
+
+
+def _search_public_transcripts(wire: dict[str, Any], ctx: Context) -> Translated:
+    return "search_public_transcripts", {key: value for key, value in wire.items() if value is not None}
+
+
 class QueryPlanItems(Wire):
     collection: str | None = Field(default=None, description="Omit to list plan collections.")
     filters: Filters = None
@@ -1614,6 +1628,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Read how to use this memory: the user's rules, or the arguments and one example for a tool or operation.",
           ReadInstructions, "read", _read_instructions, [Route("bootstrap")], idempotent=True,
           claims=(("bootstrap", "instructions"),)),
+    _tool("search_public_transcripts", "Search what public videos say",
+          "What a maker or other people say in public videos, when no link was given. Search saved transcripts with search_memory first; this adds what is missing or newer. Sends topic and maker to the site; saves nothing.",
+          SearchPublicTranscripts, "read", _search_public_transcripts,
+          [Route("search_public_transcripts")], idempotent=True,
+          claims=(("search_public_transcripts", "find"),)),
     _tool("create_note", "Create note",
           "Save a conclusion as a note, or a method assistants should follow as type skill. Use add_record for tracked items, save_source for originals and save_evidence for proof. Link a related page, or say in unlinked_reason why none fits.",
           CreateNote, "write", _create_note,
