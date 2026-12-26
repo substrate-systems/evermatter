@@ -111,9 +111,9 @@ In a vault without a sharing policy, the read finds the target's pages only for 
 
 The repair gives the edge the three stamps from the structural row of its source page when the edge is interpreted. That row holds them (`structural_metadata`), and `_interpreted` has the page in hand. `_current_record` then judges the edge as it judges an authored one. The derived rows do not change, so nothing is derived again. Leaving the check out for stored links is simpler, but it would serve an edge of a page that has moved on.
 
-**The second derivation.** When a written link could lead to a page that the view leaves out, `GraphView._derive` derives the links of its page again. `_merge_rederived` then drops the rows of that page whose origin is a resolved link. A stored link has such an origin, `semantic_relation`. `_derive` brings back name mentions only (`derived_edge_sql`). The visible stored link vanishes, and its absence tells the caller that a page is withheld.
+**The second derivation.** When a withheld page could change where a written link leads, `GraphView._derive` resolves the linking page's written links again. It also brings back the linking page's indexed name mentions. Each graph reader keeps stored links in the indexed rows it already reads and replaces the written links that the view resolved again. This lets the reader use its existing endpoint checks and limits. A withheld link spends no place in a limit, and the links that show still pass `GraphView.edge`.
 
-The seam is the statement of `_derive` that brings back the name mentions. It gets the page's stored links too, known by `stored_relationship` in their metadata. It leaves out each row whose `bound_target_path` the view leaves out, so that no such row counts in a limit. Each row that it brings back still passes `GraphView.edge`, which judges both ends. Every reader of the graph takes these rows from `_derive`, through `_merge_rederived` or `authored_edges`. One statement therefore repairs them all.
+The edges that the view resolves again use the same fields in the same order as edges from the index. The order of the fields would otherwise reveal which written links the view resolved again.
 
 ### D8. The engine leaves a linked page to Python, and does so first
 
