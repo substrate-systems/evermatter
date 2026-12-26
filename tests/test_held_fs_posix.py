@@ -71,6 +71,49 @@ def test_warm_acquire_uses_the_open_root_identity(
     assert paths == []
 
 
+@pytest.mark.parametrize(("replaced", "code"), [(False, "MISSING"), (True, "IDENTITY_CHANGED")])
+def test_a_root_that_goes_away_during_its_probe_is_not_handed_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replaced: bool, code: str
+) -> None:
+    held_fs = _held_fs()
+    root = tmp_path / "root"
+    root.mkdir()
+    backend = held_fs._backend()
+    real_probe = backend.probe
+
+    def probe_then_lose_the_root(target):
+        capabilities = real_probe(target)
+        root.rename(tmp_path / "retired")
+        if replaced:
+            root.mkdir()
+        return capabilities
+
+    monkeypatch.setattr(backend, "probe", probe_then_lose_the_root)
+
+    lost = held_fs.acquire(root)
+
+    assert lost.error is not None
+    assert lost.error.code == code
+
+
+def test_a_new_subfolder_during_the_probe_does_not_refuse_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_fs = _held_fs()
+    root = tmp_path / "root"
+    root.mkdir()
+    backend = held_fs._backend()
+    real_probe = backend.probe
+
+    def probe_beside_a_new_folder(target):
+        (root / "shelf").mkdir()
+        return real_probe(target)
+
+    monkeypatch.setattr(backend, "probe", probe_beside_a_new_folder)
+
+    held_fs.acquire(root).require().close()
+
+
 def test_a_replacement_root_must_pass_its_own_capability_probe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

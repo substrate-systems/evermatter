@@ -1093,7 +1093,12 @@ def acquire(
         if not stat.S_ISDIR(info.st_mode):
             return HeldResult(error=_invalid())
         if capability is None:
+            capability = held_fs._CAPABILITY_CACHE.get(held_fs._capability_cache_key(root, info))
+        if capability is None:
             capability = _probe_open_root(root, descriptor, info)
+            # The probe takes time, and the name may be gone or point elsewhere by now.
+            if not os.path.samestat(os.lstat(root), info):
+                raise OSError(errno.ESTALE, "the root changed during its capability probe")
         if not capability.relative_operations or any(not getattr(capability, name) for name in required):
             return HeldResult(error=_capabilities_unavailable())
         filesystem = PosixHeldFilesystem(descriptor, capability, _identity(info))
