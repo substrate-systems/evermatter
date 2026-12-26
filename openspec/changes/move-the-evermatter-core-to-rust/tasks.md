@@ -113,3 +113,11 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
 - [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+
+## 7. Compare reads inside a hosted cell
+
+- [ ] 7.1 Prove that comparison reads keep customer data and read marks off disk, logs and backup inputs. Route would-be receipts to a note-only writer and bound private SQLite temporary data.
+- [ ] 7.2 Compare one pair at the released reply using the home judge. Keep image-local counters, close the route on the first blocking difference, and cover movement, pressure and child failures.
+- [ ] 7.3 Generate and pace night requests, qualify each command on local evidence, restart the child and check 20 further reads before opening routing.
+- [ ] 7.4 Publish daily totals on the health listener and exclude counters from restore.
+- [ ] 7.5 Rehearse 1,000 unpaced comparisons per command across three invented vault sizes on the final image. Prove a paced segment, traffic yield, restart, latency and memory bounds before enabling the switches.

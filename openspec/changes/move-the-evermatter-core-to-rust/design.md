@@ -330,6 +330,36 @@ Alternatives considered: a dependency of the main package, which would make ever
 
 The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
 
+### Hosted cell read qualification
+
+Python answers until each command earns the right to use the engine on this image. The final image first passes the home gate and a rehearsal using invented vaults. Local qualification and withdrawal belong to one cell and one command. The master engine setting and both command settings default off. Shadow keeps Python in front. Limited readers and non-cell installations retain their existing paths.
+
+### One private pair
+
+Use the image lane's authenticated offer and `serve_cell`, and capture at `released` in `command_surface.py`, before notices. Choose samples before seeing a reply. After delivery, hold one bounded in-memory pair until the cell is idle by `CellTraffic`. Recheck the unrestricted owner, policy and expiry. Drop moved or expired pairs. Use the same connector formatting and compare the store revision, audit head, policy and correction stamps. The delivered read retains its ordinary effects.
+
+Run comparison reads outside foreground tracking, with a compare-only owner scope for the night, and no ingress proof. Keep engine release checks and collect only would-be intents. Python uses the read-again and unlogged paths and a note-only boundary receipt writer. Neither copy records a receipt, query log, use, heat or last-read mark. The driver reports only exception types. Compare connections and the cell child use memory-backed SQLite temporary data with a 16 MiB compare allowance. Oversize reads earn no credit. The child does not inherit volume temporary storage. Admit work only with memory, swap and dump protections established.
+
+Apply the home judge and its completeness predicate. Unknown state, a move, incomplete Python, a cap refusal or an ordinary hand-back earns no match. A release asymmetry in what was kept back can block. A warm Python read can verify a cold original only at the same state. A new pair cannot credit a moved original. Use existing body and reply caps and an 8 MiB frame cap. Leave the home judge and evidence store in their lanes.
+
+### One night and a child restart
+
+From 00:00 to 06:00 UTC, start at a date-derived position and wrap once. Walk page snapshots and governed collection manifests. Rotate whole page, unit and continuation reads, and plain, filtered and sorted record queries. Use one bounded representative equality value per supported field. Release snapshots before waiting. Start after 30 seconds idle, yield to traffic and skip import, drain and pressure. Wait at least one second and 50 times the last pair's wall time between night pairs. A stopped cell stays stopped.
+
+Use normalised arguments and process-keyed digests in RAM. Count 300 distinct equal requests per command and take 30 more candidates for margin. Below 300, require all distinct requests the vault yields to match, with a minimum of 30. A partial walk only qualifies through the 300-match route. Restart the engine child inside this night and require 20 further equal requests. Persist qualification for the image only after those checks. Worker restarts on that image preserve active qualification and discard unfinished counts. A different image starts with Python again.
+
+### Withdrawal and resources
+
+The first unexplained difference before activation durably blocks the command on that image and cancels all its progress. A sampled difference after activation closes routing and writes the block before attempting confirmation. Only an equal second pair at the same state can reopen it. Failed writes fail closed. There is one slot shared by night work, samples and confirmation. There is no active-boot counter.
+
+Use `media_brakes.admits` for anonymous memory, with the comparison and foreground reserves and child grant. On memory pressure or unknown headroom, drop the pair and rest. Stop the idle child before retrying a media admission refused for memory. Dead children hand back immediately. Slow attempts obey the existing route budget and three timeouts rest the command for ten minutes. Python and store readiness remain independent of the child.
+
+### Operator and proof
+
+Publish daily totals by command, verdict and fixed class on the health listener. Restore excludes the counter file. Databases, logs, receipts, backups and health never receive a comparison request, reply, derived key or per-request evidence. The owner may rerun a read privately. Node root can inspect live process memory.
+
+First exercise synthetic request, page, row and error sentinels through equal, different, interrupted and oversized reads against a comparison-off control. Then prove credit, withdrawal, restart, motion, pressure, slow and dead children, and the health and restore boundaries. Rehearse 1,000 pairs per command across three invented vault sizes on the final image. Run those pairs unpaced and test pacing in one short segment. Measure the foreground and child memory and wait bounds before enabling the switches.
+
 ## Risks / Trade-offs
 
 - **Two implementations of each command exist for a while.** Every behaviour change in that time lands in both. The scoreboard fails a change that lands in one, on the pull request or in the next Full run (D3). Retirement ends this cost.
