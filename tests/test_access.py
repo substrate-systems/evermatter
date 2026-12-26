@@ -895,16 +895,50 @@ def test_the_same_bytes_that_now_hide_more_get_a_new_identity(vault: Path) -> No
     assert access.policy_fingerprint(vault) != hashlib.sha256(wrapped.read_bytes()).hexdigest()
 
 
-def test_the_read_door_keeps_no_copy_of_the_rules(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catches a slow door that puts older rules back over those of the worker."""
+def test_a_folder_that_only_the_read_door_saw_close_stays_closed(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches rules that only the door read, lost to the worker and to the next door once the file breaks."""
     from evermatter import read_door, state_paths
 
-    kept = state_paths.ensure_vault_state_dir(vault) / access.KEPT_RULES_FILENAME
-    _write_cfg(vault, "excluded: [Private]\n")
-    monkeypatch.setattr(read_door, "in_door", lambda: True)
-    assert access.access_tier(vault, "Knowledge Base/Private/secret.md") == access.TIER_EXCLUDED
-    assert not kept.exists()
-    monkeypatch.undo()
-    _restart()
-    access.access_tier(vault, "Knowledge Base/Private/secret.md")
-    assert kept.is_file()
+    state_paths.ensure_vault_state_dir(vault)
+    health = "Knowledge Base/Health/secret.md"
+    config = _write_cfg(vault, "excluded: [Private]\n")
+    access.policy_fingerprint(vault)
+    worker = dict(access._CACHE)
+
+    _as_process({})
+    with monkeypatch.context() as door:
+        door.setattr(read_door, "in_door", lambda: True)
+        _saved(config, "excluded: [Private, Health]\n")
+        assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+
+    _saved(config, "excluded: [Private, Health\n")
+    _as_process(worker)
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+    _as_process({})
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED
+
+
+def test_a_slow_process_puts_no_older_rules_back(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a process that read the file before it grew and stores its rules after another process stored the new ones."""
+    from evermatter import durable_write, state_paths
+
+    state_paths.ensure_vault_state_dir(vault)
+    health = "Knowledge Base/Health/secret.md"
+    config = _write_cfg(vault, "excluded: [Private]\n")
+    store = durable_write.replace_text
+
+    def slowly(*args, **kwargs) -> None:  # noqa: ANN002, ANN003
+        monkeypatch.setattr(durable_write, "replace_text", store)
+        slow = dict(access._CACHE)
+        _as_process({})
+        _saved(config, "excluded: [Private, Health]\n")
+        access.policy_fingerprint(vault)
+        _as_process(slow)
+        store(*args, **kwargs)
+
+    monkeypatch.setattr(durable_write, "replace_text", slowly)
+    access.policy_fingerprint(vault)
+
+    _saved(config, "excluded: [Private, Health\n")
+    _as_process({})
+    assert access.access_tier(vault, health) == access.TIER_EXCLUDED

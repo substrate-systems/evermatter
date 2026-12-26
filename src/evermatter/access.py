@@ -410,17 +410,20 @@ def _decided(vault_root: Path, key: str, raw: bytes, signature: _PolicySignature
 def _keep(vault_root: Path, rules: _Rules) -> None:
     """Keep the rules in force for the next process. A vault without a state folder keeps none.
 
-    The read door writes nothing, and a slow one could put older rules back. The worker beside it keeps them.
+    Each process keeps what it read, the read door too, because only one may have read a file before it breaks. The
+    file is checked again just before the copy takes its place, so a slow process puts no older rules back.
     """
-    from . import durable_write, read_door, state_paths
+    from . import durable_write, state_paths
 
-    if read_door.in_door():
-        return
+    def unmoved() -> None:
+        if policy_file_stamp(vault_root) != rules.signature:
+            raise ValueError("the access file changed after it was read")
+
     text = json.dumps({"fingerprint": rules.fingerprint, **rules.tiers}, ensure_ascii=False, sort_keys=True) + "\n"
     try:
         target = state_paths.vault_state_dir(vault_root) / KEPT_RULES_FILENAME
         if target.parent.is_dir() and not (target.is_file() and target.read_bytes() == text.encode("utf-8")):
-            durable_write.replace_text(target, text, newline="")
+            durable_write.replace_text(target, text, newline="", recheck=unmoved)
     except (OSError, ValueError) as error:
         log.warning("could not keep a copy of the access rules (%s)", type(error).__name__)
 
