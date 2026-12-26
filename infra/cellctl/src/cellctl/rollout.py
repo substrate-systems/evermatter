@@ -198,15 +198,16 @@ def select_store_moves(
     *,
     now: datetime,
     busy: bool,
+    due: frozenset[str],
     refused: frozenset[str] = frozenset(),
-    due: frozenset[str] | None = None,
     exporting: frozenset[str] = frozenset(),
 ) -> list[str]:
     """hosted-tenant-cell: the named cells that may start their store move on the image they run, in the order the
-    operator named them. The caller starts at most one. A move starts only while the cell is due in its own upgrade
-    window, so with windows off none starts, and never beside another cell's hold or while the rollout is paused."""
+    operator named them. The caller starts at most one. `due` are the cells whose upgrade window lets them restart
+    now, and those that the operator lets move at once. No move starts beside another cell's hold or while the
+    rollout is paused."""
 
-    if busy or rollout.paused or not due:
+    if busy or rollout.paused:
         return []
     by_id = {row.cell_id: row for row in rows}
     return [

@@ -629,7 +629,7 @@ def test_named_cells_move_in_the_named_order_without_an_image_change() -> None:
 
 
 @pytest.mark.parametrize("blocked", [
-    {"due": frozenset()}, {"due": None}, {"busy": True}, {"rollout": RolloutRow(paused=True)},
+    {"due": frozenset()}, {"busy": True}, {"rollout": RolloutRow(paused=True)},
     {"refused": frozenset({CELL})}, {"exporting": frozenset({CELL})},
     {"rows": [running(ready=False)]}, {"rows": [running(desired_state="stopped")]},
     {"observations": {CELL: dataclasses.replace(SERVING, statefulset_hold_kind="backup")}},
@@ -716,12 +716,16 @@ def test_the_row_says_how_far_a_named_cells_move_is_and_keeps_it_across_a_restar
     assert record(SERVING, None, config=_cluster_config()) is None
 
 
-async def test_a_named_cell_moves_in_its_window_while_an_image_update_waits(cell_db: CellDatabase) -> None:
-    """The whole pass: no image changes, the hold starts with its action, and another cell's due update waits."""
+@pytest.mark.parametrize("immediate", [False, True])
+async def test_a_named_cell_moves_in_its_window_or_at_once_when_the_operator_says_so(
+        cell_db: CellDatabase, immediate) -> None:
+    """The whole pass: no image changes, and the hold starts with its action. Defect: a cell that need not wait
+    waits for the night, or one whose owner was not asked goes away by day."""
     await _seed_cell(cell_db, CELL, "tenant-a")
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
     cluster, secrets, provider = FakeClusterGateway(), _secrets_config(), FakeHetznerVolumeProvider()
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,),
+                                 store_migration_immediate_cell_ids=(CELL,) if immediate else ())
     window = WindowConfig(enabled=True, lookback_days=7, min_coverage=0.5, default_hour_start=2, default_hour_end=5,
                           idle_minutes=15, force_minutes=15)
 
@@ -744,7 +748,9 @@ async def test_a_named_cell_moves_in_its_window_while_an_image_update_waits(cell
             await owner.close()
         await run(NOW + timedelta(seconds=10), statefulset_upgrade_window="3 default")
         annotations, _, _ = applied_state(cluster)
-        assert STORE_MIGRATION_ANNOTATION not in annotations, "the move started outside the cell's window"
+        assert (STORE_MIGRATION_ANNOTATION in annotations) is immediate, "the cell's window was not respected"
+        if immediate:
+            return
 
         night = NOW.replace(hour=3, minute=50)
         await run(night, statefulset_upgrade_window="3 default")

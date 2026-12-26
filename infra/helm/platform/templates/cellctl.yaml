@@ -536,6 +536,8 @@ spec:
               value: {{ .Values.cellctl.storeMigrationFleetDefault | toJson | quote }}
             - name: CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS
               value: {{ .Values.cellctl.storeMigrationRollbackCellIds | toJson | quote }}
+            - name: CELLCTL_STORE_MIGRATION_IMMEDIATE_CELL_IDS
+              value: {{ .Values.cellctl.storeMigrationImmediateCellIds | toJson | quote }}
             - name: CELLCTL_LOG_LEVEL
               value: INFO
             - name: CELLCTL_HEARTBEAT_PATH
