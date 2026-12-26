@@ -605,63 +605,33 @@ def _handle(record: dict, secret: str, key: str) -> dict:
     }
 
 
-def retain_arrival(vault_root: Path, held: dict, part: Path) -> None:
-    """Give the service its own durable name before the save can claim the private hold."""
-    store = _store(vault_root)
-    secret = _reference_secret(held["file"]["download_url"])
-    payload = store / f"{_key(secret)}.bin"
-    # This handle is still private to the receiver. An exclusive create also protects
-    # a previous owner's part when a link fails because the target already exists.
+def link_arrival(vault_root: Path, secret: str, part: Path) -> None:
+    """The caller holds the session and allocation locks through publication."""
+    payload = _store(vault_root) / f"{_key(secret)}.bin"
     if not _linked(payload, part):
         with payload.open("rb") as source, part.open("xb") as target:
             shutil.copyfileobj(source, target, _CHUNK)
     with part.open("r+b") as durable:
-        if os.fstat(durable.fileno()).st_size != held["size"]:
-            raise _unavailable()
         os.fsync(durable.fileno())
     private_state.sync_directory(part.parent)
-    private_state.sync_directory(part.parent.parent)
 
 
-def arrival_hold(vault_root: Path, held: dict, status: str, part: Path) -> dict:
-    """Give the sender a fresh hold window once, after admission, even if the save lost the hold."""
-    reference = held["file"]["download_url"]
-    store, secret = _store(vault_root), _reference_secret(reference)
-    key = _key(secret)
+def release_arrival(vault_root: Path, secret: str) -> None:
+    """Drop the session's private hold even if its issuing login has since ended."""
+    store, key = _store(vault_root), _key(secret)
     with FileLock(store / ".lock"):
-        if live(vault_root, reference):
-            record = json.loads((store / f"{key}.json").read_text(encoding="utf-8"))
-            if record.get("status") != status or record["sha256"] != held["hash"]:
-                raise _unavailable()
-            record["expires"] = _now() + HOLD_TTL_SECONDS
-            try:
-                private_state.write_record(store, key, record, temp_suffix=".part", durable=True)
-                private_state.sync_directory(store)
-            except OSError:
-                # A full disk can still leave the original remedy usable.
-                if current := live(vault_root, reference):
-                    return current
-            else:
-                return _handle(record, secret, key)
-    return hold_verified_file(
-        vault_root, part, sha256=held["hash"], lane=held["lane"], filename=held["file"]["file_name"],
-        content_type=held["content_type"], max_bytes=hold_limit(session=True),
-        secret=secret, status=status, part_sent=True,
-    )
+        (store / f"{key}.bin").unlink(missing_ok=True)
+        (store / f"{key}.json").unlink(missing_ok=True)
 
 
-def release_arrival(vault_root: Path, secret: str, *, status: str) -> None:
-    """Drop the temporary hold recreated by a retry, even if its issuing login has since ended."""
-    store = _store(vault_root)
-    key = _key(secret)
-    with FileLock(store / ".lock"):
-        metadata = store / f"{key}.json"
-        try:
-            record = json.loads(metadata.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return
-        if record.get("status") == status:
-            _remove(metadata, store / f"{key}.bin")
+def _require_available(store: Path, record: dict) -> None:
+    from . import upload_sessions
+
+    if name := record.get("status"):
+        sid = upload_sessions.arrival_id(name)
+        owner = store.parent / upload_sessions.SOURCE_STORE_DIRNAME / f"{sid}.json"
+        if media_capacity.held_commit_credit() != sid and owner.exists():
+            raise _unavailable()
 
 
 def session_secret(session_id: str) -> str:
@@ -715,7 +685,8 @@ def live(vault_root: Path, reference: object) -> dict | None:
 
 def is_cancellable_reference(value: object) -> bool:
     """Whether a value has the held-upload handle form; it proves no ownership."""
-    return is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
+    return (is_held_reference(value) and _SECRET.fullmatch(_reference_secret(value)) is not None
+            or isinstance(value, str) and re.fullmatch(r"upload-[0-9a-f]{16}", value) is not None)
 
 
 def cancel(vault_root: Path, reference: str) -> int:
@@ -729,6 +700,10 @@ def cancel(vault_root: Path, reference: str) -> int:
     bindings = _bindings()
     if not bindings or not is_cancellable_reference(reference):
         raise _unavailable()
+    if not is_held_reference(reference):
+        from . import upload_sessions
+
+        return upload_sessions.cancel_arrival(vault_root, reference, bindings)
     key = _key(_reference_secret(reference))
     try:
         # A lock-free read: `_cancel` proves ownership again under the claim boundary.
@@ -772,6 +747,7 @@ def _owned(store: Path, key: str, bindings: tuple[str, ...]) -> tuple[Path, Path
         raise _unavailable()
     if metadata is active and (expires <= _now() or not (store / f"{key}.bin").is_file()):
         raise _unavailable()
+    _require_available(store, record)
     return metadata, marker, size
 
 
@@ -838,6 +814,7 @@ def redeem(
         if expires <= _now():
             _remove(meta_path, payload)
             raise _unavailable()
+        _require_available(store, record)
         if record.get("lane") != lane:
             # Only the holding session gets here, so naming the lane discloses
             # nothing it does not already know.

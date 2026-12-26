@@ -161,11 +161,11 @@ When an arrival save finds the file's exact bytes kept by an earlier save, the s
 
 ### Requirement: A failed Source save on arrival keeps the sent bytes redeemable
 
-When a Source save is refused, the send SHALL answer HTTP 202 and put the code in diagnostics. If an upload session takes over the save, the reply SHALL give the automatic retry deadline and no manual step. Otherwise the bytes SHALL stay redeemable and diagnostics SHALL name the saving step in `next`.
+When a Source save is refused, the send SHALL answer HTTP 202 and put the code in diagnostics. If an upload session schedules a retry, the reply SHALL give the automatic retry deadline and no manual step. Otherwise the bytes SHALL stay redeemable and diagnostics SHALL name the saving step in `next`.
 
 #### Scenario: The agent can still keep the file
 
-- **WHEN** the save on arrival is refused and no session takes over
+- **WHEN** the save on arrival is refused and no further automatic retry is due
 - **THEN** the send's reply names the refusal and either a kept save's ref and redeem call or the held `file`
 - **AND** redeeming the kept save, or `save_source` with that `file`, stores it
 
@@ -195,7 +195,7 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 
 ### Requirement: The status settles a withheld arrival save without writing
 
-Once an arrival save has ended without a readable outcome, `uploads.status` SHALL read the save's stored result by its key and write nothing. A committed result, or one that found the file already saved, SHALL read `saved` with its receipt. A save proven not committed SHALL read `held` with the redeem call while the hold lives. Every other case SHALL read `unknown`, never `failed`; one that cannot change SHALL name a new save of the same file. The status record SHALL not outlive the key.
+After an uncertain save, `uploads.status` SHALL check replay without writing or outliving the key. A commit or reuse reads `saved` with its receipt. A proven refusal with a live released hold reads `held` with redemption. Otherwise it reads `unknown`, never `failed`. A waiting session SHALL offer rechecking and cancellation. An outcome that cannot change with no remaining copy SHALL name a new save of the same file.
 
 #### Scenario: The receipt arrives after a withheld reply
 

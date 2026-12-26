@@ -1425,8 +1425,13 @@ def test_a_store_busy_refusal_of_an_adoption_call_stays_a_refusal_that_kept_noth
     assert _busy([object(), object()], adoption).details["committed"] is False
 
 
+@pytest.mark.parametrize("admitted", [False, True])
 def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
+        upload_env, source_schema, monkeypatch, admitted):  # noqa: F811
+    if not admitted:
+        monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
+
     def partly_applied(*_args, **_kwargs):
         # The commit's result named the one file of the save as unapplied, and could not be persisted.
         raise writer_lease._PartialResultLost({"count": 1, "positions": [0]})
@@ -1439,6 +1444,12 @@ def test_a_commit_that_may_have_left_the_file_unapplied_answers_not_known(
     assert sent.status_code == 202 and sent.json()["outcome"] == NOT_KNOWN, sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
     assert status["state"] == "unknown" and "receipt" not in status, status
+    if admitted:
+        assert status["state"] == "unknown" and "file" not in status
+        assert "cancel_uploads" in status["cancel"] and status["next"] == upload_handoff._READ_AGAIN
+        with principal.request_scope(upload_env[1]):
+            held_uploads.cancel(upload_env[0], status["status"])
+        return
     # Nothing will settle this save later, so a later read would answer the same: the step is a new save, which
     # answers "already saved" when this one kept the file.
     assert status["next"] == upload_handoff._SAVE_AGAIN, status
@@ -1492,11 +1503,16 @@ def test_an_uncertain_save_that_committed_reads_saved_with_no_file_left_to_save(
     assert not {"next", "file", "kept_as"} & status.keys(), status
 
 
+@pytest.mark.parametrize("admitted", [False, True])
 def test_a_refused_save_whose_hold_is_gone_answers_not_known_and_its_status_reads_unknown(
-        upload_env, source_schema, monkeypatch):  # noqa: F811
+        upload_env, source_schema, monkeypatch, admitted):  # noqa: F811
     """Defect: a refusal answers "held, redeem it" only while the hold is there. A hold that went with the refusal (a
     save that spent it, or a sweep) left nothing to redeem, so the person heard of a file no call could save, and the
     status read held. Both fall back to not known, and the status says to save the file again."""
+    if not admitted:
+        monkeypatch.setattr(upload_sessions, "MAX_ARRIVALS_PER_BINDING", 0)
+    monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 600)
+
     def refuse_and_lose_the_hold(*_args, **_kwargs):
         for record in held_uploads._store(upload_env[0]).iterdir():
             record.unlink()
@@ -1512,6 +1528,12 @@ def test_a_refused_save_whose_hold_is_gone_answers_not_known_and_its_status_read
     # An unknown save names no redeem: the hold may still have been spent by a save that committed.
     assert "next" not in sent.json()["diagnostics"], sent.text
     status = _status(upload_env, reply["diagnostics"]["status"])
+    if admitted:
+        assert status["state"] == "unknown" and "file" not in status
+        assert "cancel_uploads" in status["cancel"] and status["next"] == upload_handoff._READ_AGAIN
+        with principal.request_scope(upload_env[1]):
+            held_uploads.cancel(upload_env[0], status["status"])
+        return
     assert (status["state"], status["next"]) == ("unknown", upload_handoff._SAVE_AGAIN), status
 
 

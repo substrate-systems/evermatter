@@ -2,11 +2,12 @@
 
 A file can arrive in full while the store is busy. A one-request upload then needs another call before its hold expires. An upload in parts already waits for the store and resumes after a restart.
 
-The one-step upload change requires a manual remedy for every refused Source save. This change replaces that rule only when an upload session takes over the save.
+The one-step upload change requires a manual remedy for every refused Source save. A session can now keep a refused file until an automatic retry or a verified handoff for redemption.
 
 ## What Changes
 
-- Give the same retry to a complete Source or Evidence upload when its ticket carries the save and the refusal is temporary.
+- Admit the complete Source or Evidence file before attempting the save on its ticket. Use the same session lock on arrival, on a timer and after a restart.
+- Check the evidence for an interrupted attempt without repeating the save. Let the sender cancel the waiting copy by its status name.
 - Tell the sender and anyone checking the upload when automatic retries end. Keep the existing way to save the file if the service cannot take over.
 
 ## Capabilities

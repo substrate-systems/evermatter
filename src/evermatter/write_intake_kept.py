@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from . import context_refs
 
 if TYPE_CHECKING:
+    from .upload_sessions import Session
     from .write_intake_pins import Pinning
 
 log = logging.getLogger(__name__)
@@ -805,6 +806,9 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         # Only a row that keeps the input takes the attempt's files.
         pins = encoded is not None and bool(attempt.files)
         if pins and pinning is not None:
+            if (owner := _ARRIVAL.get()) is not None and attempt.state == KEPT:
+                owner.record_attempt(candidate=intake_id)
+                attempt = replace(attempt, files=[{**file, "arrival": owner.id} for file in attempt.files])
             write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
         declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
         names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
@@ -948,17 +952,17 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
-_RETRY_OWNER: ContextVar[Callable[[str], bool] | None] = ContextVar("kept_retry_owner", default=None)
+_ARRIVAL: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
 
 
 @contextmanager
-def retry_owner(accepts: Callable[[str], bool] | None) -> Iterator[None]:
+def retry_owner(session: Session | None) -> Iterator[None]:
     """Leave a definite refusal to the caller that holds the file and retries this code."""
-    reset = _RETRY_OWNER.set(accepts)
+    reset = _ARRIVAL.set(session)
     try:
         yield
     finally:
-        _RETRY_OWNER.reset(reset)
+        _ARRIVAL.reset(reset)
 
 
 @contextmanager
@@ -1352,9 +1356,17 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         return None
     # Keep uncertain and partial outcomes above. A second redeemable save here could
     # race the caller's retry, even if the caller dismissed it immediately afterwards.
-    retry = _RETRY_OWNER.get()
-    if retry is not None and retry(str(refusal.get("code"))):
-        return None
+    if (owner := _ARRIVAL.get()) is not None:
+        from . import held_uploads, upload_sessions, write_intake_pins
+
+        if upload_sessions.retries_itself(str(refusal.get("code"))):
+            return None
+        # A refusal before staging still has the session's verified file to pin.
+        if not write_intake_pins.waiting():
+            target = owner.record["target"]
+            write_intake_pins.defer(write_intake_pins.Waiting(
+                held_uploads.HELD_SCHEME + target["hold_secret"], owner.part, owner.length, owner.record["sha256"],
+                target["content_type"], target["filename"], lambda: None, owner.record["source_handoff"]["status"]))
     held = refusal.get("held")
     if isinstance(held, Mapping) and held.get("held_id"):
         return

@@ -510,6 +510,7 @@ def _take(
                 ).fetchone()
             if row is None or not row["kept_custody"]:
                 raise write_intake.reference_unavailable(started_at, lookup=False)
+            write_intake_pins.require_released(row["file_states"])
             key = idempotency_key(ref, overrides, row["generation"])
             # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
             claim = writer_lease.explicit_claim_key(Path(vault_root), key, getattr(principal, "audience_id", None))

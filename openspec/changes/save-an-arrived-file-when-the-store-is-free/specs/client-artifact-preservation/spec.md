@@ -16,6 +16,14 @@ If an Evidence destination ticket from `upload_files` fails to save, the reply S
 
 For a one-request Source or Evidence ticket carrying a save, the service SHALL retry eligible temporary refusals for up to 24 hours. One session SHALL keep the verified bytes, issuing authority, save arguments, arrival key and status name. The save SHALL stay out of the write queue.
 
+#### Scenario: A complete file qualifies for a session
+
+- **WHEN** the worker may act for the sender, the login has fewer than eight live arrivals and the disk has room above its floor
+- **THEN** the service makes the part durable and publishes the session before the first save
+- **AND** the first save, every retry and cancellation take the same session lock
+- **AND** a restart can finish publishing a staged part from the original hold
+- **AND** each attempt must be durable on the session record before the service invokes the save
+
 #### Scenario: The file arrives while the store is busy
 
 - **WHEN** the service takes responsibility for the retry
@@ -35,15 +43,31 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 
 #### Scenario: The save outcome is uncertain
 
-- **WHEN** the service cannot tell whether the save committed
-- **THEN** the status read settles the outcome and the service starts no new save, even after a restart
+- **WHEN** a running attempt has no confirmed outcome, including after a stop or a failed outcome write
+- **THEN** the service checks the receipt, claim or stored result without invoking another save
+- **AND** the status reads `unknown` with instructions to check again or discard the waiting copy
+- **AND** the session keeps the part, its slot and reserved space until resolution, cancellation, loss of authority or the original deadline
 
-#### Scenario: The worker checks who owns the save
+#### Scenario: A waiting session wakes
 
-- **WHEN** a timer or restart wakes a waiting session
-- **THEN** it starts a save only if the status assigns that session the retry
-- **AND** if the status is missing or unreadable, it keeps the file and checks again until the deadline
-- **AND** if the status names a held file or a kept save, the worker verifies that remedy before releasing its copy
+- **WHEN** a timer or restart wakes a session
+- **THEN** the live session record alone decides whether another save may run
+- **AND** a stale status or a failed status write cannot authorize an attempt
+- **AND** only a definite temporary refusal permits a retry after an attempt
+
+#### Scenario: A refusal needs a manual remedy
+
+- **WHEN** a refused save needs a held file or a kept save for redemption
+- **THEN** the worker checks the hold or the pinned file before ending the session and removing its part
+- **AND** until the session ends, no caller can claim or cancel the private hold, redeem a provisional save or dismiss it
+- **AND** after a stop the worker finishes the same handoff without trying the save again
+
+#### Scenario: The sender cancels a waiting copy
+
+- **WHEN** the issuing login passes the status name to `cancel_uploads` while the file waits
+- **THEN** the service records cancellation before removing the part and releasing its space
+- **AND** cancellation cannot undo a save that already committed or deny an uncertain save
+- **AND** a busy lock gives no acknowledgement of cancellation and no restart revives a cancelled session
 
 #### Scenario: A retry ends without a save
 
@@ -57,7 +81,7 @@ For a one-request Source or Evidence ticket carrying a save, the service SHALL r
 
 #### Scenario: The service cannot take over
 
-- **WHEN** the sender lacks authority for a background save, the separate arrival limit is full, disk space runs out or the transfer fails
-- **THEN** the reply and status retain the refusal and the existing way to redeem the file
-- **AND** after admission the service checks the hold, renews it once if still live or restores it from its copy before offering redemption
+- **WHEN** the sender lacks authority for a background save, the separate arrival limit is full, disk space runs out or admission fails before publication
+- **THEN** the original one-request save runs with its ordinary hold, kept save and reply
+- **AND** no session, part or automatic retry remains
 - **AND** arrived files take no open upload slots, even when five files arrive together
