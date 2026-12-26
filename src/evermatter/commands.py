@@ -3696,7 +3696,8 @@ def op_find(
         and dimension_check["checked"] >= retrieval_limit
         else None
     )
-    # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
+    # An exact dimension scan stopped at its designed bound, or statements had no vector yet: no lane failed,
+    # and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
     if (
         timings_dict is None
@@ -7827,6 +7828,9 @@ _SEARCH_NOTICE_BUDGET = (
 _SEARCH_NOTICE_DIMENSION = (
     "The dimension filter ran on the best matches only, so more matches in it may exist."
 )
+_SEARCH_NOTICE_WORDS_ONLY = (
+    "Some statements could only be matched by their words, so a match with other wording may be missing."
+)
 #: Hit fields that label how the index stores a hit or repeat its unit's parent. A hit keeps `ref`
 #: and `unit_ref`: `record_episode` takes only refs in `about`. The MCP door names the page by `id`
 #: and `title`, and keeps `path` only for `detail="full"`.
@@ -7857,8 +7861,11 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
-    if envelope.get("dimension_check") or envelope.get("partial_coverage"):
+    partial = envelope.get("partial_coverage") or ()
+    if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
+        return _SEARCH_NOTICE_WORDS_ONLY
     return None
 
 

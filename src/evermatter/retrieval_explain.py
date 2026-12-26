@@ -550,6 +550,8 @@ class RetrievalTrace:
         superseded_penalty: float,
         lexical_used: bool,
         vector_used: bool,
+        borrowed_rank: dict[str, int] | None = None,
+        place_by_ref: dict[str, tuple[int, int]] | None = None,
     ) -> None:
         self.fusion_profile = None
         self.lane_profiles = _base_lane_profiles(reason="not_requested")
@@ -608,6 +610,12 @@ class RetrievalTrace:
                 {"field": "unit_ref", "direction": "ascending"},
             ]
         }
+        if place_by_ref:
+            # Cosines and word scores share no scale, so the two orders were merged by place.
+            self.final_ordering["sort"] = [
+                {"field": "place", "direction": "ascending"},
+                {"field": "word_place", "direction": "ascending"},
+            ]
         lexical_rank = {ref: rank for rank, ref in enumerate(lexical_ranking, 1)}
         vector_rank = {ref: rank for rank, ref in enumerate(vector_ranking, 1)}
         for unit_ref in final_ranking:
@@ -685,8 +693,18 @@ class RetrievalTrace:
                     "unit_ref": unit_ref,
                 },
             }
+            if place_by_ref:
+                evidence["final_sort_tuple"] = list(place_by_ref[unit_ref])
+                evidence["tie_breaks"] = {"word_place": place_by_ref[unit_ref][1]}
             if fused:
                 evidence["fusion"] = {"rrf_sum": raw_score}
+                if borrowed_rank and unit_ref in borrowed_rank:
+                    # It has no vector, so it is in no vector lane: the rank of its words stood in for that rank.
+                    rank = borrowed_rank[unit_ref]
+                    evidence["fusion"].update(
+                        vector_stand_in_rank=rank,
+                        vector_stand_in_contribution=weights[0] / (rrf_k + rank),
+                    )
             self.evidence_by_id[unit_ref] = evidence
 
     def snapshot_result_plan(self, result_type: str) -> None:
