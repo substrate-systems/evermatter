@@ -762,8 +762,10 @@ If the move fails:
   you mark the cell again, as
   [cloud operator restore](cloud-operator-restore.md) says.
 - `RESTORE_STORE_INCOMPLETE` in the restore Job: the copy lost a file or a page
-  on its way, because its backup had passed the same check. The claim is
-  retired and its old volume is retained, so go on as for `RESTORE_FAILED`.
+  on its way, because its backup had passed the same check. cellctl does not
+  restore that copy again. The claim is retired and its old volume is retained.
+  Follow "Repair a restore that reports `RESTORE_STORE_INCOMPLETE`" in
+  [cloud operator restore](cloud-operator-restore.md).
 - `RESTORE_FAILED` or `RELOCATION_REFUSED`: the move had already retired the
   claim, and its old volume is retained. Follow those codes in
   [cloud-node-loss.md](cloud-node-loss.md#relocate-the-cells-of-a-lost-agent).

@@ -107,6 +107,8 @@ def members(root: Path, vault: Path) -> dict[str, int]:
             continue  # Derived rows can rebuild from the import log.
         if path == coordinator and not expects_store and not path.exists():
             continue  # A cell on files can take its leases from another coordinator.
+        if not path.is_symlink() and not path.exists():
+            raise IncompleteStore
         info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
             raise IncompleteStore
@@ -155,9 +157,15 @@ def damaged(required: dict[str, int]) -> bool:
     return False
 
 
-def check_restore(root: Path, vault: Path) -> None:
+def check_restore(root: Path, vault: Path, *, own_clone: bool = False) -> None:
+    """Refuse a copy that lacks a part of the store, or that has a broken page.
+
+    ``own_clone`` is the frozen volume of the attempt that goes back. The cell served with its pages as they are, and
+    no copy is newer, so only a missing part or a store that cannot be read refuses it.
+    """
     try:
-        broken = damaged(members(root, vault))
+        required = members(root, vault)
+        broken = not own_clone and damaged(required)
     except Exception as error:  # noqa: BLE001 - a missing or unreadable store must leave the restore held
         raise IncompleteStore from error
     if broken:

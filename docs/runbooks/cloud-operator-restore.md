@@ -87,7 +87,8 @@ and a drill needs the cell's running container, so do these steps:
    first block. It pauses cellctl and starts the restore Job, which replaces the volume's contents and then judges them.
    It judges the store only when the release runs with `cellctl.storeBackupChecks: true`: expect `store checks: true`,
    otherwise stop. Expect `restored:` with the snapshot's ID at the end.
-3. After `restored: no`, repeat the first block with an older snapshot. With none left, resume cellctl with
+3. After `restored: no` with no log of the Job, the Job did not start and nothing changed: repeat the block. After
+   `restored: no` with a log, repeat the first block with an older snapshot. With none left, resume cellctl with
    `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`. The cell stays stopped.
 4. Run the second block in the same shell. It refuses to run without a finished restore. It marks the hold's own restore
    point as restored, which means that the volume is good, and resumes cellctl. cellctl then starts the cell on its
@@ -110,8 +111,6 @@ echo "store checks: $(kubectl -n exomem-cloud get deployment cellctl \
   -o 'jsonpath={.spec.template.spec.containers[*].env[?(@.name=="CELLCTL_STORE_BACKUP_CHECKS")].value}')"   # expect true
 kubectl -n exomem-cloud scale deployment cellctl --replicas=0
 kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
-kubectl -n "$NS" scale statefulset cell --replicas=0   # a held cell already has none
-kubectl -n "$NS" wait --for=delete pod/cell-0 --timeout=180s
 kubectl -n "$NS" get pods   # expect no pod in phase Running
 JOB=$(python3 -I infra/scripts/cloud_restore_manifests.py in-place --kubeconfig "$ADMIN_KUBECONFIG" \
     --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --field-manager cloud-operator-restore)
@@ -135,23 +134,27 @@ POINT=$(point pre-upgrade-snapshot)
 
 ### Handle a backup that reports `BACKUP_STORE_DAMAGED`
 
-The backup Job read the cell's whole store and its writer coordinator and found a broken page, or a broken page stopped
-the reading. The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the older snapshots stay. The cell still serves,
-and each later backup reports the same code. An upgrade of the cell ends at its backup, on the volume that it had. A
-planned move ends there too and leaves the cell stopped, see "If the move fails" in
-[cloud dedicated host](cloud-dedicated-host.md). The cell's row shows only `BACKUP_FAILED` or `MOVE_BACKUP_FAILED`. The
-exact code is in cellctl's log and in the backup Job's termination message.
+The backup Job read the cell's whole store and its writer coordinator and found a broken page, or a broken page
+stopped the reading. The Job kept the new snapshot, because it holds the newest saves, and pruned nothing, so the
+older snapshots stay. The cell still serves, and each later backup reports the same code. An upgrade of a cell on a
+network volume ends at its backup, on the volume that it had. A cell on local storage upgrades beside its backup, so
+its upgrade goes on. If that fails, cellctl puts the cell's own clone back with the damage that it had. A planned move
+ends at its backup and leaves the cell stopped, see "If the move fails" in [cloud dedicated
+host](cloud-dedicated-host.md). The cell's row shows only `BACKUP_FAILED` or `MOVE_BACKUP_FAILED`. The exact code is
+in cellctl's log and in the backup Job's termination message.
 
-1. Do not delete a snapshot. If the cell stands on a move mark, remove the mark first.
-2. Take `last_backup_snapshot` from the read-only query in the export runbook's "Select the source and snapshot". Each
-   backup judges the store before it reports, so with `cellctl.storeBackupChecks: true` since then this is the last copy
-   that was found sound. Tell the owner which time it holds: a restore loses the saves made after it.
-3. For a cell on a network volume, run a drill of that snapshot, then restore it, as "Restore a cell in place" says. The
-   script refuses a cell on local storage. For such a cell, run the first block of the section above with that snapshot.
-   The block stops the cell. After `restored:` with the snapshot's ID, resume cellctl with
-   `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`, which starts the cell. Do not run the second block:
-   this cell has no hold.
-4. After `restored: no`, keep cellctl paused, so the cell stays stopped, and ask the maintainers. No snapshot is lost.
+1. Do not delete a snapshot. If the cell stands on a move mark, remove the mark first. The rollout tries the cell's
+   upgrade again after each backoff, and on a network volume each try stops the cell for the length of a backup. Pause
+   the rollout if the repair takes longer than that.
+2. For a cell on local storage, stop here: keep it serving and ask the maintainers. The restore Job replaces the
+   volume before it judges the copy, and no drill can test the copy first, so a bad copy would leave the cell stopped
+   without its newest saves.
+3. For a cell on a network volume, take `last_backup_snapshot` from the read-only query in the export runbook's
+   "Select the source and snapshot". Run a drill of it, as "Run a drill" says. A copy from before
+   `cellctl.storeBackupChecks: true`, or from an older cell image, was never judged and can hold the same damage. The
+   drill refuses such a copy. Then keep the cell serving and ask the maintainers.
+4. After a good drill, tell the owner which time the copy holds: a restore loses the saves made after it. Then restore
+   it, as "Restore a cell in place" says.
 5. Expect the next backup to pass. It prunes again by itself.
 
 ### Handle a backup that reports `BACKUP_STORE_INCOMPLETE`

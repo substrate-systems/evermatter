@@ -274,7 +274,8 @@ def backup_main(argv: list[str]) -> int:
     except Exception:  # noqa: BLE001 - a broken page can stop the reading itself, and only a named absence is one
         damaged = True
     if damaged:
-        # A restore refuses a damaged store, so an upgrade or a move has to stop here, while its claim is untouched.
+        # A restore from the repository refuses a damaged store, so an attempt that would need one has to stop here,
+        # while its claim is untouched.
         # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
         return _fail("BACKUP_STORE_DAMAGED")
     try:
@@ -345,7 +346,7 @@ def _restore(args: argparse.Namespace) -> int:
             return _fail("RESTORE_PROTECTED_NOT_COMPLETE")
         return 0
     if args.from_clone:
-        cell_backup_store.check_restore(CLONE, DATA / "vault")
+        cell_backup_store.check_restore(CLONE, DATA / "vault", own_clone=True)
         return _restore_clone()
 
     cloud_grant.check_repository(operation="restore", operation_id=args.operation_id,

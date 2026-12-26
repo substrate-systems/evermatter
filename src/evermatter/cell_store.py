@@ -162,6 +162,7 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         attempts[-1] = {**attempts[-1], "outcome": INTERRUPTED}
         record["last"] = INTERRUPTED
         _write_record(vault_root, record)
+    if record["last"] == INTERRUPTED:
         # Its private copy of the notes would take the room that a retry needs, and go into every backup.
         from .vault_store import migrate
 

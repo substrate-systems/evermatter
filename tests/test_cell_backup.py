@@ -541,17 +541,10 @@ def test_a_store_manifest_without_its_store_fails_a_restic_restore(job, reposito
     assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
 
 
-@pytest.mark.parametrize(("name", "damage"), [
-    ("collections.sqlite", "missing"), ("writer-leases.sqlite", "missing"), (".state-migration.json", "missing"),
-    ("collections.sqlite", "broken page"), ("writer-leases.sqlite", "broken page"),
-])
-def test_an_incomplete_or_damaged_store_clone_leaves_the_destination_alone(job, monkeypatch, name, damage):
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
+def test_an_incomplete_store_clone_leaves_the_destination_alone(job, monkeypatch, name):
     path = store_volume(job, monkeypatch) / name
-    if damage == "missing":
-        path.unlink()
-    else:
-        fill(path)
-        break_last_page(path)
+    path.unlink()
     (job / "data").rename(job / "clone")
     (job / "data/host").mkdir(parents=True)
     (job / "data/vault").mkdir()
@@ -560,6 +553,33 @@ def test_an_incomplete_or_damaged_store_clone_leaves_the_destination_alone(job, 
     assert main(["cell-restore", "--from-clone"]) == 1
     assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
     assert prior.exists()
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite"])
+def test_an_attempts_own_clone_goes_back_with_the_damage_that_it_had(job, monkeypatch, name):
+    """Defect: a cell on local storage upgrades beside its backup. The target fails, the clone is refused for a page
+    that was broken before, and a cell that served stays down."""
+    path = store_volume(job, monkeypatch) / name
+    fill(path)
+    break_last_page(path)
+    before = path.read_bytes()
+    (job / "data").rename(job / "clone")
+    (job / "data/host").mkdir(parents=True)
+    (job / "data/vault").mkdir()
+    assert main(["cell-restore", "--from-clone"]) == 0
+    assert path.read_bytes() == before
+    # The same bytes from the repository are refused: an older copy can be whole.
+    assert main(["cell-restore", "--snapshot", SNAPSHOT]) == 1
+    assert (job / "report").read_text() == "RESTORE_STORE_INCOMPLETE"
+
+
+@pytest.mark.parametrize("name", ["collections.sqlite", "writer-leases.sqlite", ".state-migration.json"])
+def test_a_volume_that_lost_a_part_is_incomplete_and_not_damaged(job, monkeypatch, name):
+    """Defect: a lost coordinator reports damage, and that runbook stops a cell whose process may hold the only copy."""
+    (store_volume(job, monkeypatch) / name).unlink()
+    monkeypatch.setattr(cell_backup, "_verify_store", lambda snapshot, required: True)
+    assert main(["cell-backup", "--retention", "none", "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
 
 
 def test_a_file_cell_needs_no_store_listing(job, monkeypatch):
