@@ -365,6 +365,86 @@ def test_store_reads_answer_when_the_governance_folder_outgrows_the_release_poli
     assert call(root, "record_memory", **QUERY)["rows"] == idle["rows"]
 
 
+def test_a_shared_snapshot_reader_keeps_each_callers_release(service, monkeypatch):
+    from test_collection_field_admission import GUEST
+    from test_records_read_routes_agree import a_rule_that_withholds_one_row, normalised
+
+    from evermatter.collection_store import connection, preview
+    from evermatter.vault_store import governed_views
+
+    root = service.root
+    a_rule_that_withholds_one_row(root)
+    preview_store = preview.preview_store
+    readers = []
+    leave_bound = False
+
+    @contextmanager
+    def observe(root, handle, **kwargs):
+        body = (isinstance(handle, connection.SnapshotHandle)
+                and handle.own_reader and handle.query_snapshot is None)
+        if body:
+            readers.append(handle.connection)
+            assert governed_views.bound(handle.connection) is None
+        with preview_store(root, handle, **kwargs) as writer:
+            yield writer
+        if body and leave_bound:
+            governed_views.bind(handle.connection, object())
+
+    monkeypatch.setattr(preview, "preview_store", observe)
+    shapes = ({"action": "inspect"}, {"action": "inspect", "collection": CID}, QUERY)
+
+    def replies():
+        for shape in shapes:
+            for who in (OWNER, GUEST):
+                before = len(readers)
+                yield normalised(read_as(root, who, shape))
+                assert len(readers) > before
+
+    with monkeypatch.context() as fresh:
+        fresh.setattr(connection._ReadReaders, "IDLE_PER_CLASS", 0)
+        expected = list(replies())
+        assert len(set(readers)) == len(readers)
+    assert sorted(row["title"] for row in expected[-2]["rows"]) == ["Canonical", "Private row"]
+    assert [row["title"] for row in expected[-1]["rows"]] == ["Canonical"]
+    readers.clear()
+    assert list(replies()) == expected
+    assert len(set(readers)) == 1
+
+    # A borrower that forgets to release its view must lose the reader.
+    leave_bound = True
+    read_as(root, OWNER, shapes[0])
+    assert readers[-1] is readers[0]
+    with pytest.raises(sqlite3.ProgrammingError):
+        readers[-1].execute("SELECT 1")
+
+
+def test_warm_query_reuses_proof_readers_but_opens_its_own_snapshot(service, monkeypatch):
+    from evermatter.collection_store import connection, ownership
+
+    root = service.root
+    expected = call(root, "record_memory", **QUERY)["rows"]
+    opened, proofs = [], []
+    open_reader = connection._open_read_only
+    declarations = ownership._indexed_declarations
+    caller = threading.current_thread()
+
+    def count_opens(*args, **kwargs):
+        if threading.current_thread() is caller:
+            opened.append(kwargs.get("checkpoint"))
+        return open_reader(*args, **kwargs)
+
+    def count_proofs(*args, **kwargs):
+        if threading.current_thread() is caller:
+            proofs.append(args[1])
+        return declarations(*args, **kwargs)
+
+    monkeypatch.setattr(connection, "_open_read_only", count_opens)
+    monkeypatch.setattr(ownership, "_indexed_declarations", count_proofs)
+    assert call(root, "record_memory", **QUERY)["rows"] == expected
+    assert len(proofs) == 2  # Routing and release both recheck the catalogue.
+    assert opened == [None]  # Only the query's private connection.
+
+
 def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service):
     """The call ledger shows where a Records read spends its setup before the command body: routing, the policy
     proof, the writer admission, the snapshot open and bind, and the ownership scope."""
@@ -379,7 +459,8 @@ def test_a_records_read_beside_the_store_thread_records_its_setup_spans(service)
         recorded = {span["name"] for span in call_spans.pop_call_spans(token)}
 
     assert {"store.route_proof", "store.load_libraries", "store.snapshot_prepare", "store.policy_proof",
-            "store.snapshot_admit", "store.writer_handle", "store.snapshot_open", "store.snapshot_eligible",
+            "store.snapshot_admit", "store.snapshot_capability", "store.writer_handle", "store.snapshot_open",
+            "store.snapshot_eligible",
             "store.snapshot_bind", "store.ownership_scope"} <= recorded
 
 

@@ -515,6 +515,44 @@ def test_coverage_counts_only_what_a_current_declaration_was_compared_with(store
     assert unknown(other_cid) == ("unknown", "incomplete")
 
 
+def test_inventory_reads_rows_only_for_possible_routes_and_keeps_new_competitors(store, monkeypatch):
+    from test_collection_claims import _write_observation
+
+    paths = _seed_routed_collections(store, [1, 3], summary=True, projected=False)
+    page, _ = _write_observation(store.root)
+    note = store.root / page
+    note.write_text(note.read_text().replace("subscriptions", "widget0"))
+    with preview_store(store.root, store.handle), request_scope(owner_principal()):
+        due_state.reconcile(store.root, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
+
+    reads = []
+    authorized = governance.OperationAuthorization.authorized_rows
+
+    def counted(operation, cid):
+        result = authorized(operation, cid)
+        reads.extend([cid] * len(result[0]))
+        return result
+
+    def inventory():
+        with preview_store(store.root, store.handle), request_scope(owner_principal()):
+            rows = record_governance.inventory_collections(store.root)["collections"]
+        return {row["manifest_path"]: row for row in rows}
+
+    monkeypatch.setattr(governance.OperationAuthorization, "authorized_rows", counted)
+    rows = inventory()
+    assert rows[paths[0]]["unreflected"] == 1
+    assert rows[paths[1]]["committed"] == 3
+    assert rows[paths[1]]["collection_id"] not in reads
+
+    # This collection has no entry in the projection. Its current declaration ties the old winner.
+    text = manifest_text().replace(
+        "lifecycle: active\n",
+        "lifecycle: active\nclaims:\n  terms: [widget0, panel]\n  match: {tags: [widget0]}\n",
+    )
+    store.create_collection(manifest_path(), sqlite_text(text), why="competing declaration", scaffold=False)
+    assert inventory()[paths[0]]["unreflected"] == 0
+
+
 def test_hidden_log_sibling_does_not_reopen_a_reflected_observation(store):
     from test_collection_claims import _write_observation
 

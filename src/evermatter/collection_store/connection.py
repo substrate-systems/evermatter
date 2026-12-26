@@ -509,13 +509,15 @@ class WriterConnection:
     @contextmanager
     def transaction(
         self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
-        collection_free: bool = False,
+        collection_free: bool = False, lineage_only: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
 
         ``collection_free`` declares that the body writes only the vault store's own tables, never a row
         that a collection's release reads, so the release cache keeps what it holds across the commit
         (``ReleaseCache.begin``).
+        A ``lineage_only`` batch can change classes but neither the audit chain nor row metadata. Only
+        history, which checks the lineage stamp on each use, can survive that invalidation.
         """
         from sqlalchemy.exc import DBAPIError
 
@@ -531,7 +533,7 @@ class WriterConnection:
             self.core.begin()
         except DBAPIError as error:
             raise error.orig from error
-        cache.begin(collection_free=collection_free, owner=owner)
+        cache.begin(collection_free=collection_free, lineage_only=lineage_only, owner=owner)
         self._owns_transaction = True
         try:
             yield self.connection
@@ -542,6 +544,9 @@ class WriterConnection:
             self.core.commit()
             cache.finish(True)
         except BaseException as error:
+            # A failure after COMMIT (including in finish) has no transaction to roll back.
+            if not self.connection.in_transaction:
+                cache.history_before = None
             rollback(self.core)
             cache.finish(False)
             if isinstance(error, DBAPIError):
@@ -932,8 +937,8 @@ class SnapshotHandle:
         self.path = path
         self.connection = conn
         self.query_snapshot = query_snapshot
-        # Whether ``conn`` is a reader of its own, not one of the writer handle's pool: binding it then takes no
-        # checkout, so no handoff refuses it and no lease move or sourced append waits for it (design D2, D12, D15).
+        # A snapshot with its own lend binds without a writer checkout (design D2).
+        # The writer's pool can lend the same reader to another request once this lend ends.
         self.own_reader = own_reader
         # The commit this reader's transaction reads, when the read opens other readers beside it
         # (`StoreServer._read_beside` pins it with `pin_commit`, `session_at_pin` compares it).
@@ -1321,13 +1326,17 @@ def _open_read_only(
 
 @contextmanager
 def _budgeted_reader(path, *, head: bool, oldest: int, checkpoint):
-    """An exclusive lend for a busy proof. A locked reader leaves the save to replay.
+    """An exclusive lend for a check or for the body of a store read.
 
-    Inside ``read_readers`` a reader that an earlier lend of the same read gave back is lent again, so the read
-    opens each class of reader once instead of once per lend.
+    A gated read can reuse an idle reader from the writer's pool for the same store.
+    Each lend starts without a snapshot or a caller's view bound to the reader.
     """
     checkpoint()
     kept = _READ_READERS.get()
+    # Keep a check that fails at the first lock from discarding a reader shared across requests.
+    if (kept is not None and kept.pool is not None and checkpoint.waits_for_store_locks
+            and str(path) == str(kept.pool.path)):
+        kept = kept.pool._budgeted
     reused = None if kept is None else kept.take(path, head)
     identity = None
     if reused is None:
@@ -1383,7 +1392,7 @@ def _reusable(conn: sqlite3.Connection) -> bool:
 
 
 class _ReadReaders:
-    """The budgeted readers that one store read gave back, for its later lends (``read_readers``).
+    """Idle budgeted readers of one store read or one writer tenure.
 
     A reader is lent to one borrower at a time, on any thread of the read. The lock covers bookkeeping only.
     """
@@ -1391,7 +1400,8 @@ class _ReadReaders:
     #: Idle readers kept per path and protection class; a lend that finds none opens one.
     IDLE_PER_CLASS = 2
 
-    def __init__(self) -> None:
+    def __init__(self, pool: ReaderPool | None = None) -> None:
+        self.pool = pool
         self._lock = threading.Lock()
         self._closed = False
         self._idle: dict[tuple[str, bool], list[_Idle]] = {}
@@ -1429,10 +1439,11 @@ _READ_READERS: ContextVar[_ReadReaders | None] = ContextVar("collection_store_re
 
 
 @contextmanager
-def read_readers() -> Iterator[None]:
-    """Let the budgeted lends of one read reuse the readers it opened, and close them when the scope ends.
+def read_readers(pool: ReaderPool | None = None) -> Iterator[None]:
+    """Let the budgeted lends of one read reuse readers and close its private readers when the scope ends.
 
-    A store read enters it inside its reader-gate slot (``StoreServer._read_slot``), so no reader outlives the slot.
+    A store read enters it inside its reader-gate slot (``StoreServer._read_slot``). Idle
+    readers held by a writer's pool close with that writer, like its other readers.
 
     Each fresh reader pays a connect, a schema parse, the governed views and its pragmas. A lent-again reader holds
     no snapshot (``_quiet``), so it reads the latest commit as a fresh one would. A scope inside another keeps the
@@ -1441,7 +1452,7 @@ def read_readers() -> Iterator[None]:
     if _READ_READERS.get() is not None:
         yield
         return
-    readers = _ReadReaders()
+    readers = _ReadReaders(pool)
     token = _READ_READERS.set(readers)
     try:
         yield
@@ -1548,6 +1559,9 @@ class ReaderPool:
         # Two protection classes, fixed by code and not a vocabulary: True is the head reader (authorizer
         # ``_head_only``), False the plain one (the store guard's authorizer once its governed views exist). A reader keeps its class for life.
         self._idle: dict[bool, list[_Idle]] = {True: [], False: []}
+        # Budgeted reads settle on a zero busy timeout. Keep these readers
+        # separate from ordinary lends and the private TEMP connection of a query.
+        self._budgeted = _ReadReaders()
 
     @contextmanager
     def lend(self, *, head: bool, oldest: int = 0) -> Iterator[sqlite3.Connection]:
@@ -1573,6 +1587,7 @@ class ReaderPool:
 
     def close(self) -> None:
         """Close the idle readers now; a lent reader closes when its lend ends."""
+        self._budgeted.close()
         with self._lock:
             self._closed = True
             idle = [reader for readers in self._idle.values() for reader in readers]
