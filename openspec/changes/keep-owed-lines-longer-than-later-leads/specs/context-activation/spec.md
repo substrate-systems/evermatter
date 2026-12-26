@@ -89,7 +89,7 @@ When a reply does not fit as released, the fit SHALL word the owed blocks shortl
 #### Scenario: A reply that fits
 
 - **WHEN** the released reply fits its size
-- **THEN** each stance line and each profile line keeps its own item with `ref` and `text`, and the profiles keep the long framing
+- **THEN** each stance line and each profile line keeps its own item with `ref` and `text`, and with `review_due` where the line is due for review, and the profiles keep the long framing
 
 #### Scenario: The reworded stance is held
 
@@ -182,7 +182,7 @@ A default reply that holds an owed stance SHALL carry `stance.omitted` when it i
 
 ### Requirement: A reply counts the standing lines that it lacks
 
-In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. For what the cut gave up it SHALL name a new recall with more room. For what the stance's own bound left out it SHALL say that the list for every chat is full, and SHALL name no page.
+In a cut reply that lacks owed lines, or that owes a stance whose own bound left lines out, `limits` SHALL count the standing lines that are missing, for both causes, with those of whole entries. For what the cut gave up it SHALL say to call again with more room, and SHALL NOT promise that they then come. For what the stance's own bound left out it SHALL say that the list for every chat is full, and SHALL name no page.
 
 #### Scenario: A profile entry was given up
 
@@ -194,7 +194,7 @@ In a cut reply that lacks owed lines, or that owes a stance whose own bound left
 #### Scenario: Both causes in one sentence
 
 - **WHEN** the cut gave up four lines, and the stance's own bound left three out
-- **THEN** `limits` says that 7 standing lines are missing: 4 come with a new recall, and for 3 the list for every chat is full
+- **THEN** `limits` says that 7 standing lines are missing: to call again with more room for 4 of them, and that for 3 the list for every chat is full
 
 #### Scenario: Only the bound left lines out
 
@@ -231,6 +231,36 @@ The sentence on missing standing lines SHALL take its short form before the seco
 - **WHEN** a packet holds two rules in force, an owed stance and no lead, and both rules fit the size only without the sentence on missing lines
 - **THEN** the reply holds both rules, `omitted` names `stance`, and `limits` has no sentence on standing lines
 
+### Requirement: The day's items shorten for an owed line
+
+Where a cut reply would lack an owed line, its agenda rows for `today` and `overdue` SHALL keep only `title`, `state` and `id`, if the reply then holds more of what stands after these dates in "The complete order", compared from the end of that order. Otherwise, and where no line is owed, the rows SHALL stay as released. Freed room SHALL bring the dates back before anything else. `limits` SHALL say that the items stand without dates and plan, or that only their titles are shown.
+
+#### Scenario: The person's wishes and a day with plans
+
+- **WHEN** the packet holds a stance of three lines, three items for today, three overdue ones and ten leads, and the three lines fit beside two leads only without the dates of the items
+- **THEN** the reply holds the three lines, the first two leads and all six items, each with its title, state and id
+- **AND** the agenda's counts stay exact, `omitted` names `agenda`, and `limits` says that the agenda shows only item titles for today or overdue
+
+#### Scenario: A whole profile goes before the third lead
+
+- **WHEN** a reply with the dates of the day's items holds three leads and the whole stance but not the owed Cooking profile, and without these dates that profile fits beside two leads and the first half of the stance
+- **THEN** the reply holds the whole profile, two leads, the first half of the stance and the items without their dates, and as much of the rest of the stance as fits
+
+#### Scenario: The dates would free too little
+
+- **WHEN** an owed line is missing, and without the dates of the day's items the reply would hold no more of the first two leads, the owed lines and the third lead
+- **THEN** the reply holds the items as released, and `limits` counts the missing line
+
+#### Scenario: Nothing is owed on a day with plans
+
+- **WHEN** the caller holds the stance, asks "What do I have on today?", and the reply is too long
+- **THEN** no item for today or overdue lacks its dates, also where the second or third lead goes for them
+
+#### Scenario: Room comes back to the day
+
+- **WHEN** a long profile entry that did not fit leaves room for the dates of the day's items
+- **THEN** the dates come back before the third lead and the rest of the stance
+
 ### Requirement: A cut reply holds what fits after the fewest steps
 
 The fit SHALL take the steps in their order and SHALL stop at the first one after which the reply fits. It SHALL NOT assume that a reply gets shorter with each step, because the sentence that counts a missing line can be longer than the line.
@@ -244,7 +274,7 @@ The fit SHALL take the steps in their order and SHALL stop at the first one afte
 
 ### Requirement: What the turn reached outlives what rides on every call
 
-A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, rows by whole collections, a stance line and a profile entry whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never. Only the shortest status SHALL depart from that, as its scenario says.
+A reply that is too long SHALL give up its parts in the order of the scenario "The complete order", each only when the reply is still too long without all parts before it. A list SHALL shorten from its end, never inside an item, rows by whole collections, a stance line and a profile entry whole. Freed room SHALL go back in the reverse order, a block's items from the front, a lead's second reference never. Only the shortest status and the day's dates SHALL depart from that.
 
 #### Scenario: The complete order
 
@@ -270,20 +300,21 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   18. `subject_records`;
   19. `positions`;
   20. the leads after the third;
-  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts, and before these rows the count of the agreed follow-ups where it stands without a row of them;
+  21. the rows of `agenda` other than those for `today` and `overdue`, down to their counts; the count of the agreed follow-ups is the fallback for their rows, and goes before the other rows only where none of these rows stands;
   22. the definitions of the categories in `domain_profiles`;
-  23. the owed stance lines beyond the first half;
-  24. the third lead;
-  25. the owed profile entries;
-  26. the first half of the owed stance;
-  27. the second lead;
-  28. a rules block that holds no rule;
-  29. the owner's approaches for the task, then the first lead;
-  30. the rules in force;
-  31. `anchors`;
-  32. `ambiguity`;
-  33. `turn_slice`;
-  34. in the shortest status, the first lead, which then does not go at 29
+  23. what the rows of `agenda` for `today` and `overdue` say beside `title`, `state` and `id`, only as "The day's items shorten for an owed line" says;
+  24. the owed stance lines beyond the first half;
+  25. the third lead;
+  26. the owed profile entries;
+  27. the first half of the owed stance;
+  28. the second lead;
+  29. a rules block that holds no rule;
+  30. the owner's approaches for the task, then the first lead;
+  31. the rules in force;
+  32. `anchors`;
+  33. `ambiguity`;
+  34. `turn_slice`;
+  35. in the shortest status, the first lead, which then does not go at 30
 
 #### Scenario: A short reply holds the turn's material
 
@@ -386,7 +417,7 @@ A default reply to a caller without the current saving policy SHALL carry `captu
 
 ### Requirement: A fitted reply keeps its status
 
-A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, the caller's unsettled saves, an order to discard held skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only to fit a find, the first lead or a rule: first those rows go, then `user_summary`, `limits` and `next_action` take a short form. For the second lead, only the sentence on missing lines MAY.
+A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_action`, `later_turns`, `store`, the abstention, the continuity token, unsettled saves, an order to discard held skills, and the agenda's `today` and `overdue` rows, counts and unchecked coverage. It MAY shorten only for a find, the first lead or a rule: first those rows go, then `user_summary`, `limits` and `next_action` shorten. The sentence on missing lines MAY for the second lead, the day's dates for owed lines.
 
 #### Scenario: The words of the status are short
 
@@ -401,7 +432,7 @@ A fitted reply SHALL keep `user_summary` with the vault's name, `limits`, `next_
 #### Scenario: The day's items outlive the later leads and the standing lines
 
 - **WHEN** the owner asks "What do I have on today?", the packet holds two items for today, one overdue item, five for the next days, a full stance and ten leads, and the reply is too long
-- **THEN** the two items for today and the overdue one stay, each with its state and id, before the second and third lead and before any owed line
+- **THEN** the two items for today and the overdue one stay, each with its title, state and id, before the second and third lead and before any owed line
 - **AND** the five for the next days become a count before an owed line goes
 
 #### Scenario: Some of the agenda's rows are gone
@@ -489,8 +520,8 @@ part, in that order, whose rule it meets.
 - **WHEN** the owner asks "What do I have on today?" and recent activity is all engineering work
 - **THEN** the reply carries the agenda with that day's windows, awaited items, overdue items and the next seven
   days, each with its state and id
-- **AND** only a reply that must be cut may hold less: the rows for `today` and `overdue`, each with its state and
-  id, and a count for every other part, until "A fitted reply keeps its status" lets those rows go too
+- **AND** only a reply that must be cut may hold less: the rows for `today` and `overdue`, each with its title, state
+  and id, and a count for every other part, until "A fitted reply keeps its status" lets those rows go too
 
 #### Scenario: An approval awaited beyond the horizon
 - **WHEN** an open item in an `awaits` status is dated ten days ahead

@@ -2665,7 +2665,7 @@ def _session_timeouts_path(session_id: str) -> Path | None:
 
 
 def _printed_profiles_path(session_id: str) -> Path:
-    """Where `--session-profile` records the domains it printed, for the `--session-start` entry of the same start.
+    """Where `--session-profile` records the lines it printed, for the `--session-start` entry of the same start.
 
     A record is read only by its time, so an old one does no harm. The checkpoint hook removes it when
     the client reports the end of the session, which Codex does not.
@@ -2673,33 +2673,45 @@ def _printed_profiles_path(session_id: str) -> Path:
     return activation_token_path(_hook_home(), _hook_client(), session_id).with_suffix(".printed-profiles")
 
 
-def _record_printed_profiles(session_id: str, domains: list[str]) -> None:
-    if session_id and domains:
-        _write_activation_value(
-            _printed_profiles_path(session_id), json.dumps({"at": time.time(), "domains": domains}),
-        )
+def _line_mark(line: str) -> str:
+    """A printed line in few characters: the record of a long profile stays within the size of a state file."""
+    return hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()[:12]
 
 
-def _printed_profiles(session_id: str, since: float) -> frozenset[str]:
-    """The domains whose profile the other entry printed after `since`; empty when that cannot be told."""
+def _record_printed_profiles(session_id: str, printed: dict[str, list[str]]) -> None:
+    """Keep which lines of each domain's profile were printed."""
+    if session_id and printed:
+        lines = {domain: [_line_mark(line) for line in shown] for domain, shown in printed.items()}
+        _write_activation_value(_printed_profiles_path(session_id), json.dumps({"at": time.time(), "lines": lines}))
+
+
+def _printed_profiles(session_id: str, since: float) -> dict[str, frozenset[str]]:
+    """The marks of the lines that the other entry printed after `since`, by domain; empty when that cannot be told."""
     try:
         record = json.loads(_read_activation_value(_printed_profiles_path(session_id)))
         # A time ahead of the clock says nothing about this start: the clock was set back since.
         if since <= float(record["at"]) <= time.time():
-            return frozenset(str(domain) for domain in record["domains"])
+            return {str(domain): frozenset(marks) for domain, marks in record["lines"].items()}
     except Exception:  # noqa: BLE001 - an unreadable record only shows the profile twice
         pass
-    return frozenset()
+    return {}
 
 
-def _without_profiles(block: object, domains: frozenset[str]) -> object:
-    """The packet's profiles block without `domains`, and without the definitions that only their lines used."""
-    if not domains or not isinstance(block, dict):
+def _without_profiles(block: object, printed: dict[str, frozenset[str]]) -> object:
+    """The packet's profiles block without each profile whose every line here is `printed`, and without the definitions that
+    only their lines used. A profile printed in part, or in other words since, stays whole: what it lacked was never shown."""
+    if not printed or not isinstance(block, dict):
         return block
-    kept = {
-        name: [entry for entry in block.get(name) or () if not isinstance(entry, dict) or entry.get("domain") not in domains]
-        for name in ("profiles", "omitted")
-    }
+
+    def was_printed(entry: object) -> bool:
+        if not isinstance(entry, dict) or entry.get("domain") not in printed:
+            return False
+        label = str(entry.get("label") or entry["domain"])
+        return printed[entry["domain"]].issuperset(
+            _line_mark(item_line(label, {**line, "ref": ""})) for line in entry.get("lines") or ()
+        )
+
+    kept = {name: [entry for entry in block.get(name) or () if not was_printed(entry)] for name in ("profiles", "omitted")}
     lines = [
         line for entry in kept["profiles"] if isinstance(entry, dict)
         for line in entry.get("lines") or () if isinstance(line, dict)
@@ -6474,7 +6486,7 @@ def _print_session_profile(data: dict, started: float, deliver: Callable[[str], 
     """The `--session-profile` entry: print the whole profile of the session's product as soon as it is held.
 
     It runs beside the `--session-start` entry and waits for nothing of it. It stores no continuity token and touches
-    no back-off record: only the printed domains, after the print, so that the other entry leaves them out. Each run
+    no back-off record: only the printed lines, after the print, so that the other entry leaves them out. Each run
     that had a lane leaves one log row, also when it printed nothing. Never raises. `deliver` takes the text of a client
     that reads another reply, and says whether it reached the client.
     """
@@ -6498,20 +6510,20 @@ def _print_session_profile(data: dict, started: float, deliver: Callable[[str], 
             return
         ended, status, reply, answered = fetched if fetched is not None else ("timeout", 0, None, 0.0)
         ready_ms = round((answered - started) * 1000) if ended == "answered" and status else None
-        text, outcome, counts, domains = "", ended, {}, []
+        text, outcome, counts, printed = "", ended, {}, {}
         if ended == "answered":
             outcome = "no_path" if status == 404 else "failed"
             if reply is not None:
                 if reply.get("state") == "off":
                     return
                 try:
-                    text, outcome, counts, domains = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
+                    text, outcome, counts, printed = _format_session_profile(reply, HOOK_CONTEXT_MAX_CHARS)
                 except Exception:  # noqa: BLE001 - a malformed reply prints nothing
                     pass
         if text and not (deliver(text) if deliver else _print_context("SessionStart", text)):
             text, outcome, counts = "", "failed", {**counts, "shown": 0}
         if text:
-            _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), domains)
+            _record_printed_profiles(str(data.get("session_id") or data.get("sessionId") or ""), printed)
         _log_session_profile(outcome, counts, ready_ms)
     except Exception:  # noqa: BLE001 - hook must never break a session start
         pass
@@ -6534,8 +6546,8 @@ def _session_profile_pages(entry: dict, text: str) -> str:
     return " ".join([_packet_line(f"profile {label}", text, ""), *pages])
 
 
-def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict, list[str]]:
-    """The session profile as the agent reads it: `(text, outcome, the first product's counts, printed domains)`.
+def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict, dict[str, list[str]]]:
+    """The session profile as the agent reads it: `(text, outcome, the first product's counts, printed lines by domain)`.
 
     No line carries a reference; one line per profile names its pages and counts what is missing. Over the client's
     cap the definitions go first, then a further profile is only named, last one first, and at last the first
@@ -6543,9 +6555,9 @@ def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict
     """
     state = reply.get("state")
     if state == "none":
-        return _NO_PROFILE_LINE, "none", {}, []
+        return _NO_PROFILE_LINE, "none", {}, {}
     if state == "unavailable":
-        return _UNREAD_PROFILE_LINE, "unavailable", {}, []
+        return _UNREAD_PROFILE_LINE, "unavailable", {}, {}
     if state != "ready" or not reply.get("profiles"):
         raise ValueError("not a session profile")
     entries = [dict(entry) for entry in reply["profiles"]]
@@ -6586,8 +6598,9 @@ def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict
     first = entries[0]
     counts = {"shown": len(printed[0]), "live": first["live"], "unreadable": first["unreadable"]}
     whole = counts["shown"] == counts["live"] and not counts["unreadable"]
-    domains = [str(entry["domain"]) for entry, shown in zip(entries, printed, strict=True) if shown]
-    return _fit_lines(render(), max_chars + 1), "complete" if whole else "cut", counts, domains
+    text = _fit_lines(render(), max_chars + 1)
+    lines = {str(entry["domain"]): shown for entry, shown in zip(entries, printed, strict=True) if shown}
+    return text, "complete" if whole else "cut", counts, lines
 
 
 def _is_typed_prompt(data: dict) -> bool:

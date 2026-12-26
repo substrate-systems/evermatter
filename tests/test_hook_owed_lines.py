@@ -216,15 +216,21 @@ def test_a_stance_cut_after_a_compaction_is_no_longer_held(chat: _Session) -> No
     assert _shown(chat.ask(), WISHES) == [*WISHES]
 
 
+def _as_printed(chat: _Session, lines: int = 3) -> dict[str, list[str]]:
+    """What `--session-profile` prints of the first packet's profiles: the first lines of each, without a reference."""
+    reply = {"state": "ready", "about": "Goals.", "profiles": [
+        {**entry, "pages": [], "lines": entry["lines"][:lines], "live": len(entry["lines"]), "unreadable": 0}
+        for entry in chat.packets[0]["domain_profiles"]["profiles"]]}
+    return hook._format_session_profile(reply, hook.HOOK_CONTEXT_MAX_CHARS)[-1]
+
+
 @pytest.mark.parametrize("cut", [None, "the last wish"], ids=["all fits", "the stance is cut"])
 def test_a_profile_that_the_other_entry_printed_counts_as_shown(chat: _Session, cut: str | None) -> None:
     """`--session-profile` prints the profile on its own, and the session start then leaves it out. Its field stays in the
     kept token, or the service would send the profile a third time."""
     chat.ask()
-    domains = [entry["domain"] for entry in chat.packets[0]["domain_profiles"]["profiles"]]
-    without = hook._without_profiles(chat.packets[0]["domain_profiles"], frozenset(domains))
-    room = chat.room_where(CUTS[cut][0], domain_profiles=without) if cut else None
-    chat.meanwhile = lambda: hook._record_printed_profiles(SESSION, domains)
+    room = chat.room_where(CUTS[cut][0], domain_profiles=None) if cut else None
+    chat.meanwhile = lambda: hook._record_printed_profiles(SESSION, _as_printed(chat))
 
     started = chat.ask(room, start=True)
 
@@ -235,6 +241,22 @@ def test_a_profile_that_the_other_entry_printed_counts_as_shown(chat: _Session, 
     assert "profile_generations" in sent, "the packet itself held the profile"
     assert _fields(chat.asked[-1]) == {name: value for name, value in sent.items() if not cut or name != "stance_generation"}
     assert _shown(again, WISHES + GOALS) == ([*WISHES] if cut else [])
+
+
+@pytest.mark.parametrize("cut", [None, "the last goal"], ids=["all fits", "the profile is cut"])
+def test_a_profile_that_the_other_entry_printed_in_part_is_shown_whole_or_comes_again(chat: _Session, cut: str | None) -> None:
+    """One of its three lines was printed. All three counted as delivered, and no later request brought the other two."""
+    chat.ask()
+    room = chat.room_where(CUTS[cut][0]) if cut else None
+    chat.meanwhile = lambda: hook._record_printed_profiles(SESSION, _as_printed(chat, lines=1))
+
+    started = chat.ask(room, start=True)
+
+    assert _shown(started, GOALS) == [*GOALS[:2 if cut else 3]]
+    chat.meanwhile = None
+    again = chat.ask()
+    assert ("profile_generations" in _fields(chat.asked[-1])) is not bool(cut)
+    assert _shown(again, GOALS) == ([*GOALS] if cut else [])
 
 
 def test_a_cap_that_never_fits_shows_the_same_part_each_time_and_asks_no_more_often(chat: _Session) -> None:

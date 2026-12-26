@@ -183,6 +183,28 @@ def test_only_the_printed_domain_is_left_out_of_the_packet(monkeypatch, capsys) 
     assert "lantern lit" not in started and "An aim." not in started
 
 
+@pytest.mark.parametrize("printed", [
+    pytest.param(_product(GOALS[:1], live=3, omitted=2), id="one line of three"),
+    pytest.param(_product([*GOALS[:2], "The third goal in its older words."]), id="a line that changed since"),
+])
+def test_a_profile_that_was_not_printed_as_the_packet_has_it_stays_in_the_packet(monkeypatch, capsys, printed) -> None:
+    """One printed line took the whole profile out of the packet, and the other two were counted as delivered."""
+    packet = _short_packet()
+    packet["domain_profiles"]["profiles"][0] |= {"lines": [_line(text, at) for at, text in enumerate(GOALS[:3])], "omitted": 0}
+    first: list[str] = []
+
+    def answer() -> dict:
+        first.append(_profile_start(monkeypatch, capsys))
+        return packet
+
+    _service(monkeypatch, profile=_reply(printed), packet=answer)
+
+    started = _session_start(monkeypatch, capsys)
+
+    assert GOALS[0] in first[0] and GOALS[2] not in first[0]
+    assert [goal for goal in GOALS[:3] if goal in started] == GOALS[:3]
+
+
 def test_a_profile_printed_before_this_start_hides_nothing(monkeypatch, capsys) -> None:
     """A record left by an earlier start of the same session must not cost the new context its profile."""
     _service(monkeypatch, profile=_reply(), packet=_short_packet())
@@ -194,9 +216,10 @@ def test_a_profile_printed_before_this_start_hides_nothing(monkeypatch, capsys) 
 
 def test_a_record_dated_ahead_of_the_clock_hides_nothing(monkeypatch, capsys) -> None:
     _service(monkeypatch, profile=_reply(), packet=_short_packet())
-    hook._write_activation_value(
-        hook._printed_profiles_path(SESSION), json.dumps({"at": time.time() + 3600, "domains": ["lantern"]}),
-    )
+    assert _profile_start(monkeypatch, capsys)
+    path = hook._printed_profiles_path(SESSION)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    hook._write_activation_value(path, json.dumps({**record, "at": time.time() + 3600}))
 
     assert GOALS[0] in _session_start(monkeypatch, capsys)
 
@@ -332,7 +355,7 @@ def test_a_count_that_is_no_number_costs_no_row(monkeypatch, tmp_path) -> None:
 def test_only_the_end_of_a_session_clears_what_its_start_printed(ended, kept) -> None:
     checkpoint = hook._state_core()
     record = hook._printed_profiles_path(SESSION)
-    hook._record_printed_profiles(SESSION, ["lantern"])
+    hook._record_printed_profiles(SESSION, {"lantern": GOALS})
 
     checkpoint._clear_activation_token(hook._hook_home(), hook._hook_client(), SESSION, ended=ended)
 
@@ -354,19 +377,19 @@ def test_the_first_prompt_brings_the_packets_profile_once_more_as_before(monkeyp
 # --- the text --------------------------------------------------------------------------------------------
 
 
-def _format(reply: dict, cap: int = hook.HOOK_CONTEXT_MAX_CHARS) -> tuple[str, str, dict, list[str]]:
+def _format(reply: dict, cap: int = hook.HOOK_CONTEXT_MAX_CHARS) -> tuple[str, str, dict, dict[str, list[str]]]:
     return hook._format_session_profile(reply, cap)
 
 
 def test_the_text_has_no_reference_on_a_line_and_names_the_page_once() -> None:
-    text, outcome, _counts, domains = _format(_reply(category_definitions=[{"category": "goal", "definition": "An aim."}]))
+    text, outcome, _counts, printed = _format(_reply(category_definitions=[{"category": "goal", "definition": "An aim."}]))
 
     lines = text.splitlines()
     assert lines[0] == "- profiles: The person's goals."
     assert lines[1:25] == [f"- profile Lantern: [goal] {goal}" for goal in GOALS]
     assert text.count(PAGE) == 1 and lines[25].endswith(f"[{PAGE}]")
     assert lines[26] == "- profile definitions: goal: An aim."
-    assert " of " not in lines[25] and outcome == "complete" and domains == ["lantern"]
+    assert " of " not in lines[25] and outcome == "complete" and printed == {"lantern": lines[1:25]}
 
 
 def test_lines_that_the_service_cut_or_could_not_read_are_counted_with_their_page() -> None:
@@ -383,18 +406,18 @@ def test_lines_that_the_service_cut_or_could_not_read_are_counted_with_their_pag
 
 
 def test_a_caller_that_gets_no_count_of_unreadable_lines_is_told_of_none() -> None:
-    text, outcome, counts, _domains = _format(_reply(_product(unreadable=None)))
+    text, outcome, counts, _printed = _format(_reply(_product(unreadable=None)))
 
     assert "could not be read" not in text and outcome == "complete" and counts["unreadable"] is None
 
 
 def test_a_named_profile_is_not_shown_and_not_recorded_as_printed() -> None:
-    text, outcome, _counts, domains = _format(_reply(_product(), _named("Harbor"), _named("Coast", "parent")))
+    text, outcome, _counts, printed = _format(_reply(_product(), _named("Harbor"), _named("Coast", "parent")))
 
     for label in ("Harbor", "Coast"):
         (line,) = (line for line in text.splitlines() if label in line)
         assert "read_page" in line and line.endswith(f"[evermatter://memory/{label.lower()}]")
-    assert outcome == "complete" and domains == ["lantern"]
+    assert outcome == "complete" and list(printed) == ["lantern"]
 
 
 @pytest.mark.parametrize("client,letter", [("claude", "é"), ("codex", "é"), ("codex", "a")])
@@ -404,14 +427,14 @@ def test_the_clients_cap_cuts_from_the_end_and_counts_what_it_cut(monkeypatch, c
     second = {**_product([letter * 300]), "domain": "harbor", "label": "Harbor", "pages": ["evermatter://memory/harbor"]}
     reply = _reply(first, second, category_definitions=[{"category": "goal", "definition": "An aim."}])
 
-    text, outcome, counts, domains = _format(reply, 6000)
+    text, outcome, counts, printed = _format(reply, 6000)
 
     size = len(text.encode("utf-8")) if client == "codex" else len(text)
     assert size <= 6000 and size > 6000 - 700, "within the cap, and not cut further than one line"
     shown = sum(f"] {at:02d} " in text for at in range(24))
     assert 0 < shown < 24 and f"{shown} of 24 lines are shown" in text
     assert outcome == "cut" and counts == {"shown": shown, "live": 24, "unreadable": 0}
-    assert domains == ["lantern"] and "An aim." not in text
+    assert printed == {"lantern": text.splitlines()[1:shown + 1]} and "An aim." not in text
     (named,) = (line for line in text.splitlines() if "Harbor" in line)
     assert "no line is shown" in named
 

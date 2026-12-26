@@ -46,10 +46,10 @@ _ABOUT, _USE, _OWN, _HALF, _BRIEF, _LEAD, _NO_RULE, _GONE = "about", "use", "own
 _POLICY, _RULES, _LEADS, _STANCE, _PROFILES = "capture_policy", "standing_rules", "task_context", "stance", "domain_profiles"
 #: The parts of a block that have a place of their own in the order, each named by its block: the profiles that the caller
 #: holds, with the block when it owes none; the meanings of the categories; the agenda's rows beyond the day; the count of
-#: its agreed follow-ups where it has no row of them; and the sentence that counts the owed lines which the reply lacks.
-#: The caller lacks no line without the first two.
+#: its agreed follow-ups where it has no row of them; what its rows for the day say beside title, state and id; and the
+#: sentence that counts the owed lines which the reply lacks. The caller lacks no line without the first two.
 _KNOWN, _MEANINGS = f"{_PROFILES}.unchanged", f"{_PROFILES}.category_definitions"
-_LATER, _AGREED, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "limits.counted"
+_LATER, _AGREED, _DETAILS, _COUNTED = "agenda.later", f"agenda.{agenda.AGREED_UNDATED}", "agenda.details", "limits.counted"
 #: The optional parts in the order they yield, first to go first. A block that this names nowhere goes before all of
 #: them. What rides on every call goes before what the turn reached: the owner reads the first again on any call.
 _STEPS: tuple[tuple[str, str | int], ...] = (
@@ -64,8 +64,9 @@ _STEPS: tuple[tuple[str, str | int], ...] = (
     # The count of the follow-ups is worth a later lead, and no row of the agenda, no owed line and no third lead.
     ("records", _GONE), ("subject_records", _GONE), ("positions", _GONE), (_LEADS, 3), (_AGREED, _GONE), (_LATER, _GONE),
     # A profile is of this very subject, and the first lines of the stance are for every chat. So the half of the stance
-    # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning.
-    (_MEANINGS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_STANCE, _GONE),
+    # that gives way to the profile comes on the next call, which owes no profile. A line reads without its meaning, and
+    # an item for the day without its dates and its plan.
+    (_MEANINGS, _GONE), (_DETAILS, _GONE), (_STANCE, _HALF), (_LEADS, 2), (_PROFILES, _GONE), (_STANCE, _GONE),
     (_COUNTED, _BRIEF), (_LEADS, 1),
     # That no rule is in force is worth a later lead, and never the only one.
     (_RULES, _NO_RULE), (_LEADS, _GONE),
@@ -104,8 +105,10 @@ _LISTS: Mapping[str, tuple[str, ...]] = {
 _WHOLE, _COUNTS, _SHORT = _FORMS = range(3)
 #: What the agenda keeps as counts.
 _AGENDA_COUNTS = ("available", "reason", "day", "counts", "cut", "unchecked")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
+#: Its rows for the day, and what each keeps in its short form.
+_DAY_ROWS, _DAY_ROW = ("today", "overdue"), ("title", "state", "id")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 #: What it keeps for the day: all but the rows that wait, that come in the next days, that ended, and that were agreed.
-_AGENDA_DAY = (*_AGENDA_COUNTS, "plans", "closed_left_out", "today", "overdue")  # nosemgrep: ep-word-set -- closed fields of the agenda block.
+_AGENDA_DAY = (*_AGENDA_COUNTS, "plans", "closed_left_out", *_DAY_ROWS)  # nosemgrep: ep-word-set -- closed fields of the agenda block.
 
 _SAYS_CUT = "This reply was cut to fit."
 _LIMIT_CUT = "This reply was cut to fit max_chars. What `omitted` names may still be in memory: "
@@ -126,6 +129,10 @@ _RULES_USE = "Rules in force on the pages this turn reached: apply only one that
 _RULES_UNCHECKED = " Say that a later change to a rule may not be shown."
 _LIMIT_AGENDA_COUNTS = "The agenda shows only counts for <names>."
 _LIMIT_AGENDA_DAY = "The agenda shows only items of <names> for today or overdue, and counts for the rest."
+#: The same where these are in their short form, and what is said of that form beside other rows. The first is short: a
+#: longer one took the room of an owed line.
+_LIMIT_AGENDA_TITLES = "The agenda shows only item titles of <names> for today or overdue, and counts for the rest."
+_LIMIT_AGENDA_NO_DATES = " Items for today or overdue stand without dates and plan."
 #: The same where some of the later rows came back.
 _LIMIT_AGENDA_SOME = "The agenda shows only some items of <names>, and counts for the rest."
 #: What both leave out where all agreed follow-ups left with their count. No sentence names them without their rule: an
@@ -207,8 +214,8 @@ def _reworded(name: str, block: Any) -> tuple[Any, Any]:
 
 
 def _flat(items: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Each standing line of a reply with its page. The long form of a stance line shows no review date, so none is told."""
-    return [{"ref": _page(item), "text": text.partition(domain_profiles.REVIEW_DUE)[0]}
+    """Each standing line of a reply with its page."""
+    return [{"ref": _page(item), "text": text}
             for item in items for text in (item["lines"] if "lines" in item else [domain_profiles.line_text(item)])]
 
 
@@ -256,16 +263,18 @@ def fit(
     work = _Cutting(bare, reply, dict(appended), limit, turn=turn, own_chars=own_chars, stance_half=stance_half,
                     opens=opens(), grows=grows, policy_in_full=policy_in_full)
     best: Fitted | None = None
-    held = (0 if work.reached else -1, False)
+    held, kept = (0 if work.reached else -1, False), {}
     for form in _FORMS:
         found = work.fitted(form)
         if found is None:
             continue
-        candidate, wanted = found
+        candidate, wanted, levels = found
         if wanted > held:
-            best, held = candidate, wanted
+            best, held, kept = candidate, wanted, levels
         if held == work.wants:
             break
+    if best is not None:
+        best = work.day_in_short(kept) or best
     if best is not None and bare is not packet:
         for sentence in (recall_summary._LIMIT_WORDS_UNSHOWN, recall_summary._SUMMARY_WORDS_UNSHOWN):  # noqa: SLF001
             named = recall_summary.reworded(best.reply, sentence, bare, packet)
@@ -294,7 +303,7 @@ class _Cutting:
         #: The profiles whose lines the caller does not hold, each by its place.
         self.owed = [place for place, entry in enumerate(self.profiles)
                      if entry.get("lines") and entry.get("state") != recall_summary._UNCHANGED]  # noqa: SLF001
-        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _COUNTED)
+        parts = (*self.named, _KNOWN, _MEANINGS, _LATER, _AGREED, _DETAILS, _COUNTED)
         self.full = {part: level for part in parts if (level := self._fullest(part))}
         ordered = {part for part, _ in _STEPS}
         self.steps: list[tuple[str, str | int]] = [(name, _GONE) for name in self.named if name not in ordered] + [
@@ -323,6 +332,8 @@ class _Cutting:
             return len(_later_rows(block))
         if part == _AGREED:
             return int(bool(_follow_ups_counted(block)))
+        if part == _DETAILS:
+            return int(_day_in_short(block) != block)
         if part == _COUNTED:
             return _SHORT if self.owed or _STANCE in self.named else 0
         items = max(len(_items(block, part)), 1)
@@ -374,10 +385,33 @@ class _Cutting:
             return max(len(self.own), 1)
         return int(part == _POLICY or how in (_LEAD, _BRIEF))
 
-    def fitted(self, form: int) -> tuple[Fitted, tuple[int, bool]] | None:
-        """The fullest reply with this form of the status, and how much of what is wanted it holds."""
+    def day_in_short(self, kept: Mapping[str, int]) -> Fitted | None:
+        """The reply with only title, state and id of the items for the day, where an owed line is missing at the levels in
+        `kept` and that reply holds more in the order of the steps. None where the items keep their dates."""
+        owed = [part for part, lines in ((_STANCE, self.stance), (_PROFILES, self.owed)) if lines]
+        if _DETAILS not in self.full or all(kept[part] == self.full[part] for part in owed):
+            return None
+        found = self.fitted(_WHOLE, short=True)
+        if found is None:
+            return None
+        reply, held, levels = found
+        return reply if held >= self._held(kept) and self._after_dates(levels) > self._after_dates(kept) else None
+
+    def _after_dates(self, levels: Mapping[str, int]) -> list[int]:
+        """What a reply holds of all that goes after the dates of the day, to compare two replies by: of the part that each
+        step takes, how much is there, the last step first. The sentence on missing lines is none of it."""
+        there, amounts, dates = dict(self.full), [], self.steps.index((_DETAILS, _GONE))
+        for place, (part, how) in enumerate(self.steps):
+            if place > dates and part != _COUNTED:
+                amounts.append(min(levels[part], there[part]))
+            there[part] = min(there[part], self._floor(part, how))
+        return amounts[::-1]
+
+    def fitted(self, form: int, short: bool = False) -> tuple[Fitted, tuple[int, bool], dict[str, int]] | None:
+        """The fullest reply with this form of the status, how much of what is wanted it holds, and its levels. Only a
+        `short` one may give up the dates of the items for the day."""
         levels, taken = dict(self.full), []
-        steps = iter(self.last if form == _SHORT else self.steps)
+        steps = iter(step for step in (self.last if form == _SHORT else self.steps) if short or step[0] != _DETAILS)
         # One step at a time: the sentence on a missing line can be longer than the line, so a step may add characters.
         while self._chars(levels, form) > self.limit:
             step = next(((part, how) for part, how in steps if self._floor(part, how) < levels[part]), None)
@@ -390,6 +424,8 @@ class _Cutting:
         # Put back what still fits, the most wanted first: a block's items from the front, and whole blocks where a
         # large one left room. The last step is the block that this shortens.
         back = list(reversed(taken))
+        # The turn may ask for the day itself, so what its items say of their dates comes back before anything else.
+        back.sort(key=lambda step: step[0] != _DETAILS)
         if form == _SHORT:
             # The status is that short to make room for a find, a lead or a rule. A block of rows that is shorter than the
             # sentence on rows left out makes room too, so it comes first.
@@ -398,7 +434,7 @@ class _Cutting:
         if form == _SHORT and not self._held(full)[0]:
             # An owed line is no find, so it does not take the room of the only one.
             full = self._put_back(levels, sorted(back, key=lambda step: step[0] not in _REACHED), form)
-        return self._compose(full, form), self._held(full)
+        return self._compose(full, form), self._held(full), full
 
     def _frees(self, levels: Mapping[str, int], step: tuple[str, int], form: int) -> bool:
         """Whether the reply gets no longer when the block of rows that a step took comes back."""
@@ -457,7 +493,8 @@ class _Cutting:
             counted = _follow_ups_counted(block) if levels.get(_AGREED) else None
             if form >= _COUNTS:
                 return _agenda_less(block, _AGENDA_COUNTS, counted=counted)
-            return _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)], counted)
+            less = _agenda_less(block, _AGENDA_DAY, _later_rows(block)[:levels.get(_LATER, 0)], counted)
+            return less if levels.get(_DETAILS, 1) else _day_in_short(less)
         if name == _PROFILES and name in self.named:
             return self._profiles(block, levels)
         if name not in self.full or levels[name] == self.full[name]:
@@ -548,13 +585,7 @@ class _Cutting:
             limits = [_LIMIT_CUT + (_LIMIT_CUT_GROW if self.grows else _LIMIT_CUT_FULL), *missing, *rows]
             # The first sentence says that not all fitted, and the second covers the rows of an incomplete recall.
             said = (recall_summary._LIMIT_DID_NOT_FIT, *(_INCOMPLETE_ROWS if rows else ()))  # noqa: SLF001
-            shows = None
-            if "agenda" in cut:
-                shows = (_LIMIT_AGENDA_COUNTS if form == _COUNTS else _LIMIT_AGENDA_SOME if _later_rows(trimmed["agenda"])
-                         else _LIMIT_AGENDA_DAY)
-                counted = (block["agenda"].get("counts") or {} for block in (self.packet, trimmed))
-                if len({bool(counts.get(agenda.AGREED_UNDATED)) for counts in counted}) > 1:
-                    shows = shows.replace(_AGENDA_REST, "")
+            shows = _agenda_shows(self.packet["agenda"], trimmed["agenda"], form) if "agenda" in cut else ""
             limits += [_agenda_said(sentence, shows) if shows else sentence
                        for sentence in trimmed.get("limits") or () if not sentence.startswith(said)]
         trimmed["user_summary"] = f"{summary} {suffix}"
@@ -684,6 +715,14 @@ def _later_rows(block: Any) -> list[tuple[str, int]]:
     return places
 
 
+def _day_in_short(block: Any) -> Any:
+    """The agenda with its rows for the day in their short form."""
+    if not isinstance(block, Mapping):
+        return block
+    return {name: [{key: row[key] for key in _DAY_ROW if key in row} for row in part] if name in _DAY_ROWS else part
+            for name, part in block.items()}
+
+
 def _follow_ups_counted(block: Any) -> dict[str, Any] | None:
     """The agenda's agreed follow-ups as the engine releases them without a row: how many, and when never to raise them."""
     part, counts = (block.get(agenda.AGREED_UNDATED), block.get("counts")) if isinstance(block, Mapping) else (None, None)
@@ -733,6 +772,22 @@ def _fewer_follow_ups(part: Any, count: int) -> Any:
     if lost and isinstance(read.get("plans"), Mapping):
         short["read"] = {**read, "plans": dict(Counter(read["plans"]) + lost)}
     return short
+
+
+def _agenda_shows(was: Mapping[str, Any], now: Mapping[str, Any], form: int) -> str:
+    """What a reply says of the agenda that it cut from `was` to `now`, in place of the engine's sentence on its items."""
+    short = form == _WHOLE and any(now.get(name) != was.get(name) for name in _DAY_ROWS)
+    if form == _COUNTS:
+        shows = _LIMIT_AGENDA_COUNTS
+    elif not (later := _later_rows(now)):
+        shows = _LIMIT_AGENDA_TITLES if short else _LIMIT_AGENDA_DAY
+    else:
+        # Where every row is there, the engine's sentence holds.
+        shows = recall_summary._LIMIT_PLANNING_AGENDA if later == _later_rows(was) and short else _LIMIT_AGENDA_SOME  # noqa: SLF001
+        shows += _LIMIT_AGENDA_NO_DATES * short
+    if len({bool((block.get("counts") or {}).get(agenda.AGREED_UNDATED)) for block in (was, now)}) > 1:
+        shows = shows.replace(_AGENDA_REST, "")
+    return shows
 
 
 def _agenda_said(sentence: str, shows: str) -> str:
@@ -798,7 +853,8 @@ def _once(leads: list[dict[str, Any]], opens: Collection[str]) -> list[dict[str,
 def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *, short: bool) -> str:
     """How many standing lines a reply lacks: those that it was `cut` by, and those that the stance's own `bound` left out.
 
-    A larger reply brings the first back. At the largest size `pages` names where they stand, and the first is the one to read.
+    A larger reply brings the first back as far as they fit beside what it holds then, and counts what remains: so this says
+    to call again, and promises nothing. At the largest size `pages` names where they stand, and the first is the one to read.
     """
     most = working_set.MAX_BUDGET_CHARS
     read = f"open {''.join(pages[:1])} with {capabilities.active_spell_call('read_memory', {})[0]}"
@@ -807,8 +863,8 @@ def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *,
         said = f"{cut + bound} standing line{'s are' if many else ' is'} missing: "
         if not cut:
             return said + _STANCE_FULL
-        some = cut if bound else "they" if many else "it"
-        said += read + " for the first" * (len(pages) > 1) if pages else f"{some} come{'s' * (cut == 1)} with max_chars {most}"
+        again = f"call again with max_chars {most}{f' for {cut}' if bound else ''}"
+        said += read + " for the first" * (len(pages) > 1) if pages else again
         return f"{said}; for {bound} {_STANCE_FULL}" if bound else f"{said}."
     said = f"{cut + bound} of the person's standing lines {'are' if many else 'is'} not in this reply."
     if cut:
