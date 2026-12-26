@@ -5,6 +5,92 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.262.0](https://github.com/substrate-systems/evermatter/compare/v0.261.1...v0.262.0) (2026-12-26)
+
+
+### What's new
+
+- **The newest pages show during a save**
+
+  Asking for your newest or filtered pages now gets an answer while another page is being saved\, instead of a message that the search is still warming up\.
+
+- **Searches within one kind find more**
+
+  When you search only your goals\, decisions or another kind of statement\, matches with other wording now show up\, also right after you saved something new\.
+
+- **iPhone photos are shown and read**
+
+  Once your server runs this version\, photos in the iPhone\'s HEIC format are shown and read\, and any that were waiting are read without any action from you\.
+
+- **YouTube saves read captions and comments**
+
+  Saving a YouTube link on your own Evermatter server now keeps the video\'s timed captions as text you can search\, and its comments follow a little later\, instead of only the link\.
+
+- **Fewer files wait for your review**
+
+  Evermatter now recognises nearly all the files it wrote itself\, so far fewer of them end up in the list of files waiting for your decision\.
+
+- **Saves answer sooner on large memories**
+
+  On a large memory\, your assistant\'s saves answer sooner\, because they no longer wait each time for an optional topic suggestion that cannot finish\.
+
+- **Searches stay quick as your notes grow**
+
+  Searches no longer slow down as your notes are saved and updated again and again\.
+
+- **Find imported files during a large import**
+
+  During a large import\, you can find a text file by its words soon after it is filed\, while the rest is still being worked through\. Search says when some saved pages may be missing\.
+
+- **Antigravity now reminds itself to save**
+
+  In Google Antigravity\, your assistant now knows how much you want remembered\, and gets a reminder to save after it finishes a piece of work or a helper leaves a file behind\.
+
+- **A plugin for Grok Build**
+
+  Evermatter now has a plugin for Grok Build\, so the assistant there can recall what you saved and keep what matters from your work\.
+
+- **Your skills are named when a session starts**
+
+  With Evermatter\'s session hooks in Claude Code and Codex\, a new session names the skills you keep in Evermatter\, as many as fit\, even without their descriptions\; install the hooks again to get it\.
+
+- **Scripts get the whole answer again**
+
+  When a script runs Claude Code from the command line\, it now gets the answer it asked for\, not a short closing line about saving in its place\.
+
+- **Helpers can open a skill\'s files**
+
+  An assistant using one of your skills can now open the files that come with it\, also when the app it runs in has no way of its own to fetch them\.
+
+- **New sessions start with all your goals**
+
+  With Evermatter\'s session hooks in Claude Code and Codex\, a new session starts with your saved goals and rules for the product at hand\, and says if some are missing\; install the hooks again to get it\.
+
+
+### Features
+
+* **hooks:** start sessions with the whole profile and remind Antigravity to save ([#4465](https://github.com/substrate-systems/evermatter/issues/4465)) ([365592b](https://github.com/substrate-systems/evermatter/commit/365592b49b35f08cf3c4c31bc8f59c8379059f88))
+* **links:** read a YouTube video's captions and comments from its link ([#4267](https://github.com/substrate-systems/evermatter/issues/4267)) ([e66ea22](https://github.com/substrate-systems/evermatter/commit/e66ea22b4319774566461ca008553a864a61c35c))
+
+
+### Bug Fixes
+
+* **cloud:** open iPhone photos only with a current decoder ([#4467](https://github.com/substrate-systems/evermatter/issues/4467)) ([9df18be](https://github.com/substrate-systems/evermatter/commit/9df18be99cda1f5f71a7cc0b12a44dd64a8a17b9))
+* **media:** read iPhone photos on every server, with a current decoder ([#4475](https://github.com/substrate-systems/evermatter/issues/4475)) ([f13c757](https://github.com/substrate-systems/evermatter/commit/f13c7575ec2b1f42cfa059c67849e6f5a3f6502c))
+* **search:** answer a search for the newest pages while a page is being saved ([#4479](https://github.com/substrate-systems/evermatter/issues/4479)) ([daab6ba](https://github.com/substrate-systems/evermatter/commit/daab6ba14d6b9e0787d7c8c7d4c0824e5370f47b))
+* **search:** find imported files by their words during a large import ([#4462](https://github.com/substrate-systems/evermatter/issues/4462)) ([c140fd1](https://github.com/substrate-systems/evermatter/commit/c140fd161123ebf60ea792370dbd82b1099ff400))
+* **search:** keep the search by meaning when one statement has no vector ([#4461](https://github.com/substrate-systems/evermatter/issues/4461)) ([98be4d0](https://github.com/substrate-systems/evermatter/commit/98be4d0f49b1821b1a2fdeb2de5ad410ecd5883d))
+* **store:** keep searches quick in a store that has seen many saves ([#4452](https://github.com/substrate-systems/evermatter/issues/4452)) ([4cb7407](https://github.com/substrate-systems/evermatter/commit/4cb74078bff31fe1191a4e2d11bc13bee7714f56))
+* **store:** let the store decide instead of the disk, and end two needless waits after a save ([#4469](https://github.com/substrate-systems/evermatter/issues/4469)) ([bb567a7](https://github.com/substrate-systems/evermatter/commit/bb567a7a7315da741074caa78d4d1d3e04053894))
+
+
+### Performance
+
+* **server:** keep garbage collection from holding the server ([#4477](https://github.com/substrate-systems/evermatter/issues/4477)) ([38f2d4d](https://github.com/substrate-systems/evermatter/commit/38f2d4d5a7b7333ba1470ada97c0c32191f0f399))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.261.1](https://github.com/substrate-systems/evermatter/compare/v0.261.0...v0.261.1) (2026-12-25)
 
 
