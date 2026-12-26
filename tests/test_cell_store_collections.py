@@ -330,6 +330,21 @@ def test_a_rollback_key_acts_on_a_cell_with_an_unfinished_create(cell, monkeypat
     assert served(root, monkeypatch) == before
 
 
+def test_a_move_key_acts_on_a_cell_with_an_unfinished_create(cell, monkeypatch):
+    """Defect: the start finished the create, whose page the word index had not seen, and so refused its own move."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, "files", "_cut_over")
+    reference = cell_store.readiness_block(root)["retry_after"]
+
+    moved = step(root, host, f"migrate:{reference}:{SECOND}", monkeypatch)
+
+    assert (moved["mode"], moved["last_outcome"]) == (mode.STORE_MODE, cell_store.MIGRATED)
+
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert served(root, monkeypatch) == before
+
+
 def test_a_restore_with_an_unfinished_create_starts_on_a_fresh_lease_database(cell, monkeypatch):
     """Defect: a backup taken inside a create cannot be served, because nothing cuts the fence for it."""
     root, host = cell
