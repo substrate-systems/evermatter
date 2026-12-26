@@ -35,6 +35,8 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
 )
 from test_search_parity import (  # noqa: E402
+    KEPT,
+    TALKS,
     engine_search,
     extracted,
     file_page,
@@ -528,6 +530,56 @@ def test_an_excerpt_shows_the_title_of_a_link_however_an_ending_is_written(side,
             assert "[[Harbor fee]]" in oracle["hits"][0]["excerpt"], "control: Python shows the title"
             assert served.status == status, served
             assert status == "not_served" or not difference(served, oracle, logged)
+
+    asyncio.run(run())
+
+
+#: What a page says of another page by a name that a file of the owner's own can have too: the pages of the vault without
+#: their folder or with it, the search, the file, and what Python's hits hold only while no such file is there.
+NAMESAKES = {
+    "title": ({"Shed one.md": file_page(1, "Harbor fee", "A fee.", type="insight"),
+               "Quay bell.md": file_page(2, "Quay bell", "A numbat sat by [[Shed one]] all day.", type="insight")},
+              "numbat", "Shed one.md", "[[Harbor fee]]"),
+    "picture": ({f"{KEPT}/mole.png.md": file_page(1, "Mole", "Worn stones.", media_type="image", evidence_file=f"{KEPT}/mole.png"),
+                 "Stone album.md": file_page(2, "Stone album", "A numbat stands on [[mole.png]] here.", type="insight")},
+                "numbat", "mole.png.md", '"pictures"'),
+    "replacement": ({"Season lamp.md": file_page(1, "Season lamp", "A gas lamp for the pier.", type="insight"),
+                     "Old lamp.md": file_page(2, "Old lamp", "A numbat holds it.", type="insight", status="superseded",
+                                              superseded_by=["[[Season lamp]]"])},
+                    "numbat", "Season lamp.md", ""),
+    # A captured conversation leads the note that cites it.
+    "conversation": ({f"{TALKS}/Hoist call.md": file_page(1, "Hoist call", extracted(
+                          "[00:00] Mira: The foreman wants a second hoist.\n[00:20] Tam: The hoist costs too much.\n[00:40] Mira: Agreed.")),
+                      "Hoist decision.md": file_page(2, "Foreman hoist", "The foreman hoist waits. The hoist costs. The foreman "
+                                                     "wants a second hoist.", type="insight", sources=["[[Hoist call]]"])},
+                     "foreman wants a second hoist", "Hoist call.md", None),
+}
+
+
+@pytest.mark.parametrize("name", NAMESAKES)
+def test_a_link_by_a_name_that_a_file_outside_of_the_store_has_is_left_to_python(side, name):
+    """The owner keeps files of their own beside the managed folder. When one has the name of a page, Python takes a link by
+    that name for ambiguous: it shows no title and no picture, and moves no conversation above its note. An engine that
+    asks the store alone tells the person of a page that the link may not mean."""
+    pages, query, file, only = NAMESAKES[name]
+
+    async def run() -> None:
+        async with serving() as client:
+            await side.begin(client)
+            await side.write({at if "/" in at else f"{side.folder}/{at}": text for at, text in pages.items()})
+            assert await compared(side, client, {"query": query}) == ("served", "")
+            _, alone, _ = await side.ask(client, {"query": query})
+            own = side.root / "Workshop" / file
+            own.parent.mkdir()
+            own.write_text(file_page(3, "What the tide brings", "Of my own.", type="insight"), encoding="utf-8")
+            # Python makes its index of the names again after a commit.
+            await side.write({f"{side.folder}/Quay flag.md": file_page(4, "Quay flag", "A flag.", type="insight")})
+            served, beside, _ = await side.ask(client, {"query": query})
+            if only is None:
+                assert titles(alone) == [*reversed(titles(beside))], "control: Python changes the order of the two"
+            else:
+                assert only in json.dumps(alone["hits"]) and (not only or only not in json.dumps(beside["hits"])), "control"
+            assert (served.status, served.reason) == ("not_served", "page_unported"), difference(served, beside, {})
 
     asyncio.run(run())
 

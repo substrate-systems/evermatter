@@ -14,7 +14,7 @@ use crate::protocol::{Reason, Record};
 use crate::read;
 use crate::records::{State, PENDING_CREATE};
 use crate::store::{Control, Window, STORE_FILE};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// The parts of the list that the store does not hold (`read_engine_client.records_frame_state`).
 #[derive(Debug, Deserialize)]
@@ -58,7 +58,7 @@ fn rows(conn: &Connection, control: &Control) -> rusqlite::Result<Vec<Option<Row
     )?;
     let rows = statement.query_map([], |row| {
         let manifest = read::split_frontmatter(row.get_ref(4)?.as_str()?)
-            .and_then(|(header, _)| yaml::parse_while(header, Mode::Frontmatter, &|| !control.late()).ok());
+            .and_then(|(header, _)| yaml::parse_while(header, &|| !control.late()).ok());
         let natural_key = J::from_canonical(row.get_ref(3)?.as_str()?);
         Ok(manifest.zip(natural_key).map(|(manifest, natural_key)| {
             let text = |at| row.get::<_, String>(at);

@@ -15,9 +15,10 @@ use crate::calendar;
 use crate::fold::{self, is_space};
 use crate::json::J;
 use crate::links::{quoted, stored, SCHEMES};
-use crate::protocol::Reason;
-use crate::read::Reader;
+use crate::protocol::{Reason, Record};
+use crate::read::{self, Reader};
 use crate::sha256;
+use crate::silence::Silence;
 use crate::yaml::Y;
 
 /// What the worker's registries say about units (`read_engine_unit_state.state`).
@@ -40,7 +41,11 @@ pub struct Vocabulary {
     scoped_categories: HashSet<String>,
     max_categories: usize,
     replaces: Replaces,
+    /// The relations that the vault knows, as the store keeps them.
+    relations: HashSet<String>,
     precisions: HashMap<String, Precision>,
+    /// The precision of a date that states none.
+    precision: String,
     /// The governed rows, in the order in which a unit shows them.
     rows: Vec<String>,
     belief_rows: Vec<String>,
@@ -107,13 +112,20 @@ impl Vocabulary {
 
     /// Whether a page with this status is a superseded one (`lifecycle_statuses.Basis.classify`).
     fn superseded(&self, status: Option<&Y>) -> Result<bool, Reason> {
-        let Some(Y::Str(status)) = status else { return Ok(false) };
-        let folded = fold::casefold(status.trim_matches(is_space)).ok_or(Reason::PageUnported)?;
-        let parts: Vec<&str> =
-            folded.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|part| !part.is_empty()).collect();
-        let class = self.statuses.as_ref().ok_or(Reason::RegistrySkew)?.get(&parts.join("-"));
-        Ok(class.is_some_and(|class| class == "superseded"))
+        Ok(status_class(self.statuses.as_ref(), status)? == Some("superseded"))
     }
+}
+
+/// The lifecycle class that a registry gives a status. None for a page without one and for a status that no registry has.
+pub(crate) fn status_class<'a>(
+    known: Option<&'a HashMap<String, String>>, status: Option<&Y>,
+) -> Result<Option<&'a str>, Reason> {
+    let Some(Y::Str(status)) = status else { return Ok(None) };
+    let folded = fold::casefold(status.trim_matches(is_space)).ok_or(Reason::PageUnported)?;
+    // `registry.token`.
+    let parts: Vec<&str> =
+        folded.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|part| !part.is_empty()).collect();
+    Ok(known.ok_or(Reason::RegistrySkew)?.get(&parts.join("-")).map(String::as_str))
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.
@@ -378,6 +390,10 @@ struct Words {
     category: (String, String),
 }
 
+/// What a read shows of one unit: its fields, whether the unit was found and its page is current, and the pages that its
+/// links lead to.
+pub type One = (Vec<(String, J)>, bool, Vec<Record>);
+
 /// A page's units, each proved against the page's text.
 pub struct Units<'a> {
     source: Source<'a>,
@@ -595,10 +611,10 @@ impl<'a> Units<'a> {
         gone.filter(hex).map_or(Found::Nothing, |fingerprint| Found::Gone(fingerprint.to_owned()))
     }
 
-    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it. The second value
-    /// says whether the unit was found and its page is current.
-    pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<(Vec<(String, J)>, bool), Reason> {
+    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it.
+    pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<One, Reason> {
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
+        let mut records = Vec::new();
         let status = match self.found(asked) {
             Found::Unit(at) => {
                 let unit = &self.units[at];
@@ -608,7 +624,10 @@ impl<'a> Units<'a> {
                 if self.vocabulary.superseded(frontmatter.get("status"))? {
                     "superseded"
                 } else {
-                    unlinked(reader, &self.source, unit.unit.anchor.as_deref())?;
+                    if let Some((links, pages)) = self.linked(reader, unit)? {
+                        fields.push(("stored_relationships", links));
+                        records = pages;
+                    }
                     "found"
                 }
             }
@@ -620,7 +639,90 @@ impl<'a> Units<'a> {
             Found::Nothing => "missing",
         };
         fields.insert(0, ("status", J::str(status)));
-        Ok((fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(), status == "found"))
+        Ok((fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(), status == "found", records))
+    }
+
+    /// The first links that the store holds of a unit, as each read of that unit shows them
+    /// (`commands._unasked_stored_relationships`), with the pages that all its links name, because the reply counts them.
+    /// None for a unit that has no link to show. Where Python says that it could not check them, this refuses.
+    fn linked(&self, reader: &Reader, unit: &Shown) -> Result<Option<(J, Vec<Record>)>, Reason> {
+        if !reader.has_table("store_relationships")? {
+            return Err(Reason::UnitLinks);
+        }
+        // A link hangs on the name of its unit, and on the reference of a page that has one.
+        let Some(name) = &unit.unit.anchor else { return Ok(None) };
+        let id: Option<String> = reader
+            .conn
+            .prepare("SELECT id FROM store_unit_ids WHERE parent_path = ? AND anchor = ? AND parent_ref = ?")
+            .and_then(|mut rows| {
+                rows.query_row([self.source.path, name.as_str(), stored(&self.source.parent).as_str()], |row| row.get(0))
+                    .optional()
+            })
+            .map_err(reader.fail(Reason::StoreError))?;
+        let Some(id) = id else { return Ok(None) };
+        graphed(reader, self.source.path, self.source.sha256)?;
+        let mut links = links_from(reader, &id)?;
+        links.retain(|link| self.vocabulary.relations.contains(&link.kind));
+        if links.is_empty() {
+            return Ok(None);
+        }
+        let silence = Silence::read(reader)?;
+        // Whether a unit that states its end is history yet depends on the worker's day.
+        if unit.reference.is_none() || silence.covers(self.source.path) || unit.date("until").is_some() {
+            return Err(Reason::UnitLinks);
+        }
+        let mut dates = Vec::new();
+        if let Some(from) = unit.date("as_of") {
+            let precision = unit.governed("as_of_precision", self.vocabulary)?;
+            let precision = precision.unwrap_or_else(|| self.vocabulary.precision.clone());
+            dates.extend([("as_of".to_owned(), J::Str(from)), ("as_of_precision".to_owned(), J::Str(precision))]);
+        }
+        let mut ends: HashMap<&str, Option<End>> = HashMap::new();
+        let mut items = Vec::new();
+        let mut records: Vec<Record> = Vec::new();
+        let mut counted = HashSet::new();
+        let (mut total, mut last) = (0, J::Null);
+        for link in &links {
+            reader.control.stop_reason().map_or(Ok(()), Err)?;
+            let path = link.path.as_str();
+            if !ends.contains_key(path) {
+                ends.insert(path, end(reader, self.vocabulary, &silence, path)?);
+            }
+            let Some(end) = &ends[path] else { continue };
+            // Another page stands at the path now, or no single unit has the name.
+            if (link.parent.is_some() && link.parent != end.parent)
+                || link.anchor.as_ref().is_some_and(|name| end.names.get(name) != Some(&1))
+            {
+                continue;
+            }
+            total += 1;
+            if counted.insert(path) {
+                let (unit, path) = (path.to_owned(), path.to_owned());
+                records.push(Record { path, unit, revision: end.revision, fragment: String::new(), whole: false });
+            }
+            if total > SHOWN_LINKS {
+                continue;
+            }
+            last = J::Arr(vec![J::str(&link.kind), J::str(&link.id)]);
+            let mut item = vec![
+                ("id".to_owned(), J::str(&link.id)),
+                ("kind".to_owned(), J::str(&link.kind)),
+                ("target_path".to_owned(), J::str(path)),
+                ("target_anchor".to_owned(), optional(link.anchor.clone())),
+            ];
+            item.extend(dates.iter().cloned());
+            items.push(J::Obj(item));
+        }
+        if total == 0 {
+            return Ok(None);
+        }
+        let links = J::obj([
+            ("status", J::str("available")),
+            ("total", count(total)),
+            ("next_after", if total > SHOWN_LINKS { last } else { J::Null }),
+            ("items", J::Arr(items)),
+        ]);
+        Ok(Some((links, records)))
     }
 
     /// `semantic_unit_read._parent_citation`.
@@ -1102,30 +1204,91 @@ pub fn direct(reader: &Reader, address: &str) -> Result<(), Reason> {
     if moved(reader, &[address.to_owned()])?.is_empty() { Ok(()) } else { Err(Reason::NameUnresolved) }
 }
 
-/// Refuses a unit of which the store holds a link. Python shows those links in each read of one unit, or says that it
-/// could not look (`commands._unasked_stored_relationships`), and this port does neither. A unit whose links are all
-/// retired passes where Python's look ends too: when the graph has its page as it is now (`unit_edges._current_parent`).
-/// `parser_current` has already refused a store with rows of another parser.
-pub(crate) fn unlinked(reader: &Reader, source: &Source, anchor: Option<&str>) -> Result<(), Reason> {
-    if !reader.has_table("store_relationships")? {
+/// How many links a read of one unit shows (`commands._UNASKED_RELATIONSHIPS`).
+const SHOWN_LINKS: usize = 10;
+/// How many it follows here. Python follows each one, because the reply says how many there are.
+const MOST_LINKS: usize = 500;
+
+/// A link that the store holds of a unit (`relationships.BoundRelationship`).
+struct Link {
+    id: String,
+    kind: String,
+    /// The page that it leads to, and the reference that this page had.
+    path: String,
+    parent: Option<String>,
+    /// The name of the unit there, for a link to a unit.
+    anchor: Option<String>,
+}
+
+/// The page that a link leads to, as it is now (`unit_edges._RelationshipEndpoint`).
+struct End {
+    parent: Option<String>,
+    revision: i64,
+    /// How many of its units have each name.
+    names: HashMap<String, usize>,
+}
+
+/// The links of the unit with this id in Python's order (`relationships.outgoing_unit`).
+fn links_from(reader: &Reader, id: &str) -> Result<Vec<Link>, Reason> {
+    let links: Vec<Link> = reader
+        .conn
+        .prepare(
+            "SELECT r.id, r.relation_type, COALESCE(t.parent_path, r.target_page_path), \
+             CASE WHEN t.id IS NULL THEN r.target_page_ref ELSE t.parent_ref END, t.anchor \
+             FROM store_relationships AS r LEFT JOIN store_unit_ids AS t ON t.id = r.target_unit_id \
+             WHERE r.source_unit_id = ?1 AND r.retired_revision IS NULL ORDER BY r.relation_type, r.id LIMIT ?2",
+        )
+        .and_then(|mut rows| {
+            rows.query_map(rusqlite::params![id, MOST_LINKS as i64 + 1], |row| {
+                Ok(Link {
+                    id: row.get(0)?,
+                    kind: row.get(1)?,
+                    path: row.get(2)?,
+                    parent: row.get::<_, Option<String>>(3)?.as_deref().map(stored),
+                    anchor: row.get(4)?,
+                })
+            })?
+            .collect()
+        })
+        .map_err(reader.fail(Reason::StoreError))?;
+    if links.len() > MOST_LINKS { Err(Reason::UnitLinks) } else { Ok(links) }
+}
+
+/// The reference that the graph has of a page. Refuses where the graph does not have the page as it is now: Python then
+/// says that it could not check the links (`unit_edges._current_parent`).
+pub(crate) fn graphed(reader: &Reader, path: &str, sha256: &str) -> Result<Option<String>, Reason> {
+    let parent: Option<Option<String>> = reader
+        .conn
+        .prepare_cached(
+            "SELECT json_extract(metadata, '$.structural.parent_ref') FROM graph_nodes WHERE node_key = 'file:' || ?1 \
+             AND json_extract(metadata, '$.structural.structural_complete') = 1 \
+             AND json_extract(metadata, '$.structural.parser_version') = ?2 \
+             AND json_extract(metadata, '$.structural.parent_source_hash') = ?3",
+        )
+        .and_then(|mut rows| {
+            rows.query_row(rusqlite::params![path, reader.state.parser_version(), sha256], |row| row.get(0)).optional()
+        })
+        .map_err(reader.fail(Reason::StoreError))?;
+    Ok(parent.ok_or(Reason::UnitLinks)?.as_deref().map(stored))
+}
+
+/// The page at the end of a link, or none where Python shows no link to it: the page is gone, or a successor speaks for it.
+fn end(reader: &Reader, vocabulary: &Vocabulary, silence: &Silence, path: &str) -> Result<Option<End>, Reason> {
+    if !read::served_path(path, reader.state) {
         return Err(Reason::UnitLinks);
     }
-    // A link hangs on the name of its unit.
-    let Some(anchor) = anchor else { return Ok(()) };
-    let linked: bool = reader
+    let page: Option<(String, i64)> = reader
         .conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM store_unit_ids AS unit WHERE unit.parent_path = ?1 AND unit.anchor = ?2 AND ( \
-             EXISTS(SELECT 1 FROM store_relationships WHERE source_unit_id = unit.id AND retired_revision IS NULL) \
-             OR NOT EXISTS(SELECT 1 FROM graph_nodes WHERE node_key = 'file:' || ?1 \
-             AND json_extract(metadata, '$.structural.structural_complete') = 1 \
-             AND json_extract(metadata, '$.structural.parser_version') = ?3 \
-             AND json_extract(metadata, '$.structural.parent_source_hash') = ?4)))",
-            rusqlite::params![source.path, anchor, reader.state.parser_version(), source.sha256],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT sha256, revision FROM store_pages WHERE path = ?")
+        .and_then(|mut rows| rows.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))).optional())
         .map_err(reader.fail(Reason::StoreError))?;
-    if linked { Err(Reason::UnitLinks) } else { Ok(()) }
+    let Some((sha256, revision)) = page.filter(|_| !silence.covers(path)) else { return Ok(None) };
+    let parent = graphed(reader, path, &sha256)?;
+    let mut names = HashMap::new();
+    for name in of_page(reader, vocabulary, path, &sha256)?.into_iter().filter_map(|unit| unit.anchor) {
+        *names.entry(name).or_default() += 1;
+    }
+    Ok(Some(End { parent, revision, names }))
 }
 
 /// The addresses of each unit that the store says replaces another one of the page (`relationships.same_page_pairs`).

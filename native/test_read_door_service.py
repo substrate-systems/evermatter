@@ -6,6 +6,7 @@ Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest nativ
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import os
@@ -33,9 +34,14 @@ from test_vault_store_default_migration import _lease_environment
 
 from evermatter import (
     access,
+    automatic_collection,
     commands,
+    connected_sources,
     kbdir,
     read_door_supervisor,
+    reply_volatile,
+    source_refresh,
+    source_schedule,
     write_intake_kept,
     write_intake_notice,
     writer_lease,
@@ -59,6 +65,8 @@ UNFINISHED_NOTICE = re.compile("|".join([
     r"see review\.\\*\""]))
 #: The title of the collection that `query` makes.
 LEDGER = "Publications ledger"
+#: The collection of a connected source.
+PLAYS = "00000000-0000-4000-8000-0000000000c1"
 #: What the lease coordinator of these services wants, and another value. Both are made up.
 LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
 SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
@@ -106,13 +114,18 @@ def created(service: Service, title: str, constraint: str) -> dict:
     service.mcp("create_note", {
         "title": title, "type": "insight", "unlinked_reason": "standalone",
         "content": f"# {title}\n\n## Observations\n\n- [operating constraint] {constraint}\n"}, service.owner)
+    return settled_page(service, title)
+
+
+def settled_page(service: Service, title: str, words: str = "") -> dict:
+    """A page as the worker reads it once its last save, which wrote ``words``, has settled."""
     pages: list[dict] = []
 
     def settled() -> bool:
         """The save derives in a commit of its own a moment later, and that moves the page's ``mtime``."""
         pages.append(page_of(service, title))
         time.sleep(1)
-        return "body" in pages[-1] and len(pages) > 1 and pages[-1] == pages[-2]
+        return words in pages[-1].get("body", ()) and len(pages) > 1 and pages[-1] == pages[-2]
 
     service.until(settled, 120)
     return pages[-1]
@@ -249,6 +262,27 @@ def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(se
         "a whole file with a secret": ("scrubbed", whole(masked)),
     })
     assert "SECRET_BLOCKED" in replies["a whole file with a secret"][2] and SECRET not in str(replies)
+
+
+def test_a_page_with_its_history_leaves_through_the_door_unless_the_worker_keeps_a_version_back(service):
+    """Catches a history that only one of the two processes shows, and an earlier version that leaves with a secret."""
+    service.running()
+    constraints = {"Kiosk hours": "Open the kiosk at noon", "Kiosk login": f"Authorization: Bearer {SECRET}"}
+    paths = {}
+    for title, constraint in constraints.items():
+        paths[title] = created(service, title, constraint)["path"]
+        changed = service.mcp("edit_note", {
+            "note": paths[title], "action": "replace_text", "old_text": "## Observations", "new_text": "Invented.\n\n## Observations",
+            "why": "Invented correction", "unlinked_reason": "standalone"}, service.owner)
+        assert "error" not in changed, changed
+        settled_page(service, title, "Invented.")
+    history = lambda title: {"page": paths[title], "part": "history"}  # noqa: E731
+    ask = lambda title: lambda: service.post_mcp("read_page", history(title), service.owner)  # noqa: E731
+    replies = same_from_both(service, {
+        "a history": ("served", ask("Kiosk hours")), "a history with a secret": ("scrubbed", ask("Kiosk login"))})
+    assert SECRET not in str(replies)
+    kept = {title: service.mcp("read_page", history(title), service.owner)["revision_history"]["returned"] for title in paths}
+    assert kept == {"Kiosk hours": 1, "Kiosk login": 0}
 
 
 def test_a_caller_who_is_not_the_owner_gets_the_workers_answer(service):
@@ -809,6 +843,100 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
         assert (way, LEDGER in str(reply)) == ("served", True), read
 
 
+#: When the plays of the next test were played, and how the source of a connected collection can stand: what its last
+#: runs left, and its schedule. ``ago`` seconds before now.
+PLAYED = [f"2026-03-0{day}T10:00:00Z" for day in range(1, 6)]
+
+
+def _sources(ago) -> dict[str, tuple[dict, dict | None]]:
+    oldest = int(dt.datetime.fromisoformat(PLAYED[0]).timestamp())
+    well = {"last_success": ago(600), "last_attempt": {"attempted_at": ago(600), "outcome": "up_to_date"},
+            "provider_count": 5, "provider_count_read_at": ago(600), "provider_oldest": oldest, "skipped_total": 0}
+    on = {"state": "on", "every_seconds": 86400, "next_due": time.time() + 86400}
+    return {
+        "never refreshed": ({}, None),
+        "complete": (well, on),
+        "history missing": ({**well, "provider_count": 9, "provider_oldest": oldest - 86400, "skipped_total": 1,
+                             "counting_since": ago(9000)}, on),
+        "behind": ({**well, "last_success": ago(9 * 86400), "last_attempt": {
+            "attempted_at": ago(60), "outcome": "failed", "error": "SOURCE_UNREACHABLE"}},
+            {"state": "paused", "reason": "owner_changed"}),
+        "twice": ({**well, "sweep": {"from": oldest}}, on),
+    }
+
+
+def test_a_connected_collection_gets_the_workers_coverage(service):
+    """Catches a coverage that the door computes in another way than the worker, for each state of its source."""
+    service.running(**ON)
+    source = next(row for row in connected_sources.rows() if row.role == "source")
+    fields = {name: {key: value for key, value in spec.items() if key != "required"}
+              for name, spec in source.item_schema["fields"].items()}
+    front = automatic_collection._minimal_front(
+        "Plays", PLAYS, automatic_collection.collections.SQLITE_STORAGE, source.item_schema["natural_key"], fields)
+    service.mcp("manage_memory", {"operation": "records.create", "arguments": {
+        "manifest_path": automatic_collection.manifest_path("Plays"), "scaffold": True, "why": "Track plays",
+        "manifest_text": source_refresh._with_query_shape(automatic_collection.manifest_text(front), source),
+    }}, service.owner)
+
+    def query(**more) -> dict:
+        ask = lambda: service.post_mcp("query_records", {"collection": PLAYS, **more}, service.owner)  # noqa: E731
+        while UNFINISHED_NOTICE.search((response := ask()).text):
+            time.sleep(0.2)
+        return {name: value for name, value in result_of(response)["structuredContent"].items() if name != "save_notice"}
+
+    service.until(lambda: "error" not in query(), 60)
+    for number, played in enumerate(PLAYED):
+        service.mcp("add_record", {"collection": PLAYS, "why": "Log a play", "item": {
+            "listened_at": played, "recording_msid": f"play-{number}", "artist": "Gannet", "track": f"Track {number}",
+        }}, service.owner)
+    service.until(lambda: len(query().get("rows", ())) == len(PLAYED), 120)
+
+    states = _sources(lambda seconds: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - seconds)))
+
+    def replies(way: str | None) -> dict[tuple[str, str], dict]:
+        found = {}
+        for state, (run, schedule) in states.items():
+            service.run(
+                "import json, pathlib\nfrom evermatter import source_runs\n"
+                f"at = pathlib.Path({str(service.root / 'vault')!r}), {source.key!r}\n"
+                f"source_runs.write(*at, 'run', {{**json.loads({json.dumps(run)!r}), 'collection_id': {PLAYS!r}}})\n"
+                f"schedule = json.loads({json.dumps(schedule)!r})\n"
+                f"source_runs.write(*at, {source_schedule.KIND!r}, schedule) if schedule else "
+                f"source_runs.remove(*at, {source_schedule.KIND!r})\nprint('null')")
+            for name, more in {"rows": {"sort_by": "track", "limit": 2},
+                               "no row": {"filters": [{"column": "artist", "value": "Teal"}]},
+                               "count": {"options": {"aggregate": "count"}}}.items():
+                for page in ("first", "later"):
+                    if way is None:
+                        reply = query(**more)
+                    else:
+                        reply, by = in_time(service, lambda more=more: query(**more))
+                        assert by == way, (state, name, page)
+                    found[state, name, page] = reply
+                    if reply.get("continuation") is None:
+                        break
+                    more = {**more, "more": reply["continuation"]}
+        return found
+
+    through_the_door = replies("served")
+    service.running()
+    by_the_worker = replies(None)
+    assert list(through_the_door) == list(by_the_worker) and ("twice", "rows", "later") in by_the_worker
+    for case, reply in by_the_worker.items():
+        mine, its = (json.dumps(reply_volatile.normalise({"reply": one})["reply"], ensure_ascii=False)
+                     for one in (through_the_door[case], reply))
+        assert mine == its, case
+        assert (reply["coverage"] == source_refresh.ON_FIRST_PAGE) is (case[2] == "later")
+    first = {state: through_the_door[state, "rows", "first"]["coverage"] for state in states}
+    assert first["history missing"]["missing_at_least"] == 3 and first["behind"]["stale"] is True
+    assert first["never refreshed"]["last_success_age_seconds"] == source_refresh.UNKNOWN
+    assert {block["stored"] for block in first.values()} == {5} and "twice" in first["twice"]["note"]
+
+    # The comparison of the running service calls them the same, although each of them states its own second.
+    service.running(**SHADOW)
+    compared(service, "record_memory", lambda: query(limit=2), "same")
+
+
 def test_receipts_from_both_processes_make_one_chain(tmp_path, built_engine):  # noqa: F811
     """Catches two processes that append at once and fork the receipt chain, or a redaction only one of them makes."""
     with store_mode_service(tmp_path, built_engine) as service:
@@ -867,4 +995,5 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
         # The manager starts an engine again that a busy machine kept from its answers.
         service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
         pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
+        assert service.door()["door"]["listing"] not in (None, "warmed"), "the door hands records with such text back"
         assert pages["answered"]["count"] == 0, pages

@@ -452,14 +452,14 @@ impl Reach {
 /// More orders of the seeds than this cost more than Python's own answer.
 const ORDERS: usize = 24;
 
-/// Every way to take `count` of these seeds in turn, their own order first.
-fn arrangements(seeds: &[usize], count: usize) -> Vec<Vec<usize>> {
+/// Every way to take `count` of these in turn, their own order first.
+pub fn arrangements(all: &[usize], count: usize) -> Vec<Vec<usize>> {
     if count == 0 {
         return vec![Vec::new()];
     }
     let mut found = Vec::new();
-    for at in 0..seeds.len() {
-        let mut rest = seeds.to_vec();
+    for at in 0..all.len() {
+        let mut rest = all.to_vec();
         let first = rest.remove(at);
         for mut order in arrangements(&rest, count - 1) {
             order.insert(0, first);

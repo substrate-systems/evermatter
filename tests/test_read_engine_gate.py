@@ -22,11 +22,13 @@ import pytest
 
 from evermatter import (
     __version__,
+    managed_stop,
     read_door,
     read_door_supervisor,
     read_engine_client,
     read_engine_supervisor,
     runtime_resources,
+    service_manager,
 )
 from evermatter.lease_coordinator import start_embedded
 from evermatter.read_door_supervisor import ReadDoorSupervisor
@@ -110,8 +112,7 @@ def test_an_engine_that_comes_later_starts_without_a_restart_of_the_service(tmp_
         read_engine=read_engine_supervisor.ReadEngineSupervisor.for_service(
             tmp_path, release=lambda: (serving[0], None), probe_seconds=0.01),
         runtime=SimpleNamespace(
-            _child_entrypoint=lambda _release, _module: [str(door)], _owned_child_environment=lambda _: dict(os.environ),
-            outside_worker=SimpleNamespace(register=lambda _: None)))
+            _owned_child_environment=lambda _: dict(os.environ), outside_worker=SimpleNamespace(register=lambda _: None)))
     read_door_supervisor.attach(manager, tmp_path, host="127.0.0.1", port=1)
     manager.read_door.probe_seconds = 0.01
     started = lambda: [(tmp_path / name).exists() for name in ("started", "door-started")]  # noqa: E731
@@ -129,6 +130,8 @@ def test_an_engine_that_comes_later_starts_without_a_restart_of_the_service(tmp_
             engine.parent.mkdir(parents=True)
             engine.write_text(f"#!/bin/sh\ntouch {tmp_path / 'started'}\nexit 99\n")
             engine.chmod(0o755)
+            Path(upgraded).parent.mkdir()
+            door.rename(upgraded)
             serving[0] = upgraded
             while started() != [True, True]:
                 await asyncio.sleep(0.01)
@@ -138,6 +141,23 @@ def test_an_engine_that_comes_later_starts_without_a_restart_of_the_service(tmp_
             await manager.ingress.door.aclose()
 
     asyncio.run(asyncio.wait_for(scenario(), 60))
+
+
+def test_a_door_that_starts_during_a_release_change_runs_its_own_module(tmp_path, release, monkeypatch):
+    """Catches a door that starts through the bootstrap of the workers from before the stop protocol. That one needs
+    settings that no door gets, so the door's first start in every release change failed."""
+    monkeypatch.setenv(read_engine_client.SWITCH_ENV, "on")
+    monkeypatch.setenv(GRANT_ENV, "256")
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
+    runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+    manager = SimpleNamespace(
+        serving_python=lambda: release, ingress=SimpleNamespace(door=None), read_door=None, runtime=runtime,
+        read_engine=read_engine_supervisor.ReadEngineSupervisor.for_service(tmp_path, release=lambda: (release, None)))
+    read_door_supervisor.attach(manager, tmp_path, host="127.0.0.1", port=1)
+    at_rest = manager.read_door._command(Path(release))
+    with runtime.pin_transition_environment({managed_stop.EXPECTED_PLACEMENT_ENV: "0" * 64}):
+        assert manager.read_door._command(Path(release)) == at_rest
+    assert at_rest[:4] == [release, "-I", "-m", "evermatter.read_door_process"]
 
 
 @pytest.mark.parametrize(("noted", "reason"), [("no_wheel\n", "no_wheel"), ("", "not_installed"), ("no wheel, see /tmp\n", "not_installed")])
@@ -234,7 +254,7 @@ def test_the_door_asks_no_engine_of_another_release(tmp_path, monkeypatch, relea
                 except read_engine_client.EngineFailure:
                     return
                 asked.append(frame["op"])
-                read_engine_client._send(connection, {**reply, "id": frame["id"]})
+                read_engine_client._send(connection, read_engine_client._encoded({**reply, "id": frame["id"]}))
 
     monkeypatch.setenv(read_engine_client.SOCKET_ENV, str(path))
     monkeypatch.setattr(read_engine_client, "_client", None)

@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
@@ -20,13 +20,14 @@ use crate::search::ties::NEAR;
 use crate::shown;
 use crate::store::Control;
 
-use super::anchors::Anchors;
+use super::anchors::{Anchor, Anchors};
 use super::band::{self, Scores};
 use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
 use super::tokens::{name, run, tokens_again, tokens_of};
+use super::trail::Trail;
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -151,14 +152,6 @@ impl<'a> Meaning<'a> {
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
     }
 
-    /// The vector of one row as it is stored.
-    pub fn stored(&self, at: usize, control: &Control) -> Result<Vec<u8>, Reason> {
-        let row = self.matrix.row(at, 0.0);
-        self.sidecar
-            .prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?")
-            .and_then(|mut statement| statement.query_row(params![&*row.path, row.chunk], |found| found.get(0)))
-            .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))
-    }
 }
 
 /// What the leads are read from. All of it is one state of the vault.
@@ -178,6 +171,8 @@ pub struct Basis<'a> {
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
     pub conversation: &'a Conversation,
+    /// The pages that changed since the anchors were read, if any did.
+    pub trail: Option<&'a Trail>,
     /// Whether the focus takes the turn's place (`trigger=task_refresh`).
     pub refresh: bool,
 }
@@ -200,6 +195,8 @@ impl Basis<'_> {
         let claimed = self.claimed(turn);
         let lanes = Lanes { near, found, used: self.used()?, claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
+        // The names were asked before (`Trail::unnamed`). This is for the anchors that a vector or a page's text found.
+        reached.iter().try_for_each(|item| self.unmoved(item.row))?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
             halves.entry(item.partial.clone()).or_default().insert(item.row.path.clone());
@@ -214,6 +211,9 @@ impl Basis<'_> {
             let heard = self.conversation.heard(self, Some(turn), focus.as_ref(), reached)?;
             return self.reached(turn, &reach, heard, &halves, leads);
         }
+        if let Some(trail) = self.trail {
+            reached.iter().try_for_each(|item| trail.linked(item.row))?;
+        }
         // The turn only says how its own words resolve. What the agent looks for is the focus alone.
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
         leads.intent = Some(resolution.status);
@@ -226,6 +226,11 @@ impl Basis<'_> {
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners).over(self.words);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), leads)
+    }
+
+    /// Refuse an anchor whose page changed since the index read it.
+    fn unmoved(&self, row: &Anchor) -> Result<(), Reason> {
+        self.trail.map_or(Ok(()), |trail| trail.unmoved(&row.path))
     }
 
     /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
@@ -403,6 +408,7 @@ impl Basis<'_> {
             });
             let mut names: Vec<Vec<String>> = Vec::new();
             for (at, row) in linked {
+                self.unmoved(row)?;
                 for name in [&row.title].into_iter().chain(&row.aliases).chain(self.names.short(at)) {
                     names.push(apart(name)?);
                 }
@@ -523,23 +529,18 @@ impl Basis<'_> {
         let Some(cleared) = self.rules.band.cleared(&mut scores)? else {
             return Ok(Vec::new());
         };
-        let mut pages: BTreeMap<usize, Vec<(usize, f32)>> = BTreeMap::new();
+        // Each page by its best row.
+        let mut pages: BTreeMap<usize, f32> = BTreeMap::new();
         for (at, score) in cleared {
             let path = meaning.matrix.row(at, score).path;
             if let Some(rank) = window.iter().position(|(known, _)| **known == *path) {
-                pages.entry(rank).or_default().push((at, score));
+                let best = pages.entry(rank).or_insert(score);
+                *best = best.max(score);
             }
         }
-        // Each page by its best row, and its rows that may be the best one: the worker's rounding decides between them.
-        let mut best: Vec<(usize, f32, Vec<usize>)> = pages
-            .into_iter()
-            .map(|(rank, rows)| {
-                let most = rows.iter().map(|(_, score)| *score).fold(f32::NEG_INFINITY, f32::max);
-                (rank, most, rows.into_iter().filter(|(_, score)| most - score <= 2.0 * NEAR).map(|(at, _)| at).collect())
-            })
-            .collect();
+        let mut best: Vec<(usize, f32)> = pages.into_iter().collect();
         best.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
-        let mut listed: Vec<(usize, f32, Vec<usize>)> = Vec::new();
+        let mut listed: Vec<(usize, f32)> = Vec::new();
         for page in best {
             if listed.len() > reach.most_pages() {
                 break;
@@ -548,15 +549,12 @@ impl Basis<'_> {
                 listed.push(page);
             }
         }
-        // Two pages that score alike can stand in either order, unless one vector gives both their score.
-        let vectors = |rows: &[usize]| rows.iter().map(|at| meaning.stored(*at, control)).collect::<Result<BTreeSet<_>, _>>();
-        for pair in listed.windows(2) {
-            if pair[0].1 - pair[1].1 <= 2.0 * NEAR && vectors(&pair[0].2)? != vectors(&pair[1].2)? {
-                return Err(Reason::VectorLane);
-            }
+        // Two pages that score alike can stand in either order, copies of one text too.
+        if listed.windows(2).any(|pair| pair[0].1 - pair[1].1 <= 2.0 * NEAR) {
+            return Err(Reason::VectorLane);
         }
         listed.truncate(reach.most_pages());
-        Ok(listed.into_iter().map(|(rank, ..)| window[rank].0.clone()).collect())
+        Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
     }
 }
 

@@ -28,6 +28,7 @@ import httpx
 
 from evermatter import local_ingress, read_engine_client
 from evermatter.auth_sessions import SessionAuthority, SessionIdentity
+from evermatter.command_surface import MCP_IDEMPOTENCY_META_KEY
 
 SOURCE = Path(__file__).resolve().parents[1]
 ISSUER = "https://memory.example"
@@ -114,6 +115,11 @@ def result_of(response: httpx.Response) -> dict[str, Any]:
     return json.loads(text)["result"]
 
 
+def _any_route(advertised: dict[str, Any]) -> bool:
+    """Whether a door asks for any request. Raises ``TypeError`` while there is none, which ``Service.until`` waits out."""
+    return bool(advertised["tools"] or advertised["paths"])
+
+
 class Service:
     def __init__(self, root: Path, python: Path, environment: dict[str, str]):
         self.root, self.python = root, python
@@ -124,7 +130,9 @@ class Service:
             **environment,
             "FASTMCP_HOME": str(self.home),
             "XDG_CONFIG_HOME": str(root / "config"),
+            "EVERMATTER_CONFIG_PATH": str(root / "config.json"),  # never the machine's own
             "EVERMATTER_LOG_DIR": str(root / "logs"),
+            "EVERMATTER_DISABLE_QUERY_LOG": "",
             "EVERMATTER_CALL_LEDGER_DIR": str(root / "ledger"),
             "EVERMATTER_BASE_URL": ISSUER,
             "GITHUB_CLIENT_ID": "fixture-client",
@@ -273,7 +281,7 @@ class Service:
         return self.door()["door"]["shadow"][command]
 
     def wait_for_door(self, seconds: float = READY_SECONDS) -> None:
-        self.until(lambda: self.door()["ingress"]["advertised"]["tools"], seconds)
+        self.until(lambda: _any_route(self.door()["ingress"]["advertised"]), seconds)
 
     def running(self, **settings: str) -> None:
         """Have the service run with these settings, and with its door ready when they switch it on."""
@@ -281,10 +289,10 @@ class Service:
             self.stop()
             self.start(**settings)
             self.settings = settings
-        if "on" in settings.values():
+        if any(name.startswith("EVERMATTER_READ_DOOR_") and value == "on" for name, value in settings.items()):
             self.wait_for_door()
         if "shadow" in settings.values():
-            self.until(lambda: self.door()["ingress"]["shadow"]["advertised"]["tools"], READY_SECONDS)
+            self.until(lambda: _any_route(self.door()["ingress"]["shadow"]["advertised"]), READY_SECONDS)
 
     # -- the callers --------------------------------------------------------------------------------------------
 
@@ -318,12 +326,14 @@ class Service:
         return self.ask("GET", f"http://127.0.0.1:{self.port}{path}", 30)
 
     def post_mcp(
-        self, tool: str, arguments: dict[str, Any], token: str, *, local: bool = True, **headers: str,
+        self, tool: str, arguments: dict[str, Any], token: str, *, local: bool = True, key: str | None = None,
+        **headers: str,
     ) -> httpx.Response:
         port = self.local_port if local else self.port
         return self.ask(
             "POST", f"http://127.0.0.1:{port}/mcp", headers={**HEADERS, "authorization": f"Bearer {token}", **headers},
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": tool, "arguments": arguments, **({"_meta": {MCP_IDEMPOTENCY_META_KEY: key}} if key else {})}})
 
     def through(self, call: Callable[[], Any]) -> tuple[Any, str]:
         """What ``call`` returns, and ``served`` or the reason why the door passed it on."""
@@ -335,12 +345,16 @@ class Service:
         return result, "+".join(
             reason for reason, count in after["passes"].items() if count > before["passes"].get(reason, 0))
 
-    def mcp(self, tool: str, arguments: dict[str, Any], token: str, *, local: bool = True) -> dict[str, Any]:
-        response = self.post_mcp(tool, arguments, token, local=local)
+    def mcp(
+        self, tool: str, arguments: dict[str, Any], token: str, *, local: bool = True, key: str | None = None,
+    ) -> dict[str, Any]:
+        response = self.post_mcp(tool, arguments, token, local=local, key=key)
         assert response.status_code == 200, (response.status_code, response.text, self.tail())
-        return result_of(response)["structuredContent"]
+        result = result_of(response)
+        assert "structuredContent" in result, (result, self.tail())
+        return result["structuredContent"]
 
-    def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
+    def post_rest(self, command: str, arguments: dict[str, Any], **headers: str) -> httpx.Response:
         return self.ask(
             "POST", f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
-            headers={"authorization": f"Bearer {REST_KEY}"})
+            headers={"authorization": f"Bearer {REST_KEY}", **headers})

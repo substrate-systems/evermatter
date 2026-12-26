@@ -32,6 +32,7 @@ from evermatter import (
     freshness,
     graph_sync,
     readiness,
+    reserved_paths,
     schema,
     working_set,
     working_set_index,
@@ -158,6 +159,9 @@ def _managed(root: Path, monkeypatch):
         context_views._OWNER_MAPS.clear()
     readiness.manage_runtime()
     try:
+        # A managed process serves once it has the names of the private pages. Until then it refuses a save.
+        reserved_paths.schedule_identity_catalogue_warm(root)
+        assert reserved_paths.await_identity_catalogue_warm(root, 60)
         yield
         working_set_runtime.join_builds(root)
     finally:
@@ -650,3 +654,59 @@ def test_a_changed_title_is_read_again_without_its_links(served, monkeypatch):
     (title,) = working_set._titles_now(served.root, entries).values()
 
     assert title and "lime-kiln" not in title
+
+
+def _filed(root: Path) -> tuple[str | None, dict[str, str]]:
+    """The date that the next overview gives the domain of these pages, None where it lists no such domain, and the date
+    of each page that it lists."""
+    shown = _recall(root, "")["map"]
+    [topic] = [item["activity"] for item in shown["items"] if item["ref"].endswith(f"/topic/{DOMAIN}")] or [None]
+    return topic, {item["path"]: item["activity"] for item in shown["items"] if "path" in item}
+
+
+def test_a_topic_takes_its_date_from_the_pages_that_are_left(served, monkeypatch):
+    """Catches a topic with the date of a page that is gone, also where the page with the next date is gone too, and a
+    topic that is listed when none of its pages is left. The next recall says it as the next build does."""
+    newest, second = (f"{PEOPLE}/{name}.md" for name in ("perpetua-gannet", "lorcan-fulmar"))
+    for rel, name, day in ((newest, "Perpetua Gannet", 28), (second, "Lorcan Fulmar", 27)):
+        fields, body = _page(name, "Rows the pilot boat", {**PERSON, "topics": [DOMAIN]}, day)
+        served.run("manage_memory_file", operation="create", path=rel, content=body, frontmatter=fields)
+    served.warm()
+    topic, dates = _filed(served.root)
+    assert topic == dates[newest] > dates[second] > dates[SUPERSEDED], "control: each page has a date of its own"
+    schedule = working_set_runtime._schedule_build
+    _freeze(monkeypatch)
+
+    _delete(served, newest)
+    _delete(served, second)
+    held_back = _filed(served.root)
+    assert held_back[0] == dates[SUPERSEDED]
+    _set(served, SUPERSEDED, "summary", NEW)
+    assert _filed(served.root)[0] == dates[SUPERSEDED], "a page that only changed still lends its date"
+    _delete(served, SUPERSEDED)
+    assert _filed(served.root)[0] is None
+
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", schedule)
+    served.warm()
+    assert _filed(served.root)[0] is None, "control: so says the build"
+
+
+@pytest.mark.parametrize("served", ["files"], indirect=True)
+def test_a_project_shows_as_the_registry_has_it_now(served, monkeypatch):
+    """Catches a recall that goes on with a project that was taken off the list, or with the name that one had before.
+    The new name shares no word with the old one, so only a recall that knows it finds the project by it."""
+    registry = served.root / KB / "_Schema/project-keys.yaml"
+    entry = "  {}:\n    folder: {}\n    category: works\n"
+    kept, removed = ("slate-quay", "Slate Quay"), ("kelp-farm", "Kelp Farm")
+    registry.write_text(f"projects:\n{entry.format(*kept)}{entry.format(*removed)}", encoding="utf-8")
+    shown = str(served.warm()["map"])
+    assert "Slate Quay" in shown and "Kelp Farm" in shown, "control: the overview lists both"
+    _freeze(monkeypatch)
+
+    registry.write_text(f"projects:\n{entry.format(kept[0], 'Granite Pier')}", encoding="utf-8")
+
+    for turn in ("", "what is new at the kelp farm?", "what is new at the slate quay?"):
+        packet = _recall(served.root, turn)
+        assert "Granite Pier" in str(packet["map"]) and packet["map"]["stale"] is True, turn
+        assert "Kelp Farm" not in str(packet) and "Slate Quay" not in str(packet), turn
+    assert "Granite Pier" in str(_recall(served.root, "what is new at the granite pier?")["turn_slice"])

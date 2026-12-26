@@ -23,7 +23,7 @@ pub(crate) struct Reduction {
 }
 
 /// `numeric_aggregate`, over the numbers in the order of the collection's rows.
-fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
+pub(crate) fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
     let first_that = |better: fn(&f64, &f64) -> bool| {
         numbers.iter().copied().reduce(|best, next| if better(&next, &best) { next } else { best }).unwrap_or(0.0)
     };
@@ -45,7 +45,7 @@ fn reduce(function: &str, numbers: &[f64], compensated: bool) -> f64 {
 }
 
 /// `query`: the call as Python repeats it.
-pub(super) fn serve(
+pub(crate) fn serve(
     query: &Query, collection: &Collection, reduction: &Reduction, aggregate: &str, filters: &[Filter], repeated: J,
 ) -> Result<(J, Vec<Record>), Reason> {
     let strip = |text: &str| text.trim_matches(fold::is_space).to_owned();

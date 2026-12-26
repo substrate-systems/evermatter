@@ -35,7 +35,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
-from contextvars import ContextVar, Token
+from contextvars import ContextVar, Token, copy_context
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property, partial, wraps
@@ -55,6 +55,7 @@ from . import (
     read_gate,
     request_budget,
     save_answer,
+    save_settle,
     sidecar_store,
     write_advice,
 )
@@ -173,6 +174,8 @@ _NARROW_BOUNDARY_COMMANDS = frozenset(
         "record_memory",
         "plan_memory",
         "preserve_artifacts",
+        # Its leaf holds the boundary around the duplicate lookup and the write (`commands.op_preserve`).
+        "preserve_evidence",
         # The HTTP upload doors' commits (`server_transfer._commit_on_writer`): each leaf takes the
         # absorbing guard itself, so only its acquire waits and the commit body runs once.
         UPLOAD_PRESERVE,
@@ -508,6 +511,21 @@ def defer_until_terminal_persisted(work: Callable[[], list[object]]) -> bool:
         return False
     queue.append(work)
     return True
+
+
+def run_after_terminal(trace: tuple[str, str, str], work: Callable[[], Any]) -> Any:
+    """Run ``work`` as a late step of the mutation ``trace``, whose terminal is stored already.
+
+    What it defers has no terminal left to wait for, so that is done or dropped at once, as outside a mutation. Nothing
+    that it marks reaches the caller, which may be a mutation of its own.
+    """
+    def bound() -> Any:
+        _ACTIVE_MUTATION_TRACE.set(trace)
+        _ACTIVE_POST_TERMINAL_FANOUT.set(None)
+        _ACTIVE_POST_TERMINAL_HOUSEKEEPING.set(None)
+        return work()
+
+    return copy_context().run(bound)
 
 
 def terminal_follows() -> bool:
@@ -1885,6 +1903,21 @@ class _CommittedResultLost(_PostCommitOutcomeUncertain):
         self.remediation = "Do not send it again: it is saved, and only its reply was lost. Read the page to see it."
 
 
+class _Unsettled(OpError):
+    """A claim that names a save core's token, whose outcome the store decides (`save_settle`).
+
+    `IdempotencyStore.run` settles it and claims again. A caller that cannot settle answers it as pending.
+    """
+
+    def __init__(self, token: str) -> None:
+        super().__init__(
+            "MUTATION_ACKNOWLEDGEMENT_PENDING",
+            "the save's outcome is not settled yet",
+            "Send the same call again shortly.",
+        )
+        self.token = token
+
+
 class _PartialResultLost(_PostCommitOutcomeUncertain):
     """A commit that may have left parts unapplied and whose result was lost: committed, yet no complete save.
 
@@ -2143,6 +2176,11 @@ class _ExecutionAttempt:
     commit_secret: bytes
     handle: Any | None
     reconciling: bool = False
+    #: The save core's token of this attempt: one that it serves here because it was cancelled (`save_settle`), or
+    #: one that the core was asked for (`IdempotencyStore.ask_core`).
+    core_token: str | None = None
+    #: Whether the core may still commit it. The claim then outlives this attempt, whatever ended it.
+    core_open: bool = False
     #: The unknown terminal that this attempt replaced, as the row stood; it stands again if the attempt writes nothing.
     replaced: tuple[Any, ...] | None = None
 
@@ -4121,6 +4159,9 @@ class IdempotencyStore:
                     # NULL: an older release refuses a `committed_uncertain` row that holds one.
                     if "reported_head" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN reported_head TEXT")
+                    # The token of a save that the save core was asked for (`save_settle`).
+                    if "core_token" not in columns:
+                        conn.execute("ALTER TABLE mutations ADD COLUMN core_token TEXT")
                     conn.execute(
                         "CREATE INDEX IF NOT EXISTS mutations_refused_expiry ON mutations (refusal_scope, updated_at, key) "
                         "WHERE state = 'refused'"
@@ -4693,6 +4734,8 @@ class IdempotencyStore:
         receipted: Callable[[], bool] | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         head_receipt: Callable[[str], Any] | None = None,
+        settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
@@ -4706,12 +4749,20 @@ class IdempotencyStore:
         `report_head` checks a `_HeadUnreported` leaf's head report for its commit binding and returns the receipt of
         the named request, or None. It raises that leaf's error again while the coordinator lacks the head, and a lost
         outcome once the live store lacks the commit. `head_receipt` reads that receipt again for every later retry of
-        a settled record.
+        a settled record. `settle` decides the outcome of a save that the save core was asked for
+        (`save_settle.settle`), so it runs here only once the core can no longer commit it. `follow` does what comes
+        after the commit of such a save and returns its terminal (`save_door.follow_settled`), when this call is the
+        one that ends its claim: the call that asked the core has not come that far.
         """
         from . import source_result_custody
 
+        arrived = save_settle.arrived() if settle is not None else None
+        settled = settle(arrived) if arrived is not None else None
         if not key:
-            with operation_guard() if operation_guard is not None else nullcontext():
+            if settled is not None and settled.saved:
+                return self._replay(*self._saved_disposition(settled), on_replay)
+            with (operation_guard() if operation_guard is not None else nullcontext(),
+                  save_settle.serving(arrived)):
                 result = operation()
             if after_operation_guard is not None:
                 result = after_operation_guard(result)
@@ -4727,18 +4778,27 @@ class IdempotencyStore:
 
         replace_unknown = False
         while True:
-            with call_spans.span("mutation.idempotency_claim"):
-                disposition, stored = self._claim_or_inspect(
-                    key,
-                    digest,
-                    expires_after,
-                    commit_evidence=commit_evidence,
-                    legacy_graph_pending_proof=legacy_graph_pending_proof,
-                    reconcile_abandoned=reconcile_abandoned,
-                    existing_only=existing_only,
-                    claim_input=claim_input,
-                    replace_unknown=replace_unknown,
-                )
+            try:
+                with call_spans.span("mutation.idempotency_claim"):
+                    disposition, stored = self._claim_or_inspect(
+                        key,
+                        digest,
+                        expires_after,
+                        commit_evidence=commit_evidence,
+                        legacy_graph_pending_proof=legacy_graph_pending_proof,
+                        reconcile_abandoned=reconcile_abandoned,
+                        existing_only=existing_only,
+                        claim_input=claim_input,
+                        replace_unknown=replace_unknown,
+                        settled=settled,
+                    )
+            except _Unsettled as claim:
+                if settle is None:
+                    raise
+                settled = settle(claim.token)
+                continue
+            if disposition == "settled" and settled is not None:
+                disposition, stored = "completed", self._followed(key, digest, settled, follow)
             if disposition == "owner":
                 break
             if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
@@ -4756,20 +4816,28 @@ class IdempotencyStore:
                 replace_unknown = True
                 continue
             if disposition == "pending":
-                waited = self._wait_for_terminal(
-                    key,
-                    digest,
-                    on_replay=on_replay,
-                    commit_evidence=commit_evidence,
-                    legacy_graph_pending_proof=legacy_graph_pending_proof,
-                    reconcile_abandoned=reconcile_abandoned,
-                    existing_only=existing_only,
-                    claim_input=claim_input,
-                )
+                try:
+                    waited = self._wait_for_terminal(
+                        key,
+                        digest,
+                        on_replay=on_replay,
+                        commit_evidence=commit_evidence,
+                        legacy_graph_pending_proof=legacy_graph_pending_proof,
+                        reconcile_abandoned=reconcile_abandoned,
+                        existing_only=existing_only,
+                        claim_input=claim_input,
+                    )
+                except _Unsettled as claim:
+                    if settle is None:
+                        raise
+                    settled = settle(claim.token)
+                    continue
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
+                if disposition == "outcome_unknown":
+                    continue  # a sweep ended the claim meanwhile, and the intake may hold the call for it
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -4883,7 +4951,8 @@ class IdempotencyStore:
                 ):
                     try:
                         leaf_started = True
-                        result = operation()
+                        with save_settle.serving(attempt.core_token):
+                            result = operation()
                     except Exception as operation_error:
                         if isinstance(operation_error, _PostCommitOutcomeUncertain):
                             leaf_returned = True
@@ -5040,6 +5109,7 @@ class IdempotencyStore:
             if (
                 not attempt.reconciling
                 and not leaf_returned
+                and not attempt.core_open
                 and isinstance(error, Exception)
                 and (commit_observed is None or not commit_observed())
             ):
@@ -5057,6 +5127,9 @@ class IdempotencyStore:
                 # unavoidable multi-store cut. Its released attempt makes the
                 # next exact retry classify outcome_unknown, never replay it.
                 self._notify_waiters()
+            if attempt.core_open and not leaf_returned and isinstance(error, Exception):
+                # The save may stand in the store, and any other error would say that it does not.
+                raise save_settle.not_known() from error
             raise
         finally:
             self._release_attempt(key, attempt)
@@ -5073,6 +5146,7 @@ class IdempotencyStore:
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         replace_unknown: bool = False,
+        settled: save_settle.Settled | None = None,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -5098,15 +5172,24 @@ class IdempotencyStore:
                 close_rows(conn, kind="mutation", keys=(key,))
                 conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
                 row = None
+            if row is None and settled is not None and settled.saved:
+                return self._saved_disposition(settled)
             if row is not None:
-                row = self._abandon_if_dead(
-                    conn,
-                    key,
-                    row,
-                    now,
-                    commit_evidence=commit_evidence,
-                    legacy_graph_pending_proof=legacy_graph_pending_proof,
-                )
+                was_open = row[1] == "executing"
+                try:
+                    row = self._abandon_if_dead(
+                        conn,
+                        key,
+                        row,
+                        now,
+                        commit_evidence=commit_evidence,
+                        legacy_graph_pending_proof=legacy_graph_pending_proof,
+                        settled=settled,
+                    )
+                except _Unsettled:
+                    # A call with other input is refused for the reused key. It does not cancel this key's save.
+                    self._decode_disposition(row, digest)
+                    raise
                 if row is not None:
                     from . import source_result_custody
 
@@ -5114,6 +5197,8 @@ class IdempotencyStore:
                     if source_result is not None and row[5] and row[6]:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
+                    if was_open and settled is not None and disposition[0] == "completed":
+                        return "settled", disposition[1]  # by this call, so no other one follows the save
                     retry_refused = (existing_only is not None and disposition[0] == "refused"
                                      and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
                     if not retry_refused:
@@ -5131,11 +5216,13 @@ class IdempotencyStore:
                             close_rows(conn, kind="mutation", keys=(key,))
                             conn.execute("DELETE FROM mutations WHERE key = ?", (key,))
                             row, replaced = None, row
-            if not retry_refused and existing_only is not None and existing_only():
+            # The store said that the token of this claim saved nothing, so the replay of its queued save may run.
+            if settled is None and not retry_refused and existing_only is not None and existing_only():
                 return "outcome_unknown", None
             self._ensure_private_runtime_state()
             attempt = _new_attempt()
             attempt.reconciling = row is not None and not retry_refused
+            attempt.core_token = settled.token if settled is not None and not settled.saved else None
             attempt.replaced = replaced
             try:
                 stored_commit_secret = self._stored_commit_secret(digest, attempt)
@@ -5162,19 +5249,20 @@ class IdempotencyStore:
                     cursor = conn.execute(
                         "UPDATE mutations SET state = 'reserved', result = NULL, updated_at = ?, "
                         "owner = ?, attempt_id = ?, commit_token = ?, commit_secret = ?, "
-                        "arguments = ?, receipt_root = ? "
+                        "arguments = ?, receipt_root = ?, core_token = ? "
                         "WHERE key = ? AND digest = ? AND state = ?",
                         (now, attempt.attempt_id, attempt.attempt_id, attempt.commit_token,
-                         stored_commit_secret, stored_input, stored_root, key, digest, row[1]),
+                         stored_commit_secret, stored_input, stored_root, attempt.core_token, key, digest, row[1]),
                     )
                     if cursor.rowcount != 1:
                         raise self._reconciliation_error("abandoned mutation claim")
                 else:
                     conn.execute(
                         "INSERT INTO mutations(key, digest, state, updated_at, owner, attempt_id, commit_token, "
-                        "commit_secret, arguments, receipt_root) VALUES (?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?)",
+                        "commit_secret, arguments, receipt_root, core_token) "
+                        "VALUES (?, ?, 'reserved', ?, ?, ?, ?, ?, ?, ?, ?)",
                         (key, digest, now, attempt.attempt_id, attempt.attempt_id,
-                         attempt.commit_token, stored_commit_secret, stored_input, stored_root),
+                         attempt.commit_token, stored_commit_secret, stored_input, stored_root, attempt.core_token),
                     )
                 cursor = conn.execute(
                     "UPDATE mutations SET state = 'executing' WHERE key = ? AND state = 'reserved' "
@@ -5224,6 +5312,8 @@ class IdempotencyStore:
     def dead_redeem_claim(
         self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
+        settle: Callable[[str], save_settle.Settled] | None = None,
+        follow: Callable[[save_settle.Settled], Any] | None = None,
     ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
@@ -5238,22 +5328,38 @@ class IdempotencyStore:
         A commit that owes its head report (`_HeadReportOwed`) reads "owed" while the coordinator lacks its head, so
         every pass reads it again. The sweep gives `report_head`, which checks the head without waiting: the claim
         reads "applied" once the coordinator has acknowledged it, as a retry's does, and "unknown" once the live store
-        no longer holds the commit.
+        no longer holds the commit. The sweep gives `settle` too, which asks the store about a save that the save core
+        was asked for; without it such a claim reads "open". `follow` is `run`'s.
         """
         if not self.path.exists():
             return "missing", None
-        select = ("SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                  "commit_secret FROM mutations WHERE key = ?")
+        token = None
         if read_timeout is not None:
             with self._connect(timeout=read_timeout, read_only=True) as conn:
-                row = conn.execute(select, (key,)).fetchone()
+                row = self._claim_row(conn, key)
         else:
             now = self.clock()
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(select, (key,)).fetchone()
+                row = self._claim_row(conn, key)
                 if row is not None:
-                    row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+                    try:
+                        row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+                    except _Unsettled as claim:
+                        token = claim.token
+        if token is not None:
+            if settle is None:
+                return "open", None
+            with self.dead_claim(key, row) as holder:
+                try:
+                    settled = None if holder is None else settle(token)
+                except OpError:
+                    settled = None  # the store cannot be asked now
+                if settled is None or not self.settle_dead_claim(
+                        key, holder, commit_evidence, settled, input_kept=False, follow=follow):
+                    return "open", None
+            stands = self.dead_redeem_claim(key, commit_evidence, report_head=report_head)
+            return stands if settled.saved or stands[0] != "missing" else ("uncommitted", None)
         if row is None:
             return "missing", None
         standing, found = self._claim_standing(row, commit_evidence)
@@ -5339,21 +5445,131 @@ class IdempotencyStore:
         )
         return self._exact_evidence(commit_evidence, row[0], attempt)
 
-    def settle_dead_claim(self, key: str, commit_evidence: Any) -> None:
-        """Apply the retry path's transition to a dead owner's `executing` claim.
+    def open_token(self, key: str) -> str | None:
+        """The save core's token that the `executing` claim `key` waits on, or None for any other claim."""
+        with self._connect() as conn:
+            return self._open_token(conn, key, self.clock())
 
-        Its terminal update clears the claim's input.
+    def ask_core(self, key: str, token: str) -> bool:
+        """Write ``token`` into the claim that this process executes, before it asks the save core for the save.
+
+        False for a claim that already had an answer to settle: that save is served here. Until `core_refused`, only
+        the store can say whether the save happened, so the claim stays for the caller's retry when this call fails.
+        """
+        attempt = self._attempts.get(key)
+        if attempt is None or attempt.reconciling or attempt.core_token is not None:
+            return False
+        attempt.core_token = token  # first, because a write that fails may have reached the claim all the same
+        with self._connect() as conn:
+            asked = conn.execute(
+                "UPDATE mutations SET core_token = ? WHERE key = ? AND state = 'executing' AND attempt_id = ?",
+                (token, key, attempt.attempt_id)).rowcount == 1
+        attempt.core_token, attempt.core_open = token if asked else None, asked
+        return asked
+
+    def holds(self, key: str, token: str) -> bool:
+        """Whether the claim that this process executes names ``token``, so that a retry can ask the store about it."""
+        attempt = self._attempts.get(key)
+        return attempt is not None and attempt.core_token == token
+
+    def core_refused(self, key: str) -> None:
+        """The core can no longer commit the save of this process's claim, so its leaf runs here, and may fail here."""
+        self._attempts[key].core_open = False
+
+    @staticmethod
+    def _open_token(conn: sqlite3.Connection, key: str, now: float) -> str | None:
+        """Only while the store still keeps the token's outcome: after that, a missing row proves nothing.
+
+        The token carries its own time, by which the core prunes. A retry renews the claim's.
+        """
+        row = conn.execute("SELECT core_token FROM mutations WHERE key = ? AND state = 'executing'", (key,)).fetchone()
+        token = None if row is None else row[0]
+        return token if token is not None and save_settle.asked_at(token) > now - save_settle.CLAIM_SECONDS else None
+
+    def _followed(
+        self, key: str, digest: str, settled: save_settle.Settled,
+        follow: Callable[[save_settle.Settled], Any] | None,
+    ) -> Any:
+        """The terminal of a save whose claim this process has just ended, once `follow` did what comes after a commit.
+
+        A step of it that fails leaves the terminal as the core stored it, because the save stands.
+        """
+        if follow is None:
+            return settled.result
+        try:
+            terminal = follow(settled)
+            if terminal != settled.result:
+                self._replace_completed(key, digest, terminal)
+        except (Exception, request_budget.ReadBudgetExhausted):
+            logger.warning("what follows a settled save could not be done", exc_info=True)
+            return settled.result
+        return terminal
+
+    @staticmethod
+    def _saved_disposition(settled: save_settle.Settled) -> tuple[str, Any]:
+        """How a claim reads whose save the store proves, with the reply that the core stored or without one."""
+        return ("completed", settled.result) if settled.result is not None else (
+            "committed_uncertain", _CommittedResultLost())
+
+    @contextmanager
+    def dead_claim(self, key: str, row: tuple[Any, ...]) -> Iterator[_ExecutionAttempt | None]:
+        """Hold the dead `executing` claim `row` of `key` for the body, or give None when it is no longer that claim.
+
+        A sweep reads how the save ended outside the claim's transaction, and files it. A retry that took the claim
+        between the two would save what the sweep files as never saved, so the claim has an owner until
+        `settle_dead_claim`, and a retry waits for it. A body that ends without that leaves the claim dead, for the
+        next pass. The attempt's own columns stay, so its commit evidence stays valid.
+        """
+        holder = _new_attempt()
+        holder.handle = _acquire_own_owner_lock(self.state_dir, holder.attempt_id)
+        try:
+            held = False
+            if holder.handle is not None:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    now = self.clock()
+                    # A claim without an owner whose token is open waits for the store's answer only.
+                    is_dead = row[4] is None and self._open_token(conn, key, now) is not None or self._owner_dead(row, now)
+                    if self._claim_row(conn, key) == row and row[1] == "executing" and is_dead:
+                        conn.execute("UPDATE mutations SET owner = ? WHERE key = ?", (holder.attempt_id, key))
+                        held = True
+            yield holder if held else None
+        finally:
+            self._release_attempt(key, holder)
+            self._notify_waiters()
+
+    @staticmethod
+    def _claim_row(conn: sqlite3.Connection, key: str) -> tuple[Any, ...] | None:
+        return conn.execute(
+            "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, commit_secret "
+            "FROM mutations WHERE key = ?", (key,),
+        ).fetchone()
+
+    def settle_dead_claim(
+        self, key: str, holder: _ExecutionAttempt, commit_evidence: Any, settled: save_settle.Settled | None = None,
+        *, input_kept: bool = True, follow: Callable[[save_settle.Settled], Any] | None = None,
+    ) -> bool:
+        """Apply the retry path's transition to the `executing` claim that `dead_claim` holds; False for any other.
+
+        Its terminal update clears the claim's input. A claim whose token was cancelled ends as one without a token
+        where a row of the intake keeps its input, which then decides its retry. Without such a row the claim goes.
+        `follow` is `run`'s.
         """
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None and row[1] == "executing":
-                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            row = self._claim_row(conn, key)
+            if row is None or row[1] != "executing" or row[4] != holder.attempt_id:
+                return False
+            # Released under the write lock: the claim reads as dead here, and no retry can take it before the end.
+            self._release_attempt(key, holder)
+            if settled is not None and not settled.saved and input_kept:
+                conn.execute("UPDATE mutations SET core_token = NULL WHERE key = ? AND core_token = ?",
+                             (key, settled.token))
+            ended = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence, settled=settled)
+        if settled is not None and settled.result is not None and ended is not None and ended[1] == "completed":
+            self._followed(key, row[0], settled, follow)
+        return True
 
     def _abandon_if_dead(
         self,
@@ -5364,9 +5580,13 @@ class IdempotencyStore:
         *,
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
+        settled: save_settle.Settled | None = None,
     ) -> tuple[Any, ...] | None:
         """Resolve proven-dead idempotency ownership without replaying a leaf.
         Fail-closed: an inconclusive liveness probe leaves the row `pending`.
+
+        Raises `_Unsettled` for a claim of the save core's token unless `settled` holds its outcome. Such a claim
+        of the door has no owner, and one of an attempt here also needs that attempt to be dead.
         """
         if row[1] == "graph_pending":
             # Retired graph-pending rows predate the authenticated commit
@@ -5439,8 +5659,26 @@ class IdempotencyStore:
             return row
         if row[1] not in {"pending", "reserved", "executing"}:
             return row
-        if not self._owner_dead(row, now):
+        token = self._open_token(conn, key, now) if row[1] == "executing" else None
+        if (token is None or row[4] is not None) and not self._owner_dead(row, now):
             return row
+        if token is not None:
+            if settled is None or settled.token != token:
+                raise _Unsettled(token)
+            # An attempt here that left its receipt takes the path of every dead attempt below.
+            if not self.claim_committed(row, commit_evidence):
+                self._notify_waiters()
+                if not settled.saved:
+                    conn.execute("DELETE FROM mutations WHERE key = ? AND core_token = ?", (key, token))
+                    return None
+                state = "completed" if settled.result is not None else "committed_uncertain"
+                result = pickle.dumps(settled.result) if settled.result is not None else None
+                conn.execute(
+                    "UPDATE mutations SET state = ?, result = ?, owner = NULL, arguments = NULL, "
+                    "receipt_root = NULL, updated_at = ? "
+                    "WHERE key = ? AND core_token = ?", (state, result, now, key, token),
+                )
+                return (row[0], state, result, now, None, *row[5:])
         if row[1] == "reserved":
             # No leaf can have started before the executing transition. A
             # proven-dead reservation is therefore safe to reclaim with a
@@ -6148,12 +6386,12 @@ class IdempotencyStore:
         self._notify_waiters()
         return True
 
-    def _delete_pending(self, key: str, digest: str) -> None:
+    def _delete_executing(self, key: str, digest: str, attempt: _ExecutionAttempt) -> None:
         with self._connect() as conn:
             conn.execute(
-                "DELETE FROM mutations WHERE key = ? AND digest = ? "
+                "DELETE FROM mutations WHERE key = ? AND digest = ? AND attempt_id = ? "
                 "AND state IN ('pending', 'reserved', 'executing')",
-                (key, digest),
+                (key, digest, attempt.attempt_id),
             )
         self._notify_waiters()
 
@@ -6164,12 +6402,12 @@ class IdempotencyStore:
         With the key left free, the next look would deny a save that the unknown attempt may have written.
         """
         if attempt.replaced is None or (receipted is not None and receipted()):
-            self._delete_pending(key, digest)
+            self._delete_executing(key, digest, attempt)
             return
         with self._connect() as conn:
             conn.execute(
                 "UPDATE mutations SET state = ?, result = ?, updated_at = ?, owner = ?, attempt_id = ?, "
-                "commit_token = ?, commit_secret = ?, arguments = NULL "
+                "commit_token = ?, commit_secret = ?, arguments = NULL, core_token = NULL "
                 "WHERE key = ? AND digest = ? AND state = 'executing' AND attempt_id = ?",
                 (*attempt.replaced[1:], key, digest, attempt.attempt_id),
             )
@@ -7080,7 +7318,8 @@ class LeaseManager:
         self._expires_at: float | None = None
         # When the last acquire or renew reported `_expires_at`, on this host's monotonic clock;
         # None after a renewal fails, until the next grant.
-        self._granted_monotonic: float | None = None
+        #: On `read_gate.boot_clock`: a grant ages while the machine sleeps, as it does at the coordinator.
+        self._granted_at: float | None = None
         self._capture_queue = _FairCaptureQueue()
         self._lock = threading.RLock()
         self._stop = _RenewalStop()
@@ -7445,11 +7684,11 @@ class LeaseManager:
     def _note_grant(self, expires_at: float | None) -> None:
         """With the lock held: record the expiry that an acquire or renew reported, and when it arrived."""
         self._expires_at = expires_at
-        self._granted_monotonic = time.monotonic()
+        self._granted_at = read_gate.boot_clock()
 
     def _note_renewal_failed(self) -> None:
         """With the lock held: a renewal that failed leaves no fresh grant until the next one arrives."""
-        self._granted_monotonic = None
+        self._granted_at = None
 
     def _publish_door(self) -> None:
         """With the lock held, after the token was dropped: the read door's gate must not keep naming it."""
@@ -7464,16 +7703,24 @@ class LeaseManager:
         from .collection_store import reader_gate
 
         runtime = self._collection_store
+        if runtime is None or (held := self.store_grant()) is None:
+            return None
+        served, expires = held
+        return reader_gate.gate_for(runtime.path).lease(
+            read_gate.Lease(slots, expires, served[2]), runtime.path)
+
+    def store_grant(self) -> tuple[tuple[str, str, int], float] | None:
+        """The served store's id, instance and fencing token, and the second of `read_gate.boot_clock` until which this
+        process's grant on it stays fresh. None while no admitted store is served or no grant is fresh."""
+        runtime = self._collection_store
         if runtime is None:
             return None
         with self._lock:
             served = runtime.door_state()
             if served is None or self.config.enabled and not self._grant_fresh():
                 return None
-            granted = self._granted_monotonic if self.config.enabled else time.monotonic()
-            expires = granted + self.config.ttl_seconds - self._renew_interval_seconds()
-        return reader_gate.gate_for(runtime.path).lease(
-            read_gate.Lease(slots, expires, served[2]), runtime.path)
+            granted = self._granted_at if self.config.enabled else read_gate.boot_clock()
+            return served, granted + self.config.ttl_seconds - self._renew_interval_seconds()
 
     def _grant_fresh(self) -> bool:
         """With the lock held: whether the held grant will outlast the next renewal.
@@ -7483,8 +7730,8 @@ class LeaseManager:
         """
         return (
             self._expires_at is not None
-            and self._granted_monotonic is not None
-            and time.monotonic() - self._granted_monotonic
+            and self._granted_at is not None
+            and read_gate.boot_clock() - self._granted_at
             < self.config.ttl_seconds - self._renew_interval_seconds()
         )
 
@@ -7899,6 +8146,7 @@ class LeaseManager:
         operation: str,
         request_id: str | None = None,
         holder_kind: str = "background",
+        acquire_seconds: float | None = None,
     ) -> Iterator[VaultMutationCoordinator]:
         """Hold the vault mutation boundary, with writer authority, to write a projection file.
 
@@ -7914,6 +8162,7 @@ class LeaseManager:
             operation=operation,
             holder_kind=holder_kind,
             advance_generation=False,
+            acquire_seconds=acquire_seconds,
         ) as mutation:
             yield mutation
 
@@ -8444,6 +8693,7 @@ class LeaseManager:
             step_token = _ACTIVE_MUTATION_STEP.set(False)
             preparatory_token = _ACTIVE_PREPARATORY_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
+            from . import save_route
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
             from .vocabulary_gate import attach_evidence as attach_vocabulary_evidence
@@ -8471,13 +8721,17 @@ class LeaseManager:
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
                     ):
-                        leaf_result = command.leaf(*injected, **kwargs)
+                        leaf_result, core_terminal = save_route.run(
+                            self, command, injected, kwargs,
+                            key=key, public_key=effective_public_idempotency_key,
+                        )
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 
                         vocabulary_application.refuse_identity_preparation(leaf_result)
                     if _ACTIVE_MUTATION_COMMITTED.get():
-                        terminal = committed_terminal(
+                        save_route.committed(receipt_vault_root)
+                        terminal = core_terminal or committed_terminal(
                             leaf_result,
                             request_id=request_id,
                             receipt_id=receipt,
@@ -9134,7 +9388,7 @@ class LeaseManager:
                     )
                 )
 
-        from .commands import ProcessMediaOperation
+        from .commands import ProcessMediaOperation, is_registry_save
 
         media_operation = kwargs.get("operation", "process")
         narrow_media_commit = (
@@ -9149,30 +9403,66 @@ class LeaseManager:
         # (non-`.md` targets, Evidence appends, `kind="dir"`) acquire the
         # mutation boundary in the leaf itself (`create_file.py`,
         # `append_to_file.py`, `create_directory.py`).
-        # `move`/`delete`/`recover`/`list`/`trash-list` still rely entirely on
-        # this outer boundary (`commit_move`/`commit_recovery` are out of
-        # scope for this change), so only the file-write operations narrow —
-        # never the whole command.
+        # `delete` and `recover` take it in the leaf around their whole work
+        # (`commands._bin_boundary`), so the native save core meets it free.
+        # `move` narrows by a term of its own (`narrow_move`). `list` and
+        # `trash-list` still rely entirely on this outer boundary, so the
+        # command never narrows as a whole.
         narrow_tier2_file_commit = (
             command.name == "manage_memory_file"
-            and kwargs.get("operation", "list") in {"create", "append"}
+            and kwargs.get("operation", "list") in {"create", "append", "delete", "recover"}  # nosemgrep: ep-word-membership -- this tool's own operation names
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # `capture_source` carries two lanes under one name. Its file lane
         # stages client handles first -- up to eight network fetches against a
         # batch deadline -- and its leaf takes the mutation boundary itself,
         # once per committed artifact (`client_artifacts.capture_source_artifacts`),
-        # exactly as `preserve_artifacts` does. Its text lane routes to `add`,
-        # which guards nothing and depends on this outer boundary. So the name
-        # cannot join `_NARROW_BOUNDARY_COMMANDS`: narrowing it wholesale would
-        # leave a text capture unguarded, and leaving it out holds the vault
-        # lock across every fetch and blocks all other writers for the
-        # duration. The boundary follows the invocation, not the command.
+        # exactly as `preserve_artifacts` does. Its text lane takes it around
+        # the duplicate lookup and the commit (`commands._add_source`). Its
+        # other lanes, an adoption, a reserved capture and a correction of the
+        # metadata alone, still depend on this outer boundary, so the name cannot join
+        # `_NARROW_BOUNDARY_COMMANDS`. The boundary follows the invocation, not
+        # the command.
         narrow_source_artifact_commit = _narrow_source_artifact_commit(command, kwargs)
+        narrow_source_text_commit = _narrow_source_text_commit(command, kwargs)
         narrow_relation_registry_commit = (
             command.name == "schema_memory"
             and kwargs.get("subject", "contract") == "relations"
             and kwargs.get("operation") == "save-relations"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # The save and the restore of one registry (`_registry_schema_operation`), and the binding of a
+        # repository or a folder to a project (`_project_binding_operation`): the leaf takes the
+        # boundary around the whole of either, so the native save core meets it free. Every other
+        # operation of the command still relies on this outer boundary.
+        narrow_registry_save = (
+            command.name == "schema_memory"
+            and is_registry_save(kwargs.get("operation"), kwargs.get("subject", "contract"))
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # A new entity (`commands._new_entity_boundary`): the same, around the check of its name and the save.
+        narrow_new_entity = (
+            command.name == "connect_memory"
+            and kwargs.get("operation") == "create-entity"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # A move (`commands._move_boundary`): the same, from the check of its two ends to its commit.
+        narrow_move = (
+            command.name == "manage_memory_file"
+            and kwargs.get("operation") == "move"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # The classification of a page (`commands._classify_boundary`): the same, around the check of the page and the save.
+        narrow_classify = (
+            command.name == "manage_memory_file"
+            and kwargs.get("operation") == "classify"
+            and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+        )
+        # The export of a pack (`domain_packs.operations._export_boundary`): the same, from the check of the caller to the
+        # zip's name. Every other pack action still relies on this outer boundary.
+        narrow_pack_export = (
+            command.name == "manage_packs"
+            and kwargs.get("action") == "export"
             and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
         )
         # `maintain_memory(mode="tag-variants")` plans over the tag catalogue
@@ -9226,7 +9516,13 @@ class LeaseManager:
             narrow_media_commit
             or narrow_tier2_file_commit
             or narrow_source_artifact_commit
+            or narrow_source_text_commit
             or narrow_relation_registry_commit
+            or narrow_registry_save
+            or narrow_new_entity
+            or narrow_move
+            or narrow_classify
+            or narrow_pack_export
             or narrow_tag_variant_commit
             or narrow_maintenance_job_cancel
             or narrow_maintenance_job
@@ -9373,6 +9669,11 @@ class LeaseManager:
 
                     return capture_attempts.pending(self, mutation_subject, kwargs["reservation"])
 
+            def follow_settled(settled: save_settle.Settled) -> Any:
+                from . import save_door
+
+                return save_door.follow_settled(mutation_subject, command.name, settled)
+
             def run_source_idempotent() -> Any:
                 def record_definite_validation_refusal(error: Exception) -> None:
                     from .records import _DefiniteCandidateRejection
@@ -9419,6 +9720,8 @@ class LeaseManager:
                         receipted=lambda: store_attempt is not None and store_attempt.receipted,
                         report_head=self.report_collection_head,
                         head_receipt=self.collection_receipt,
+                        settle=lambda token: save_settle.settle(mutation_subject, token),
+                        follow=follow_settled,
                 )
 
             try:
@@ -11302,6 +11605,16 @@ def mutation_step(step: str, *, preparatory: bool = False) -> Iterator[None]:
         _ACTIVE_MUTATION_TRACE.reset(token)
 
 
+def in_mutation_step() -> bool:
+    """Whether this code runs in an earlier transaction of a command that commits more than one (`mutation_step`)."""
+    return _ACTIVE_MUTATION_STEP.get()
+
+
+def committed_result_lost() -> Exception:
+    """The answer for a save that is stored although this call did not commit it."""
+    return _CommittedResultLost()
+
+
 def active_mutation_trace() -> tuple[str, str, str] | None:
     """`(request_id, command, receipt)` of the mutation this code runs inside,
     or `None` outside one (a CLI helper, the watcher, a direct call). The heat
@@ -13077,6 +13390,20 @@ def _narrow_source_artifact_commit(command: Any, kwargs: Mapping[str, Any]) -> b
     return (
         command.name == "capture_source"
         and bool(kwargs.get("files"))
+        and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
+    )
+
+
+def _narrow_source_text_commit(command: Any, kwargs: Mapping[str, Any]) -> bool:
+    """A source capture of a text: its leaf takes the guard around the duplicate lookup and the commit.
+
+    It fetches nothing before that, so unlike a capture of files it may run again after a busy refusal (`rerun_safe`).
+    """
+    return (
+        command.name == "capture_source"
+        and bool(kwargs.get("content"))
+        # A reservation is judged with the vault held, before any of its text is.
+        and not any(kwargs.get(other) for other in ("files", "adoption", "upload", "capture_reservation"))
         and not os.environ.get("EVERMATTER_WIDE_MUTATION_BOUNDARY")
     )
 

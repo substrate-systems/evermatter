@@ -28,7 +28,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from contextlib import ExitStack, nullcontext, suppress
+from contextlib import AbstractContextManager, ExitStack, nullcontext, suppress
 from dataclasses import dataclass, replace
 from functools import partial, wraps
 from importlib.metadata import PackageNotFoundError
@@ -6166,63 +6166,71 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    text = _evidence_text(
-        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
-        raw_protection=raw_protection, sensitivity=sensitivity,
-    )
-    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
-    digest, redaction_warnings = text.digest, text.warnings
-    # A text save is one file: the title is the caller's, else the caption's first sentence.
-    page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
-    # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
-    # already there, with the requested family added to its page, beats adding a second copy that no later
-    # reader can tell apart.
     from . import evidence_reuse
+    from .writer_lease import active_manager, active_mutation_request_id
 
-    held = evidence_reuse.reuse(
-        vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-    )
-    duplicate = held.duplicate
-    if duplicate is not None:
-        from .mutation_terminal import as_reused
-        from .writer_lease import mark_active_mutation_committed
+    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
+    # boundary re-enters. A vault that is busy says so before anything of the call is read.
+    with active_manager().mutation_guard(
+        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
+    ):
+        text = _evidence_text(
+            vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+            raw_protection=raw_protection, sensitivity=sensitivity,
+        )
+        content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+        digest, redaction_warnings = text.digest, text.warnings
+        # A text save is one file: the title is the caller's, else the caption's first sentence.
+        page_title = evidence_title_module.capture_title(title, description)
+        # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
+        # and reporting the copy that is already there, with the requested family added to its page, beats adding a
+        # second copy that no later reader can tell apart.
+        try:
+            held = evidence_reuse.reuse(
+                vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+                filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        duplicate = held.duplicate
+        if duplicate is not None:
+            from .mutation_terminal import as_reused
+            from .writer_lease import mark_active_mutation_committed
 
-        # Nothing is handed to the ledger: this call committed nothing, and the
-        # path it resolved to was recorded by the call that did.
-        receipt = duplicate.receipt(
-            size=len(content.encode("utf-8")) if isinstance(content, str) else None,
-            # The same derivation the stored branch uses, from the sanitized
-            # filename: a name whose sanitized form has a different extension
-            # must not yield two content types for one set of bytes.
-            content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
-        )
-        receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
-        # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
-        if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
-            receipt["sensitivity"] = kept
-        if duplicate.family_added:
-            # The page gained a family: that edit is a committed write.
-            mark_active_mutation_committed()
-            return receipt
-        # Nothing was written, so the call settles with the request identity and no commit.
-        return as_reused(receipt)
-    try:
-        result = preserve_module.preserve(
-            vault_root,
-            scope=scope,
-            category=category,
-            filename=filename,
-            content=content,
-            description=description,
-            raw_protection=raw_protection,
-            sensitivity=sensitivity,
-            title=page_title,
-            domain=domain,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+            # Nothing is handed to the ledger: this call committed nothing, and the
+            # path it resolved to was recorded by the call that did.
+            receipt = duplicate.receipt(
+                size=len(content.encode("utf-8")) if isinstance(content, str) else None,
+                # The same derivation the stored branch uses, from the sanitized
+                # filename: a name whose sanitized form has a different extension
+                # must not yield two content types for one set of bytes.
+                content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
+            )
+            receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
+            # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
+            if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
+                receipt["sensitivity"] = kept
+            if duplicate.family_added:
+                # The page gained a family: that edit is a committed write.
+                mark_active_mutation_committed()
+                return receipt
+            # Nothing was written, so the call settles with the request identity and no commit.
+            return as_reused(receipt)
+        try:
+            result = preserve_module.preserve(
+                vault_root,
+                scope=scope,
+                category=category,
+                filename=filename,
+                content=content,
+                description=description,
+                raw_protection=raw_protection,
+                sensitivity=sensitivity,
+                title=page_title,
+                domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
@@ -7043,22 +7051,32 @@ def op_move_file(
             KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
             ENTITY_NAME_SHARED.
     """
-    old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
-        result = move_file_module.move_file(
-            vault_root,
-            old_path=old_path,
-            new_path=new_path,
-            update_wikilinks=update_wikilinks,
-            allow_curated=allow_curated,
-            promotion_reason=promotion_reason,
-            preview=validate_only,
-            preview_digest=preview_digest,
-            fields=fields,
-        )
+        with _move_boundary(vault_root):
+            result = move_file_module.move_file(
+                vault_root,
+                old_path=_resolve_memory_identifier(vault_root, old_path),
+                new_path=new_path,
+                update_wikilinks=update_wikilinks,
+                allow_curated=allow_curated,
+                promotion_reason=promotion_reason,
+                preview=validate_only,
+                preview_digest=preview_digest,
+                fields=fields,
+            )
     except move_file_module.MoveFileError as e:
         raise _refusal_with_diagnostics(e.code, e.reason, e.diagnostics) from e
     return result.as_dict()
+
+
+def _move_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a move, from the check of its two ends to its commit, so that no page takes the new
+    path or begins to link in between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
 
 
 def _refusal_with_diagnostics(code: str, reason: str, diagnostics: str) -> Exception:
@@ -14636,6 +14654,26 @@ def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any
     return binding
 
 
+def _new_entity_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a new entity, from the check that no page answers to its name to its commit, so that
+    two calls at once make one page. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="connect_memory")
+
+
+def _bin_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around a delete or a recovery, from its first check to its commit, so that nothing changes
+    between them. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_connect_memory(
     vault_root: Path,
     operation: str = _CONNECT_MEMORY_DEFAULT_OPERATION,
@@ -14924,32 +14962,33 @@ def op_connect_memory(
     if operation == "create-entity":
         if refusal := _entity_required_refusal(vault_root, locals()):
             raise refusal
-        return op_link(
-            vault_root,
-            entity_type=entity_type or "",
-            name=name or "",
-            slug=slug,
-            summary=summary or "",
-            why_in_kb=why_in_kb,
-            tags=tags,
-            connections=connections,
-            affiliation=affiliation,
-            relationship=relationship,
-            domain=domain,
-            language=language,
-            repo=repo,
-            license=license,
-            used_in=used_in,
-            decided=decided,
-            project=project,
-            decision_status=decision_status,
-            identity_decision=identity_decision,
-            facets=facets,
-            aliases=aliases,
-            registry_scope=registry_scope,
-            relations=relations,
-            ref=ref,
-        )
+        with _new_entity_boundary(vault_root):
+            return op_link(
+                vault_root,
+                entity_type=entity_type or "",
+                name=name or "",
+                slug=slug,
+                summary=summary or "",
+                why_in_kb=why_in_kb,
+                tags=tags,
+                connections=connections,
+                affiliation=affiliation,
+                relationship=relationship,
+                domain=domain,
+                language=language,
+                repo=repo,
+                license=license,
+                used_in=used_in,
+                decided=decided,
+                project=project,
+                decision_status=decision_status,
+                identity_decision=identity_decision,
+                facets=facets,
+                aliases=aliases,
+                registry_scope=registry_scope,
+                relations=relations,
+                ref=ref,
+            )
     raise ValueError(
         "INVALID_MODE: connect_memory operation must be context, suggest-links, "
         "suggest-relations, graph-context, inbound-links, resolve-relation, resolve-entity, "
@@ -16050,14 +16089,15 @@ def op_schema_memory(
     operation = operation.strip().lower()
     subject = subject.strip().lower()
     if operation in _PROJECT_BINDING_OPERATIONS:
-        return _project_binding_operation(
-            vault_root, operation, project=project, target=target,
-            unexpected=(
-                name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
-                query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
-                save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
-            ),
+        unexpected = (
+            name, page_type, expected_hash, compare_to, proposal, why, context, date_from, date_to, continuation,
+            query, requested_type, vocabulary_ref, vocabulary_fingerprint, detail, version, registry_scope, review,
+            save or None, strict or None, include_model_suggestions or None, subject if subject != "contract" else None,
         )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _project_binding_operation(
+                vault_root, operation, project=project, target=target, unexpected=unexpected,
+            )
     if target is not None:
         raise ValueError("INVALID_SCHEMA_ARGUMENT: target is only supported by the project binding operations")
     from .vocabulary import contract as vocabulary_contract
@@ -16124,36 +16164,37 @@ def op_schema_memory(
         _validate_vocabulary_binding(
             vocabulary_ref, vocabulary_fingerprint, supported=operation == "save",
         )
-        return _registry_schema_operation(
-            vault_root,
-            subject=subject,
-            operation=operation,
-            proposal=proposal,
-            expected_hash=expected_hash,
-            why=why,
-            version=version,
-            limit=limit,
-            continuation=continuation,
-            registry_scope=registry_scope,
-            review=review,
-            unexpected={
-                "name": name,
-                "project": project,
-                "page_type": page_type,
-                "save": save or None,
-                "strict": strict or None,
-                "compare_to": compare_to,
-                "include_model_suggestions": include_model_suggestions or None,
-                "context": context,
-                "date_from": date_from,
-                "date_to": date_to,
-                "query": query,
-                "requested_type": requested_type,
-                "vocabulary_ref": vocabulary_ref,
-                "vocabulary_fingerprint": vocabulary_fingerprint,
-                "detail": detail,
-            },
-        )
+        with _registry_save_boundary(vault_root, operation, subject):
+            return _registry_schema_operation(
+                vault_root,
+                subject=subject,
+                operation=operation,
+                proposal=proposal,
+                expected_hash=expected_hash,
+                why=why,
+                version=version,
+                limit=limit,
+                continuation=continuation,
+                registry_scope=registry_scope,
+                review=review,
+                unexpected={
+                    "name": name,
+                    "project": project,
+                    "page_type": page_type,
+                    "save": save or None,
+                    "strict": strict or None,
+                    "compare_to": compare_to,
+                    "include_model_suggestions": include_model_suggestions or None,
+                    "context": context,
+                    "date_from": date_from,
+                    "date_to": date_to,
+                    "query": query,
+                    "requested_type": requested_type,
+                    "vocabulary_ref": vocabulary_ref,
+                    "vocabulary_fingerprint": vocabulary_fingerprint,
+                    "detail": detail,
+                },
+            )
     if detail is not None and not (subject == "relations" and operation == "census"):
         raise ValueError(
             "INVALID_SCHEMA_ARGUMENT: detail is only supported by the relations census"
@@ -16928,7 +16969,8 @@ def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: st
 
 
 #: The operations that bind a repository or a working folder to a project (`serve-goals-for-the-working-subject`).
-_PROJECT_BINDING_OPERATIONS = frozenset({"bind-project", "unbind-project", "preview-binding"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_SAVES = frozenset({"bind-project", "unbind-project"})  # nosemgrep: ep-word-set -- schema_memory defines these operation tokens.
+_PROJECT_BINDING_OPERATIONS = _PROJECT_BINDING_SAVES | {"preview-binding"}
 
 
 def _project_binding_operation(
@@ -16977,6 +17019,33 @@ def _registry_subjects() -> frozenset[str]:
     from .vocabulary import registry_specs
 
     return frozenset(registry_specs())
+
+
+#: The two of them that change a registry.
+_REGISTRY_SAVES = frozenset({"save", "restore"})  # nosemgrep: ep-word-set -- add-vocabulary-registries defines these generic operation tokens.
+
+
+def is_registry_save(operation: object, subject: object) -> bool:
+    """Whether a call of `schema_memory` saves or restores one registry, or changes a list of the registry of projects.
+    Its leaf then takes the mutation boundary itself."""
+    if not isinstance(operation, str) or not isinstance(subject, str):
+        return False
+    return operation in _PROJECT_BINDING_SAVES or operation in _REGISTRY_SAVES and subject in _registry_subjects()
+
+
+def _registry_save_boundary(vault_root: Path, operation: str, subject: str) -> AbstractContextManager[object]:
+    """The mutation boundary around a whole save or restore, from the choice of its instance to its commit, and around
+    nothing for a read. A caller that holds the boundary already keeps it.
+
+    Only a call through the dispatcher, whose boundary this one replaces, takes it here. A direct call of the leaf never
+    had one: its batch takes the boundary and finishes the graph before the call returns. Under a boundary of the whole
+    leaf, that call would return while the graph is still built."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    request_id = active_mutation_request_id()
+    if request_id is None or not is_registry_save(operation, subject):
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="schema_memory")
 
 
 def _registry_schema_operation(
@@ -17567,6 +17636,16 @@ def op_revert_reclassification(
     return result.as_dict()
 
 
+def _classify_boundary(vault_root: Path) -> AbstractContextManager[object]:
+    """The mutation boundary around the classification of a page, from the check of the page to its commit, so that no
+    other write comes between. Only a call through the dispatcher takes it here, as `_registry_save_boundary` says."""
+    from .writer_lease import active_manager, active_mutation_request_id
+
+    if (request_id := active_mutation_request_id()) is None:
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="manage_memory_file")
+
+
 def op_classify_page(
     vault_root: Path,
     *,
@@ -17590,10 +17669,11 @@ def op_classify_page(
     if not path:
         raise ValueError("INVALID_PATH: classify requires `path` naming the page")
     try:
-        return classify_page.classify(
-            vault_root, path=path, sensitivity=sensitivity, reason=reason,
-            revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
-        )
+        with _classify_boundary(vault_root):
+            return classify_page.classify(
+                vault_root, path=path, sensitivity=sensitivity, reason=reason,
+                revert_record=revert_record, expected_hash=expected_hash, validate_only=validate_only,
+            )
     except classify_page.ClassifyError as error:
         raise ValueError(f"{error.code}: {error.reason}") from error
 
@@ -17760,16 +17840,17 @@ def op_manage_memory_file(
             fields=fields,
         )
     if operation == "delete":
-        return op_delete(
-            vault_root,
-            path=path,
-            confirm=confirm,
-            recursive=recursive,
-            force_orphan=force_orphan,
-            force_superseded=force_superseded,
-            allow_curated=allow_curated,
-            expected_dead_inbound=expected_dead_inbound,
-        )
+        with _bin_boundary(vault_root):
+            return op_delete(
+                vault_root,
+                path=path,
+                confirm=confirm,
+                recursive=recursive,
+                force_orphan=force_orphan,
+                force_superseded=force_superseded,
+                allow_curated=allow_curated,
+                expected_dead_inbound=expected_dead_inbound,
+            )
     if operation in {"reclassify", "propose-reclassification", "revert-reclassification"}:  # nosemgrep: ep-word-membership -- manage_memory_file defines these closed operation selectors.
         target = path or old_path
         if not target:
@@ -17801,12 +17882,13 @@ def op_manage_memory_file(
         target = trash_path or path
         if not target:
             raise ValueError("INVALID_PATH: recover requires `trash_path` or `path`")
-        return op_recover_from_trash(
-            vault_root,
-            trash_path=target,
-            restore_path=restore_path,
-            allow_curated=allow_curated,
-        )
+        with _bin_boundary(vault_root):
+            return op_recover_from_trash(
+                vault_root,
+                trash_path=target,
+                restore_path=restore_path,
+                allow_curated=allow_curated,
+            )
     raise ValueError(
         "INVALID_MODE: manage_memory_file operation must be list, create, append, "
         "move, reclassify, propose-reclassification, revert-reclassification, classify, "

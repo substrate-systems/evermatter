@@ -77,6 +77,28 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
     "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
     "signals", "skill", "skills",
 })
+# The fields of the lookups' replies that no type declares: a folder's overview, the connections of a page, the Sources
+# that hold a web address, what a review finds, and a note prepared from its Sources.
+_LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "binary", "bytes", "children_omitted", "counts", "depth", "dirs", "files_direct", "files_recursive", "frontmatter_pct",
+    "junk", "kb", "largest", "markdown", "max_depth_seen", "md_links", "modified", "name_patterns", "oldest_unmodified",
+    "oversized_files", "pattern", "present", "root", "sample_names", "scope_note", "skipped", "sync_conflicts", "totals",
+    "tree", "wikilinks", "zero_byte",
+    "diagnostics", "next_cursor", "outcome", "skipped_entries",
+    "record_kind", "record_path", "row_indices", "sha256", "size",
+    "anchor", "body_line", "candidates", "context", "continuation", "core_vocabulary", "derived_mentions", "exact_matches",
+    "examples", "extensions", "honest_outcomes", "inbound", "line_number", "matched_by", "mentions", "observations", "origin",
+    "proposed_relation", "raw_relation", "raw_target", "recurrence_available", "registry", "registry_status", "scope",
+    "selected_relation", "target", "unregistered_pressure",
+    "captured", "count", "discussion", "holds_content", "keeps_original", "max_upload_bytes", "raw_protected", "same_bytes",
+    "url",
+    "chain_id", "claims", "date", "excerpt", "findings", "from", "lede", "n_versions", "outline", "query", "reason", "row_text",
+    "sections", "span", "summary", "tags", "target_path", "timelines", "to", "topic_anchor", "transition", "versions", "why",
+    "args", "candidate_status", "collection_folder", "domain", "excerpt_scope", "full_source_reads", "import_collection",
+    "include_raw", "outline_markdown", "outline_scope", "preparation_route", "semantic_compilation", "source_excerpts",
+    "source_kind", "suggested_connections", "suggested_note_type", "suggested_sources", "suggested_title", "tool", "warnings",
+    "omitted_candidate_count", "reporting_detail", "store", "vault_id",
+})
 
 
 @functools.cache
@@ -86,6 +108,8 @@ def _names() -> frozenset[str]:
     from . import (
         commands,
         find_types,
+        list_directory,
+        query_data,
         recall_summary,
         record_formats,
         record_page,
@@ -96,11 +120,13 @@ def _names() -> frozenset[str]:
     # A packet has no type; its projection keeps these.
     packet = (recall_summary.TOP_LEVEL_KEEP, recall_summary.BLOCK_KEEP, *recall_summary.BLOCK_KEEP.values(),
               recall_summary.ITEM_KEEP)
-    return (TRUTH_FIELDS | _FIELDS).union(
+    made = (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit, list_directory.ListDirectoryResult,
+            list_directory.DirectoryEntry, list_directory.SkippedEntry, query_data.QueryDataResult,
+            query_data.ColumnProfile)
+    return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
         *packet,
         *(shape.__annotations__ for shape in declared),
-        (field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit)
-         for field in fields(made)))
+        (field.name for shape in made for field in fields(shape)))
 
 
 def name(key: Any) -> str:
@@ -213,11 +239,11 @@ _STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed
 def names_a_page(key: Any, value: Any) -> bool:
     """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, the reference
     by which a recall names each of its leads, or the one of a profile, which holds the page that it is about. A
-    collection says under that key which kind it is."""
+    collection says under that key which kind it is. The key of the vault's state is none, and moves with each save."""
     from .context_refs import parse_ref
     from .governance import egress  # the one definition of a path-bearing key
 
-    return (key == "ref" or egress._is_identifier_key(key)
+    return (key == "ref" or key != "freshness_key" and egress._is_identifier_key(key)
             or key == "profile" and isinstance(value, str) and parse_ref(value) is not None)
 
 
