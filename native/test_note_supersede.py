@@ -1,0 +1,59 @@
+"""The engine writes the headers of `supersede_note` as `replace._mark_superseded` and `replace._inject_supersedes` do.
+
+Each page goes through both. The engine must give the same bytes, or give back a page of a form that it leaves to Python.
+The transaction writes the older page itself (`save::plan::Write::Superseded`), beside the page that takes
+its place (`note::superseded`). `test_served_saves.py` compares whole saves.
+
+Run it with ``PYTHONPATH=src:benchmarks pytest native/test_note_supersede.py``. It needs the engine's test binary, as
+`test_note_plans.py` does.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from test_note_plans import binary  # noqa: F401
+
+from evermatter import replace
+
+DRIVER = "edge::text::superseded::tests::write_the_headers"
+LINK, AT = "Knowledge Base/Notes/Insights/Bell chain \u2014 \u6e2f\u53e3", "2026-03-10T09:00:24Z"
+#: Lines of a header, in an order that no sorting makes.
+STATUS = ["status: active", "status:", "status: active # so", "  status: active", "status : active", "statuses: active",
+          "status: a\x0bb", "status: a\u2028b", "tags: [status]\nstatus: draft\nstatus: active", "note: |\n  a\nstatus:x"]
+UPDATED = ["updated: 2026-01-02", "updated:", "updated: '2026-01-02T03:04:05Z'  ", "Updated: 2026-01-02", "updated_by: me"]
+ENDS = ["title: Bell rope", "tags: []\n\n", "tags: []\x1c\u00a0\n \t", "sources:\n  - \"[[Tide log]]\""]
+BODIES = ["", "\n# Bell rope\n", "\n---\nstatus: active\n---\nsuperseded_by: none\n", "words  \n\n\n"]
+#: Pages of a form that the engine leaves to Python, which extends a list, keeps other line ends or refuses the page.
+OTHER = ["# Bell rope\n", "---\nstatus: active\n", "\ufeff---\nstatus: active\n---\n\n# Bell rope\n",
+         "---\r\nstatus: active\r\n---\r\n\r\n# Bell rope\r\n", "---\nstatus: active\n---\n\nOne\r\ntwo\n",
+         "---\nstatus: active\nsuperseded_by:\n---\n\n# Bell rope\n",
+         "---\nsuperseded_by: ['[[Worn pier]]']\nstatus: active\n---\n\n# Bell rope\n"]
+TAGS = ["harbor", "yes", "#harbor", "a: b", "\u6e2f\u53e3"]
+
+
+def test_both_headers_are_the_ones_that_python_writes(binary, tmp_path: Path):  # noqa: F811
+    """Catches an older page that stays current or that loses another line, and a new one that does not name it."""
+    fields = [*itertools.product(["", *STATUS], ["", *UPDATED], ENDS), *itertools.product(UPDATED, STATUS, ENDS)]
+    headers = ["\n".join(filter(None, lines)) for lines in fields]
+    pages = [f"---\n{header}\n---\n{body}" for header in headers for body in BODIES]
+    given = tmp_path / "pages.json"
+    given.write_text(json.dumps({"pages": pages + OTHER, "tags": TAGS, "link": LINK, "at": AT}), encoding="utf-8")
+    asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
+    subprocess.run(asked, check=True, env={**os.environ, "EVERMATTER_NOTE_SUPERSEDED": str(given)})  # noqa: S603
+    made: dict[str, Any] = json.loads(given.with_suffix(".made").read_text(encoding="utf-8"))
+    older = dict(zip(pages + OTHER, made["older"], strict=True))
+    assert [page for page in older if older[page] is None] == OTHER
+    theirs = {page: replace._mark_superseded(page, LINK, AT) for page in pages}
+    differ = [(page, theirs[page], older[page]) for page in pages if theirs[page] != older[page]]
+    assert not differ, f"{len(differ)} of {len(pages)}: {differ[:3]}"
+    assert all(page != theirs[page] for page in pages)
+    assert len(made["newer"]) == len(TAGS)
+    for plain, named in made["newer"]:
+        assert named != plain
+        assert named == replace._inject_supersedes(plain, LINK)

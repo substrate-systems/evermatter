@@ -1840,6 +1840,7 @@ def deferred_fanout(
     """
     from . import deferred_index, file_watcher, writer_lease
     from . import vault as vault_module
+    from .vault_store import mode as store_mode
 
     replaced = list(dict.fromkeys(committed))
     pretaken = receipts
@@ -1895,7 +1896,10 @@ def deferred_fanout(
                 writer_lease.note_released_fanout(reports, completed=fanout_succeeded[0])
             return reports
 
-        if pretaken is None:
+        if pretaken is None and store_mode.store_mode_for_reads(vault_root):
+            # The store owns this batch's derivation. File-mode receipts have no work to retain here.
+            receipts = []
+        elif pretaken is None:
             try:
                 # Keep this receipt after a successful inline drain too: a
                 # same-path ABA write may have replaced its queued revision.

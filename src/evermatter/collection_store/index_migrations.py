@@ -225,6 +225,20 @@ def forget_item(conn, collection_id, row_id, item_key, previous: Mapping) -> Non
     _transaction(conn)
     query_freshness.advance_all(conn, collection_id)
     rollups.forget(conn, collection_id, row_id, item_key, previous)
+    _forget_indexes(conn, collection_id, row_id)
+
+
+def rederive_item(conn, collection_id, row_id, item_key, row_version, values: Mapping | None) -> None:
+    """Rebuild the row's query keys. A caller that replays history rebuilds its rollups in batches."""
+    _transaction(conn)
+    query_freshness.advance_all(conn, collection_id)
+    if values is None:
+        _forget_indexes(conn, collection_id, row_id)
+    else:
+        _maintain_indexes(conn, collection_id, [(row_id, item_key, row_version, values)])
+
+
+def _forget_indexes(conn, collection_id, row_id) -> None:
     for _, plan in _projection_plans(conn, collection_id):
         conn.execute(f"DELETE FROM {plan.table_name} WHERE row_id=?", (row_id,))  # noqa: S608 - the plan names its own table
 

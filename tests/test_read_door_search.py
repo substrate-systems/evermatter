@@ -31,6 +31,7 @@ from evermatter import (
     read_door_shadow,
     read_engine_search_state,
     reply_judge,
+    save_rebuild,
     source_corrections,
     writer_lease,
 )
@@ -158,6 +159,11 @@ def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     (receipts / f"{source}.json").write_text("", encoding="utf-8")
     found = {"user_summary": "Found 1 match.", "hits": [{"path": PAGE, "title": "Deploy steps"}]}
     assert search(reply=found, hits=[PAGE], beside=[OTHER])[0] == "served"
+
+
+def test_a_search_while_a_rebuild_is_open_is_pythons_which_says_so(search, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(save_rebuild, "notice", lambda _root: save_rebuild.NOTICE)
+    assert search()[::2] == ("saves_rebuilding", [])
 
 
 def test_a_source_that_is_replaced_during_a_search_keeps_the_search_back(search, vault):

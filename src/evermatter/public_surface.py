@@ -521,6 +521,21 @@ class PublicSurface:
         return None
 
 
+def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The public tool and its arguments that carry this call of the command's leaf, or None where no tool does.
+
+    An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
+    selects the operation stays, because the tool is found by it.
+    """
+    defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
+    defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
+    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    try:
+        return public_surface().spell(command.name, given)
+    except ValueError:
+        return None, {}
+
+
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
 
