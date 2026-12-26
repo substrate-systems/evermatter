@@ -15,7 +15,7 @@ import logging
 import re
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
@@ -2868,7 +2868,8 @@ async def reconcile_once(
     managed_work: set[str] = set()
     default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
     await _read_waiting_targets(cluster, observations)
-    store_migrations = await _store_migration_pins(cluster, cluster_config, observations, upgrade_candidates)
+    store_migrations = await _store_migration_pins(cluster, cluster_config, observations, upgrade_candidates,
+                                                   attempts=_store_attempts(non_deleted_rows))
     if not fleet_unobserved:
         await _vault_store_census(cluster, non_deleted_rows, observations, now, memory, answers=readiness_answers)
     for row in rows:
@@ -3951,15 +3952,51 @@ def _creation_decision(
     return decision
 
 
+STORE_ATTEMPT_RECORD = "store_attempt"
+_STORE_TARGET_MODE = {STORE_MIGRATE: cell_readiness.VAULT_MODE_STORE, STORE_ROLLBACK: cell_readiness.VAULT_MODE_FILE}
+
+
+def _store_attempts(rows: Iterable[CellRow]) -> dict[str, dict]:
+    """Each cell's store attempt that no read of its mode has confirmed yet."""
+    found = {row.cell_id: json.loads(row.custody_observation or "{}").get(STORE_ATTEMPT_RECORD) for row in rows}
+    return {cell_id: attempt for cell_id, attempt in found.items() if attempt}
+
+
+def _open_store_attempt(
+    row: CellRow, observation: ClusterObservation, attempt: dict | None, memory: LoopMemory,
+) -> dict | None:
+    """The row's open store attempt, or None once the serving cell reports the mode that the attempt asked for."""
+    if attempt is None:
+        return None
+    if _active_hold(row, observation) is not None:
+        # What was read before the attempt ended says nothing about its result.
+        memory.vault_store_states.pop(row.cell_id, None)
+        return attempt
+    mode = memory.vault_store_states.get(row.cell_id, (None,))[0]
+    return None if mode == _STORE_TARGET_MODE[attempt["action"]] else attempt
+
+
+def _started_store_attempt(spec: CellManifestSpec) -> dict | None:
+    """The attempt that a pod of this spec makes. The cell's own record of it stays on the volume; a relocation or
+    a refused Secret leaves the next volume without one, and a second attempt would then start by itself."""
+    if not (spec.store_migration and spec.store_restore_point and spec.replicas):
+        return None
+    return {"action": spec.store_migration.partition(":")[0], "retry_after": hashlib.sha256(
+        f"cell-store-retry:{spec.store_restore_point}".encode("ascii")).hexdigest()}
+
+
 async def _store_migration_pins(
     cluster: ClusterGateway,
     cluster_config: ClusterConfig,
     observations: dict[str, ClusterObservation],
     candidates: set[str],
+    *,
+    attempts: dict[str, dict],
 ) -> dict[str, str]:
     """hosted-tenant-cell: the store migration action that each upgrade hold starting this pass pins, from the vault
     mode its readiness reports now. Only the candidates that the values name are read, in one batch, so a fleet with
-    none named reads nothing. A cell that cannot be read pins nothing and upgrades in the mode it has."""
+    none named reads nothing. A cell that cannot be read pins nothing and upgrades in the mode it has. `attempts`
+    are the open attempts that the rows hold (`_store_attempts`)."""
 
     addresses = {cell_id: observations[cell_id].ready_pod_ip for cell_id in sorted(candidates)
                  if cluster_config.store_migration_selects(cell_id) and observations[cell_id].ready_pod_ip}
@@ -3977,12 +4014,18 @@ async def _store_migration_pins(
         mode, outcome = cell_readiness.vault_store_state(body)
         action = cluster_config.store_migration_action(cell_id, mode)
         retry = cluster_config.store_migration_retry_after.get(cell_id)
-        if action and not cell_readiness.store_attempt_allowed(body, outcome, retry):
+        attempt = attempts.get(cell_id)
+        recorded = attempt["retry_after"] if attempt and mode != _STORE_TARGET_MODE[attempt["action"]] else None
+        own = cell_readiness.store_retry_after(body)
+        if action and not cell_readiness.store_attempt_allowed(body, outcome, retry, recorded):
+            logger.warning("cellctl: cell %s starts no store %s: its last attempt is open and needs the operator's "
+                           "retry reference %s", cell_id, action, recorded or own or "none")
             action = None
         logger.info("cellctl: cell %s starts an upgrade in vault mode %s; store migration: %s", cell_id,
                     mode or cell_readiness.VAULT_UNKNOWN, action or "none")
         if action is not None:
-            pins[cell_id] = f"{action}:{retry}" if retry else action
+            # cell-init compares with its own record, so the key carries only a reference that the cell asked for.
+            pins[cell_id] = f"{action}:{own}" if own else action
     return pins
 
 
@@ -4213,6 +4256,9 @@ async def _reconcile_row(
         creation = _creation_record(row, observation, previous, cluster_config.store_creation_images)
         if creation is not None:
             custody["store_creation"] = creation
+        attempt = _open_store_attempt(row, observation, previous.get(STORE_ATTEMPT_RECORD), memory)
+        if attempt is not None:
+            custody[STORE_ATTEMPT_RECORD] = attempt
         if "mode" in previous:
             custody["mode"] = previous["mode"]
         if custody != previous:
@@ -4776,6 +4822,13 @@ async def _reconcile_row(
             # next pass, seeing no claim, applies the new one.
             manifests = [manifest for manifest in manifests
                          if (manifest["kind"], manifest["metadata"]["name"]) != ("PersistentVolumeClaim", spec.pvc_name)]
+        attempt = _started_store_attempt(spec)
+        if attempt is not None and _store_attempts([row]).get(row.cell_id) != attempt:
+            # Written before the pod can start, so that no loss of the volume or of this process forgets the attempt.
+            recorded_attempt = {"custody_observation": json.dumps(
+                {**json.loads(row.custody_observation or "{}"), STORE_ATTEMPT_RECORD: attempt}, sort_keys=True)}
+            await db.write_observed(connection, row.cell_id, recorded_attempt)
+            row = dataclass_replace(row, **recorded_attempt)
         refused, statefulset_applied = _apply_cell_manifests(
             cluster,
             row.cell_id,

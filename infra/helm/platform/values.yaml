@@ -220,8 +220,8 @@ cellctl:
   # Map each admitted cell ID to {pages: <count>, millisecondsPerPage: <budget>}.
   # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
   storeMigrationEstimates: {}
-  # After repair, map a listed cell ID to its current vault_store.retry_after from readiness.
-  # Remove the entry after the attempt. It cannot grant another retry.
+  # After repair, map a listed cell ID to the retry reference of its last attempt. cellctl logs the reference
+  # when it holds the cell back. Remove the entry after the attempt. It cannot grant another retry.
   storeMigrationRetryAfter: {}
   # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false

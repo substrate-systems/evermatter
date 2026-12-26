@@ -75,6 +75,13 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **AND** only a matching reference admits a retry and cell-init checks it again before consuming the new restore point
 - **AND** an unreadable record permits no retry and a later failure needs its own reference
 
+#### Scenario: A cell moves to a new volume after a failed attempt
+
+- **WHEN** a store attempt starts, no later read confirms the mode it asked for, and the cell's own record is lost or never held it
+- **THEN** cellctl SHALL keep the attempt's reference in the cell's custody observation, written before the pod starts, and SHALL pin no store action until the operator names that reference
+- **AND** cellctl logs the reference that it waits for
+- **AND** the record goes when the serving cell reports the mode that the attempt asked for
+
 #### Scenario: A restore returns a successfully migrated cell to files
 
 - **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
