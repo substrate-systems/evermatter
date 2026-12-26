@@ -26,7 +26,7 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from evermatter import context_refs, server
+from evermatter import context_refs, prominence, server
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -195,16 +195,22 @@ def test_a_later_prompt_gets_only_the_block_that_changed(
     assert second.endswith(hook._mcp_activation_context())
 
 
-def test_the_capture_policy_comes_first(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("policy", [
+    pytest.param({"say": "Capture is explicit-only."}, id="legacy"),
+    pytest.param({**prominence.capture_policy("off", "advisory"), "rules": "é" * 2401}, id="off"),
+    pytest.param({**prominence.capture_policy("silent", "advisory"), "rules": " \n "}, id="blank"),
+])
+def test_capture_policy_without_applicable_rules_comes_first(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], policy: dict
 ) -> None:
     """The agent reads its authority before its context, as in working-set mode."""
-    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    _serve(monkeypatch, _packet(capture_policy=policy))
 
     context = _prompt(monkeypatch, capsys)
 
-    assert context.startswith(hook._CAPTURE_POLICY_HEADER)
-    assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
+    assert context.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
+    assert "Depot Ledger" in context
+    assert "capture rules" not in context
 
 
 @pytest.mark.parametrize("pasted", ["", "log line\n" * 8000], ids=["short", "over-64KiB"])
@@ -858,6 +864,41 @@ def test_the_skill_names_are_bounded_and_say_how_many_are_left_out() -> None:
     assert len(line) < hook._SKILLS_NAMES_FLOOR + 100
     assert f"and {101 - line.count('tide-method-')} more" in line
     assert hook._skill_names_only({"state": "unchanged", "items": []}) == ""
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("extra", [0, 1], ids=["fits", "too-long"])
+def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, extra: int
+) -> None:
+    """A newer service can outgrow an installed hook. A partial rule can change what the agent saves."""
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    # Fill the allowance in the client's own units. One extra unit must not strand half a rule.
+    head = "é" * 1200
+    head_size = len(head.encode()) if client == "codex" else len(head)
+    rules = head + "a" * (2400 - head_size + extra)
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 8, "ref": f"exomem://skill/{at}"}
+        for at in range(120)]}
+    _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
+
+    context = _prompt(monkeypatch, capsys)
+
+    assert context.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
+    assert context.endswith(hook._mcp_activation_context())
+    size = len(context.encode()) if client == "codex" else len(context)
+    assert size <= 10_000
+    assert "skill-000" in context
+    rule_line = context.splitlines()[2]
+    if extra:
+        assert "é" not in context
+        assert "capture rules" in rule_line and "recall_context" in rule_line
+        assert "current turn" in rule_line and "response_detail='full'" in rule_line
+        assert "Omit `continuity`" in rule_line
+    else:
+        assert rule_line == rules
+        assert hook._CONTEXT_CUT_LINE in context
 
 
 def test_codex_context_fits_its_cap_in_bytes(

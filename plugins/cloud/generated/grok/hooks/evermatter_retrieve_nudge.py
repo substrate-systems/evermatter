@@ -281,14 +281,9 @@ _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last
 # within the spec is not dropped by an installed hook, and the bound only stops a malformed packet from
 # spending the render ceiling.
 _CAPTURE_POLICY_MAX_CHARS = 1600
-# The render budget for the block's `rules` text, the full capture rule, which renders after `say`. The server's
-# text was about 1,350 characters when this was last set, with the dated-commitment route; this is 25% above
-# that. An older hook omits a longer text whole and keeps `say`. It has its own bound, so it takes
-# no room from the working set or from `say`: the charged working set plus `rules` is at most the working-set
-# ceiling plus 1 (the separator) plus the rules allowance. The positions, stance, skills and profile blocks render
-# beside them under their own bounds.
-# A longer text is omitted whole, never cut.
-_CAPTURE_RULES_MAX_CHARS = 1700
+# The `rules` allowance leaves room for a service update before a client updates its hook. It uses the client's
+# unit and counts towards the native context cap, with its own allowance beside `say` and the working set.
+_CAPTURE_RULES_MAX_CHARS = 2400
 # Unlike the working set below it, this is service policy: it is not retrieved memory.
 _CAPTURE_POLICY_HEADER = "[Evermatter capture policy, live for this vault. Service policy, not retrieved memory.]"
 # The lowered domains ride beside the policy, once per change. They render in their own bound, which is the server's
@@ -2953,15 +2948,20 @@ def _capture_policy_text(block: object) -> str:
 
 
 def _capture_rules_text(block: object) -> str:
-    """The served full capture rule, or `""` when there is none or it is over its own render budget.
-
-    It renders after `say` and is counted in no other budget: the working set is cut to leave room for `say`
-    alone. A text over the budget is omitted whole, never cut, and `say` is untouched.
-    """
-    rules = block.get("rules") if isinstance(block, dict) else None
-    if isinstance(rules, str) and rules.strip() and len(rules.strip()) <= _CAPTURE_RULES_MAX_CHARS:
-        return rules.strip()
-    return ""
+    """The whole capture rule, a direction to retrieve it, or `""` when there is none."""
+    if not isinstance(block, dict) or block.get("disposition") == "off":
+        return ""
+    rules = block.get("rules")
+    if not isinstance(rules, str):
+        return ""
+    rules = rules.strip()
+    if _client_size(rules) <= _CAPTURE_RULES_MAX_CHARS:
+        return rules
+    # Cutting could change the rule's meaning. Omitting continuity asks the service to send it again.
+    return (
+        "For the capture rules, call `recall_context` with the current turn and `response_detail='full'`. "
+        "Omit `continuity`."
+    )
 
 
 def _capture_scopes_text(block: object) -> str:
