@@ -446,7 +446,8 @@ impl Labels {
         (format!("SELECT u.parent_path, COUNT(*) FROM semantic_units u WHERE {proposed} GROUP BY u.parent_path"), values)
     }
 
-    /// The proposed units after a key, in the list's order.
+    /// The proposed row IDs after a key, in the list's order. Keep the sort separate from the lookups that
+    /// hydrate the candidates as the caller consumes them (`OFFSET 0` prevents SQLite from flattening the subquery).
     pub fn rows(&self, scope: &str, after: Option<&Key>) -> (String, Vec<Sql>) {
         let (mut proposed, mut values) = self.proposed(scope);
         if let Some(Key { updated, parent_path, source_order, .. }) = after {
@@ -456,8 +457,8 @@ impl Labels {
             values.extend([text(updated), text(updated), text(parent_path), text(parent_path), Sql::Integer(*source_order)]);
         }
         let sql = format!(
-            "SELECT u.unit_ref, u.parent_path, u.source_order, u.updated, u.category, u.content, u.parent_source_hash \
-             FROM semantic_units u WHERE {proposed} ORDER BY u.updated DESC, u.parent_path DESC, u.source_order"
+            "SELECT u.rowid FROM semantic_units u WHERE {proposed} \
+             ORDER BY u.updated DESC, u.parent_path DESC, u.source_order LIMIT -1 OFFSET 0"
         );
         (sql, values)
     }
@@ -748,7 +749,9 @@ mod tests {
         let finding = || Some((vec!["finding".to_owned()], vec!["finding".to_owned()]));
         let read = |labels: &Labels, scope: &str, after: Option<&Key>| {
             let (sql, values) = labels.rows(scope, after);
-            let mut statement = conn.prepare(&sql).unwrap();
+            let mut statement = conn.prepare(&format!(
+                "SELECT u.unit_ref FROM ({sql}) candidates CROSS JOIN semantic_units u ON u.rowid = candidates.rowid",
+            )).unwrap();
             let rows = statement.query_map(rusqlite::params_from_iter(values), |row| row.get::<_, String>(0)).unwrap();
             rows.collect::<Result<Vec<_>, _>>().unwrap().concat()
         };

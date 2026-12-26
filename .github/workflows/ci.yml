@@ -1079,7 +1079,7 @@ jobs:
           # The comparisons with Python build their stores and vaults with the service tests' fixtures.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
               native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
-              native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
+              native/test_read_units_parity.py native/test_search_parity.py native/test_search_paging_parity.py native/test_vector_search_parity.py \
               native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
               native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
               native/test_review_L1.py native/test_recheck_L1.py

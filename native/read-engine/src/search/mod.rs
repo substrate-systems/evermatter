@@ -9,7 +9,6 @@
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
 mod behind;
-mod categories;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -681,7 +680,7 @@ fn list(request: &Request, listed: &Listed, window: &mut Window) -> Result<Reply
         return Err(Reason::DerivationBehind);
     }
     let scope = if asked.vault { "in_vault" } else { "in_kb" };
-    let units = unit_hit::Units::new(&reader, &pages, &search.units, &search.listing, asked);
+    let units = unit_hit::Units::new(&reader, &pages, &search.units, &search.listing, asked)?;
     let memory = listing::memory(&reader, scope)?;
     let after = asked.cursor.as_ref().map(|cursor| &cursor.after);
     let (count, (found, exhausted)) = (units.count(scope)?, units.read(scope, after)?);

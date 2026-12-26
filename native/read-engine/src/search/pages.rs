@@ -91,6 +91,29 @@ pub struct Page {
     pub frame_ts: Option<f64>,
 }
 
+/// The ranking and eligibility fields a unit hit shows.
+pub(super) struct UnitDisplay {
+    pub title: String,
+    pub page_type: Option<String>,
+    pub updated: String,
+    pub status: Option<String>,
+}
+
+pub(super) fn unit_display(ranking: &str, status: Option<String>) -> Result<UnitDisplay, Reason> {
+    let Row {
+        title,
+        page_type,
+        updated,
+        ..
+    } = serde_json::from_str(ranking).map_err(|_| Reason::PageUnported)?;
+    Ok(UnitDisplay {
+        title,
+        page_type,
+        updated,
+        status: status.filter(|status| !status.is_empty()),
+    })
+}
+
 /// A page's own bytes, read for a hit.
 pub struct Stored {
     pub text: Text,
@@ -115,6 +138,9 @@ struct Filed {
     version: i64,
     hash: String,
 }
+
+/// The store's assertions about a collection manifest, before its file is checked.
+pub(super) type Manifest = (i64, String, Option<String>);
 
 pub struct Pages<'a> {
     reader: &'a Reader<'a>,
@@ -270,13 +296,41 @@ impl<'a> Pages<'a> {
     }
 
     /// The same for a page of which the caller knows whether it is one of the vault.
-    pub fn recalled_in(&self, path: &str, mut held: bool) -> Result<bool, Reason> {
+    pub fn recalled_in(&self, path: &str, held: bool) -> Result<bool, Reason> {
+        self.recalled_with(path, held, || self.manifest(path))
+    }
+
+    /// Like `recalled_in`, with manifest rows supplied by the list's count.
+    pub(super) fn recalled_for_list(
+        &self,
+        path: &str,
+        held: bool,
+        manifest: impl FnOnce() -> Result<Manifest, Reason>,
+    ) -> Result<bool, Reason> {
+        self.recalled_with(path, held, || self.manifest_file(path, manifest()?))
+    }
+
+    /// The count checks recall admission for every parent proposed by the page query.
+    pub(super) fn recalled_by_count(&self, path: &str) -> Result<bool, Reason> {
+        self.recalled
+            .borrow()
+            .get(path)
+            .copied()
+            .ok_or(Reason::RowsOutdated)
+    }
+
+    fn recalled_with(
+        &self,
+        path: &str,
+        mut held: bool,
+        manifest: impl FnOnce() -> Result<Filed, Reason>,
+    ) -> Result<bool, Reason> {
         // `recall_policy._canonical_relative`: a backslash is no part of a name that Python follows.
         held &= !path.contains('\\') && !self.silence()?.covers(path);
         let layered = held && self.in_layer(path)?;
         held &= !layered || path.rsplit('/').next() == Some(self.config.manifest.as_str());
         if held && layered {
-            let manifest = self.manifest(path)?;
+            let manifest = manifest()?;
             self.filed.borrow_mut().insert(path.to_owned(), Rc::new(manifest));
         }
         self.recalled.borrow_mut().insert(path.to_owned(), held);
@@ -289,7 +343,7 @@ impl<'a> Pages<'a> {
         if !self.reader.has_table("collection_manifests")? || !self.reader.has_table("projection_state")? {
             return Err(Reason::PageUnported);
         }
-        let (version, held, published): (i64, String, Option<String>) = self
+        let manifest = self
             .reader
             .conn
             .prepare_cached(
@@ -304,6 +358,14 @@ impl<'a> Pages<'a> {
             })
             .map_err(self.reader.fail(Reason::PageUnported))?
             .ok_or(Reason::PageUnported)?;
+        self.manifest_file(path, manifest)
+    }
+
+    fn manifest_file(
+        &self,
+        path: &str,
+        (version, held, published): Manifest,
+    ) -> Result<Filed, Reason> {
         // The view that the store published orders the front matter in its own way. Before that the file is the
         // text that the store took in.
         let manifest = self.file(path, version, |hash| hash == held || published.as_deref() == Some(hash))?;
@@ -391,8 +453,12 @@ impl<'a> Pages<'a> {
 
     /// `admissible` (`find.py`), for a ranked page.
     pub fn admissible(&self, path: &str) -> Result<bool, Reason> {
+        Ok(!self.navigation(path) && self.recalled(path)?)
+    }
+
+    pub(super) fn navigation(&self, path: &str) -> bool {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        Ok(!self.config.navigation.contains(&name) && self.recalled(path)?)
+        self.config.navigation.contains(&name)
     }
 
     /// The first folder of a page below the managed root, folded (`vault.in_append_only_tree`). The areas that it is
@@ -524,6 +590,20 @@ impl<'a> Pages<'a> {
             .map_err(self.reader.fail(Reason::StoreError))?
             .unwrap_or(false);
         if lacks && !stopped { Ok(()) } else { Err(Reason::PageUnported) }
+    }
+
+    /// Applies the same front matter exclusions to the keys and text selected with a candidate.
+    pub(super) fn list_frontmatter(
+        &self,
+        keys: &[String],
+        frontmatter: &str,
+    ) -> Result<(), Reason> {
+        if keys.iter().any(|key| self.config.refuse_keys.contains(key))
+            || frontmatter.contains(&self.config.stopped)
+        {
+            return Err(Reason::PageUnported);
+        }
+        Ok(())
     }
 
     /// The bytes and the revision of a page that the store owns.
