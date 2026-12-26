@@ -310,3 +310,32 @@ def test_a_picture_of_a_scene_takes_the_rest_that_holds_its_video(vault, guest):
     _add_scope(vault, f'paths: ["{place}.md", "{place}.frames/**"]')
     assert not _download(vault, video.path, guest)
     assert not _download(vault, picture, guest)
+
+
+@pytest.mark.parametrize("page", [
+    "---\ntype: source\nsource_type: other\n---\nOlder.\n",
+    "---\ntags: [kiln]\n---\nNo type.\n",
+    "---\ntype: insight\ntype: source\n---\nTwice.\n",
+    "---\ntype: insight\ntitle: [\n---\nDamaged.\n",
+    "---\ntype: insight\n\nNo end.\n",
+], ids=["older-capture", "no-type", "two-types", "damaged", "no-end"])
+def test_a_file_follows_a_page_beside_it_that_may_describe_it(vault, guest, page):
+    path = "Knowledge Base/Evidence/work/exports/plan.pdf"
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_bytes(b"plan")
+    _select(vault, 'paths: ["Evidence/work/exports/plan.pdf.md"]')
+    assert _download(vault, path, guest)
+    (vault / f"{path}.md").write_text(page, encoding="utf-8")
+    assert not _download(vault, path, guest)
+
+
+def test_a_picture_of_a_scene_is_held_when_the_labels_of_its_video_are_damaged(vault, guest):
+    video = _saved(vault, b"\x00" * 64, "clip.mp4")
+    picture = f"{video.path}.frames/scene-001-t0ms.jpg"
+    (vault / picture).parent.mkdir()
+    (vault / picture).write_bytes(b"picture")
+    page = vault / f"{video.path}.md"
+    page.write_text(page.read_text(encoding="utf-8").replace("type: source\n", "type: source\ntype: source\n", 1),
+                    encoding="utf-8")
+    assert not _download(vault, video.path, guest)
+    assert not _download(vault, picture, guest)

@@ -12,13 +12,18 @@ Query-time membership gives a stored original its own scope set. A decision abou
 
 #### Scenario: The page is open
 
-- **WHEN** no scope withheld from the caller names the page or the file
+- **WHEN** every scope selects by path or reference, and no scope withheld from the caller names the page or the file
 - **THEN** the caller gets the file
 
 #### Scenario: A page only shares the name
 
-- **WHEN** every scope selects by path or reference, a page beside a file has no field of a stored original, and a scope withheld from the caller names that page
+- **WHEN** every scope selects by path or reference, a page beside a file declares a shipped type that no capture has and no field of a stored original, and a scope withheld from the caller names that page
 - **THEN** the caller gets the file, and every answer is the one without that page
+
+#### Scenario: A page may describe the file
+
+- **WHEN** a page beside a file is damaged, declares no shipped type or declares the type of a capture, and a scope withheld from the caller names that page
+- **THEN** the caller does not get the file
 
 #### Scenario: A read view shows the page
 

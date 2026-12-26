@@ -33,10 +33,12 @@ from .. import (
     held_fs,
     layout,
     memory_refs,
+    note_types,
     originals,
     project_membership,
     reserved_paths,
     sensitivity_classes,
+    vault,
 )
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel, managed_split_parts
@@ -953,9 +955,11 @@ def _describing_scopes(
     _require_open_parent(video)
     shown = _open_describing_page(root, video, None)
     try:
-        labels = companions.recorded_labels({} if shown is None else shown.frontmatter)
+        labels = companions.recorded_labels(b"" if shown is None else _page_bytes(root, shown))
     except companions.CompanionClassificationError as error:
-        raise MembershipUnresolved(error.reason) from error
+        if any(_needs_frontmatter(scope) for scope in policy.scopes.values()):
+            raise MembershipUnresolved(error.reason) from error
+        labels = companions.recorded_labels(b"")
     own = evaluate_path_only(root, video, policy, proposed_companion=labels, unproven=unproven).require_classified()
     if policy.class_scope_ids:
         classes = _file_class_scopes(root, video, policy, unproven)
@@ -968,7 +972,7 @@ def _describing_scopes(
 
 
 def _open_describing_page(root: Path, rel_path: str, companion: companions.BoundCompanion | None) -> ParsedPage | None:
-    """The page that describes an original, or None. A page that only shares its name describes nothing."""
+    """The page that describes an original, or None. A page that is proven to only share its name describes nothing."""
     if companion is not None:
         path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
     else:
@@ -976,10 +980,39 @@ def _open_describing_page(root: Path, rel_path: str, companion: companions.Bound
     if path is None or path == rel_path:
         return None
     page = _read_parent_path(root, path)
-    if companion is None and not originals.describes_original(page.frontmatter):
+    if companion is None and _is_ordinary_note(root, page):
         return None
     _require_open_parent(path)
     return page
+
+
+def _is_ordinary_note(root: Path, page: ParsedPage) -> bool:
+    """Whether a page beside a file is proven to be a note of its own.
+
+    It declares a shipped type that no capture has, and no field of a stored original. A page that is damaged, has no
+    type or has one that the shipped pack does not know is no proof: older captures wrote no such field.
+    """
+    if not page.frontmatter_valid or originals.describes_original(page.frontmatter):
+        return False
+    declared = page.frontmatter.get("type")
+    if not any(kind.key == declared for kind in note_types.shipped() if not note_types.raw(kind)):
+        return False
+    try:
+        vault.parse_frontmatter(_page_bytes(root, page).decode("utf-8"), custody=True)
+    except vault.FRONTMATTER_PARSE_ERRORS:
+        return False
+    return True
+
+
+def _page_bytes(root: Path, page: ParsedPage) -> bytes:
+    """The exact bytes that `page` was parsed from."""
+    try:
+        data = reserved_paths.read_generic_bytes(root, page.rel_path, retries=reserved_paths.FLOOR_READ_RETRIES).data
+    except (OSError, ValueError, reserved_paths.ReservedPathLeafError) as error:
+        raise MembershipUnresolved("the page of the original is unavailable") from error
+    if hashlib.sha256(data).hexdigest() != page.snapshot_hash:
+        raise MembershipUnresolved("the page of the original changed during its read")
+    return data
 
 
 def _describing_page(root: Path, rel_path: str) -> str | None:
@@ -987,7 +1020,10 @@ def _describing_page(root: Path, rel_path: str) -> str | None:
 
     A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
     """
-    if reserved_paths.classify_logical(rel_path).blocked or _is_directory(root, rel_path):
+    if (
+        reserved_paths.classify_logical(rel_path).disposition is reserved_paths.PathDisposition.RESERVED
+        or _is_directory(root, rel_path)
+    ):
         return None
     try:
         page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
