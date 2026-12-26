@@ -15,7 +15,7 @@ from uuid import uuid4
 
 import httpx
 
-from . import cloud_cell, cloud_grant, machine_paths
+from . import cell_backup_store, cloud_cell, cloud_grant, machine_paths
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
 from .originals import is_sha256
 from .reserved_paths import (
@@ -196,6 +196,33 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
     return snapshot if is_sha256(snapshot) else None
 
 
+def _verify_store(snapshot: str) -> bool:
+    try:
+        required = cell_backup_store.members(DATA, DATA / "vault")
+        if not required:
+            return True
+        directory = Path(next(iter(required))).parent
+        with tempfile.TemporaryFile() as output:
+            if _run(["restic", "ls", "--json", snapshot, str(directory)], stdout=output).returncode:
+                return False
+            output.seek(0)
+            for line in output:
+                node = json.loads(line)
+                path = node.get("path")
+                if path in required and node.get("type") == "file" and node.get("size") == required[path]:
+                    del required[path]
+        return not required
+    except Exception:  # noqa: BLE001 - neither an unreadable source nor an incomplete listing proves a backup
+        return False
+
+
+def _store_damaged() -> bool:
+    try:
+        return cell_backup_store.damaged(cell_backup_store.members(DATA, DATA / "vault"))
+    except Exception:  # noqa: BLE001 - a check that cannot finish must not let the prune drop an older copy
+        return True
+
+
 def backup_main(argv: list[str]) -> int:
     started = time.monotonic()
     parser = _Parser(prog="evermatter cell-backup", allow_abbrev=False)
@@ -244,6 +271,13 @@ def backup_main(argv: list[str]) -> int:
         return _fail("BACKUP_FAILED")
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
+    if not _verify_store(snapshot):
+        # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
+        _run(["restic", "forget", snapshot])
+        return _fail("BACKUP_STORE_INCOMPLETE")
+    if flags and _store_damaged():
+        # Prune nothing: an older snapshot can be the last good copy. This one holds the newest saves, so it stays.
+        return _fail("BACKUP_STORE_DAMAGED")
     if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.
         try:
@@ -286,17 +320,27 @@ def restore_main(argv: list[str]) -> int:
             raise ValueError
     except ValueError:
         return _fail("CELL_BACKUP_INVALID_ARGUMENT")
+    try:
+        return _restore(args)
+    except cell_backup_store.IncompleteStore:
+        return _fail("RESTORE_STORE_INCOMPLETE")
+
+
+def _restore(args: argparse.Namespace) -> int:
     if args.protected:
         from .cloud_restore import run_protected_restore
 
         try:
             run_protected_restore(operation_id=args.operation_id, snapshot_id=args.snapshot,
                                   data=DATA, clone=CLONE, roots=BACKUP_ROOTS)
+        except cell_backup_store.IncompleteStore:
+            raise
         except (OSError, ValueError, RecursionError, httpx.HTTPError, httpx.InvalidURL, subprocess.SubprocessError,
                 cloud_cell.CloudConfigError):
             return _fail("RESTORE_PROTECTED_NOT_COMPLETE")
         return 0
     if args.from_clone:
+        cell_backup_store.check_restore(CLONE, DATA / "vault")
         return _restore_clone()
 
     cloud_grant.check_repository(operation="restore", operation_id=args.operation_id,
@@ -305,4 +349,5 @@ def restore_main(argv: list[str]) -> int:
     includes = [arg for name in BACKUP_ROOTS for arg in ("--include", str(DATA / name))]
     if _run(["restic", "restore", args.snapshot, "--target", "/", "--delete", *includes]).returncode:
         return _fail("RESTORE_FAILED")
+    cell_backup_store.check_restore(DATA, DATA / "vault")
     return 0

@@ -396,9 +396,10 @@ def run_import(
 
 def _require_replaceable(vault_root: Path) -> None:
     """Refuse a whole-vault import on a store-mode cell before any byte is fetched: it would put the cell on files."""
+    from . import cell_store
     from .vault_store import mode
 
-    if mode.store_mode_active(vault_root):
+    if mode.store_mode_active(vault_root) or cell_store.holds_created_store(vault_root):
         refused = ArchiveRefused("IMPORT_REPLACES_STORE_VAULT", "store_vault")
         refused.member = _REPLACES_STORE_VAULT
         raise refused
