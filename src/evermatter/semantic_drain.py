@@ -70,7 +70,7 @@ def _small_parent(root: Path, path: Path) -> bool:
     try:
         if path.stat().st_size > 1024:
             return False
-        with runtime_resources.semantic_preparation(root, path) as prepared:
+        with runtime_resources.semantic_preparation(root, path, vectors=True) as prepared:
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, root,
                 content=prepared.source.encode("utf-8"),

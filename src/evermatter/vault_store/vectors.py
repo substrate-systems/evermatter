@@ -662,7 +662,7 @@ def _prepare(
             stamp = StoreStamp(_basis(page.meta), revision)
             if not recall_policy.admits_markdown_content(vault_root, rel, page.body):
                 return stamp, None
-            preparation.hold(page.body)
+            preparation.hold(page.body, vectors=True)
             rows = embeddings.parent_rows_from_source(
                 vault_root,
                 index,

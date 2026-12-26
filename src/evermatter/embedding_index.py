@@ -201,8 +201,9 @@ STORE_CURSOR_SEQ = "store_audit_seq_seen"
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
 #: it), so a parked page is an owed page with this count rather than a new column; owed pages that
-#: merely keep failing stop one below it.
-PARKED_ATTEMPTS = 1 << 30
+#: merely keep failing stop one below it. Raise it by one when the preparation bound admits more
+#: pages: a page parked under the lower count is then tried once more, without a change to it.
+PARKED_ATTEMPTS = (1 << 30) + 1
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
 #: Paths per `IN (...)` read of the stamp table, under SQLite's bound-parameter limit.

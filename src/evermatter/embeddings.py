@@ -2083,7 +2083,7 @@ def reconstruct_publication(vault_root: Path, path: Path) -> EmbeddingPublicatio
     if not index.path.exists() or not recall_policy.is_recall_candidate(vault_root, path):
         return None
     try:
-        with runtime_resources.semantic_preparation(vault_root, path) as prepared:
+        with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as prepared:
             policy = recall_policy.recall_policy_identity(vault_root)
             page = find_corpus.parse_page(
                 path, path.stat().st_mtime, vault_root,
@@ -2195,7 +2195,7 @@ def upsert_after_write_status(
     publication: EmbeddingPublication | None = None
     for path in eligible:
         try:
-            with runtime_resources.semantic_preparation(vault_root, path) as preparation:
+            with runtime_resources.semantic_preparation(vault_root, path, vectors=True) as preparation:
                 status = _upsert_after_write_status(
                     vault_root, [path], defer_during_warm=defer_during_warm,
                     batch_size=1, preparation=preparation,
@@ -2920,15 +2920,21 @@ def _embed_live_chunks_reusing(
 def _embed_live_chunks(chunks: list[str]) -> np.ndarray:
     """Encode one file in bounded slices while preserving chunk order."""
     limit = _live_embed_max_chunks()
-    parts = [
-        embed_texts(chunks[offset : offset + limit], is_query=False)
-        for offset in range(0, len(chunks), limit)
-    ]
-    if not parts:
+    if not chunks:
         return np.zeros((0, recall_space.current_dim()), dtype=np.float32)
-    if len(parts) == 1:
-        return np.asarray(parts[0], dtype=np.float32)
-    return np.concatenate(parts, axis=0)
+    first = np.asarray(embed_texts(chunks[:limit], is_query=False), dtype=np.float32)
+    if len(chunks) <= limit:
+        return first
+    # One array for the whole file: a list of slices would double the vectors when it is joined.
+    vectors = np.empty((len(chunks), first.shape[1]), dtype=np.float32)
+    vectors[: len(first)] = first
+    for offset in range(limit, len(chunks), limit):
+        texts = chunks[offset : offset + limit]
+        part = np.asarray(embed_texts(texts, is_query=False), dtype=np.float32)
+        if len(part) != len(texts):
+            raise ValueError(f"the encoder returned {len(part)} vectors for {len(texts)} texts")
+        vectors[offset : offset + len(part)] = part
+    return vectors
 
 
 @dataclass(frozen=True, slots=True)

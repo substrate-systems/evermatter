@@ -10,6 +10,7 @@ import contextlib
 import logging
 import math
 import os
+import re
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -501,6 +502,28 @@ def _source_line_bound(source: str) -> int:
     ))
 
 
+#: What reading and cutting a page for its vectors takes at most, each about twice the largest peak
+#: that a dense page of that kind reached: per source byte, per line, and per list item or heading,
+#: which can each become a statement with its own record. `tests/test_long_pages_get_vectors.py`
+#: measures the peaks again.
+_PAGE_TEXT_COPIES = 24
+_PAGE_LINE_BYTES = 1024
+_PAGE_ENTRY_BYTES = 8192
+_PAGE_ENTRY_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]", re.MULTILINE)
+#: What one vector's text row takes beside the vector.
+_VECTOR_ROW_BYTES = 1024
+
+
+def _vector_page_bytes(source: str) -> int:
+    """The bound on parsing `source`, cutting it into chunks and reading its statements."""
+    entries = sum(1 for _ in _PAGE_ENTRY_RE.finditer(source))
+    return (
+        _PAGE_TEXT_COPIES * len(source.encode("utf-8"))
+        + _PAGE_LINE_BYTES * _source_line_bound(source)
+        + _PAGE_ENTRY_BYTES * entries
+    )
+
+
 def _yaml_expanded_cost(
     text: str, *, maximum: int, check: Callable[[], None] | None = None,
 ) -> int:
@@ -606,14 +629,15 @@ class SemanticPreparation:
         self.reserve(8 * source_bytes + 65536)
         self.source_bytes = source_bytes
 
-    def reserve_parser(self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0) -> None:
+    def reserve_parser(
+        self, source: str, *, yaml_text: str | None = None, json_bytes: int = 0, parse_bytes: int | None = None,
+    ) -> None:
         # YAML's dense nodes and alias expansion need their existing larger charge.
         # JSON has no aliases; its node/string copies use a separate conservative charge.
         yaml_bytes = len(yaml_text.encode("utf-8")) if yaml_text is not None else 0
-        self.parser_bytes = (
-            8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source)
-            + 512 * yaml_bytes + 64 * json_bytes
-        )
+        if parse_bytes is None:
+            parse_bytes = 8 * len(source.encode("utf-8")) + 4096 * _source_line_bound(source)
+        self.parser_bytes = parse_bytes + 512 * yaml_bytes + 64 * json_bytes
         self.reserve(self.parser_bytes)
         if yaml_text is not None:
             expanded = _yaml_expanded_cost(
@@ -622,41 +646,51 @@ class SemanticPreparation:
             self.parser_bytes += 2 * expanded
             self.reserve(self.parser_bytes)
 
-    def hold(self, source: bytes) -> None:
-        """Decode the source and charge the parser for it, before anything parses it."""
-        from . import find_corpus
+    def hold(self, source: bytes, *, vectors: bool = False) -> None:
+        """Decode the source and charge the parser for it, before anything parses it.
+
+        `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
+        and cutting such a page takes, not the larger bound that covers every other reader.
+        """
+        from . import claims, find_corpus
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
-        self.reserve_parser(self.source, yaml_text=frontmatter.group(1) if frontmatter else None)
+        yaml_text = frontmatter.group(1) if frontmatter else None
+        # The claim reader parses every inline mark of the page, which only the larger bound covers.
+        if vectors and not claims.claim_level_enabled():
+            self.reserve_parser(self.source, yaml_text=yaml_text, parse_bytes=_vector_page_bytes(self.source))
+        else:
+            self.reserve_parser(self.source, yaml_text=yaml_text)
 
     def check_page(self, page: Any, *, vector_dim: int) -> None:
-        # Before the existing chunker/parser allocates: count an upper bound
-        # of paragraphs, hard-split pieces and one possible unit per line.
-        # Title duplication is charged at UTF-8 width; strings can use four
-        # bytes per codepoint. Eight vector copies cover retained encode parts,
-        # concatenation/reuse assembly, both projections and publication blobs.
-        # Pass the width only before a chunker that encodes: otherwise
-        # check_projections charges the vectors of the actual cut before any
-        # encode, and this bound would refuse a page whose real vectors fit.
-        lines = _source_line_bound(self.source)
+        """Charge the cut before the chunker allocates it.
+
+        `hold` charged the page's text and lines. The title is repeated in every chunk, at most one per
+        line and per 250 characters. Pass the width only before timed segmentation, which encodes one
+        window of lines per line, and a few at the ends, and holds up to three copies of those vectors.
+        For every other page `check_projections` charges the vectors of the actual cut before any encode.
+        """
         body = page.body or ""
         chunks = body.count("\n") + (len(body) + 249) // 250 + 1
-        text_bytes = len(body.encode("utf-8")) + chunks * len((page.title or "").encode("utf-8"))
-        self.reserve(
-            self.parser_bytes + 4 * text_bytes
-            + (chunks + lines) * (4096 + 8 * max(1, vector_dim) * 4)
-            + self.reuse_allowance
-        )
+        amount = self.parser_bytes + 4 * chunks * len((page.title or "").encode("utf-8")) + self.reuse_allowance
+        if vector_dim:
+            windows = _source_line_bound(body) + 8
+            amount += 8 * len(body.encode("utf-8")) + windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
+        self.reserve(amount)
 
     def check_projections(self, chunks: list[str], units: list[Any], *, vector_dim: int) -> None:
-        """Charge the bounded, actual shape before reuse, encoding or blobs."""
+        """Charge the bounded, actual shape before reuse, encoding or blobs.
+
+        At most two copies of a vector are alive at once: the fresh vectors and the array that joins
+        them with reused ones, or the finished array and the unit rows made from it.
+        """
         count = len(chunks) + len(units)
         text_bytes = sum(len(text.encode("utf-8")) for text in chunks)
         text_bytes += sum(len(unit.content.encode("utf-8")) for unit in units)
         self.reserve(
-            self.parser_bytes + 4 * text_bytes
-            + count * (4096 + 8 * max(1, vector_dim) * 4)
+            self.parser_bytes + 2 * text_bytes
+            + count * (_VECTOR_ROW_BYTES + 2 * max(1, vector_dim) * 4)
             + self.reuse_allowance
         )
 
@@ -688,9 +722,12 @@ def parser_preparation(
 def semantic_preparation(
     vault_root: Path, path: Path, *, source_limit: int | None = None,
     limit_bytes: int | None = None, check: Callable[[], None] | None = None,
-    expected_hash: str | None = None,
+    expected_hash: str | None = None, vectors: bool = False,
 ):
-    """Reserve before source/parse allocations; never wait for memory capacity."""
+    """Reserve before source/parse allocations; never wait for memory capacity.
+
+    `vectors` is for a caller that only prepares the page's vectors (`SemanticPreparation.hold`).
+    """
     from . import freshness, vault
     from .vault_store import read
 
@@ -719,7 +756,7 @@ def semantic_preparation(
             preparation.signature = signature
             preparation.mtime_ns = stored.mtime_ns if stored is not None else info.st_mtime_ns
             preparation.mtime = stored.mtime if stored is not None else info.st_mtime
-            preparation.hold(source)
+            preparation.hold(source, vectors=vectors)
             yield preparation
 
 
