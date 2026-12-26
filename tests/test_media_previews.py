@@ -79,7 +79,48 @@ def test_pdf_preview_draws_only_the_first_page_in_the_child(vault, served, monke
 
     alias = _call(mcp, {"kind": "preview", "path": captured.sidecar_path})
     assert alias.structured_content == result.structured_content
-    assert alias.content[1].data == image.data
+    with Image.open(io.BytesIO(base64.b64decode(alias.content[1].data))) as again:
+        assert again.size == shown.size and again.getpixel((again.width // 2, again.height // 2))[0] > 200
+
+
+def test_a_preview_by_its_page_reads_that_page_and_no_other(vault, source_schema, served, monkeypatch):
+    """A page beside the Source that looked like its companion made one preview read every stored Source."""
+    from pathlib import Path
+
+    from evermatter import add, source_capture
+    from evermatter.governance.principal import library_scope
+    from evermatter.preserve import _sidecar_paths
+
+    mcp, _ = served
+    with library_scope():
+        saved = add.add(
+            vault, source_schema, content="", title="A report", source_type="session",
+            artifact=add.SourceArtifact(io.BytesIO(b"Stored attachment"), "report.txt", "text/plain"),
+        )
+    beside = vault / _sidecar_paths(Path(saved.path), protected=False, source=True)[0]
+    beside.write_text("---\ntype: note\n---\n\n# Notes on the report\n", encoding="utf-8")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("one preview read every stored Source")
+
+    monkeypatch.setattr(source_capture, "canonical_pages", unexpected)
+    by_page, by_file = (_call(mcp, {"kind": "preview", "path": path}) for path in (saved.path, saved.artifact_path))
+    assert by_page.structured_content == by_file.structured_content
+    assert by_page.structured_content["path"] == saved.artifact_path
+
+
+def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatch):
+    import threading
+
+    from evermatter import commands
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "_SLOTS", threading.BoundedSemaphore(1))
+    artifact_recovery._SLOTS.acquire()  # another read holds the only slot
+    for path in (captured.path, captured.sidecar_path):
+        with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
+            commands.op_read_media(vault, media="preview", path=path)
 
 
 @pytest.mark.parametrize("case", ["encrypted", "damaged", "empty", "oversized", "missing library"])

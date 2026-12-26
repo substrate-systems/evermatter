@@ -472,7 +472,7 @@ def show(vault: Path, selected: str) -> tuple[dict, bytes | None]:
     reason = None
     try:
         with request_scope(who), artifact_recovery.stage(
-            vault, selected, who, byte_proofs=proofs, canonical=path.suffix.lower() != ".md", strict_exit=True,
+            vault, selected, who, byte_proofs=proofs, canonical=True, strict_exit=True,
             preflight=possible, additional_release=allows_pixels,
         ) as (held, descriptor):
             relative = held.relative_path
@@ -485,7 +485,8 @@ def show(vault: Path, selected: str) -> tuple[dict, bytes | None]:
                 format_name = PurePosixPath(relative).suffix or descriptor["mime_type"]
                 reason = f"Previews are unavailable for {format_name} files."
     except artifact_recovery.RecoveryUnavailable as error:
-        if supports(selected):
+        # Busy says nothing about the path, and a deferred restore checks the caller again before it says anything.
+        if supports(selected) or isinstance(error, (artifact_recovery.RecoveryBusy, artifact_recovery.RecoveryDeferred)):
             raise
         # A newly accepted selector preserves the previous public refusal on failed recovery.
         raise artifact_recovery.RecoveryUnavailable from error

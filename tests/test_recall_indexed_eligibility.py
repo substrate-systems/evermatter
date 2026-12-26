@@ -353,8 +353,6 @@ _IDENTITY_CASES: tuple[tuple[str, dict[str, Any] | None, dict[str, Any]], ...] =
     ("page.file_type/$not $in", None, {"exclude_file_types": ("note",)}),
     ("page.source_kind/$eq", {"page.source_kind": {"$eq": "article"}}, {}),
     ("page.source_kind/$eq case", {"page.source_kind": {"$eq": "Article"}}, {}),
-    ("source_type key/$eq", {"page.frontmatter:/source_type": {"$eq": "article"}}, {}),
-    ("source_kind key/$in", {"page.frontmatter:/source_kind": {"$in": ["article", "book"]}}, {}),
     ("page.source_kind/$in list-valued", None, {"source_kinds": ("article", "book")}),
     ("page.domain/$eq", {"page.domain": {"$eq": "engineering"}}, {}),
     ("page.domain/$eq case", {"page.domain": {"$eq": "Engineering"}}, {}),

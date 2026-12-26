@@ -187,19 +187,39 @@ def _resolve(root: Path, selected: str) -> tuple[str, dict]:
             path = source_corrections.resolve_current(root, path).selected_path
         except source_corrections.SourceCorrectionUnavailable:
             raise RecoveryUnavailable from None
-        raw = reserved_paths.read_generic_bytes(root, path).data
-        metadata, _, marker = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
-        descriptor = metadata.get("governance_companion", {})
-        artifact = descriptor.get("artifact_path") if isinstance(descriptor, dict) else None
-        artifact = artifact or metadata.get("data_file") or metadata.get("evidence_file")
-        if marker is None or not isinstance(artifact, str):
-            raise RecoveryUnavailable from None
-        artifact = originals.resolve_original_relative(root, artifact)
-        companion, metadata = _companion(root, artifact)
-        if companion != path:
-            raise RecoveryUnavailable from None
-        path = artifact
+        path, metadata = _page_original(root, path)
     return path, metadata
+
+
+def _page_original(root: Path, page: str) -> tuple[str, dict]:
+    """The original that `page` names and that names `page` as its own."""
+    raw = reserved_paths.read_generic_bytes(root, page).data
+    metadata, _, marker = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
+    descriptor = metadata.get("governance_companion", {})
+    artifact = descriptor.get("artifact_path") if isinstance(descriptor, dict) else None
+    artifact = artifact or metadata.get("data_file") or metadata.get("evidence_file")
+    if marker is None or not isinstance(artifact, str):
+        raise RecoveryUnavailable from None
+    artifact = originals.resolve_original_relative(root, artifact)
+    companion, metadata = _companion(root, artifact)
+    if companion != page:
+        raise RecoveryUnavailable from None
+    return artifact, metadata
+
+
+def _named(root: Path, selected: str) -> tuple[str, dict]:
+    """The original that `selected` is, or that this one page holds. It follows no correction and reads no other page."""
+    from .record_governance import full_release_filter
+
+    try:
+        return selected, _companion(root, selected)[1]
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code != "MISSING" or not selected.lower().endswith(".md"):
+            raise
+    # The page tells which file it holds, so the caller must be allowed to read the page itself.
+    if not full_release_filter(root)(selected):
+        raise RecoveryUnavailable
+    return _page_original(root, selected)
 
 
 def _descriptor(path: str, metadata: dict, copied: reserved_paths.GenericFileCopy) -> dict:
@@ -285,6 +305,7 @@ def _admission_revision(root: Path, who, copied: reserved_paths.GenericFileCopy,
 
 def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_proofs: dict,
              allow_capture: bool, selected: str | None = None,
+             resolve: Callable[[Path, str], tuple[str, dict]] = _resolve,
              additional_release: Callable[[reserved_paths.GenericFileCopy], bool] | None = None,
              revalidate_closed: bool = False, expected_descriptor: dict | None = None) -> tuple:
     from .vault_store import read as store_read
@@ -308,7 +329,7 @@ def _release(root: Path, copied: reserved_paths.GenericFileCopy, who, *, byte_pr
                     allowed = additional_release(current)
                 if allowed and selected is not None:
                     path, metadata = ((selected, _companion(root, selected)[1]) if selected == current.relative_path
-                                      else _resolve(root, selected))
+                                      else resolve(root, selected))
                     if path != current.relative_path:
                         raise RecoveryUnavailable
                     descriptor = _descriptor(path, metadata, current)
@@ -441,6 +462,7 @@ def stage(
     if not _SLOTS.acquire(blocking=False):
         raise RecoveryBusy
     background = restore == media_store.RESTORE_BACKGROUND
+    resolve = _named if canonical else _resolve
     try:
         with ExitStack() as stack:
             try:
@@ -449,7 +471,7 @@ def stage(
                     raise RecoveryBusy
 
                 def binding():
-                    return (selected, _companion(root, selected)[1]) if canonical else _resolve(root, selected)
+                    return resolve(root, selected)
 
                 bound = None
                 if preflight is not None and not Context().run(preflight, selected):
@@ -520,7 +542,7 @@ def stage(
                     stack.close()
                     _release(
                         root, held, who, byte_proofs={} if byte_proofs is None else byte_proofs,
-                        selected=selected, allow_capture=True, additional_release=additional_release,
+                        selected=selected, resolve=resolve, allow_capture=True, additional_release=additional_release,
                         revalidate_closed=True, expected_descriptor=descriptor,
                     )
             except media_restore.MediaRestoring:

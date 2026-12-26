@@ -537,9 +537,9 @@ def _capture_source_under_guard(
     # even for bytes already stored, so a digest hit names another capture. The capture itself says what
     # it filed, and the receipt takes only the closed upload fields from it, as where no release runs.
     receipt = _committed_reply_receipt(result, recover=lambda: (
-        _source_upload_receipt(vault_root, captured[0], inspected[0]) if captured else None))
+        _source_upload_receipt(vault_root, captured[0], inspected[0], kind=source_type) if captured else None))
     if receipt is None:
-        receipt = _source_upload_receipt(vault_root, result, inspected[0])
+        receipt = _source_upload_receipt(vault_root, result, inspected[0], kind=source_type)
     return {**receipt, "derived_sync": fanout.derived_sync}
 
 
@@ -581,12 +581,13 @@ def _source_session_destination(vault_root: Path, target: dict, *, size: int, sh
     return folder.relative_to(vault_root).as_posix()
 
 
-def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = None) -> dict:
+def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = None, *, kind: str | None) -> dict:
     """Return custody without exposing the canonical writer's corpus advisories.
 
     `inspection` is the staged file's (`table_calls.file_inspection`), from which the receipt names a data file's tables.
+    `kind` is the one that the capture recorded.
     """
-    from . import add, source_coverage, source_taxonomy, table_calls
+    from . import source_coverage, source_taxonomy, table_calls
 
     # These fields are the closed upload protocol; corpus advisories require governed command release.
     receipt = {key: result[key] for key in ("path", "ref", "artifact_path", "hash", "hash_algorithm", "size")
@@ -597,8 +598,7 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
     ) is not None:
         receipt["tables"] = tables
     # An upload with no agent files an unnamed kind as `unclassified`, so its receipt says so: nothing else would.
-    folder = result["path"].partition("Sources/")[2].partition("/")[0]
-    if folder in add.unclassified_folders(source_taxonomy.load_taxonomy(vault_root)):
+    if kind in source_taxonomy.UNCHOSEN_KINDS:
         receipt["kind_missing"] = "The file is stored without a kind. Ask your assistant to set what it is."
     return receipt
 
@@ -644,7 +644,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         if recovered is None:
             return None
         # A recovered receipt replays an earlier commit, so this attempt cannot know its derived work.
-        return {**_source_upload_receipt(vault_root, recovered), "derived_sync": "pending"}
+        return {**_source_upload_receipt(vault_root, recovered, kind=record["target"]["source_type"]), "derived_sync": "pending"}
 
     def publish(root: Path, *, target: dict, length: int, sha256: str, session_id: str) -> dict:
         def confirm_origin() -> None:
@@ -675,7 +675,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
                 # Canonical bytes may remain, so the replay store must never execute this leaf again.
                 raise _PostCommitOutcomeUncertain() from error
             raise
-        published[:] = [_source_upload_receipt(root, result)]
+        published[:] = [_source_upload_receipt(root, result, kind=target["source_type"])]
         return dict(published[0])
 
     if (recovered := recovered_receipt()) is not None:
@@ -721,7 +721,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
             raise _source_outcome_unknown()
         result = published[0]
     # Also project older cached results before they leave the transfer principal's scope.
-    return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result, inspection, kind=record["target"]["source_type"]), "derived_sync": fanout.derived_sync}
 
 
 def _require_source_origin(vault_root: Path, record: dict) -> principal_module.RequestPrincipal:
@@ -1589,7 +1589,7 @@ class _OriginalDownloadResponse(Response):
                 # Only a verified original receives an attachment disposition.
                 del response.headers["content-disposition"]
                 response.headers["content-disposition"] = "attachment; filename*=utf-8''" + quote(descriptor["file_name"], safe="")
-                if descriptor["mime_type"].startswith(("audio/", "video/")):
+                if descriptor["mime_type"].lower().startswith(("audio/", "video/")):
                     response.headers.update(_PLAYS_IN_A_PAGE)
 
                 async def checked_send(message):

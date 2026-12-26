@@ -128,6 +128,20 @@ def test_browser_recovers_preserved_original_after_external_removal(vault, monke
             vault, stored["path"], owner_principal(surface="mcp"), expected_sha256="0" * 64
         ):
             pytest.fail("mismatched version reached delivery")
+    # The uploader's spelling of the type is kept, and a media type has no letter case.
+    spelled = client.post(
+        "/upload", files={"file": ("memo.wav", original, "Audio/WAV")}, data={"title": "A memo", "source_kind": "session"},
+        headers={"authorization": "Bearer transport-secret"},
+    )
+    assert spelled.status_code == 201, spelled.text
+    with request_scope(owner_principal(surface="mcp")):
+        memo = commands.op_transfer_artifact(
+            vault, operation="download", artifact=spelled.json()["artifact_path"],
+            expected_sha256=hashlib.sha256(original).hexdigest(),
+        )
+    assert memo["artifact"]["mime_type"] == "Audio/WAV"
+    played = client.get(memo["deliveries"]["https"]["url"])
+    assert played.headers["cross-origin-resource-policy"] == "cross-origin"
 
 
 def test_exact_grants_refuse_cross_delivery_expiry_and_path_override(vault, monkeypatch):

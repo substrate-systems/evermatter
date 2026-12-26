@@ -383,7 +383,8 @@ def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_cop
     assert len(originals) == 1 and originals[0].read_bytes() == data
 
 
-@pytest.mark.parametrize("kind", ["session", None])
+# "imported" is a chosen kind whose folder is also the folder of old imports without one.
+@pytest.mark.parametrize("kind", ["session", "imported", None])
 @pytest.mark.parametrize("transport", ["resumable", "multipart"])
 def test_an_upload_receipt_says_when_the_file_has_no_kind(vault, monkeypatch, transport, kind) -> None:
     """An upload with no agent was filed without a kind, and its receipt did not say so."""

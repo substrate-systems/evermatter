@@ -154,6 +154,12 @@ After the live original and pixel checks pass, the preview action SHALL render p
 - **WHEN** the caller selects a stored multipage PDF by its original or companion path
 - **THEN** the reply contains one JPEG showing its first page
 
+#### Scenario: The caller names the companion page
+
+- **WHEN** the caller may read the companion page and selects it instead of the original
+- **THEN** the reply shows the original that this page holds
+- **AND** the read opens no other stored page, whatever lies beside the companion
+
 #### Scenario: The PDF cannot be drawn
 
 - **WHEN** the caller selects an encrypted, damaged or oversized PDF, one without pages, or the server has no renderer

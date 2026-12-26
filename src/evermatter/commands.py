@@ -13198,9 +13198,14 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
 
 
 def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult:
-    from . import media_previews, media_types
+    from . import artifact_recovery, image_view, media_previews, media_types
 
-    descriptor, jpeg = media_previews.show(vault_root, path)
+    try:
+        descriptor, jpeg = media_previews.show(vault_root, path)
+    except artifact_recovery.RecoveryDeferred as error:
+        if notice := error.notice():
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
+        raise
     reason = descriptor.get("reason")
     outcome = "Showing the stored preview." if jpeg is not None else reason or "No current preview is available."
     if jpeg is not None and media_types.media_type_for(descriptor["path"]) == "pdf":
@@ -13208,9 +13213,7 @@ def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult
     meta = {"outcome": outcome, "status": "available" if jpeg is not None else "unavailable",
             "path": descriptor["path"]}
     if reason:
-        from .image_view import _download_call
-
-        meta["reason"] = f"{reason} Download the original with {_download_call(descriptor['path'])}."
+        meta["reason"] = f"{reason} Download the original with {image_view._download_call(descriptor['path'])}."
     content = [fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
     if jpeg is not None:
         content.append(fastmcp_types.Image(data=jpeg, format="jpeg").to_image_content())
