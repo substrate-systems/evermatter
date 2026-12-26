@@ -32,8 +32,10 @@ import builtins
 import io
 import os
 import shutil
+import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -87,6 +89,7 @@ WARM_REQUEST_ENUMERATION_CEILING = 8
 #: someone else's lane. It is still less than half of either pre-repair
 #: number, which is what it is for.
 WARM_REQUEST_FILESYSTEM_CALL_CEILING = 1200
+_PRODUCT_PATH = str(Path(commands.__file__).parent) + os.sep
 
 
 def _manifest_text(*, profile: str = "records", identifier: str = COLLECTION_ID) -> str:
@@ -236,6 +239,7 @@ class _FilesystemCalls:
         self._roots = tuple(str(Path(root)) for root in roots)
         self._owner = threading.get_ident()
         self.counts = dict.fromkeys(self.NAMES, 0)
+        self.sites: Counter[tuple[str, str, int, str]] = Counter()
         self.enumerated: list[str] = []
         self.unattributable = 0
 
@@ -254,6 +258,10 @@ class _FilesystemCalls:
             ),
             f"{self.enumerations} enumerations of the vault "
             f"({self.unattributable} unattributable)",
+        ]
+        lines += [
+            f"{count} {name} {Path(file).name}:{line} {function}"
+            for (name, file, line, function), count in self.sites.most_common(10)
         ]
         lines += sorted(set(self.enumerated))[:40]
         return "\n".join(lines)
@@ -280,6 +288,16 @@ class _FilesystemCalls:
                 self.enumerated.append(text)
                 return
 
+    def _record(self, name: str) -> None:
+        self.counts[name] += 1
+        caller = sys._getframe(2)
+        frame = caller
+        # Skip stdlib wrappers such as pathlib so the report names the code that asked for I/O.
+        while frame is not None and not frame.f_code.co_filename.startswith(_PRODUCT_PATH):
+            frame = frame.f_back
+        site = frame or caller
+        self.sites[name, site.f_code.co_filename, site.f_lineno, site.f_code.co_qualname] += 1
+
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         real_scandir = os.scandir
         real_listdir = os.listdir
@@ -292,29 +310,29 @@ class _FilesystemCalls:
 
         def counting_scandir(path=".", *args: object, **kwargs: object):
             if mine():
-                self.counts["scandir"] += 1
+                self._record("scandir")
                 self._note_enumeration(path)
             return real_scandir(path, *args, **kwargs)
 
         def counting_listdir(path=None, *args: object, **kwargs: object):
             if mine():
-                self.counts["listdir"] += 1
+                self._record("listdir")
                 self._note_enumeration("." if path is None else path)
             return real_listdir(path, *args, **kwargs)
 
         def counting_stat(path, *args: object, **kwargs: object):
             if mine():
-                self.counts["stat"] += 1
+                self._record("stat")
             return real_stat(path, *args, **kwargs)
 
         def counting_lstat(path, *args: object, **kwargs: object):
             if mine():
-                self.counts["lstat"] += 1
+                self._record("lstat")
             return real_lstat(path, *args, **kwargs)
 
         def counting_open(*args: object, **kwargs: object):
             if mine():
-                self.counts["open"] += 1
+                self._record("open")
             return real_open(*args, **kwargs)
 
         monkeypatch.setattr(os, "scandir", counting_scandir)
@@ -323,6 +341,23 @@ class _FilesystemCalls:
         monkeypatch.setattr(os, "lstat", counting_lstat)
         monkeypatch.setattr(builtins, "open", counting_open)
         monkeypatch.setattr(io, "open", counting_open)
+
+
+def test_filesystem_failure_report_names_the_call_site(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _FilesystemCalls(tmp_path)
+
+    def sample_directory() -> None:
+        for _ in range(2):
+            os.lstat(tmp_path)
+        os.lstat(tmp_path)
+
+    with monkeypatch.context() as patch:
+        calls.install(patch)
+        sample_directory()
+    sites = [line for line in calls.report().splitlines() if "sample_directory" in line]
+    assert [line.split()[:2] for line in sites] == [["2", "lstat"], ["1", "lstat"]]
 
 
 class _DiscoveryCounter:

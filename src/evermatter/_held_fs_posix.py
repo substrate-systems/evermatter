@@ -9,15 +9,16 @@ import posix as _native
 import secrets
 import stat
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from ctypes import Structure, byref, c_char_p, c_int, c_long, c_size_t, c_uint, c_uint64
 from pathlib import Path
 
-from . import request_budget
+from . import held_fs, request_budget
 from .held_fs import (
     FILE_ACCESS_MODES,
     PROBE_ENTRY_PREFIX,
     Capabilities,
+    Capability,
     Chunks,
     CopyStopped,
     FileRetirementState,
@@ -31,6 +32,8 @@ from .held_fs import (
     RetiringFile,
     SagaRecord,
     StableIdentity,
+    _cached_capabilities,
+    _capabilities_unavailable,
     _name_retirement_receipt,
     _retirement_before,
     copy_stopped_error,
@@ -375,10 +378,10 @@ class PosixHeldFilesystem(HeldFilesystem):
     # ``rename`` fsyncs its source and destination parents, ``unlink_directory`` its parent.
     name_changes_flush_parents = True
 
-    def __init__(self, descriptor: int, capabilities: Capabilities) -> None:
+    def __init__(self, descriptor: int, capabilities: Capabilities, identity: StableIdentity) -> None:
         self.descriptor = descriptor
         self.capabilities = capabilities
-        self.root_identity = _identity(_fstat(descriptor))
+        self.root_identity = identity
         self.closed = False
 
     def close(self) -> None:
@@ -941,7 +944,7 @@ def platform_supported() -> bool:
     return sys.platform.startswith("linux")
 
 
-def _probe(root: Path) -> Capabilities:
+def _probe(root: Path | int) -> Capabilities:
     if not platform_supported():
         return Capabilities.disabled(_UNSUPPORTED_PLATFORM_REASON)
     if not all(
@@ -956,12 +959,16 @@ def _probe(root: Path) -> Capabilities:
     if not getattr(os, "O_PATH", 0):
         return Capabilities.disabled("identity-only descriptors are unavailable")
     try:
-        descriptor = _open(os.fspath(root), _DIRECTORY_FLAGS)
+        descriptor = _dup(root) if isinstance(root, int) else _open(os.fspath(root), _DIRECTORY_FLAGS)
     except OSError:
         return Capabilities.disabled("root cannot be opened as a no-follow directory")
 
     provisional = Capabilities(True, True, True, True, True, True)
-    filesystem = PosixHeldFilesystem(descriptor, provisional)
+    try:
+        filesystem = PosixHeldFilesystem(descriptor, provisional, _identity(_fstat(descriptor)))
+    except OSError:
+        _close(descriptor)
+        return Capabilities.disabled("root identity could not be read")
     token = secrets.token_hex(16)
     source_name = f"{PROBE_ENTRY_PREFIX}{token}"
     renamed_name = f"{source_name}-renamed"
@@ -1040,26 +1047,59 @@ def _probe(root: Path) -> Capabilities:
     return capability
 
 
-def probe(root: Path) -> Capabilities:
+def probe(root: Path | int) -> Capabilities:
     return _probe(root)
 
 
-def acquire(
-    root: Path, *, capability: Capabilities | None = None
-) -> HeldResult[HeldFilesystem]:
-    capability = capability or probe(root)
-    if not capability.relative_operations:
-        return HeldResult(
-            error=HeldFsError(
-                "CAPABILITY_UNAVAILABLE", "required filesystem primitives are unavailable"
-            )
-        )
+def _probe_open_root(root: Path, descriptor: int, info: os.stat_result) -> Capabilities:
+    # Key and probe the same directory. The name could now point at another root.
+    return _cached_capabilities(root, info, lambda: probe(descriptor))
+
+
+def probe_root(root: Path) -> Capabilities:
+    """Fill the root's capability cache from the directory that is actually probed."""
+    if not platform_supported():
+        return Capabilities.disabled(_UNSUPPORTED_PLATFORM_REASON)
     try:
         descriptor = _open(os.fspath(root), _DIRECTORY_FLAGS)
+    except OSError:
+        return Capabilities.disabled("root cannot be opened as a no-follow directory")
+    try:
+        return _probe_open_root(root, descriptor, _fstat(descriptor))
+    except OSError:
+        return Capabilities.disabled("root identity could not be read")
+    finally:
+        _close(descriptor)
+
+
+def acquire(
+    root: Path, *, capability: Capabilities | None = None, required: Collection[Capability] = ()
+) -> HeldResult[HeldFilesystem]:
+    if capability is None and not platform_supported():
+        return HeldResult(error=_capabilities_unavailable())
+    if capability is not None and not capability.relative_operations:
+        return HeldResult(error=_capabilities_unavailable())
+    try:
+        descriptor = _open(os.fspath(root), _DIRECTORY_FLAGS)
+    except OSError as error:
+        # Diagnose a failed open as before, including when a known root became unreadable.
+        capability = capability or held_fs.probe(root)
+        if not capability.relative_operations or any(not getattr(capability, name) for name in required):
+            return HeldResult(error=_capabilities_unavailable())
+        return HeldResult(error=_error(error))
+    filesystem = None
+    try:
         info = _fstat(descriptor)
         if not stat.S_ISDIR(info.st_mode):
-            _close(descriptor)
             return HeldResult(error=_invalid())
-        return HeldResult(value=PosixHeldFilesystem(descriptor, capability))
+        if capability is None:
+            capability = _probe_open_root(root, descriptor, info)
+        if not capability.relative_operations or any(not getattr(capability, name) for name in required):
+            return HeldResult(error=_capabilities_unavailable())
+        filesystem = PosixHeldFilesystem(descriptor, capability, _identity(info))
+        return HeldResult(value=filesystem)
     except OSError as error:
         return HeldResult(error=_error(error))
+    finally:
+        if filesystem is None:
+            _close(descriptor)

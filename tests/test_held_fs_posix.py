@@ -47,6 +47,77 @@ def test_posix_backend_never_authorizes_descendants_by_pathname_reopen(tmp_path:
             assert not (tmp_path / "outside" / "note.txt").exists()
 
 
+def test_warm_acquire_uses_the_open_root_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_fs = _held_fs()
+    root = tmp_path / "root"
+    root.mkdir()
+    with held_fs.acquire(root).require() as first:
+        identity = first.root_identity
+
+    paths = []
+    original_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == root:
+            paths.append(path)
+        return original_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", lstat)
+        with held_fs.acquire(root).require() as second:
+            assert second.root_identity == identity
+    assert paths == []
+
+
+def test_a_replacement_root_must_pass_its_own_capability_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_fs = _held_fs()
+    root = tmp_path / "root"
+    root.mkdir()
+    held_fs.acquire(root).require().close()
+    root.rename(tmp_path / "retired")
+    root.mkdir()
+    monkeypatch.setattr(
+        held_fs._backend(), "probe", lambda _root: held_fs.Capabilities.disabled("probe failed")
+    )
+
+    refused = held_fs.acquire(root)
+
+    assert refused.error is not None
+    assert refused.error.code == "CAPABILITY_UNAVAILABLE"
+
+
+def test_a_named_probe_does_not_store_a_replacements_result_for_the_original_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held_fs = _held_fs()
+    root = tmp_path / "root"
+    retired = tmp_path / "retired"
+    root.mkdir()
+    original_lstat = Path.lstat
+
+    def replace_after_stat(path, *args, **kwargs):
+        info = original_lstat(path, *args, **kwargs)
+        if path == root and not retired.exists():
+            root.rename(retired)
+            root.mkdir()
+        return info
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", replace_after_stat)
+        patch.setattr(
+            held_fs._backend(), "probe", lambda _root: held_fs.Capabilities.disabled("probe failed")
+        )
+        assert not held_fs.probe(root).relative_operations
+
+    root.rmdir()
+    retired.rename(root)
+    held_fs.acquire(root).require().close()
+
+
 def test_posix_capability_failure_disables_operations_without_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
