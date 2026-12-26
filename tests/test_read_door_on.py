@@ -299,6 +299,29 @@ def test_the_door_takes_half_of_the_hooks_limit_at_most():
     assert longest / 1000 < read_door_process.FINISH_SECONDS == (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 
 
+@pytest.mark.parametrize(("begins", "longest"), [(False, 400), (True, 490)], ids=["silent", "it has begun to answer"])
+def test_the_hook_waits_no_longer_for_a_door_than_its_own_limits_say(hooks, begins, longest):
+    """Catches a hook that waits as long as another command does, so its caller gives up before the worker's reply."""
+    class Never(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await out_of_time()
+            yield b""
+
+    async def door(_request):
+        if not begins:
+            await out_of_time()
+        return httpx.Response(200, headers=[(read_door.OUTCOME_HEADER, read_door.SERVED)], stream=Never())
+
+    async def scenario():
+        async with hooks:
+            asks(hooks, httpx.MockTransport(door))
+            assert await hooks.read(path=HOOK, gets=PACKET) == "door_silent"
+            assert asyncio.get_running_loop().time() == pytest.approx(longest / 1000)
+
+    with asyncio.Runner(loop_factory=Leaps) as runner:
+        runner.run(scenario())
+
+
 def test_one_late_door_is_enough_for_the_hook(hooks, monkeypatch):
     """Catches a hook that meets two slow doors in a row, after which it asks for no context for a while, and a door that
     every other command loses because it was silent for the short time of this one."""
@@ -1190,6 +1213,28 @@ def test_a_page_that_the_door_did_not_let_go_takes_the_recall_from_it_whatever_t
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
     now = mapped(MOORINGS)
     assert recalls(LATER, now, now, lets_go=(MOORINGS,)) == {"same": 0, "differs": 1}
+    assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
+
+
+def test_a_part_that_only_the_door_kept_back_counts_beside_a_page_that_it_let_go(on, monkeypatch):
+    """Catches a line that only the door's filter took out, which a busy store excuses because a page went meanwhile."""
+    commits = itertools.count()
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, next(commits)),))
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "on")
+    monkeypatch.setattr(DOOR, "routes", read_door.Routes({"recall_context": "activate_context"}))
+
+    def in_door(attempt):
+        attempt.command, attempt.lets_go = read_door.RECALL, {MOORINGS, FOG}.__contains__
+        attempt.kept_back = {read_door.mark({"kind": read_door.FILTERED, "line": "A hidden line", "copy": 1}): "filtered $.map"}
+        return mcp(LATER)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = in_door, lambda: mcp(mapped(MOORINGS))
+            assert await on.read("recall_context", gets=LATER) == "served"
+            await on.compared(read_door.RECALL)
+
+    asyncio.run(scenario())
     assert reply_judge.GOVERNANCE in DOOR.status()["withdrawn"]["activate_context"]["classes"]
 
 
