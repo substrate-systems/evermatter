@@ -309,13 +309,20 @@ def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores
             assert table_rows(store, table), f"{table} must hold rows for this check to mean anything"
 
 
-def test_a_sidecar_row_that_no_longer_matches_its_file_refuses_the_migration_and_names_the_page(
+def test_an_edit_that_the_word_index_never_saw_moves_with_the_vault(vault, capsys):
+    """Defect: a save or a changed file right before the stop left the index late, and the whole vault stayed on files."""
+    (vault / ALPHA).write_text((vault / ALPHA).read_text() + "\nA later edit about a wombat.\n")
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
+        assert store.execute("SELECT p.path FROM fts JOIN pages p ON p.rowid = fts.rowid WHERE fts MATCH 'wombat'").fetchall() == [(ALPHA,)]
+
+
+def test_a_word_index_row_that_its_unchanged_file_does_not_give_refuses_the_migration_and_names_the_page(
     vault, capsys
 ):
-    """A migration that copies a stale index into the store and calls it proven."""
-    (vault / ALPHA).write_text(
-        (vault / ALPHA).read_text() + "\nA later edit that the sidecar never saw.\n"
-    )
+    """A migration that copies a wrong index into the store and calls it proven."""
+    with closing(sqlite3.connect(lexstore.lexical_path(vault))) as index, index:
+        assert index.execute("UPDATE pages SET title = 'Another title' WHERE path = ?", (ALPHA,)).rowcount == 1
     objects = store_objects(vault)
     assert migrate_apply(vault) == 1
     error = capsys.readouterr().err
@@ -2148,10 +2155,11 @@ def test_a_page_that_a_tool_wrote_in_file_mode_migrates_without_a_rebuild(vault,
 
 
 
-def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without_its_body_offset(
-    vault, capsys, monkeypatch
+@pytest.mark.parametrize("rebuilt", [False, True], ids=["as-it-is", "after-a-rebuild"])
+def test_a_row_that_an_earlier_release_wrote_without_its_body_offset_moves_with_the_vault(
+    vault, capsys, monkeypatch, rebuilt
 ):
-    """Migration's repair must fix legacy rows even with a current checkpoint or a reusable catalogue."""
+    """Defect: a move refused such a row until someone ran a repair, which nobody can do in a hosted cell."""
     from dataclasses import replace
 
     from evermatter import commands, semantic_index
@@ -2171,8 +2179,9 @@ def test_the_lexical_repair_reparses_a_row_that_an_earlier_release_wrote_without
         stop_writer()
     assert lexical_structure(vault, created)["source_body_start"] is None
     capsys.readouterr()
-    assert migrate_apply(vault) == 1
-    assert "VAULT_STORE_VERIFICATION_FAILED" in capsys.readouterr().err
+    if not rebuilt:
+        assert migrate_apply(vault) == 0, capsys.readouterr().err
+        return
 
     store = lexstore.get_store(vault)
     copy_of_live = type(store)._reuse_live_catalog

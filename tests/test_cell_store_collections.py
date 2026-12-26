@@ -9,6 +9,9 @@ from __future__ import annotations
 import multiprocessing
 import os
 import sqlite3
+import subprocess
+import sys
+import time
 from contextlib import closing, nullcontext
 from pathlib import Path
 
@@ -21,7 +24,7 @@ from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
-from evermatter import cell_lease, cell_store, writer_lease
+from evermatter import cell_lease, cell_store, vault, writer_lease
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import (
     admission,
@@ -234,6 +237,40 @@ def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(ce
     assert served_now(root, save="after") >= {"after"}
 
 
+@pytest.mark.parametrize(("ends_in", "waits"), [(20, True), (86400, False)])
+def test_only_a_lease_that_a_live_process_can_hold_stops_the_page_saves(cell, monkeypatch, caplog, ends_in, waits):
+    """Defect: a clock that was set back leaves a lease of a day, and a file-mode cell saves no page until it ends."""
+    root, host = cell
+    twin = (root / ALPHA).with_name("alpha.md")
+    twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink()
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", "30")
+    with closing(sqlite3.connect(cell_lease.database_path(root))) as db, db:
+        assert db.execute("UPDATE leases SET holder = 'another process', expires_at = ?",
+                          (time.time() + ends_in,)).rowcount == 1
+
+    _own_process(monkeypatch)
+    cell_store.embed_for_serving(root)
+
+    assert (cell_lease._EMBEDDED is not None) is waits
+    if not waits:
+        call(root, "edit_memory", path=ALPHA, why="A save beside a lease that no process holds",
+             operation={"kind": "replace_string", "old_string": "Body.", "new_string": "Body, saved."})
+        assert "Body, saved." in (root / ALPHA).read_text()
+
+
+@pytest.mark.parametrize("left", ["no store", "an interrupted move"])
+def test_a_key_reports_no_unfinished_create_where_there_is_none(cell, monkeypatch, caplog, left):
+    """Defect: every first key of a cell logs a create that it could not finish."""
+    root, host = cell
+    if left == "an interrupted move":
+        step(root, host, f"migrate:{FIRST}", monkeypatch)
+        monkeypatch.setattr(authority, "pending_create", lambda reader: {"kind": "migrate", "expected_marker": None})
+    cell_store._finish_pending_create(root)
+    assert not [record for record in caplog.records if getattr(record, "event", None) == "cell_store_create_unfinished"]
+
+
 def _create_and_die(environment: dict, root: str, where: str) -> None:
     """A serving process that ends while it creates a collection: before the copy, or before the marker names it."""
     os.environ.clear()
@@ -335,3 +372,43 @@ def test_a_file_mode_cell_logs_why_its_collection_store_did_not_open(cell, monke
 
     logged = [record for record in caplog.records if getattr(record, "event", None) == "cell_store_not_opened"]
     assert logged and logged[-1].fields["code"]
+
+
+def test_the_cells_start_prints_the_code_of_a_store_event():
+    """Defect: the start's own output named the event and not its cause."""
+    run = subprocess.run([sys.executable, "-c", (
+        "import logging, sys\n"
+        "from evermatter import __main__ as cli, cell_init, cell_store\n"
+        "def fail(*_args, **_kwargs):\n"
+        "    cell_store._log_store_event(logging.ERROR, 'cell_store_not_opened', OSError('a private path'))\n"
+        "    raise cell_init.CellInitError('INVENTED', 'invented', 'invented')\n"
+        "cell_init.run_cell_init = fail\n"
+        "sys.exit(cli._cell_init_main(['--vault', '/an-invented-vault']))\n")], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 1
+    assert "event=cell_store_not_opened code=OSError" in run.stderr and "private" not in run.stderr
+
+
+BROKEN_FRONT = b"---\ntitle: Broken\ntype: note\nsource:\n    label: some text readytags: [a, b]\n  other: x: y\n---\n# Broken\n"
+NOT_UTF_8 = b"---\ntitle: Broken\ntype: note\n---\n# Broken\n\nT\xf5de.\n"
+
+
+@pytest.mark.parametrize(("folder", "body"), [
+    ("_trash/2026-01-02", BROKEN_FRONT), ("Notes", BROKEN_FRONT), ("Notes", NOT_UTF_8),
+], ids=["trash", "front-matter", "not-utf-8"])
+def test_a_page_that_cannot_be_read_moves_and_comes_back_byte_for_byte(cell, monkeypatch, folder, body):
+    """A lost line break ran a nested value into the next key, or another encoding wrote the page: the move keeps it."""
+    root, host = cell
+    broken = f"Knowledge Base/{folder}/Broken.md"
+    with pytest.raises((vault.FrontmatterError, UnicodeDecodeError)):
+        vault.parse_frontmatter(body.decode(), custody=True)
+    (root / broken).parent.mkdir(parents=True, exist_ok=True)
+    (root / broken).write_bytes(body)
+
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
+    with closing(sqlite3.connect(connection.store_path(root))) as db:
+        assert db.execute("SELECT body, frontmatter_json FROM store_pages WHERE path = ?", (broken,)).fetchone() == (body, None)
+    assert served(root, monkeypatch, save="after") >= {"after"}
+
+    _own_process(monkeypatch)
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch)["mode"] == mode.FILE_MODE
+    assert (root / broken).read_bytes() == body

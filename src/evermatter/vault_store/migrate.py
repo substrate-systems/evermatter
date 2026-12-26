@@ -825,6 +825,11 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
     # The report compares the graph sidecar with the files, so the repair that a stopped service
     # left queued goes in first, and the count names only what the sync missed.
     caught_up = catch_up_graph_work(root)
+    # Only the word index holds the unit revisions, so staging copies its rows. The proof below refuses a vault whose
+    # index is behind the files, as a stop right after a save leaves it, or holds rows of an earlier release without
+    # their body offset. No operator repairs a hosted cell by hand, so both go in first. An absent index is built cold.
+    if lexstore.lexical_path(root).is_file():
+        lexstore.refresh(root, repair_legacy_structure=True)
     revision = _next_revision(writer.connection)
     # An activation that died before its commit left the id and no mode row; this run records the id again and goes on.
     resumed = state_migration.VAULT_STORE_COMPATIBILITY_ID in (
