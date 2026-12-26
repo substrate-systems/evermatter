@@ -254,7 +254,7 @@ def _capture_presentation(root, manifest, snapshot, *, check, operation=None):
             value = record.values.get(field.field)
             kind = manifest.schema.fields[field.field].link_kind or "memory"
             # These are the renderer's existing vault-reference protocols.
-            if value is not None and kind in record_formats._VAULT_RELATION_KINDS:
+            if value is not None and record_formats.is_vault_link_kind(kind):
                 references.add((kind, str(value)))
     resolutions = []
     for kind, raw in sorted(references):

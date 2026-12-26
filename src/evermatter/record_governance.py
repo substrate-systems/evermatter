@@ -1519,7 +1519,7 @@ class _LinkProjector:
         """
         return self._memory_target(identity) if self._candidate_index_available() else None
 
-    def resolve(self, value: str) -> LinkResolution:
+    def resolve(self, value: str, *, with_label: bool = True) -> LinkResolution:
         """What one link value names for this reader: one visible page or row, several pages, or none.
 
         It decides as a read does, through `_decide`, so a write and a later read cannot disagree. A
@@ -1528,7 +1528,7 @@ class _LinkProjector:
         raw = value.strip()
         if self._allowed(raw):
             if raw in self.named_rows:
-                return LinkResolution("row", label=self.named_rows[raw]())
+                return LinkResolution("row", label=self.named_rows[raw]() if with_label else None)
             page = self.named_pages.get(raw)
             return LinkResolution("page", page) if page is not None else LinkResolution("none")
         candidates = self.ambiguous_pages.get(raw)
@@ -1691,13 +1691,16 @@ class _LinkProjector:
         for row in rows:
             for name, spec in self.manifest.schema.fields.items():
                 if name in row:
-                    self._link_values(row[name], spec, values)
+                    values.update((raw, None) for raw, _ in self._link_values(row[name], spec)
+                                  if raw not in self.by_value)
             for table in self.manifest.child_tables:
                 children = row.get(table.field)
                 for child in children if isinstance(children, list) else ():
                     if isinstance(child, Mapping):
                         for column in table.columns:
-                            self._link_values(child.get(column.field), collections.FieldSpec(column.type), values)
+                            values.update((raw, None) for raw, _ in self._link_values(
+                                child.get(column.field), collections.FieldSpec(column.type)
+                            ) if raw not in self.by_value)
         if prime is not None:
             refs = {ref for raw in values if (ref := collections.parse_row_ref(raw)) is not None
                     and self._names_row(raw, ref)}
@@ -1710,17 +1713,18 @@ class _LinkProjector:
         canonical = collections._profile_item_ref(*ref)  # noqa: SLF001
         return context_refs.stored(raw) == context_refs.stored(canonical)
 
-    def _link_values(self, value: Any, spec: collections.FieldSpec, values: dict[str, None]) -> None:
-        """Add to `values` each stripped link value in `value` that this projector has not decided yet."""
+    @staticmethod
+    def _link_values(value: Any, spec: collections.FieldSpec) -> Iterator[tuple[str, str | None]]:
+        """Yield stripped link values and their declared kinds, including nested array and object members."""
         if spec.type == "array" and spec.items is not None and isinstance(value, list | tuple):
             for item in value:
-                self._link_values(item, spec.items, values)
+                yield from _LinkProjector._link_values(item, spec.items)
         elif spec.type == "object" and isinstance(value, Mapping):
             for name, member in spec.properties.items():
                 if name in value:
-                    self._link_values(value[name], member, values)
-        elif spec.type == "link" and type(value) is str and (raw := value.strip()) not in self.by_value:
-            values[raw] = None
+                    yield from _LinkProjector._link_values(value[name], member)
+        elif spec.type == "link" and type(value) is str:
+            yield value.strip(), spec.link_kind
 
     def prime_links(self, values: Iterable[str]) -> None:
         """Decide together whether this reader may see the pages that the stripped link `values` name.

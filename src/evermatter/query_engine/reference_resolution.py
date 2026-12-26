@@ -220,12 +220,67 @@ def row_label(session, row: ResolvedRow) -> str:
     return label_of(session.read_by_view(values), fields, session.read_by_view(row.item_key))
 
 
-def row_labeller(session):
-    """The label of the row a canonical row ref names, deferred until asked, or None, for a link projector reading
-    as ``session`` reads. A projector asks only whether the reader may read the row; it reads the label to show it."""
+def row_ids_for_keys(connection, items, collection_id, keys):
+    """Look up a collection's item keys together, without a statement per key."""
+    return dict(connection.execute(
+        f"SELECT item_key,row_id FROM {items} WHERE collection_id=? AND item_key IN (SELECT value FROM json_each(?))",
+        (collection_id, json.dumps(keys)),
+    ).fetchall())
+
+
+class _RowLabeller:
+    def __init__(self, session):
+        self.session = session
+        self._rows: dict[tuple[str, str, str], ResolvedRow | None] = {}
+        self._unavailable: set[str] = set()
+
+    def __call__(self, ref: tuple[str, str, str]) -> Callable[[], str] | None:
+        found = self._rows[ref] if ref in self._rows else resolve_row(self.session, ref)
+        return None if found is None else partial(row_label, self.session, found)
+
+    def unavailable(self, ref: tuple[str, str, str]) -> bool:
+        return ref[1] in self._unavailable
+
+    def prime(self, refs: Iterable[tuple[str, str, str]]) -> None:
+        """Resolve the distinct refs together. A withheld or absent collection is unavailable in either case."""
+        grouped: dict[str, set[tuple[str, str, str]]] = {}
+        for ref in refs:
+            if ref not in self._rows:
+                grouped.setdefault(ref[1], set()).add(ref)
+        for collection_id, group in grouped.items():
+            self.session.charge_visits(len(group))
+            found = self._release(collection_id, group)
+            self._rows.update((ref, found.get(ref)) for ref in group)
+
+    def _release(self, collection_id, refs):
+        try:
+            lookup = self.session.admit_lookup(collection_id, visit_rows=False)
+        except QueryError as error:
+            if error.code != "COLLECTION_NOT_FOUND":
+                raise
+            self._unavailable.add(collection_id)
+            return {}
+        if (lookup.source is not derived_rows.STORE or lookup.plan.item_key_withheld
+                or lookup.plan.natural_key_withheld):
+            self._unavailable.add(collection_id)
+            return {}
+        profile = lookup.manifest.semantic_profile
+        keys = sorted(key for kind, _, key in refs if kind == profile)
+        rows = row_ids_for_keys(self.session.connection, lookup.source.items, collection_id, keys) if keys else {}
+        released = rows_released(self.session, lookup, rows.values())
+        return {(profile, collection_id, key): ResolvedRow(lookup, row_id, key)
+                for key, row_id in rows.items() if row_id in released}
+
+
+def row_labeller(session, *, batch=False):
+    """A link projector's row resolver. Each readable row's label is deferred until requested."""
+    if batch:
+        return _RowLabeller(session)
+
     def label(ref: tuple[str, str, str]) -> Callable[[], str] | None:
         found = resolve_row(session, ref)
         return None if found is None else partial(row_label, session, found)
+
     return label
 
 
