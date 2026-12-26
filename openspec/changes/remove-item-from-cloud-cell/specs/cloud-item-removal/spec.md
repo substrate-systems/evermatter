@@ -28,6 +28,11 @@ The Job SHALL support one live note, Source or evidence file in either storage m
 - **WHEN** the owner removes one filing and a live or Trash filing still binds those bytes
 - **THEN** the other filing and its bytes remain readable
 
+#### Scenario: A copy is in a closed folder
+- **WHEN** the access file of the cell excludes the folder that holds a copy of the item
+- **THEN** the plan lists and marks that copy, the owner approves it, and the run removes it
+- **AND** no reply of the service names it
+
 ### Requirement: A record that only refers to the item stays
 
 A record version or receipt that only refers to the item SHALL stay. The plan SHALL list it with the words that stay readable. One that holds text of the item SHALL block the plan.
