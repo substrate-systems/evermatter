@@ -468,8 +468,8 @@ def test_a_unit_is_not_added_to_a_field_that_holds_values_even_when_its_units_li
 
 
 def test_a_unit_field_that_new_fields_adds_reads_its_history_once_and_decodes_none_of_it(served, monkeypatch):
-    # Scale defect: the unit check decoded every current row and every version of the collection, once in the validate
-    # pass that reads the silent add's guards and again in its revise, so a long history slowed every measured add.
+    # Scale defect: the unit check decoded every current row and every version of the collection, once in a validate
+    # pass and again in the revise, so a long history slowed every measured add. The add is one restructure now.
     cid = create_child(served, {"run": "r1", "note": "first"})["collection_id"]
     for note in ("second", "third"):
         [row] = once_published(served, action="query", collection=cid)["rows"]
@@ -498,9 +498,8 @@ def test_a_unit_field_that_new_fields_adds_reads_its_history_once_and_decodes_no
                              item={"run": "r2", "mass": {"value": 5, "unit": "g"}})
 
     assert receipt["outcome"] == "committed" and asked(served, cid)["units"] == {"mass": "g"}
-    assert [(question["field"], question["decoded"]) for question in questions] == [("mass", 0), ("mass", 0)]
-    # The revise reuses the answer its validate pass read, since no write came between them.
-    assert questions[0]["statements"] > 0 and questions[1]["statements"] == 0
+    assert [(question["field"], question["decoded"]) for question in questions] == [("mass", 0)]
+    assert questions[0]["statements"] > 0
 
 
 def test_a_first_row_keeps_its_money_in_its_own_currency():

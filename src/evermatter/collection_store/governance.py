@@ -793,7 +793,11 @@ def _row_subject(cid: str, contract, row, *, history: bool = False) -> Canonical
     # Check the stored evidence before applying today's reading of the manifest.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
-    return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
+    # A retracted row can pass its file to another row. Its retained history follows the collection's path.
+    policy_path = _row_policy_path(contract, view_path)
+    if history and policy_path is None:
+        policy_path = contract[0]
+    return make(row_prefix(declared.item_type, cid) + key, row_id, policy_path,
                 declared.item_type, raw_metadata, row_version, payload, "row",
                 classes=None if classes is None else sensitivity_lineage.decoded(classes), history=history)
 
@@ -1482,6 +1486,8 @@ class ReleaseCache:
         #: empties it. Hold records are collection state and take `touch`.
         self.views_written = set()
         self.replacements = {}
+        #: Collections whose replacement state predates a row this transaction touched after building it.
+        self.outdated = set()
         self.observed = self._stamp()
         self.accounted = conn.total_changes
         self.unmanaged = False
@@ -1531,6 +1537,7 @@ class ReleaseCache:
         if self.shared is not None:
             self.shared.reset()
         self.replacements.clear()
+        self.outdated.clear()
         self.observed = self._stamp()
 
     def discard_history(self, cid=None, *, new_row=False):
@@ -1625,6 +1632,7 @@ class ReleaseCache:
         self.free = collection_free
         self.owner = owner
         self.replacements = {}
+        self.outdated = set()
         self.accounted = self.conn.total_changes
         self.prepared = {}
         self.history_sweep_before = self.history_sweep
@@ -1644,6 +1652,8 @@ class ReleaseCache:
     def touch(self, cid, identity=None):
         if self.pending is not None:
             self.pending.setdefault(cid, set()).add(identity)
+            if identity is not None:
+                self.outdated.update(key for key in ((cid, False), (cid, True)) if key in self.replacements)
 
     def wrote_views(self, cid):
         """Name a collection whose projection state rows (in-place hold marks included) this transaction may write.
@@ -1729,7 +1739,8 @@ class ReleaseCache:
                 if None in self.pending[cid]:
                     self.inspections.discard(cid)
                     self.states.pop(key, None)
-                    if key in self.replacements:
+                    # A later row change supersedes a full state built before that change.
+                    if key in self.replacements and key not in self.outdated:
                         self._remember_state(key, state)
                 else:
                     for identity, current in self.prepared.get(key, {}).items():
@@ -1780,6 +1791,7 @@ class ReleaseCache:
         self.owner = None
         self.views_written = set()
         self.replacements = {}
+        self.outdated = set()
         self.prepared = {}
         # A rollback keeps the observed data and schema versions: a commit of another connection in the
         # window since the ROLLBACK is then seen by the next `check`, not folded in by a fresh stamp.
@@ -1872,6 +1884,8 @@ class ReleaseCache:
 
             epoch += (sensitivity_lineage.stamp(self.conn, sensitivity_lineage.ROWS_STAMP + cid),)
         current = self.replacements.get(key) or self.states.get(key)
+        if key in self.outdated and None in self.pending.get(cid, ()):
+            current = None
         if full and current is not None and not current.complete:
             # Streaming recomputation of shed subjects replaces the shed state.
             self.states.pop(key, None)
@@ -1903,6 +1917,7 @@ class ReleaseCache:
             if self.pending is not None and (self.pending or self.unmanaged
                                             or self.conn.total_changes != self.observed[0]):
                 self.replacements[key] = current
+                self.outdated.discard(key)
             else:
                 self._remember_state(key, current)
         elif record_visits is not None:

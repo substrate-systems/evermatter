@@ -136,7 +136,7 @@ REGISTRY: dict[str, Mapped | Excluded] = {
         "a Records table: Records disclosure comes from the collection governance layer",
         "items", "item_versions", "item_rows", "item_sources", "item_references", "item_reference_state",
         "projection_state", "held_candidates", "collection_manifests", "collection_types", "collection_type_versions",
-        "collections", "audit_effects", "txns", "import_jobs", "import_members", "import_rejections",
+        "collection_shape_history", "collections", "audit_effects", "txns", "import_jobs", "import_members", "import_rejections",
         "query_cursor_state", "query_projection_mappings", "rollup_buckets", "rollup_definitions", "rollup_members",
         "field_spans", "field_span_state", "timeline_points", "typed_encoding_mappings", "typed_field_epochs",
         "typed_value_formats", "version_effective", "version_identity", "version_source_bindings",

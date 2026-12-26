@@ -18,6 +18,8 @@ Contract held here, not in the writers:
   item version has exactly one identity, and ``item_sources`` references it.
   A JSON payload mints its identity in the same statement; a typed-v1 identity
   requires its typed payload (``typed_storage``);
+- ``collection_shape_history`` (schema 26) is append-only too: each entry is bound into the chain by the
+  digest that its revise event carries;
 - ``item_rows`` rows are never deleted (schema 19): a retracted row keeps its row and its history, and
   only the ``items`` view, which every current-state read uses, stops showing it;
 - a natural key is unique per collection when complete (a partial unique
@@ -58,7 +60,9 @@ ID_CLAIMS_SCHEMA_VERSION = 23
 DATE_INDEX_SCHEMA_VERSION = 24
 #: The schema that adds each plan row's commitment, owner and deferral to that index; its number lives only here too.
 FOLLOW_UP_INDEX_SCHEMA_VERSION = 25
-SCHEMA_VERSION = FOLLOW_UP_INDEX_SCHEMA_VERSION
+#: The schema that stores a collection's shape history.
+SHAPE_HISTORY_SCHEMA_VERSION = 26
+SCHEMA_VERSION = SHAPE_HISTORY_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
@@ -165,6 +169,7 @@ TABLES = (
     "field_spans",
     "item_dates",
     "item_date_state",
+    "collection_shape_history",
     *VAULT_STORE_TABLES,
 )
 _V1_APPEND_ONLY_TABLES = (
@@ -176,7 +181,8 @@ _V1_APPEND_ONLY_TABLES = (
     "collection_type_versions",
 )
 APPEND_ONLY_TABLES = (*_V1_APPEND_ONLY_TABLES, "version_identity", "import_members", "typed_field_epochs", "typed_value_formats",
-                      "store_audit", "version_source_bindings", "version_effective", "timeline_points")
+                      "store_audit", "version_source_bindings", "version_effective", "timeline_points",
+                      "collection_shape_history")
 
 #: The declared-reference inverse index (schema 17), the per-field span index (timeline schema) and the dated-row
 #: index (schema 24). They derive from items, so the replica leaves them empty and warms a rebuilt state instead
@@ -372,6 +378,7 @@ _CONFLICT_KEYS = {
     "item_versions": (("row_id", "row_version"),),
     "item_sources": (("row_id", "row_version", "ordinal"),),
     "version_source_bindings": (("row_id", "row_version", "canonical_ref"),),
+    "collection_shape_history": (("entry_id",), ("txn_id",)),
     "collection_manifests": (("collection_id", "manifest_version"),),
     "collection_type_versions": (("name", "version"),),
     "item_rows": _ITEM_KEYS,
@@ -1573,6 +1580,33 @@ def _add_follow_up_columns(conn: sqlite3.Connection) -> None:
     date_index.warm_plans(conn)
 
 
+def _migrate_to_26(conn: sqlite3.Connection) -> None:
+    """Keep each collection's shape history in its own append-only table, one row per entry.
+
+    A restructure, an undo and a ``new_fields`` addition each write one entry in the transaction of the revise that
+    commits it, and that revise's event carries the entry's digest, so a dropped or altered entry fails verification.
+    ``adds_only`` records that every step of the entry adds a field, a fact the entry's steps fix when it is written.
+    The index serves a collection's newest entries and its entries since a time, in one range each.
+    """
+    conn.execute("""CREATE TABLE collection_shape_history(
+      entry_id TEXT PRIMARY KEY,
+      collection_id TEXT NOT NULL REFERENCES collections(collection_id),
+      txn_id INTEGER NOT NULL UNIQUE REFERENCES txns(txn_id) DEFERRABLE INITIALLY DEFERRED,
+      committed_at TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      undoes TEXT,
+      adds_only INTEGER NOT NULL CHECK(adds_only IN (0,1)),
+      entry_json TEXT NOT NULL CHECK(json_valid(entry_json))
+    ) STRICT, WITHOUT ROWID""")
+    conn.execute("CREATE INDEX collection_shape_history_by_time "
+                 "ON collection_shape_history(collection_id, committed_at, txn_id)")
+    for statement in _TRIGGERS_V26:
+        conn.execute(statement)
+
+
+_TRIGGERS_V26 = _append_only_triggers("collection_shape_history")
+
+
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:
     """The state compatibility ids that a store at ``version`` requires of a release that opens it.
 
@@ -1678,7 +1712,8 @@ def ensure_schema(conn: Connection) -> int:
                               *(_TRIGGERS_V15 if target >= 15 else ()),
                               *(_TRIGGERS_REVISION_TOKEN if target >= VAULT_STORE_SCHEMA_VERSION else ()),
                               *(_TRIGGERS_V18 if target >= 18 else ()),
-                              *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ())):
+                              *(_TRIGGERS_TIMELINE if target >= TIMELINE_SCHEMA_VERSION else ()),
+                              *(_TRIGGERS_V26 if target >= SHAPE_HISTORY_SCHEMA_VERSION else ())):
                 raw.execute(statement)
             # An index, not a revision: it serves one collection's held rows without a table scan, and a
             # release without it reads and writes the same rows (design D14). It lives with the idempotent

@@ -59,6 +59,8 @@ def _require_mapped_fields(manifest: collections.CollectionManifest) -> None:
             elif spec.type not in collections.NON_LINK_SCALAR_TYPES:
                 problem = (f"maps {part.key!r} to {part.source!r}, which is of type {spec.type} "
                            "and does not hold one value")
+            elif spec.retired and not schema.fields[declaration.path[0]].retired:
+                problem = f"maps {part.key!r} to {part.source!r}, which is set aside, so no new row can hold it"
             else:
                 continue
             raise _source_error(declaration, problem,
@@ -73,7 +75,7 @@ def _require_declaring_field_mapped(manifest: collections.CollectionManifest) ->
                 f"one key field mapped to {declaration.path[0]!r}")
 
 
-def _readable(operation, cid: str) -> collections.CollectionManifest | None:
+def readable(operation, cid: str) -> collections.CollectionManifest | None:
     """The target's manifest when the author may read it and all of its natural key, else None."""
     try:
         # A read decision, because a write decision would also withhold a collection that the author
@@ -99,7 +101,7 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
     # A missing collection, one the author cannot read and one whose key the author cannot read
     # all raise the same error, so the error shows nothing the author could not read.
     row = operation.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()
-    target = None if row is None else _readable(operation, cid)
+    target = None if row is None else readable(operation, cid)
     if target is None:
         raise generic
     require_target_shape(target, declaration, derived=bool(row[0]), field=field)

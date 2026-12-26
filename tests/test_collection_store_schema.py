@@ -67,6 +67,7 @@ EXPECTED_TABLES = {
     "field_spans",
     "item_dates",
     "item_date_state",
+    "collection_shape_history",
     "store_mode",
     "store_mode_objects",
     "store_pages",
@@ -92,6 +93,7 @@ APPEND_ONLY = (
     "store_audit",
     "version_effective",
     "timeline_points",
+    "collection_shape_history",
 )
 
 
@@ -248,6 +250,12 @@ def _populated(writer: connection.WriterConnection) -> dict[str, int]:
                 "INSERT INTO timeline_points(row_id, field_path, txn_id, row_version, placement, effective_at,"
                 " value_json) VALUES (?, 'title', 1, 1, 'past', '2026-03-01', '\"b\"')",
                 (row_id,),
+            )
+        if schema.schema_version(conn) >= schema.SHAPE_HISTORY_SCHEMA_VERSION:  # an older store has no shape-history table
+            conn.execute(
+                "INSERT INTO collection_shape_history(entry_id, collection_id, txn_id, committed_at, origin,"
+                " undoes, adds_only, entry_json) VALUES (?, ?, 1, '2026-09-30T00:00:00Z', 'user_choice', NULL, 0, '{}')",
+                ("0" * 24, COLLECTION_ID),
             )
     return {"row_id": row_id}
 
@@ -628,6 +636,30 @@ def test_a_schema_15_store_gains_page_mtimes_from_its_manifest_and_keeps_its_row
         plan = conn.execute("EXPLAIN QUERY PLAN SELECT path, revision, sha256, size, mtime_ns, frontmatter_json "
                             "FROM store_pages ORDER BY path").fetchall()
         assert any("COVERING INDEX store_pages_meta" in row[3] for row in plan)
+
+
+def test_schema_25_upgrade_adds_shape_history_and_keeps_the_existing_store(tmp_path, monkeypatch):
+    """Keep 21 through 25 intact when the shape history moves from the original proposal's slot to 26."""
+    path = tmp_path / "collections.sqlite"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(schema, "SCHEMA_VERSION", schema.FOLLOW_UP_INDEX_SCHEMA_VERSION)
+        with connection.open_writer(path, lease_check=_allow) as writer:
+            _populated(writer)
+            conn = writer.connection
+            assert schema.schema_version(conn) == 25
+            before = conn.execute("SELECT item_key, payload_hash FROM items").fetchall()
+            assert conn.execute("SELECT name FROM sqlite_schema WHERE name='collection_shape_history'").fetchone() is None
+
+    with connection.open_writer(path, lease_check=_allow) as writer:
+        conn = writer.connection
+        assert schema.schema_version(conn) == schema.SHAPE_HISTORY_SCHEMA_VERSION == 26
+        assert conn.execute("SELECT item_key, payload_hash FROM items").fetchall() == before
+        assert conn.execute("SELECT COUNT(*) FROM collection_shape_history").fetchone() == (0,)
+        assert conn.execute("PRAGMA index_info(collection_shape_history_by_time)").fetchall() == [
+            (0, 1, "collection_id"), (1, 3, "committed_at"), (2, 2, "txn_id"),
+        ]
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert schema.compatibility_ids()[-1] == "collections-store-schema-26"
 
 
 def test_legacy_current_store_is_stamped_without_changing_its_data(tmp_path):

@@ -782,11 +782,11 @@ def test_an_entry_says_what_its_call_returns_and_whether_one_page_holds_it(route
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():
     """A reply never shows such a field, so a match in it could not be explained."""
     def spec(kind, references=None):
-        return SimpleNamespace(type=kind, references=references)
+        return SimpleNamespace(type=kind, references=references, retired=False)
 
     fields = {"item": spec("string"), "maker": spec("string", object()), "price": spec("number")}
     manifest = SimpleNamespace(schema=SimpleNamespace(natural_key=("item",), fields=fields),
-                               item_presentation=None, title_lookup=None)
+                               item_presentation=None, title_lookup=None, retired=False)
     assert record_word_index.indexable_fields(manifest) == [("item", True)]
 
 

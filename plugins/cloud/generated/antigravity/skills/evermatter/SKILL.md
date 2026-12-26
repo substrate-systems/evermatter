@@ -137,8 +137,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves.
-Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting.
+Relay user_summary with the vault name in the user's words, never Records, Planning, collections, schemas,
+entities or paths. Omit other changes unless asked. Name blockers and unfinished or uncertain saves.
+Follow reporting_detail. Technical details only if asked or chosen.
 Working on Evermatter does not make an unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
@@ -170,10 +171,7 @@ Read `references/memory-connectors.md` when several Evermatter connections exist
 
 ## When Evermatter is unreachable
 
-Evermatter is disconnected when tool discovery offers no Evermatter tools or only an
-`authenticate` tool, or an Evermatter call fails authorization. Tell the user nothing is
-saved and to reconnect Evermatter in the app's MCP or connector settings. Never report a
-save that returned no committed result.
+Read `references/when-evermatter-is-unreachable.md` when an Evermatter tool is missing or its server does not answer.
 
 ## Owner skills
 
@@ -209,8 +207,8 @@ or their past is saved in the turn they say it, even as an aside, whatever the t
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
-approval, then report the write; ask only for missing decisions or confirmation
-required by the envelope. Raw capture is not automatic compilation. At a
+approval, then report what you kept, in the user's words; ask only for missing decisions
+or confirmation required by the envelope. Raw capture is not automatic compilation. At a
 conversation's decision or stopping point, record one bounded recap with
 `save_episode` only when requested or permitted by the live proactive-capture
 disposition; it is what the next session on any client sees first.

@@ -18,6 +18,13 @@ from .. import measurement_units, vault
 from .. import structured_collections as collections
 
 
+def unit_key(root: Path, written: str) -> str:
+    """The key of the unit whose exact symbol or spelling is `written`; any other text as it is, which the check refuses."""
+    known = measurement_units.units(root)
+    return written if written in known else next(
+        (key for key, unit in known.items() if written in unit.exact), written)
+
+
 def with_unit_keys(root: Path, manifest_text: str) -> str:
     """`manifest_text` with each field `unit` written as a unit's exact symbol or spelling replaced by its key.
 

@@ -8,6 +8,7 @@ from test_agenda import NOW, VISITS, dated_plan, key, plan, visit
 from test_agenda import vault as vault  # noqa: F401 - the agenda's store fixture
 from test_collection_store_writer import CID
 from test_records_bulk_upsert import EVIDENCE, _evidence
+from test_restructure import make_store_work
 
 from evermatter import agenda, agenda_census, commands, page_ids
 from evermatter import structured_collections as collections
@@ -15,6 +16,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.init import init_vault
+from evermatter.plan_memory import plan_memory
 from evermatter.query_engine import runtime
 from evermatter.writer_lease import invoke_command
 
@@ -288,6 +290,31 @@ def test_a_plan_kept_in_files_is_named_and_a_store_only_vault_names_none(vault):
     named = [entry for entry in reply["unchecked"] if entry["reason"] == "file_collection"]
     assert [(entry["collection"], entry["path"]) for entry in named] == [("Trips", path)]
     assert reply["complete"] is False and list(rows_by_title(reply)) == ["Paint the fence"]
+
+    made = next(entry["collection_id"] for entry in named)
+    plan_memory(root, "restructure", collection=made, steps=[{"step": "retire"}], why="set aside")
+    assert census(root)["complete"] is True, "a retired plan holds nothing that the census misses"
+
+
+def test_a_retired_collection_is_due_nowhere_until_it_is_restored(vault):
+    """Catches a reminder for a row of a collection that was set aside, and one that a merge would say twice."""
+    root, writer = vault
+    plan(writer, 1, "Paint the fence", window_start="2026-12-11")
+    visit(writer, 2, "Dentist", "2026-12-12T08:00:00Z")
+    visits = make_store_work(writer, created=False, collection_id=VISITS)
+
+    def due() -> tuple[list[str], dict, bool]:
+        reply = census(root)
+        return sorted(rows_by_title(reply)), agenda.prepare(root, 40000)["counts"], reply["complete"]
+
+    in_use = due()
+    assert in_use[0] == ["Dentist", "Paint the fence"] and in_use[2]
+    visits.restructure(steps=[{"step": "retire"}])
+    titles, counts, complete = due()
+    assert (titles, complete) == (["Paint the fence"], True)
+    assert sum(counts.values()) == sum(in_use[1].values()) - 1
+    visits.restructure(steps=[{"step": "restore"}])
+    assert due() == in_use
 
 
 def test_recall_and_the_census_count_each_part_alike(vault):

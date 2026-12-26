@@ -160,6 +160,9 @@ def _visible_manifests(session, proof, selector, files):
         if (manifest.collection_id != subject.collection_id
                 or manifest.manifest_version.hash != subject.basis.manifest_hash):
             raise QueryError("QUERY_UNAVAILABLE")
+        # A lookup that names no collection leaves out each retired one, as the default inventory does.
+        if original is None and manifest.retired:
+            continue
         if title_key is None or vault.title_key(manifest.title) == title_key:
             found.append((manifest, contract, key_scheme))
     if selector is not None and (len(found) > 1 or found and any(_names(original, *row) for row in files())):
@@ -188,7 +191,8 @@ def _scope(session, request, store_path):
 
     def files():
         # A visible file collection is one this lookup cannot read. Its sweep reads no store collection.
-        return record_governance.visible_file_collections(operation.root, proof, semantic_profile="records")
+        return record_governance.visible_file_collections(
+            operation.root, proof, semantic_profile="records", live=request.selector is None)
 
     if request.selector is None:
         catalogue.update((f"file:{path}", "not_supported") for _title, path, _cid in files())
@@ -379,6 +383,8 @@ def _prepare_batch(session, scopes, page, row_budget):
 
 
 def _decode_batch(session, scopes, projections, physical_rows, row_budget):
+    from .. import record_governance
+
     for rank, _, key, *physical in physical_rows:
         session.check()
         scope = scopes[rank]
@@ -403,7 +409,8 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
         manifest = scope.manifest
         item_key = decode_item_key(scope.layout, key)
         row = {"title": values.pop(manifest.title_lookup.field), "details": session.read_by_view(values),
-               "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
+               "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id),
+                              **record_governance.retirement_mark(manifest)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
         yield physical[0], row
 

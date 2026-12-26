@@ -15,8 +15,9 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import refusal, tool
+from test_restructure import make_store_work
 
-from evermatter import record_currency, records, server, writer_lease
+from evermatter import commands, record_currency, records, server, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.collection_store import (
     index_migrations,
@@ -100,6 +101,30 @@ def test_exact_namesakes_keep_provenance_and_resume_across_collections(store):
     assert first["coverage"] == second["coverage"] == "complete"
     assert "next_cursor" not in second
     assert lookup(store, collection="Editions")["matches"] == rows[1:]
+
+
+def test_a_retired_collection_offers_its_rows_only_to_a_lookup_that_names_it(store):
+    """Catches a title found twice after a merge, which left each row in the collection it retired, and a retired
+    collection counted as one that the lookup could not check."""
+    create(store, CID, "Archive")
+    create(store, TWIN, "Editions")
+    create(store, OTHER, "Plain", title_lookup=False)
+    add(store, CID, "First")
+    add(store, TWIN, "Second")
+    archive, plain = (make_store_work(store, created=False, collection_id=cid) for cid in (CID, OTHER))
+
+    def found(**named) -> tuple[list[tuple[str, bool]], str]:
+        result = lookup(store, **named)
+        return [(row["details"]["edition"], row["collection"].get("retired", False)) for row in result["matches"]], result["coverage"]
+
+    assert found() == ([("First", False), ("Second", False)], "partial")
+    for work in (archive, plain):
+        work.restructure(steps=[{"step": "retire"}])
+    assert found() == ([("Second", False)], "complete")
+    assert found(collection=CID) == found(collection="Archive") == ([("First", True)], "complete")
+    for work in (archive, plain):
+        work.restructure(steps=[{"step": "restore"}])
+    assert found() == ([("First", False), ("Second", False)], "partial")
 
 
 def dated(store, monkeypatch, extra=""):
@@ -195,6 +220,9 @@ def test_a_file_collection_is_counted_and_named_as_unable_to_use_title_lookup(st
     result = lookup(store)
     assert result["coverage"] == "partial" and result["matches"] == []
     assert "1 Records collection cannot use exact-title lookup" in result["summary"]
+    for step, coverage in (("retire", "complete"), ("restore", "partial")):
+        commands.op_record_memory(store.root, "restructure", collection=KEY, steps=[{"step": step}], why="set aside")
+        assert lookup(store)["coverage"] == coverage, "a retired file collection holds nothing that the lookup misses"
     named = lookup(store, collection="Knowledge Base/Records/Legacy/_collection.md")
     assert named["diagnostics"]["code"] == "TITLE_LOOKUP_UNSUPPORTED"
     shared = refusal(store, "record_memory", action="find_title", title=TITLE, collection="Work")

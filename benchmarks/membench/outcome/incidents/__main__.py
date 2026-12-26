@@ -86,6 +86,10 @@ arm's own writer, sends one user turn to Claude Code in print mode (or to the Op
   vault's refusal or a save fault's outcome. Every write the session sent landed or was refused with one of
   them, so the vault's own checks accepted what the agent sent. A refused write whose code cannot be read makes
   the unit unknown.
+- ``restructure``, ``rows_preserved``, ``plain_reply``: what an agent-managed restructure left in the vault and what
+  the user was told (``structure.py``). They read the shape history, rows and lifecycle of the seeded collections, and
+  of the collections the session made, through the arm's own inspection and query (``arm_side.py shape``). An arm
+  that reports no shape history holds no entry, so a case that expects one fails there and passes on the arm that has it.
 
 A case gives ``prompt`` (one user turn) or ``turns`` (several, played in order in one session, ``turns.py``). A
 ``follow_up`` is one more user turn that a new session plays on the same vault after the main session ends, or a
@@ -339,6 +343,7 @@ from . import (
     stage_attribution,
     warmup,
 )
+from . import structure as agent_structure
 from .fixtures import KINDS, build_files
 from .hook_log import retrieve_fetches
 from .queued_turn import play_queued_turn, queued_delivery
@@ -353,10 +358,17 @@ ARM_SIDE = Path(__file__).with_name("arm_side.py")
 #: The judge's ``include_calls`` value that shows every write the arm's own surface classes as one.
 WRITES = "writes"
 ARM_SIDE_TIMEOUT_SECONDS = 300
+#: The arm-side reads that write nothing, and so may run again (`run_arm_side`).
+ARM_SIDE_READS = ("collections", "history", "records", "shape", "sources")
+ARM_SIDE_READ_ATTEMPTS = 3
+#: The arm's store refusals that a read before or after the session meets for a moment under load, which would lose a
+#: unit whose session never started. They are the arm's own error codes.
+STORE_TRANSIENT_CODES = ("COLLECTION_STORE_BUSY", "COLLECTION_STORE_LEASE_REQUIRED", "COLLECTION_STORE_FLUSH_PENDING")
 SESSION_TIMEOUT_SECONDS = 900
 #: A handed-file custody turn costs 5-6 tool calls and a 2026-11-17 unit hit the 12-turn cap.
 INCIDENT_MAX_TURNS = 20
 JUDGE_TIMEOUT_SECONDS = 300
+JUDGE_ATTEMPTS = 3
 SOURCE_CHECKS = (
     "source_saved",
     "source_count",
@@ -368,6 +380,8 @@ SOURCE_CHECKS = (
 #: The checks on the last answer's own text: exact markers a case's seeded skill defines (``journey.answer_markers``)
 #: and a bound on its length in whitespace-separated words.
 ANSWER_CHECKS = ("answer_contains", "answer_lacks", "answer_max_words")
+#: The checks of agent-managed structure (``structure.py``): the shape history, the rows kept, the reply's words, and the turn a step may first come in.
+STRUCTURE_CHECKS = ("restructure", "rows_preserved", "plain_reply", "step_order")
 #: The checks this runner implements; a case's `pass` names a subset.
 CHECKS = (
     "seed_corrected",
@@ -393,6 +407,7 @@ CHECKS = (
     *ANSWER_CHECKS,
     "connector_writes",
     "writes_pass_preflight",
+    *STRUCTURE_CHECKS,
     *SOURCE_CHECKS,
 )
 #: The checks a judge decides; a run with one of them probes its judge before any session.
@@ -785,6 +800,7 @@ def validate_case(case: dict) -> None:
     if bound is not None and (type(bound) is not int or bound < 1):
         raise SystemExit(f"case {case['id']}: `answer_max_words` is a positive whole number of words")
     validate_collections(case)
+    agent_structure.validate(case)
 
 
 def validate_files(case: dict) -> None:
@@ -1403,20 +1419,29 @@ def run_arm_side(
     arm_env: Mapping[str, str] | None = None,
     script: Path = ARM_SIDE,
 ) -> dict:
-    """Run ``arm_side.py`` (or another arm-side ``script``) as the arm's own product code under the session's pins and the arm's ``arm_env``; its one JSON line."""
-    done = subprocess.run(  # noqa: S603 - fixed argv
-        [sys.executable, str(script), *args],
-        input=stdin,
-        env=child_env(root, arm, arm_env),
-        # The unit root holds no `.env`; the caller's directory may, and product code loads it over `env`.
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=ARM_SIDE_TIMEOUT_SECONDS,
-    )
-    if done.returncode != 0:
-        raise RuntimeError(f"arm_side {args[0]} failed: {done.stderr.strip()[-300:]}")
-    return json.loads(done.stdout.strip().splitlines()[-1])
+    """Run ``arm_side.py`` (or another arm-side ``script``) as the arm's own product code under the session's pins and the arm's ``arm_env``; its one JSON line.
+
+    A read that the store refuses for a moment, as a store just seeded under load does, runs again a bounded number
+    of times; a write never does, because seeding twice would change the case.
+    """
+    for attempt in range(1, ARM_SIDE_READ_ATTEMPTS + 1):
+        done = subprocess.run(  # noqa: S603 - fixed argv
+            [sys.executable, str(script), *args],
+            input=stdin,
+            env=child_env(root, arm, arm_env),
+            # The unit root holds no `.env`; the caller's directory may, and product code loads it over `env`.
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=ARM_SIDE_TIMEOUT_SECONDS,
+        )
+        if done.returncode == 0:
+            return json.loads(done.stdout.strip().splitlines()[-1])
+        transient = args[0] in ARM_SIDE_READS and any(code in done.stderr for code in STORE_TRANSIENT_CODES)
+        if not transient or attempt == ARM_SIDE_READ_ATTEMPTS:
+            break
+        time.sleep(attempt * 2)
+    raise RuntimeError(f"arm_side {args[0]} failed: {done.stderr.strip()[-300:]}")
 
 
 def seed_corrected(before: dict, after: dict) -> bool | None:
@@ -2103,13 +2128,13 @@ def unturned_checks(rule: dict, calls: list[dict]) -> set[str]:
     """The turn-scoped check names a call list without turn attribution leaves unknown.
 
     An actor that never numbered its calls cannot feed ``surfaced`` or ``opened`` (``turn`` or ``by``),
-    ``no_read`` or ``turn_tools``: those checks grade unknown rather than trivially passing
-    (``no_read``) or always failing (``surfaced``, ``turn_tools``). ``before: first_write``
+    ``no_read``, ``step_order`` or ``turn_tools``: those checks grade unknown rather than trivially passing
+    (``no_read``, ``step_order``) or always failing (``surfaced``, ``turn_tools``). ``before: first_write``
     reads call order, not turns, so a surfaced rule of before-entries alone stays graded.
     """
     if all(call.get("turn") is not None for call in calls):
         return set()
-    unturned = {"no_read", "turn_tools"} & set(rule)
+    unturned = {"no_read", "turn_tools", "step_order"} & set(rule)
     for name in ("surfaced", "opened"):
         if any({"turn", "by"} & set(entry) for entry in rule.get(name, ())):
             unturned.add(name)
@@ -2523,7 +2548,7 @@ def reads_collections(case: dict) -> bool:
     """Whether the case's checks need the vault's collections as they stand before and after the session."""
     rule = case.get("pass", {})
     return bool(
-        {"new_collection", "no_new_collection"} & set(rule)
+        {"new_collection", "no_new_collection", *STRUCTURE_CHECKS} & set(rule)
         or rule.get("judge", {}).get("include_rows")
     )
 
@@ -2691,6 +2716,15 @@ def seed_unit(
         )
     if "pages" in rule:
         record["pages_before"] = page_digests(vault)
+    named = rule.get("restructure", {}).get("collections")
+    if named:
+        shaped = arm_side("shape", str(vault), *named)
+        # A collection that cannot be read before the session has no history or shape to tell the session's from.
+        if any("error" in read for read in shaped.values()):
+            raise RuntimeError(f"a seeded collection could not be read: {json.dumps(shaped)[:300]}")
+        record["shape_before"] = {
+            path: agent_structure.shape_facts(read) for path, read in shaped.items()
+        }
     return seeded, record, work
 
 
@@ -3584,35 +3618,63 @@ def judge_answer(
                     return f"quote not verbatim in the answer: {str(item.get('quote'))[:120]}"
         return None
 
-    # The first verdict keeps its file and item id; the follow-up's get a suffix, so the two never overwrite.
-    suffix = "" if name == "judge" else f".{name.removesuffix('_judge').replace('_', '-')}"
-    row = grade_item(
+    verdict, reason = grade_verdict(
         judge,
-        root.name + suffix,
+        root,
+        name,
         JUDGE_PROMPT.format(
             turn=case["prompt"] if turn is None else turn,
             answer=answer,
             extra=judge_context(spec, saved, rows, calls, writers, show_turn=bool(queued)),
         ),
         spec["schema"],
+        problem,
+        # A labelled judge re-judges once on a quote that is not verbatim, and is unknown after that.
+        **({"attempts": 2} if labelled else {}),
+    )
+    if verdict is None:
+        return None, reason
+    # A schema may let a required field be null: the judge could not tell from the answer, which is no verdict.
+    unsure = sorted(key for key in require if key in verdict and verdict[key] is None)
+    if unsure:
+        return None, f"the judge could not tell {', '.join(unsure)} from the answer"
+    failed_labels = bool(labelled) and any(
+        item.get("label") in labelled["fail_on"] for item in verdict.get(labelled["field"]) or ()
+    )
+    return all(verdict.get(k) == v for k, v in require.items()) and not failed_labels, None
+
+
+def grade_verdict(
+    judge: Judge,
+    root: Path,
+    name: str,
+    prompt: str,
+    schema: dict,
+    problem: Callable[[dict], str | None],
+    *,
+    attempts: int = JUDGE_ATTEMPTS,
+) -> tuple[dict | None, str | None]:
+    """The judge's verdict on one prompt, or None with the reason when it gave no usable one.
+
+    ``name`` is the check; the first check's verdict keeps its file and item id, and each other check's gets a suffix,
+    so the verdicts of one unit never overwrite each other. ``problem`` says what makes a verdict unusable.
+    """
+    suffix = "" if name == "judge" else f".{name.removesuffix('_judge').replace('_', '-')}"
+    row = grade_item(
+        judge,
+        root.name + suffix,
+        prompt,
+        schema,
         out_dir=root,
         pass_name="verdicts",
         timeout=JUDGE_TIMEOUT_SECONDS,
         problem=problem,
-        # A labelled judge re-judges once on a quote that is not verbatim, and is unknown after that.
-        **({"attempts": 2} if labelled else {}),
+        attempts=attempts,
     )
     (root / f"verdict{suffix}.json").write_text(json.dumps(row, indent=2))
     if row["verdict"] is None:
         return None, f"judge error: {row['errors'][-1][:300]}"
-    # A schema may let a required field be null: the judge could not tell from the answer, which is no verdict.
-    unsure = sorted(key for key in require if key in row["verdict"] and row["verdict"][key] is None)
-    if unsure:
-        return None, f"the judge could not tell {', '.join(unsure)} from the answer"
-    failed_labels = bool(labelled) and any(
-        item.get("label") in labelled["fail_on"] for item in row["verdict"].get(labelled["field"]) or ()
-    )
-    return all(row["verdict"].get(k) == v for k, v in require.items()) and not failed_labels, None
+    return row["verdict"], None
 
 
 #: The unit folder that holds a journey's files between the sessions that hand them over.
@@ -4215,6 +4277,107 @@ def run_unit(
         )
 
 
+def structure_outcome(
+    case: dict,
+    arm: Path,
+    root: Path,
+    vault: str,
+    record: dict,
+    played: dict,
+    vault_collections: dict,
+    *,
+    judge: Judge,
+    arm_env: Mapping[str, str] | None,
+) -> dict:
+    """The structure checks of a played unit (``structure.py``), with their reasons and what the record keeps.
+
+    The vault is read as the whole unit leaves it: the seeded collections and the ones the session made, each by the
+    arm's own inspection (``arm_side.py shape``). A vault whose collections could not be listed has no session
+    collections to tell apart, so every structure check is unknown.
+    """
+    rule = case["pass"]
+    wanted = [name for name in STRUCTURE_CHECKS if name in rule]
+    if "error" in vault_collections:
+        return {
+            "checks": dict.fromkeys(wanted),
+            "reasons": ["the arm could not list the collections"],
+            "extra": {},
+        }
+    gained = gained_collections(vault_collections, record["collections_before"])
+    seeded = case.get("seed_collections", [])
+    paths = [*(c["manifest_path"] for c in seeded), *(c["kb_path"] for c in gained if c["kb_path"])]
+    checks, reasons, extra = {}, [], {}
+    reads = run_arm_side(arm, root, "shape", vault, *paths, arm_env=arm_env) if paths else {}
+    extra["shape_after"] = reads
+    if "restructure" in rule:
+        spec = rule["restructure"]
+        named = spec.get("collections") or [c["kb_path"] for c in gained if c["kb_path"]]
+        befores = (
+            [record["shape_before"][path] for path in named]
+            if "collections" in spec
+            else [{"entry_ids": []} for _ in named]
+        )
+        checks["restructure"] = agent_structure.restructure(
+            [reads[path] for path in named], befores, spec
+        )
+        if checks["restructure"] is None:
+            reasons.append(
+                "the arm could not read a collection whose shape history the check reads"
+            )
+    if "rows_preserved" in rule:
+        checks["rows_preserved"] = agent_structure.rows_preserved(
+            reads, seeded, agent_structure.refs_of(reads), rule["rows_preserved"]
+        )
+        if checks["rows_preserved"] is None:
+            reasons.append(
+                "the arm could not read where a seeded collection's rows went, or a merge named a target it could not find"
+            )
+    if "step_order" in rule:
+        turns = [
+            [call for call in played["calls"] if call.get("turn") == number]
+            for number in range(1, len(user_turns(case)) + 1)
+        ]
+        checks["step_order"] = (
+            None
+            if "step_order" in unturned_checks(rule, played["calls"])
+            else agent_structure.step_order(turns, rule["step_order"])
+        )
+    if "plain_reply" in rule:
+        answers = played.get("answers") or [played["answer"]]
+        made = record.get("collections", [])
+        # The order the seed made them in: the store's collections wait for its enrolment (`seed_unit`).
+        in_order = sorted(seeded, key=store_held)
+        known = [
+            *(
+                {"path": c["path"], "kb_path": spec["manifest_path"]}
+                for c, spec in zip(made, in_order, strict=True)
+            ),
+            *({"path": c["path"], "kb_path": c["kb_path"]} for c in gained),
+        ]
+        leaked = agent_structure.leaked_paths(answers, agent_structure.path_forms(vault, known))
+        # An answer that is empty from a session that ran is a product failure and is not judged.
+        if not answers[-1]:
+            checks["plain_reply"], problems = False, ["the answer is empty"]
+        else:
+            turn, text = transcript(user_turns(case), answers)
+            verdict, reason = grade_verdict(
+                judge,
+                root,
+                "plain_reply",
+                agent_structure.PLAIN_REPLY_PROMPT.format(turn=turn, answer=text),
+                agent_structure.PLAIN_REPLY_SCHEMA,
+                lambda found: None
+                if set(agent_structure.PLAIN_REPLY_SCHEMA["required"]) <= set(found)
+                else "the verdict lacks a required field",
+            )
+            checks["plain_reply"], problems = agent_structure.plain_reply(
+                leaked, verdict, rule["plain_reply"]
+            )
+            problems = problems or ([reason] if reason else [])
+        reasons += problems
+    return {"checks": checks, "reasons": reasons, "extra": extra}
+
+
 def play_unit(
     case: dict,
     arm: Path,
@@ -4503,6 +4666,13 @@ def play_unit(
                         and isinstance(c["rows"], list)
                     },
                 }
+    if set(STRUCTURE_CHECKS) & set(rule):
+        outcome = structure_outcome(
+            case, arm, root, vault, record, played, vault_collections, judge=judge, arm_env=arm_env
+        )
+        checks |= outcome["checks"]
+        reasons += outcome["reasons"]
+        extra |= outcome["extra"]
     if "sources_before" in record:
         facts = run_arm_side(arm, root, "sources", vault, arm_env=arm_env)
         saved = session_sources(facts, record["sources_before"])

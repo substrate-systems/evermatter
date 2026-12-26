@@ -58,7 +58,7 @@ without the hook reading a transcript record. A session that never lands work is
 never asked, and an ask answered without a record is not repeated until the next
 landing: an autonomous run with no record would otherwise be blocked at every
 cooldown for as long as it ran. Only a SUCCESSFUL record resets the turn count:
-an unrelated write, a `Saved ->` marker or a failed record leaves the episode
+an unrelated write or a failed record leaves the episode
 pending. When the ask is due it takes that Stop; on every other Stop the
 per-turn capture reminder behaves exactly as before. The hook never records
 anything itself — hooks trigger, agents author.
@@ -92,8 +92,8 @@ of that call — the door unconfigured, a timeout, any error, or the episode
 simply not found yet — falls straight through to the transcript-only
 behaviour above.
 
-Candidate coverage (close-memory-loop 4.1). A successful write or a `Saved ->`
-marker is an attempted capture: it answers that turn's capture reminder and
+Candidate coverage (close-memory-loop 4.1). A successful write is an attempted
+capture: it answers that turn's capture reminder and
 never the episode's coverage. Once a session prepares, dispositions or resumes
 an episode candidate, the hook mirrors that episode's ledger state -- attempted
 leaves, pending items, the input revision it is covered through and its next
@@ -186,12 +186,14 @@ _KB_WRITES = (
     "manage_memory:observations.move",
     "manage_memory:plans.create",
     "manage_memory:plans.rebaseline",
+    "manage_memory:plans.restructure",
     "manage_memory:plans.revise",
     "manage_memory:records.bulk_upsert",
     "manage_memory:records.create",
     "manage_memory:records.discard",
     "manage_memory:records.import",
     "manage_memory:records.rebaseline",
+    "manage_memory:records.restructure",
     "manage_memory:records.refresh_source",
     "manage_memory:records.retract",
     "manage_memory:records.revise",
@@ -227,7 +229,7 @@ EPISODE_ASK = (
 #: episode whose candidates the session prepared, `{next}` its ledger's next step.
 COVERAGE_ASK = (
     "[Evermatter episode coverage] Episode {key} is not covered through its current "
-    "input; its ledger's next step is {next}. A committed note or a Saved marker "
+    "input; its ledger's next step is {next}. A committed note "
     'does not cover it. Read inspect_memory operation="episodes.candidates" and continue: '
     'decide each candidate, resume the routed ones, or make the final pass '
     '(inspect_memory operation="episodes.coverage", then manage_memory operation="episodes.resume" with postcommit=true). Deferred work may '
@@ -728,6 +730,7 @@ def _turn(rows: Iterable[dict]) -> tuple[str, list[dict]]:
     tools: list[dict] = []
     failed_tool_ids: set[str] = set()
     completed_codex_tool_ids: set[str] = set()
+    completed_writes: set[str] = set()
     saved_to_vault: set[str] = set()
     shell_failed_ids: set[str] = set()
     tickets: dict[str, set[str]] = {}
@@ -742,6 +745,8 @@ def _turn(rows: Iterable[dict]) -> tuple[str, list[dict]]:
             data = result.get("data") if result.get("success") is True else result
             if isinstance(data, dict) and data.get("saved_to_vault") is True:
                 saved_to_vault.add(call_id)
+            if isinstance(data, dict) and data.get("outcome") in ("committed", "replayed"):
+                completed_writes.add(call_id)
 
     for obj in rows:
         payload = obj.get("payload")
@@ -831,6 +836,7 @@ def _turn(rows: Iterable[dict]) -> tuple[str, list[dict]]:
     for tool in tools:
         tool_id = tool["id"]
         tool["saved_to_vault"] = bool(tool_id and tool_id in saved_to_vault)
+        tool["committed"] = bool(tool_id and tool_id in completed_writes)
         # A stored file's row names no ticket: it is a save of this turn all the same.
         tool["unsent_ticket"] = bool(tickets.get(tool_id)) and not any(
             proof in tickets[tool_id] or not proof.startswith("upload-") for proof in proven
@@ -943,6 +949,14 @@ def _successful_kb_write(tool: dict) -> bool:
     # Even an up-to-date refresh can have saved the first connection. Only its reply can tell.
     if operation == "records.refresh_source" and tool.get("saved_to_vault") is not True:
         return False
+    # These are the write door's closed restructure operations. Its write-shaped preview has no commit.
+    if operation in ("records.restructure", "plans.restructure"):
+        arguments = tool_input.get("arguments")
+        if isinstance(arguments, dict) and arguments.get("preview") is True:
+            return False
+        # A transcript can have a call without a reply. PostToolUse has already observed its reply.
+        if tool.get("committed") is False:
+            return False
     return tool_input.get("preview") is not True
 
 
@@ -2423,7 +2437,7 @@ def _stop(argv: list[str] | None) -> int:
     typed_turn = (event.typed if event.typed is not None else "typed" in marks) and (
         substantive or not assistant_text.strip()
     )
-    # Before the attempted-capture checks below: a write or a Saved marker
+    # Before the attempted-capture checks below: a committed write
     # answers this turn's reminder, never the episode's coverage, which only
     # a record or the candidate ledger establishes (task 4.1).
     ask = _episode_ask(
@@ -2434,11 +2448,7 @@ def _stop(argv: list[str] | None) -> int:
         marked_record=marked_record,
         typed_turn=typed_turn,
     )
-    saved = (
-        marked_write
-        or any(_successful_kb_write(tool) for tool in tools)
-        or bool(re.search(r"Saved\s*(?:->|→|:)", assistant_text))
-    )
+    saved = marked_write or any(_successful_kb_write(tool) for tool in tools)
     attempted = ask is not None or saved  # one of the two is enough
     if event.turn is not None:
         event.turn.close(counted=typed_turn, saved=saved)

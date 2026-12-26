@@ -204,7 +204,7 @@ def _file_collections(root: Path) -> list[dict[str, Any]]:
         return [{"reason": "files_not_checked", "collection_id": None, "collection": None}]
     found = [{"reason": "file_collection", "collection_id": manifest.collection_id, "collection": manifest.title,
               "path": manifest.path}
-             for manifest in manifests if date_index.effective(manifest) is not None]
+             for manifest in manifests if not manifest.retired and date_index.effective(manifest) is not None]
     # A manifest discovery could not read might hold a plan; the census cannot say it holds none.
     found += [{"reason": "files_not_checked", "collection_id": None, "collection": None, "path": error.path,
                "detail": error.message} for error in unreadable]

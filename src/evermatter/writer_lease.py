@@ -9585,8 +9585,14 @@ class LeaseManager:
                 # A closed reply holds at least its path, so an empty one is a reply that only the portable
                 # receipt kept and the vault no longer proves (`recovered_reply`). The save stands.
                 raise _CommittedResultLost()
+            names = None
+            if response_detail != "legacy":
+                from . import reply_names
+
+                # A queued save's replay resolves its names too: the receipt lookup shows this stored sentence.
+                names = reply_names.resolve(receipt_vault_root, terminal, kwargs)
             projected = project_terminal(
-                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs), names=names,
                 vault_root=projection_root, leaf_reply=_command_field(command, "leaf_reply"),
             )
             return governance_scrubber._trusted_issuance_projection(

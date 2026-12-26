@@ -1464,6 +1464,8 @@ def test_hidden_row_allocation_cannot_change_limited_collection_observations(tmp
                 # store's random identity; field admission derives it without reading rows.
                 for key in ("store_id", "classification_basis"):
                     inspection["field_release_basis"].pop(key)
+                # An entry's inverse can hold values and row keys that this caller may not read, so it gets no history.
+                assert "shape_history" not in inspection
                 observations.append((query, inspection))
         monkeypatch.delenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG")
     assert observations[0] == observations[1] == observations[2]

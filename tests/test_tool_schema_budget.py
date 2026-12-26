@@ -204,6 +204,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
+# `records.restructure` and `plans.restructure` joined the write door, and `add_record` says how to report a row and how to
+# mark a list that the user designed (let-agents-manage-structure). Other words got shorter, so no ceiling moved.
 TOTAL_BUDGET = 43_460
 
 #: Per-tool ceilings for the tools that discovery lists.

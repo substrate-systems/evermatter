@@ -418,6 +418,7 @@ def _warming(session, declared: dict[str, tuple]) -> bool:
 def _readable_fields(session, collection_id: str, declarations: tuple, fields: set[str]) -> tuple[Any, tuple] | None:
     """A collection's admission and those of ``fields`` the caller may read, or None when it shows the caller none.
 
+    A retired collection shows none: its rows are set aside, and a merge left each of them in its successor too.
     The admission never visits the collection's rows: a row the read returns is decided by itself (`_released`).
     """
     try:
@@ -426,6 +427,8 @@ def _readable_fields(session, collection_id: str, declarations: tuple, fields: s
         if error.code == "COLLECTION_NOT_FOUND":
             return None  # a collection the caller may not read is omitted, never reported
         raise
+    if lookup.manifest.retired:
+        return None
     if lookup.plan.item_key_withheld:
         return None  # a row's ref and key would spell a natural key the caller may not read
     readable = {d.dotted: d for d in collections.declared_links(lookup.manifest.schema)

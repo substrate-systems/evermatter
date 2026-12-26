@@ -761,6 +761,21 @@ def test_a_source_is_not_pointed_at_a_closed_file(tmp_path: Path) -> None:
     assert _RUN_VALUES.sub("#", json.dumps(_owner(vaults[0], *call))) != _RUN_VALUES.sub("#", told)
 
 
+def test_a_merge_names_a_closed_collection_as_an_absent_one(tmp_path: Path) -> None:
+    """The second collection of a restructure stands inside its steps, where no path argument names it."""
+    path = PLACES["records"].format("ledger")
+    vaults = _twins(tmp_path, RULES, {rel: data.decode() for rel, data in pages("records", "ledger").items()})
+    calls = [("record_memory", {
+        "action": "restructure", "collection": SHELF, "why": "w", "preview": True,
+        "steps": [{"step": "merge_into", "target": target, "mapping": {}}],
+    }) for target in (path, f"{TITLE} ledger", page_id(path), f"evermatter://memory/{page_id(path)}")]
+    faults = _told(vaults, calls) + _told(vaults, calls, "external")
+    assert not faults, "\n\n".join(faults)
+    (vaults[0] / KB / "_access.yaml").unlink()
+    if mode.store_mode_for_reads(vaults[0]):  # A vault of files refuses every merge.
+        assert all("__error__" not in (answer := _owner(vaults[0], *call)) for call in calls), answer
+
+
 def test_a_relation_of_a_closed_page_is_not_accepted(tmp_path: Path) -> None:
     """The pages have no id, so the queue answers without a running service."""
     closed = {f"{NOTES}/Closed/tide.md": _page("Tide", f"{SECRET}\n\n## Relations\n\nSee [[filler-orchard]].", type="insight")}

@@ -356,6 +356,7 @@ CALLS: tuple[Call, ...] = (
         "expected_container_hash": _guards(door, "records")["expected_container_hash"], "rows": [_record_values()], "why": "w"}),
     _collection("record_memory", "revise", lambda door: {
         **_guards(door, "records"), "manifest_text": _manifest(door, "records").replace("label: Subject", "label: Matter"), "why": "w"}),
+    _collection("record_memory", "restructure", lambda door: {"steps": [{"step": "retitle", "title": "Renamed"}], "why": "w"}),
     _collection("record_memory", "find_title", lambda door: {"title": "Sample"}, store_only="TITLE_LOOKUP_UNSUPPORTED"),
     Call("record_memory", "validate", "manifest_path", ("records",), lambda door: {
         "manifest_text": stored(door.vault, _records_manifest()), "manifest_path": f"{door.folder('records')}/New/_collection.md"}),
@@ -370,6 +371,7 @@ CALLS: tuple[Call, ...] = (
     _collection("plan_memory", "rebaseline", lambda door: {**_guards(door, "plans"), "acknowledged_gap_codes": [], "why": "w"}, "RECORD_AUDIT_GAP"),
     _collection("plan_memory", "revise", lambda door: {
         **_guards(door, "plans"), "manifest_text": _manifest(door, "plans").replace(TITLE, "Renamed"), "why": "w"}),
+    _collection("plan_memory", "restructure", lambda door: {"steps": [{"step": "retitle", "title": "Renamed"}], "why": "w"}),
     _collection("plan_memory", "validate", lambda door: {"manifest_text": _manifest(door, "plans")}),
     Call("plan_memory", "validate", "manifest_path", ("plans",), lambda door: {
         "manifest_text": stored(door.vault, _plans_manifest()), "manifest_path": f"{door.folder('plans')}/New/_collection.md"}),

@@ -1987,6 +1987,9 @@ def _collection_candidates(
     plans: list[_Candidate] = []
     failed: list[str] = []
     for manifest, rel, stored in discovered:
+        # A retired collection is set aside: neither its anchor nor its Planning items are offered.
+        if getattr(manifest, "retired", False):
+            continue
         profile = str(getattr(manifest, "semantic_profile", "") or "")
         if profile == "records":
             records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
@@ -2567,7 +2570,7 @@ def publish_collection_manifests(
     one — so the generations either side of a rebuild are not comparable and
     the old ones are not evidence about anything.
     """
-    entry = tuple(manifests)
+    entry = _live(manifests)
     key = _vault_key(vault_root)
     identity = sidecar_identity(token)
     with _MANIFEST_REGISTRY_LOCK:
@@ -2591,6 +2594,11 @@ def publish_collection_manifests(
         _MANIFEST_REGISTRY.move_to_end(key)
         while len(_MANIFEST_REGISTRY) > MANIFEST_REGISTRY_VAULTS:
             _MANIFEST_REGISTRY.popitem(last=False)
+
+
+def _live(manifests: Iterable[Any]) -> tuple[Any, ...]:
+    """`manifests` less each retired collection, by its one lifecycle flag: recall offers none of them."""
+    return tuple(manifest for manifest in manifests if not getattr(manifest, "retired", False))
 
 
 def published_collection_manifests(
@@ -2641,6 +2649,13 @@ def within_request_budget() -> Iterator[None]:
 
 
 def collection_manifests(
+    vault_root: Path, generation: int, *, token: Sequence[int] | None = None
+) -> tuple[Any, ...]:
+    """The live manifests activation reads (`_live`): a set that no publish filtered is filtered here."""
+    return _live(_collection_manifests(vault_root, generation, token=token))
+
+
+def _collection_manifests(
     vault_root: Path, generation: int, *, token: Sequence[int] | None = None
 ) -> tuple[Any, ...]:
     """The manifests activation reads, without enumerating a single directory.

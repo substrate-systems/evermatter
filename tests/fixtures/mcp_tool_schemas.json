@@ -139,7 +139,7 @@
     }
   },
   "add_record": {
-    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add what happened or is tracked. Plans: add_plan_item. If no collection fits, use new_collection. Keep the user's words, proposals and outside claims in separate fields. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. Report what you kept in the user's words. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -154,7 +154,7 @@
         },
         "new_collection": {
           "additionalProperties": false,
-          "description": "Make a collection from this row. If the row belongs to a row of an existing collection (a batch of a recipe), set references so they link.",
+          "description": "Make a collection from this row; references link to a parent.",
           "properties": {
             "natural_key": {
               "description": "The fields that tell two rows apart, such as item and date.",
@@ -170,6 +170,14 @@
               },
               "type": "object",
               "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}."
+            },
+            "origin": {
+              "enum": [
+                "user_choice",
+                "user_design"
+              ],
+              "type": "string",
+              "description": "user_design: the user named the fields."
             }
           },
           "required": [
@@ -910,7 +918,7 @@
     }
   },
   "manage_memory": {
-    "description": "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, connections, media, or collection and plan structure when no other tool fits. Pull new items from a connected service such as a listening history, or send a list to one (records.refresh_source, records.deliver_list). Preview with the matching inspect_memory operation.",
+    "description": "Change files (including skill pages and references), schema, sharing, imports, repairs, connections, media, or list and plan structure. Pull or send lists with records.refresh_source or records.deliver_list. Preview with inspect_memory, or set preview on a restructure.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -922,6 +930,7 @@
             "records.bulk_upsert",
             "records.discard",
             "records.revise",
+            "records.restructure",
             "records.rebaseline",
             "records.save_view",
             "records.import",
@@ -929,6 +938,7 @@
             "records.deliver_list",
             "plans.create",
             "plans.revise",
+            "plans.restructure",
             "plans.rebaseline",
             "imports.save_manifest",
             "imports.copy_as_sources",

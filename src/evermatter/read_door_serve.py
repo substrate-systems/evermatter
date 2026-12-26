@@ -17,6 +17,9 @@ began under is compared before the reply leaves (``_recheck``), and a caller wit
 Every other end is a ``Pass``: the worker answers, and nothing is recorded here. Three things that decide a release are
 kept from one request to the next (``_forget``, design D10): the access rules while the access file has a fault, when
 every read is the worker's, the names of the vault's files, and the list of its private files.
+
+The engine does not know that a collection can be retired, and answers one like any other. So while the store holds a
+retired collection, every read is the worker's (``_require_none_retired``).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import sqlite3
 import threading
 import time
 import urllib.error
@@ -215,6 +219,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     from .working_set_heat import _observed_client
 
     started = time.monotonic()
+    if not attempt.rehearsal:  # One names nothing and leaves nothing, and without it the door would not open again.
+        _require_none_retired(root)
     _forget(root)
     records, search, recall = (command.name == name for name in (
         "record_memory", read_door_search.COMMAND, read_door_recall.COMMAND))
@@ -237,7 +243,9 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             companions.request_byte_proofs(),
             _store_view(root) if records and paths else _owned_pages(root),
         ):
-            with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
+            with published_admission.deciding(own=True), nullcontext() if records else _page_view(root) as reader:
+                if not attempt.rehearsal:  # A collection can have been retired between the first look and the engine's.
+                    _require_none_retired(root, reader)
                 withheld = (_withheld(root, paths, whole=records) if asks is None
                             else asks.withheld(root, answer))
                 replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
@@ -397,6 +405,21 @@ def _recheck(attempt: read_door.Attempt, held: _Held, root: Path) -> None:
         raise Pass("governance_moved")
     if attempt.remaining_ms() <= 0:
         raise Pass("budget")
+
+
+def _require_none_retired(root: Path, reader: sqlite3.Connection | None = None) -> None:
+    """Pass while a collection of the store is retired, and where nobody can tell. ``reader`` is one that is open anyway."""
+    from .collection_store import connection, retirement
+    from .structured_collections import CollectionError
+
+    try:
+        retired = retirement.any_retired(root, reader)
+    except connection.CollectionStoreError:
+        raise Pass("store_closed") from None
+    except (sqlite3.Error, OSError, CollectionError):
+        raise Pass("collections_unread") from None
+    if retired:
+        raise Pass("collection_retired")
 
 
 def _coverage(root: Path, reply: dict[str, Any], arguments: dict[str, Any]) -> dict[str, Any]:
@@ -577,19 +600,22 @@ def _owned_pages(root: Path) -> Iterator[None]:
 
 
 @contextmanager
-def _page_view(root: Path) -> Iterator[None]:
+def _page_view(root: Path) -> Iterator[sqlite3.Connection | None]:
     """Decide the release of a page and of every page that it links over one opened store, as a request of the worker
-    does. Otherwise each of them opens the store again."""
+    does. Otherwise each of them opens the store again. Gives the store's reader, or None for a vault in files."""
     from .collection_store import connection
     from .vault_store import mode, read
 
+    reader = None
     with ExitStack() as held:
         try:
             if mode.store_mode_for_reads(root):
-                held.enter_context(read.pinned(root, held.enter_context(read.snapshot(root))))
+                view = held.enter_context(read.snapshot(root))
+                held.enter_context(read.pinned(root, view))
+                reader = view.connection
         except connection.CollectionStoreError:
             raise Pass("store_closed") from None
-        yield
+        yield reader
 
 
 def _tool(command: str) -> str:

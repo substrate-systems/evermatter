@@ -8644,10 +8644,12 @@ def _access_config_absent(root: Path) -> bool:
     return False
 
 
-def _name_committed_file_item(
-    root: Path, result: dict[str, Any], path: str, version: str,
-) -> dict[str, Any]:
-    """Use the exact ordinary file image when the vault has no access configuration."""
+def committed_item_title(root: Path, path: str, version: str) -> str | None:
+    """The title in the exact ordinary file image at `version`, when the vault has no access configuration.
+
+    None where any of that cannot be proved. The caller has already found that the path is released in full
+    under an empty governance policy.
+    """
     from .. import document_containers, record_formats, runtime_resources
 
     # Leave the delivery reserve alone. The held file open and guard recheck do not retry.
@@ -8660,10 +8662,10 @@ def _name_committed_file_item(
             if (not _access_config_absent(root)
                     or reserved_paths.classify_logical(path).disposition != reserved_paths.PathDisposition.ORDINARY
                     or raw_protection.marked(path) or document_containers.in_payload_tree(path)):
-                return result
+                return None
             raw, guard = vault._read_bounded_guarded_snapshot(root, path, record_formats._MAX_ITEM_BYTES)
             if guard.expected_content_hash != version:
-                return result
+                return None
             with runtime_resources.parser_preparation(
                 len(raw), limit_bytes=record_formats._MAX_ITEM_BYTES, check=check,
             ) as preparation:
@@ -8673,15 +8675,23 @@ def _name_committed_file_item(
                     root / path, 0, root, content=raw, resolved_relative=path,
                 )
             if page is None or not page.frontmatter_valid or "container_member" in page.frontmatter:
-                return result
+                return None
             if any(bridges.parse_bridge_frontmatter(page.frontmatter)):
-                return result
-            named = _name_receipt_title(result, path, page.title)
+                return None
+            title = page.title
             guard.recheck(root)
             check()
-            return named if _access_config_absent(root) else result
+            return title if _access_config_absent(root) else None
     except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - optional prose cannot refuse a commit
-        return result
+        return None
+
+
+def _leads_with(result: Mapping[str, Any], paths: Sequence[str]) -> bool:
+    """Whether the summary still names `paths`. A reply composed with the user's names holds no path to replace."""
+    from ..mutation_terminal import _lead
+
+    summary = result.get("user_summary")
+    return isinstance(summary, str) and bool(paths) and _lead("", paths) in summary
 
 
 def _name_receipt_title(result: dict[str, Any], path: str, title: str | None) -> dict[str, Any]:
@@ -8713,10 +8723,11 @@ def _name_committed_store_row(writer: Any, payload: Mapping[str, Any], result: d
     A collection the store does not hold keeps its summary, so a file collection is named by its file.
     """
     from ..collection_store import receipt_names
+    from ..mutation_terminal import UNNAMED_ROW
 
     paths, collection, key = payload.get("paths"), result.get("collection_id"), result.get("item_key")
-    if (not isinstance(result.get("user_summary"), str) or not isinstance(paths, list) or not paths
-            or not all(isinstance(path, str) for path in paths)
+    if (not isinstance(paths, list) or not all(isinstance(path, str) for path in paths)
+            or not _leads_with(result, paths)
             or not isinstance(collection, str) or not isinstance(key, str)):
         return result
     version = result.get("after_item_hash")
@@ -8730,7 +8741,7 @@ def _name_committed_store_row(writer: Any, payload: Mapping[str, Any], result: d
         log.warning("receipt names unreadable for collection %s: %s", collection, type(error).__name__)
     if not owned:
         return result
-    return _rename_receipt_subject(result, paths, f" {label or 'a row'}" + (f" in {title}" if title else ""))
+    return _rename_receipt_subject(result, paths, f" {label or UNNAMED_ROW}" + (f" in {title}" if title else ""))
 
 
 @_at_release_boundary
@@ -9606,6 +9617,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "update": "mutation",
         "retract": "mutation",
         "revise": "mutation",
+        "restructure": "mutation",
         "rebaseline": "mutation",
         "discard": "mutation",
         # `import_request.mode` decides: preview and status read, while start
@@ -9642,6 +9654,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "update": "mutation",
         "triage": "mutation",
         "revise": "mutation",
+        "restructure": "mutation",
         "rebaseline": "mutation",
         "history": "structure",
     },
@@ -15399,7 +15412,7 @@ def filter_withheld_entries(
         paths, version = filtered.get("paths"), filtered.get("after_item_hash")
         if (isinstance(paths, list) and len(paths) == 1 and isinstance(paths[0], str)
                 and isinstance(version, str) and _is_markdown_path(paths[0])
-                and isinstance(filtered.get("user_summary"), str)
+                and _leads_with(filtered, paths)
                 and isinstance(filtered.get("item_key", filtered.get("plan_id")), str)):
             path = paths[0]
             decision = decisions_by_path.get(path)
@@ -15407,7 +15420,7 @@ def filter_withheld_entries(
                     and decision.level == LEVEL_FULL and not decision.release_strip):
                 # The ordinary path decision is already complete. The receipt binds the exact title bytes,
                 # so a replay needs no current manifest recipe and a SQLite row token cannot pass.
-                filtered = _name_committed_file_item(vault_root, filtered, path, version)
+                filtered = _name_receipt_title(filtered, path, committed_item_title(vault_root, path, version))
     if (
         isinstance(payload, Mapping)
         and {"items", "summary", "shown", "total", "truncated", "note"}.issubset(payload)

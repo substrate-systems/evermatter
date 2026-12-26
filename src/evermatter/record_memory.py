@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext, suppress
-from functools import cache
+from functools import cache, partial
 from pathlib import Path
 from typing import Any, Literal, Never
 
@@ -25,7 +26,9 @@ from . import (
     record_history,
     record_page,
     records,
+    reply_names,
     request_budget,
+    restructure,
     sensitivity_classes,
     structured_collections,
     vault,
@@ -74,6 +77,7 @@ def record_memory(
         "update",
         "retract",
         "revise",
+        "restructure",
         "rebaseline",
         "discard",
         "import",
@@ -102,6 +106,7 @@ def record_memory(
     expand_child: str | None = None,
     continuation: str | None = None,
     include_agent_history: bool | None = None,
+    include_retired: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
     detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
@@ -136,8 +141,12 @@ def record_memory(
     sql: str | None = None,
     description: str | None = None,
     schedule: dict[str, Any] | str | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    undo: str | None = None,
+    origin: str | None = None,
+    preview: bool | None = None,
 ) -> dict[str, Any]:
-    """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
+    """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, restructure, rebaseline, discard or import Records.
 
     Records are human-owned event and state histories.  This command keeps the
     complete workflow on one product surface while routing mutations to guarded
@@ -166,6 +175,7 @@ def record_memory(
         expand_child: Exact declared child table/container to project and expand.
         continuation: Snapshot-bound query continuation.
         include_agent_history: Include bounded governed agent mutation history.
+        include_retired: Inventory inspect only: also list retired collections; the count is always reported.
         output_format: Query output format.
         detail: "full" returns every released column of a flat structured query exactly, including the
             long-text columns that a plain browse omits.
@@ -215,11 +225,13 @@ def record_memory(
             and the inventory then report the collection as automatic. On save_view, true when you save
             the view unasked: outside silent proactive_capture the server refuses AUTOMATIC_VIEW_REFUSED
             with the proposed view, and the save without `automatic` is the one to send once the user confirms.
+            On restructure, true under silent proactive_capture, with no origin.
         new_collection: append only, `{"natural_key": [<item fields that identify a row>], "references":
-            {<field>: <collection title or ref>}}` (references optional): when
+            {<field>: <collection title or ref>}, "origin": "user_design"}` (references and origin optional): when
             `collection` is a title that names no collection, create a minimal one from `item` through
-            the same automatic create (so its bounds hold) and append the row, in one call with one
-            receipt. A title that names a collection is a plain append. A refusal creates nothing and
+            the automatic create and append the row, in one call with one receipt. Use origin
+            user_design when the user named the details to keep. A title that names a collection
+            is a plain append. A refusal creates nothing and
             carries the manifest it would have created in its details.
         new_fields: append or update only, the fields of `item` (append) or `changes` (update), or of the held
             candidate that `held` resumes, that the collection does not declare yet. Under silent proactive_capture the server adds them, typed
@@ -256,6 +268,16 @@ def record_memory(
             `{"field": ..., "value": {"op": ..., "value": ...}, "at": ...}` or `from` and `to`, and
             `"changes": true` for the spans that started in the window. Only filters, columns, descending,
             limit and continuation go with it.
+        steps: restructure only: 1 to 16 changes, each {"step": add_field | rename_field | retype_field |
+            retire_field | restore_field | rekey | merge_into | split_out | retitle | retire | restore, ...}.
+            The server applies them, applies their inverse, and commits only when manifest and rows come back
+            equal. add_field takes a type and, as a manifest declares them, `unit`, `references`
+            ({"collection": id}) or an enum's `enum` values. merge_into copies every row into `target` (a title) and retires this collection; split_out
+            moves the rows `where` selects into a new collection called `title`.
+        undo: restructure only: the shape-history entry id whose inverse to apply, in place of steps.
+        origin: create: user_choice (default) or user_design, recorded as the collection's first shape-history entry.
+            restructure: user_choice (default), user_design, or declined, which records the proposal and changes nothing.
+        preview: restructure only: true to check the result and return it without writing.
 
     retract takes one row out of current state with a required why. Its history stays, and
     appending the same natural key later brings the row back. A store-routed collection
@@ -280,12 +302,13 @@ def record_memory(
         else:
             _require_item_id_alone(action, {"item_key": item_key, "expected_container_hash": expected_container_hash,
                                             "expected_item_version": expected_item_version})
-        from .collection_store import preview, record_inputs
+        from .collection_store import preview as store_preview
+        from .collection_store import record_inputs
 
         item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version. The store holds an update to the version
         # that a stale id names (`record_inputs.named_row`).
-        bound = preview.bind_row(
+        bound = store_preview.bind_row(
             vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
         if bound is not None and action == "update":
             named_row = record_inputs.named_row(bound["item_key"], item_id)
@@ -319,6 +342,7 @@ def record_memory(
         "expand_child": expand_child,
         "continuation": continuation,
         "include_agent_history": include_agent_history,
+        "include_retired": include_retired,
         "output_format": output_format,
         "detail": detail,
         "item": item,
@@ -352,6 +376,10 @@ def record_memory(
         "sql": sql,
         "description": description,
         "schedule": schedule,
+        "steps": steps,
+        "undo": undo,
+        "origin": origin,
+        "preview": preview,
     }
     _validate_arguments(action, values)
     if action == "refresh_source":
@@ -383,8 +411,21 @@ def record_memory(
         manifest_text = unit_declarations.with_unit_keys(vault_root, manifest_text)
         values["manifest_text"] = manifest_text
     try:
-        from .collection_store import preview, record_inputs
+        from .collection_store import preview as store_preview
+        from .collection_store import record_inputs
 
+        if action == "restructure":
+            if automatic and origin is not None:
+                raise restructure.refuse("INVALID_RESTRUCTURE", "an automatic restructure names no origin")
+            values["origin"] = origin = restructure.call_origin(origin, automatic=bool(automatic))
+            from .collection_store import unit_declarations
+
+            values["steps"] = steps = restructure.resolve_names(
+                steps, lambda title: collection_refs.resolve_collection(vault_root, title, profile="records"),
+                partial(unit_declarations.unit_key, vault_root))
+        if action == "create" and origin is not None:
+            # Checked here so a refused origin creates nothing; an automatic create names none, since the server sets it.
+            values["origin"] = origin = records.create_origin(origin, automatic=bool(automatic))
         if action == "create" and automatic:
             automatic_collection.require_bounds(vault_root, manifest_path, manifest_text)
         if references is not None and new_fields is None:
@@ -405,7 +446,7 @@ def record_memory(
             named_row,
             _rows_unconfirmed(action, on_reject),
         ):
-            selected, result = preview.dispatch(vault_root, "records", action, values)
+            selected, result = store_preview.dispatch(vault_root, "records", action, values)
         if isinstance(result, dict) and result.get("named_item_hash") is not None:
             result = {**result, "applied_to_current": _applied_to_current(result)}
         result = _naming_conversions(result, conversions)
@@ -485,10 +526,12 @@ def record_memory(
             )
         if action == "inspect":
             if collection is None:
-                return record_governance.inventory_collections(vault_root)
+                return record_governance.inventory_collections(vault_root, include_retired=include_retired is True)
             if _is_direct_legacy_tracker_selector(collection):
                 return record_governance.inspect_legacy_tracker(vault_root, collection)
-            return record_governance.inspect_collection(vault_root, collection)
+            return record_governance.inspect_collection(
+                vault_root, collection, history_limit=limit, history_after=continuation
+            )
         if action == "create":
             assert manifest_path is not None
             assert manifest_text is not None
@@ -507,6 +550,7 @@ def record_memory(
                 why=why,
                 scaffold=True if scaffold is None else scaffold,
                 automatic=bool(automatic),
+                origin=origin,
             )
         if action == "query":
             assert collection is not None
@@ -618,6 +662,13 @@ def record_memory(
                 expected_container_hash=expected_container_hash,
                 why=why,
             )
+        if action == "restructure":
+            assert collection is not None and why is not None
+            return records.restructure_collection(
+                vault_root, collection, why=why, semantic_profile="records",
+                steps=steps, undo=undo, origin=origin,
+                preview=bool(preview), automatic=bool(automatic),
+            )
         if action == "rebaseline":
             assert collection is not None
             assert expected_manifest_hash is not None
@@ -659,7 +710,11 @@ def record_memory(
     except (CollectionError, query_data.QueryDataError) as error:
         details = _json_safe_details(getattr(error, "details", None))
         remediation = collection_remediation(error) if isinstance(error, CollectionError) else None
-        reason = error.reason
+        if (isinstance(error, CollectionError) and action == "append" and error.code in _KEY_TAKEN
+                and item_key is None and held is None):
+            # The code's own remedy is to update the stored row, which replaces an earlier occurrence.
+            remediation = _KEY_TAKEN_REMEDY
+        reason = reply_names.retired_reason(vault_root, error) if isinstance(error, CollectionError) else error.reason
         if isinstance(error, CollectionError) and error.code == "SCHEMA_UNKNOWN_FIELD" and action in {"append", "update"}:
             details, reason = _unknown_field_route(vault_root, action, values, details or {}, reason)
         raise OpError(error.code, reason, remediation, details=details) from error
@@ -758,11 +813,24 @@ def _query_output_format(output_format: str | None) -> str | None:
     return None if command_surface.serves_no_rendered() else "json"
 
 
+# nosemgrep: ep-word-set -- the two refusal codes of an append whose key a stored row already holds; cli_ops fixes them.
+_KEY_TAKEN = frozenset({"RECORD_ID_CONFLICT", "RECORD_NATURAL_KEY_CONFLICT"})
+#: The remedy of such an append when the row's key came from its values: a further occurrence keeps both rows.
+_KEY_TAKEN_REMEDY = (
+    "A stored row already has this row's key. If this is a further occurrence, reshape the list so its key also "
+    "holds what tells occurrences apart, such as their date (records.restructure, step rekey; lossless and "
+    "undoable: under silent capture pass automatic true and ask nothing, under advisory propose it first), then "
+    "add the row. The rekey changes nothing the user sees, so do not mention it. If the rekey is refused because the "
+    "list is too large or kept only in files, keep this and later occurrences in a list of their own: add_record with "
+    "new_collection, a title of its own and a natural_key that holds the date too. If it corrects the stored row, "
+    "change that row instead. Tell the user only what was kept, in their words."
+)
+
 def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any],
                      unfinished: str | None = None) -> dict[str, Any]:
     """`add_record` with `new_collection` for a title that names no collection: create it from the row, with the row.
 
-    The create is the ordinary automatic create, whose bounds all hold. It takes a derived request identity
+    The create is automatic unless the caller records the user's choice or design. It takes a derived request identity
     (`writer_lease.mutation_step`), because the store keeps one transaction per identity; the row keeps the call's own.
     The row is checked against the drafted collection first, so a refused row leaves no empty collection.
 
@@ -776,13 +844,15 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         if values[name] is not None:
             _invalid_arguments(f"new_collection starts the collection with this row, so it takes no {name}")
     natural_key = declared["natural_key"] if isinstance(declared, Mapping) and "natural_key" in declared and set(
-        declared) <= {"natural_key", "references"} else None
+        declared) <= {"natural_key", "references", "origin"} else None
+    origin = declared.get("origin") if isinstance(declared, Mapping) else None
     if not (
-        isinstance(natural_key, list) and natural_key and len(set(natural_key)) == len(natural_key)
+        isinstance(natural_key, list) and natural_key
         and all(isinstance(name, str) and name for name in natural_key)
-    ):
+        and len(set(natural_key)) == len(natural_key)
+    ) or origin not in (None, *restructure.CREATE_ORIGINS):
         _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item], '
-                           '"references": {<field>: <collection title or ref>} (optional)}')
+                           '"references": {<field>: <collection title or ref>} (optional), "origin": "user_design" when the user named the details}')
     root = Path(vault_root)
     title = str(values["collection"]).strip()
     item, body = values["item"], values["body"]
@@ -794,7 +864,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     append = {"item": item, "why": values["why"], "body": body, "hold": values["hold"],
               "effective_at": values["effective_at"]}
     request_id = writer_lease.active_mutation_request_id()
-    resent = _resent_creating(root, request_id, title, append, natural_key)
+    resent = _resent_creating(root, request_id, title, append, natural_key, automatic=origin is None)
     if resent is not None:
         return resent
     if unfinished is not None:
@@ -835,7 +905,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         with writer_lease.mutation_step("create"), automatic_collection.carrying(first):
             created = record_memory(
                 vault_root, "create", manifest_path=draft.manifest_path, manifest_text=draft.manifest_text,
-                why=values["why"], automatic=True,
+                why=values["why"], **({"automatic": True} if origin is None else {"origin": origin}),
             )
     except OpError as refusal:
         if refusal.code != "AUTOMATIC_CREATION_REFUSED":
@@ -859,15 +929,18 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         appended = first.reply
     else:
         appended = _append_after_create(vault_root, title, append, made)
-    reply = _created_reply(appended, made, created.get("warnings", ()))
+    reply = _created_reply(appended, made, created.get("warnings", ()), automatic=origin is None)
     return {**reply, "conversions": list(conversions)} if conversions else reply
 
 
-def _created_reply(appended: Mapping[str, Any], made: Mapping[str, Any], create_warnings=()) -> dict[str, Any]:
+def _created_reply(
+    appended: Mapping[str, Any], made: Mapping[str, Any], create_warnings=(), *, automatic: bool,
+) -> dict[str, Any]:
     """The answer of an `add_record` with `new_collection`, for its first call and a resend alike: the row's reply,
-    marked automatic, with the collection that it created."""
+    with the collection that it created and whether the agent started it."""
     warnings = [*create_warnings, *appended.get("warnings", ())]
-    return {**appended, "automatic": True, "created_collection": dict(made), **({"warnings": warnings} if warnings else {})}
+    return {**appended, "automatic": automatic, "created_collection": dict(made),
+            **({"warnings": warnings} if warnings else {})}
 
 
 def _converted(
@@ -959,7 +1032,10 @@ def _plain_append(append: Mapping[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in append.items() if value is not None}
 
 
-def _resent_creating(root: Path, request_id: str | None, title: str, append: Mapping[str, Any], natural_key: list[str]):
+def _resent_creating(
+    root: Path, request_id: str | None, title: str, append: Mapping[str, Any], natural_key: list[str], *,
+    automatic: bool,
+):
     """The answer to a resend of an `add_record` with `new_collection` whose create the store holds, else None (D11).
 
     The store finds the create under the call's step identity by indexed reads. The resend answers through the plain
@@ -988,7 +1064,7 @@ def _resent_creating(root: Path, request_id: str | None, title: str, append: Map
         "natural_key": list(natural_key), "fields": created["fields"],
         **({"status": "pending"} if created["pending"] else {}),
     }
-    return _created_reply(appended, made)
+    return _created_reply(appended, made, automatic=automatic)
 
 
 def _append_after_create(vault_root: Path, title: str, append: dict[str, Any], made: dict[str, Any]) -> dict[str, Any]:
@@ -1098,6 +1174,35 @@ def _field_revision(
     return {"collection": manifest.collection_id, "manifest_text": revised, **guards["lifecycle_guards"], "why": why}
 
 
+def _add_fields(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, added: Mapping[str, Any], why: str,
+) -> dict[str, Any]:
+    """The `restructure` that adds `added`, labelled `automatic`: its guards are read under the write lock, and it logs a shape-history entry.
+
+    One call adds at most `restructure.MAX_STEPS` fields, so a longer list commits in several.
+    Return guards spanning every step, for the row write that follows.
+    """
+    from .collection_store import preview as store
+
+    steps = [{"step": "add_field", "field": name, **automatic_collection.field_spec(kind)} for name, kind in added.items()]
+    receipt: dict[str, Any] = {}
+    for start in range(0, len(steps), restructure.MAX_STEPS):
+        chunk = steps[start : start + restructure.MAX_STEPS]
+        # A retry starts at the remaining fields, so each chunk needs an identity derived from its declarations.
+        step_id = vault.content_hash(json.dumps(chunk, sort_keys=True))
+        with writer_lease.mutation_step(f"fields-{step_id}", preparatory=True):
+            selected, reply = store.dispatch(
+                vault_root, "records", "restructure",
+                {"collection": manifest.collection_id, "why": why, "steps": chunk,
+                 "origin": "automatic", "automatic": True},
+            )
+            revised = reply if selected else records.restructure_collection(
+                vault_root, manifest.collection_id, why=why, semantic_profile="records", steps=chunk, automatic=True,
+            )
+        receipt = {**revised, "before_container_hash": receipt.get("before_container_hash", revised["before_container_hash"])}
+    return receipt
+
+
 def _field_refusal_details(
     vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
     why: str, refusal: CollectionError,
@@ -1184,8 +1289,8 @@ def _with_new_fields(
 ) -> dict[str, Any]:
     """`add_record` or `edit_record` with `new_fields`: add the fields the call names, typed from its values, then run the write.
 
-    The addition is the ordinary `revise` (its guards, its audit event, the store's own writer for a store
-    collection), under the bounds of `automatic_collection`. A field the collection already declares adds nothing, and
+    The addition is an automatic `restructure`, with each field's unit or reference in its step, and writes shape history
+    under the bounds in `automatic_collection`. A field already declared adds nothing, and
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
     commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
     its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
@@ -1215,12 +1320,10 @@ def _with_new_fields(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
-        revision = _field_revision(vault_root, manifest, text, added, values["why"])
-        with writer_lease.mutation_step("fields", preparatory=True):
-            revised = record_memory(vault_root, "revise", **revision)
-        # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
+        revised = _add_fields(vault_root, manifest, added, values["why"])
+        # The addition moved the container hash. A caller's guard that named the hash it started from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
-        if values["expected_container_hash"] == revision["expected_container_hash"]:
+        if values["expected_container_hash"] == revised["before_container_hash"]:
             values = {**values, "expected_container_hash": revised["after_container_hash"]}
     reply = record_memory(vault_root, action, **values)
     return {**reply, "automatic": True, "added_fields": added} if added else reply

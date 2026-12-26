@@ -616,7 +616,7 @@ def test_the_copyable_instruction_blocks_have_no_room_for_the_clause() -> None:
 
     `test_personal_baseline_contract.py` caps every copyable instruction block at
     1,500 bytes, because that is the custom-instruction field they are pasted
-    into. The prominent blocks sit at 1,488 and 1,473 — 12 and 27 bytes of
+    into. The prominent blocks sit at 1,491 and 1,476 — 9 and 24 bytes of
     headroom — so no wording of this clause (about 190 bytes) fits, and the only way to make one
     fit is to shorten a capture class that is already there. That is precisely
     the move a KB failure note records as having silently dropped the
@@ -652,10 +652,12 @@ def test_the_copyable_instruction_blocks_have_no_room_for_the_clause() -> None:
     # compact, instead of bootstrap(profile="compact") (-9 bytes), giving 1480/1465.
     # 2026-12-18, name-the-serving-vault: the narration line relays a write's user_summary with
     # the vault name instead of "Saved -> <title>" (+8 bytes), giving 1488/1473.
-    assert sizes == {"maximal": 1488, "balanced": 1473}, sizes
+    # Agent-managed structure narrows confirmed merges and structural changes to Entity merges and page curation.
+    assert sizes == {"maximal": 1491, "balanced": 1476}, sizes
     # The maximal block keeps real headroom under the cap: the additive
-    # entity-creation wording (ruling R1) was folded in, not appended.
-    assert 1500 - sizes["maximal"] >= 11, sizes
+    # entity-creation wording (ruling R1) was folded in, not appended. The rename
+    # took 8 of the 16 bytes this rule kept, and the exact pin above catches any growth.
+    assert 1500 - sizes["maximal"] >= 8, sizes
     assert all(1500 - size < 100 for size in sizes.values()), sizes
 
 

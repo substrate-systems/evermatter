@@ -466,9 +466,9 @@ def read(session, vault_root: Path, day: _Day, *, census_cap: int | None = None,
 
 
 def _admit(session, reading: Reading, collection_id: str, *, census: bool):
-    """The collection's admission, or None when it is gone or refused; a refusal is named as a gap."""
+    """The collection's admission, or None when it is gone, retired or refused; a refusal is named as a gap."""
     try:
-        return session.admit_lookup(collection_id, visit_rows=False)
+        lookup = session.admit_lookup(collection_id, visit_rows=False)
     except QueryError as error:
         if census and error.code in STOPS:
             # The session stopped, not this collection: the census never calls it busy.
@@ -476,6 +476,8 @@ def _admit(session, reading: Reading, collection_id: str, *, census: bool):
         if error.code != "COLLECTION_NOT_FOUND":
             reading.gaps.append(Gap(_refusal_bucket(error), collection_id))
         return None
+    # A retired collection is set aside, so its rows are due nowhere and its absence is no gap.
+    return None if lookup.manifest.retired else lookup
 
 
 def _declares_follow_up(manifest) -> bool:

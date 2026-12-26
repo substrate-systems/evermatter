@@ -29,6 +29,7 @@ RECORD_ACTIONS = (
     "update",
     "retract",
     "revise",
+    "restructure",
     "rebaseline",
     "save_view",
     "discard",

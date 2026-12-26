@@ -29,6 +29,7 @@ from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
 from test_record_words import assert_same_result, identity, manifest
 from test_records_bulk_upsert import EVIDENCE, _evidence
+from test_restructure import make_store_work
 
 from evermatter import (
     foreground_priority,
@@ -151,6 +152,25 @@ def test_which_fields_are_indexed_and_which_of_them_name_the_row(tmp_path):
     for declared, titled in ((text, False), (looked_up, True), (presented, True)):
         parsed = structured_collections.parse_manifest_bytes(tmp_path, path("Gear"), declared.encode())
         assert index.indexable_fields(parsed) == [("note", False), ("maker", True), ("title", titled)]
+
+
+def test_a_retired_field_and_a_retired_collection_are_found_by_no_word_until_they_are_restored(world):
+    """Catches a recall that offers a row for a value nobody sees any more, or a row of a collection that was set aside."""
+    gear = declare(world, "gear")
+    fill(world, gear, GEAR)
+    work = make_store_work(world.store, created=False, collection_id=gear)
+
+    def found() -> tuple[int, int]:
+        assert index.run_pass(world.root)
+        return len(hits(world, "kelvo")), len(hits(world, "zordan"))
+
+    assert found() == (2, 1)
+    for steps, expected in (
+        ([{"step": "retire_field", "field": "note"}], (2, 0)), ([{"step": "restore_field", "field": "note"}], (2, 1)),
+        ([{"step": "retire"}], (0, 0)), ([{"step": "restore"}], (2, 1)),
+    ):
+        work.restructure(steps=steps)
+        assert found() == expected, steps
 
 
 # ------------------------------------------------------------------ what a pass reads

@@ -46,18 +46,27 @@ def owns(writer, collection_id: str) -> bool:
 
 
 def receipt_names(writer, collection_id: str, item_key: str, after_item_hash: str | None) -> tuple[str | None, str | None]:
-    """The collection title and the row label this caller may read, each None when it may not or cannot be proven.
+    """The collection title and the row label this caller may read, each None when it may not or cannot be proven."""
+    manifest, title, values = committed_row(writer, collection_id, item_key, after_item_hash)
+    return title, None if values is None else row_label(manifest, values)
+
+
+def committed_row(
+    writer, collection_id: str, item_key: str, after_item_hash: str | None,
+) -> tuple[Any, str | None, Mapping[str, Any] | None]:
+    """The collection's manifest, then its title and the row's values as this caller may read them, None otherwise.
 
     The title is the collection manifest's, released to a caller whose decision on it is full disclosure.
-    The label needs the row at the version the receipt committed.
+    The values need the row at the version the receipt committed.
     """
-    operation = writer._operation
     with writer.read_collection(collection_id) as manifest:
+        # A reply composed outside a governed call has no operation until this read opens one.
+        operation = writer._operation
         released = operation.decision(operation.manifest_subject(collection_id)).level >= egress.LEVEL_FULL
         title = manifest.title if released else None
         row = None if after_item_hash is None else whole_row_at(writer, collection_id, item_key, after_item_hash)
         if row is None:
-            return title, None
+            return manifest, title, None
         values = json.loads(row["values_json"])
         by_view = egress.stored_values_by_view(writer.root, policy=operation.policy, rows=True)
-        return title, row_label(manifest, values if by_view is None else by_view([values])[0])
+        return manifest, title, values if by_view is None else by_view([values])[0]

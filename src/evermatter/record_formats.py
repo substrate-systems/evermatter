@@ -2278,11 +2278,11 @@ def inspection_diagnostics(
 
 
 def inspection_fields(manifest: collections.CollectionManifest) -> tuple[str, ...]:
-    """Return free-string field names in their manifest order."""
+    """Return free-string field names in their manifest order; a retired field is not part of the schema agents read."""
     return tuple(
         name
         for name, spec in manifest.schema.fields.items()
-        if spec.type == "string" and not spec.enum
+        if spec.type == "string" and not spec.enum and not spec.retired
     )
 
 
@@ -2858,10 +2858,10 @@ class _PageFill:
 
     def __init__(
         self, room_for: Callable[[Sequence[str], Sequence[str]], int], resume: record_page.FragmentRequest | None,
-        drop: Sequence[str],
+        drop: Sequence[str], *, hidden: frozenset[str] = frozenset(),
     ) -> None:
         self.room_for, self.resume = room_for, resume
-        self.drop = drop
+        self.drop, self.hidden = drop, hidden
         self.rows: list[dict[str, Any]] = []
         self.parts: list[Any] = []  # what the feed paired with each taken row, for the caller to merge
         self.lookahead: tuple[dict[str, Any], Any] | None = None
@@ -2878,15 +2878,16 @@ class _PageFill:
 
     def set_columns(self, columns: Sequence[str]) -> None:
         self._omitted.update(name for name in self.drop if name in columns)
-        self.columns = [name for name in columns if name not in self._omitted]
+        self.columns = [name for name in columns if name not in self._omitted and name not in self.hidden]
 
     def take(self, feed: Iterable[tuple[dict[str, Any], Sequence[collections.SourceVersion], Any]]) -> None:
         self._room = self.room_for(self.columns, self.omitted)
         for row, sources, part in feed:
-            if self.drop:
+            if self.drop or self.hidden:
                 # Optional columns can first appear after the default column inference window.
                 self._omitted.update(name for name in self.drop if name in row)
-                row = {name: value for name, value in row.items() if name not in self._omitted}
+                row = {name: value for name, value in row.items()
+                       if name not in self._omitted and name not in self.hidden}
             if self.resume is None:
                 fresh = [version for version in sources if version.path not in self._paths]
                 cost = (record_page.copy_cost(row) + record_page.ROW_OVERHEAD_BYTES
@@ -2924,6 +2925,7 @@ def _selected_query(
     staged_projector: Callable[[Mapping[str, Any]], dict[str, Any]] | None,
     item_id_property: str,
     fill: _PageFill | None = None,
+    bound_response: bool = True,
 ) -> tuple[AdapterSnapshot, int, query_data.QueryDataResult] | None:
     """Answer a store query by selecting its rows and rebuilding only the rows it returns.
 
@@ -3009,7 +3011,7 @@ def _selected_query(
             parsed, rows = rows_of(selection.row_ids)
             return parsed, offset, query_data.present_rows(
                 list(zip(selection.row_ids, rows, strict=True)), offset=offset, columns=columns,
-                available=cols or [], project_values=staged_projector, **common)
+                available=cols or [], project_values=staged_projector, bound_response=bound_response, **common)
     except runtime.QueryError as error:
         if error.code in {"QUERY_TIMEOUT", "QUERY_CANCELLED"}:
             raise runtime.records_refusal(error, adapter.deadline) from error
@@ -3089,6 +3091,7 @@ def _late_projected_result(
     date_to: str | None,
     date_column: str | None,
     columns: list[str] | None,
+    retired: frozenset[str],
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]],
     string_columns: frozenset[str] = frozenset(),
 ) -> query_data.QueryDataResult:
@@ -3137,14 +3140,16 @@ def _late_projected_result(
         date_to=date_to,
         date_column=date_column,
         string_columns=string_columns,
+        bound_response=not retired,
     )
     governed = query_data.project_rows(project_values, list(windowed.rows))
     if columns:
         out_rows = [{c: query_data._get_field(r, c) for c in columns} for r in governed]
         out_cols = list(columns)
     else:
-        out_rows = governed
-        out_cols = query_data._infer_columns(governed)
+        out_rows = [{name: value for name, value in row.items() if name not in retired}
+                    for row in governed] if retired else governed
+        out_cols = query_data._infer_columns(out_rows)
     out_rows, response_truncated = query_data._bounded_response_rows(out_rows)
     return replace(
         windowed,
@@ -3165,6 +3170,7 @@ class _FlatPlan:
     fingerprint: str
     mode: str
     drop: tuple[str, ...]
+    hidden: frozenset[str]
     limit: int | None
     resume: record_page.FragmentRequest | None
     fill: _PageFill = field(init=False)
@@ -3177,6 +3183,8 @@ class _FlatPlan:
         request: record_page.PageRequest,
         continuation: str | None,
         limit: int | None,
+        *,
+        retired: frozenset[str],
     ) -> _FlatPlan:
         shaped = any(query.get(name) for name in (
             "filters", "sort_by", "descending", "date_from", "date_to", "date_column", "expand_children",
@@ -3194,8 +3202,9 @@ class _FlatPlan:
             mode = "default"
         resume = flat_resume(continuation)
         plan = cls(manifest, query, request, record_page.fingerprint(manifest.collection_id, query, mode), mode,
-                   long_text if mode == "browse" else (), 1 if resume is not None else limit, resume)
-        plan.fill = _PageFill(plan.room_for, resume, plan.drop)
+                   tuple(name for name in long_text if name not in retired) if mode == "browse" else (),
+                   retired, 1 if resume is not None else limit, resume)
+        plan.fill = _PageFill(plan.room_for, resume, plan.drop, hidden=plan.hidden)
         return plan
 
     def _result(
@@ -3244,7 +3253,7 @@ class _FlatPlan:
     ) -> None:
         """Offer the rows of a whole read, which the evaluator already windowed, to the fill."""
         # A selected read can give part of its page to the fill before it falls back to the whole read.
-        fill = self.fill = _PageFill(self.room_for, self.resume, self.drop)
+        fill = self.fill = _PageFill(self.room_for, self.resume, self.drop, hidden=self.hidden)
         fill.set_columns(result.columns)
         sources = {record.identity.key: record.source for record in parsed.records}
 
@@ -3452,9 +3461,12 @@ def query_collection(
         query if view_provenance is None else {**query, "limit": limit, "view": view_provenance}
     )
     profile = profile_for(manifest.semantic_profile)
+    # Default reads leave retired values out. Explicit columns still serve them on request.
+    retired = (frozenset(name for name, spec in manifest.schema.fields.items() if spec.retired)
+               if not columns and aggregate is None else frozenset())
     flat = None
     if page is not None and view is None and aggregate is None:
-        flat = _FlatPlan.create(manifest, query, page, continuation, limit)
+        flat = _FlatPlan.create(manifest, query, page, continuation, limit, retired=retired)
         cursor_query = flat_cursor_query(flat.fingerprint)
         limit = flat.limit
     string_columns = frozenset(name for name, spec in manifest.schema.fields.items() if spec.type == "string")
@@ -3478,6 +3490,7 @@ def query_collection(
             cursor_query=cursor_query, staged_projector=staged_projector,
             item_id_property=profile.item_id_property,
             fill=None if flat is None else flat.fill,
+            bound_response=not retired,
         )
     if selected is not None:
         parsed, offset, result = selected
@@ -3522,6 +3535,7 @@ def query_collection(
                 date_to=date_to,
                 date_column=date_column,
                 columns=effective_columns,
+                retired=retired,
                 project_values=project_values,
                 string_columns=string_columns,
             )
@@ -3542,12 +3556,18 @@ def query_collection(
                 date_column=date_column,
                 string_columns=string_columns,
                 project_values=staged_projector,
-                bound_response=flat is None,
+                bound_response=flat is None and not retired,
             )
         if flat is not None:
             flat.fill_from_read(result, parsed, item_id_property=profile.item_id_property)
     if flat is not None:
         return flat.finish(parsed, offset, result, item_id_property=profile.item_id_property)
+    if retired:
+        result = replace(
+            result,
+            columns=[column for column in result.columns if column not in retired],
+            rows=[{key: value for key, value in row.items() if key not in retired} for row in result.rows],
+        )
     if aggregate is None and result.truncated and result.returned == 0:
         raise collections.CollectionError(
             "RECORD_RESPONSE_TOO_LARGE", "first result row exceeds the response cap"

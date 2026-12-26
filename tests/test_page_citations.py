@@ -24,6 +24,7 @@ from test_collection_row_references import collection_text, path
 from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
+from test_restructure import make_store_work
 
 from evermatter import freshness, page_citations, record_governance, semantic_contract
 from evermatter import structured_collections as collections
@@ -76,6 +77,18 @@ def test_a_ready_page_lists_each_citing_row_with_what_a_reader_needs(world):
     second = cited(world, limit=1, more=reply["more"])
     assert [item["label"] for item in second["items"]] == ["c2"]
     assert second["count"] == 2 and second["more"] is None
+
+
+def test_a_retired_collection_cites_no_page_until_it_is_restored(world):
+    """Catches a page that lists a row of a collection that was set aside, and one that a merge would list twice."""
+    append(world, {"page": ALPHA_REF}, key=K1)
+    _ready(world)
+    log = make_store_work(world, created=False, collection_id=LOG)
+    for step, count in (("retire", 0), ("restore", 1)):
+        log.restructure(steps=[{"step": step}])
+        _ready(world)
+        reply = cited(world)
+        assert (reply["state"], reply["count"], len(reply["items"])) == ("ready", count, count)
 
 
 def test_a_warming_index_never_reads_as_an_empty_list(world):

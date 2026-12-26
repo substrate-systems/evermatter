@@ -9,15 +9,19 @@ Its **disposition** comes from prominence, a fixed rule, or the user's explicit 
 | Action class | Ceiling | What it covers |
 |---|---|---|
 | `hygiene_writes` | silent | index, log and back-reference upkeep riding a governed write |
-| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 24 that no saved import fills); a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
+| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, fields added to a Records collection (an automatic one holds at most 24 that no saved import fills), and a lossless restructure of a collection within the server's automatic-restructure bounds; a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
 | `link_acceptance` | confirm | accepting a relation that the relation queue suggested |
 | `structural_suggestions` | advisory | structural advice on any channel — surface only |
-| `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, and any collection schema change other than adding fields, merge or migration |
+| `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, a collection restructure outside its automatic bounds, and any permanent deletion or migration of a collection |
 | `disclosure` | governed by the governance plane | no disposition; not envelope-configurable |
 
 Registry promotion covers additive entries only. Changes to existing meanings,
 aliases, deprecation or deletion remain `restructure_execution`. The served map
 does not expand write scope or bypass v2 grants. An absent map grants no v1 authority.
+
+A list that changes shape takes one lossless, undoable `records.restructure` call; ask the
+user at most one plain question about it, and only when several shapes fit and the choice
+changes what they get ([Planning and Records](planning-records.md)).
 
 **The decider protocol.** Read-only recall follows governance without a capture or restructure disposition.
 

@@ -185,15 +185,16 @@ guards, and never replay an obsolete intent blindly.
 
 - Read: `plans.inspect`, `plans.validate`, `plans.history` on `inspect_memory`. For Records, `records.describe`,
   `records.validate`, `records.inspect`, `records.history`.
-- Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
-- Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
+- Write plans: `manage_memory` with `plans.create`, `plans.revise`, `plans.restructure` or `plans.rebaseline`.
+- Write Records: `records.create`, `records.revise`, `records.restructure`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
 - Connected sources: `records.refresh_source` saves a source's new items into its collection, and
   `records.deliver_list` hands a list to a destination and returns its link. `read_instructions(topic=<operation>)` names
   the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
-- Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
-  `revise` or `rebaseline` calls.
+- A change of shape (a field renamed, retyped or set aside; collections merged, split, retitled or retired) is one
+  `restructure` call ([Reshaping a collection](#reshaping-a-collection)). A deletion and a migration of a collection
+  stay confirmed.
 
 **Authoring a Planning manifest.** `records.describe` carries a known-good example under
 `examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
@@ -289,8 +290,8 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 
 Records routing is semantic: use it for durable observed events, current state and recurring structured work
 without waiting for a magic verb. When exactly one compatible existing collection accepts a sufficiently
-identified observation, the active engagement policy may append or update it, and the agent reports the mutation.
-Ask one focused question when collections compete, or when identity, date, provenance, ownership, type or scope is
+identified observation, the active engagement policy may append or update it, and the agent reports what it kept, in the
+user's words. Ask one focused question when collections compete, or when identity, date, provenance or ownership is
 unclear in a way that changes the action.
 
 **Recurring structured work** is stable identities that recur, repeated observations or evaluations of the same
@@ -306,7 +307,13 @@ gets no collection. Narrative and synthesis stay in Notes.
    minimal collection and adds the first row in one call, under the served `proactive_capture` disposition
    (below).
 5. Backfill the items the conversation already established, each with its date and who said what.
-6. Report the collection and the rows in your reply.
+6. Report what you kept, in the user's words.
+
+Ask one question only when more than one reasonable shape fits what the user said and the choice changes what they
+get later: what is kept, what they can get back, or which value counts. Make it one sentence about their things, with
+the recommended answer first, for example "Want me to also keep the price each time?". Never name a field, a key, a
+type, a collection or a schema. A reply asks at most one such question; other open choices wait for a later turn.
+Otherwise decide under `silent`, or propose under `advisory`.
 
 A minimal collection is a Records collection with a declared natural key, a short list of fields, references only
 to collections that already exist, and no saved views or rollups. You author no schema for it:
@@ -314,7 +321,7 @@ to collections that already exist, and no saved views or rollups. You author no 
 - `silent`: call `add_record` with the collection's title in `collection`, the first row in `item` and
   `new_collection={"natural_key": [<the item fields that identify a row>]}`. The server makes one field per key of
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
-  Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
+  Report what you kept in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
   row. Write a measurement as `{"value": 3.92, "unit": "kg"}`: its field becomes a number in that unit, and
   `{"value": null, "unit": "g"}` declares a measurement that is still to come. When a row belongs to a row of an
   existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
@@ -329,9 +336,10 @@ mistyped title would start a new collection. With `new_collection`, the server r
 the bounds, or the vault already created its daily share of automatic collections. The refusal names the failed
 bound and carries the create call with the manifest it would have made. Propose that collection, and make that
 call after the user confirms. `records.create` with `automatic=true` is the same bounded create for a manifest you
-wrote yourself. Any other creation is a confirmed `restructure_execution`, and so is every schema change other than
-adding fields, and every merge, deletion and migration of a collection. A Planning collection never takes
-`automatic`. The inventory shows `created_automatically` for each collection, so the owner can review what you
+wrote yourself. Any other creation is a confirmed `restructure_execution`, and so is every deletion and migration of
+a collection. A change of shape follows the same split
+([Reshaping a collection](#reshaping-a-collection)). A Planning collection never takes `automatic` on a create. The
+inventory shows `created_automatically` for each collection, so the owner can review what you
 created.
 
 A collection is never complete at its first row. When a later fact has no field (an outside claim that arrives on a
@@ -346,6 +354,47 @@ automatic collection would pass 24 fields that no saved import fills, the call i
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
 candidate. At the field bound, also save the rest of the row now and tell the user each field that was not added
 and its value, so a correction never disappears. A write that names an undeclared field without `new_fields` is refused with the same next step.
+
+### Reshaping a collection
+
+Change a collection's shape with one call:
+`manage_memory(operation="records.restructure", arguments={"collection": ..., "steps": [...], "why": ...})`, or
+`plans.restructure` for Planning. Each step is one of `add_field`, `retire_field`, `restore_field`, `rename_field`,
+`retype_field`, `rekey`, `merge_into`, `split_out`, `retitle`, `retire` or `restore`; the server refuses by name a
+step it cannot apply to that collection. `add_field` takes a `type` and, as a manifest declares them, a `unit`,
+`references` or an enum's `enum` values. `merge_into` copies every row into the collection that `target` names and
+retires this one, which stays readable and points to it. `split_out` moves the rows that `where` selects into a new
+collection called `title`. The call is lossless: before it commits, the server applies the steps and their inverse,
+and refuses, naming the step and the rows, if anything differs. `retire_field` and `retire` keep every value and can
+be restored. Pass `preview: true` to see the result first. To undo, call `restructure` with `undo` set to the id of
+the shape-history entry that `inspect` lists.
+
+A restructure you start yourself follows `proactive_capture`, as a creation does. Pass `automatic: true` and no
+`origin`. Under `silent` the server applies it and records the origin `automatic` when every bound holds: no step
+changes what the user chose or designed; a change that adds fields leaves at most 24 that no saved import fills; the
+collection had fewer than 3 automatic restructures in the last 24 hours (an undo and an added field do not count);
+and a split's new collection passes the creation bounds. Otherwise it refuses `AUTOMATIC_RESTRUCTURE_REFUSED`, names
+the bound and changes nothing: propose the change in plain words, and call again without `automatic` after the user
+confirms. Under `advisory`, propose a change that alters what the user gets and apply it after one inline
+confirmation; start none that alters nothing they get. Under `off`, restructure only when the user asks. Put a list
+away with `retire` instead of deleting it; any permanent deletion stays a confirmed `restructure_execution`.
+
+`origin` records who decided. `user_choice` (the default) means the user answered a question with yes. `user_design`
+means the user described the shape themselves. `declined` means the user said no: it keeps the proposal, changes
+nothing, and you do not ask about it again unless the user raises the subject.
+
+Explicit design stays possible and is never required. When the user describes a structure in their own words ("keep
+my reading list with the title, the author and a rating out of five"), build it with `create` or `restructure` and
+origin `user_design`, restate the result in their words, and ask at most one question, about a part that is
+ambiguous and changes what they get.
+
+Surface or stay silent. Tell the user when a change alters what they get: a new detail you will keep, two lists
+becoming one, a list set aside or brought back. Stay silent about reshaping that leaves what they get unchanged. You
+judge in context whether a change matters. The reply's `user_summary` already states what changed in their words; a
+rename, a retype or a rekey has none and needs no mention unless asked. Speak of their things, never of collections,
+Records, Planning, schemas, fields, keys or paths.
+
+### Who said what
 
 Keep who said what in separate fields: the user's own feedback, your proposals, and findings from outside sources.
 When the user has not resolved whether two names are the same item, keep two rows and record the ambiguity. Never

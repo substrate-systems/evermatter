@@ -7,6 +7,7 @@ import logging
 import re
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import unquote
@@ -19,6 +20,7 @@ from . import (
     operation_entries,
     page_ids,
     relation_registry,
+    restructure,
     serving_vault,
     source_result_attribution,
     write_advice,
@@ -86,6 +88,8 @@ _RECORD_RECEIPT_FIELDS = (
     "coerced",
     # Each measured value that the write stored in its field's declared unit (`measurement_units.convert_values`).
     "conversions",
+    # Only a restructure of a collection's shape carries this: the shape-history entry that the owner can undo.
+    "shape",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -138,6 +142,7 @@ _PLAN_RECEIPT_FIELDS = (
     "coerced",
     # Only a write that added the plan's window fields carries this: the owner reviews the schema change.
     "added_fields",
+    "shape",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -206,8 +211,9 @@ MEDIA_REQUEUE_OPERATIONS = frozenset({"retry", "reprocess"})
 #: `canonical_loop` and by the shipped SKILL.md; `tests/test_plain_write_outcomes.py`
 #: keeps both copies equal to this one.
 NARRATION_RULE = (
-    "Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves. "
-    "Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting."
+    "Relay user_summary with the vault name in the user's words, never Records, Planning, collections, schemas, "
+    "entities or paths. Omit other changes unless asked. Name blockers and unfinished or uncertain saves. "
+    "Follow reporting_detail. Technical details only if asked or chosen."
 )
 
 #: Keys a client may branch on. Everything else in a response is advisory.
@@ -299,6 +305,14 @@ _OPERATIONAL_KEYS = frozenset(
 CAPTURE_SWEEP_NEXT = (
     "Check the recent conversation once for anything else worth keeping, save what is missing "
     "from memory, and stay silent if nothing qualifies."
+)
+
+#: The sentence a Records or Planning write reply carries in `say`. Agents that narrate the receipt tell the
+#: user how a list is stored, which the person never needs; it rides on the write because no always-loaded
+#: text has room for it (prominence's rules and blocks sit at their caps).
+PLAIN_REPLY = (
+    "Tell the user what was kept in their own words, as user_summary does, and leave out how it is stored: "
+    "collections, fields, keys, rows and warnings."
 )
 
 #: What the agent tells the user when a write saved the page but a background update failed.
@@ -2720,14 +2734,61 @@ def _unfiled_record_step(records_routing: Mapping[str, Any] | None) -> str | Non
     return step if isinstance(step, str) and step else None
 
 
+#: What a write reply calls a row that it cannot name to this caller.
+UNNAMED_ROW = "a row"
+
+
+@dataclass(frozen=True, slots=True)
+class UserNames:
+    """What a Records or Planning write reply may call the user's things.
+
+    `collection` is the title of the collection the write touched, or None where the caller may not read it.
+    `row` is the label of the row it wrote, or None where the caller may not read the row, or where the row
+    has no label or has moved on since. `titles` holds the title of each
+    other collection a restructure names, by id, for those the caller may read.
+    """
+
+    collection: str | None
+    row: str | None = None
+    titles: Mapping[str, str] | None = None
+
+
+def _plain_summary(head: str, leaf: Any, names: UserNames) -> str | None:
+    """The sentence for a Records or Planning write, in the user's words and with no path.
+
+    A restructure states its effect on what the person keeps, or says nothing when none of its steps
+    changes what they get (a declined one changed nothing). A row write names the row and its collection,
+    and calls a row it cannot name `UNNAMED_ROW`; a create, revise or rebaseline carries no row and names
+    the collection alone.
+    """
+    shape = leaf.get("shape") if isinstance(leaf, Mapping) else None
+    if isinstance(shape, Mapping):
+        if names.collection is None or shape.get("origin") == "declined":
+            return None
+        return restructure.summary(shape["steps"], names.collection, (names.titles or {}).get)
+    if isinstance(leaf, Mapping) and not isinstance(leaf.get("item_key") or leaf.get("plan_id"), str):
+        return head if names.collection is None else f"{head} {names.collection}"
+    row = f"{head} {names.row or UNNAMED_ROW}"
+    if names.collection is None:
+        return row
+    if isinstance(leaf, Mapping) and isinstance(leaf.get("created_collection"), Mapping):
+        return f"{row} in your new list, {names.collection}"
+    return f"{row} in {names.collection}"
+
+
 def _user_summary(
-    result: Mapping[str, Any], verb: OutcomeVerb | None, batch: Sequence[tuple[str, str]] = ()
+    result: Mapping[str, Any],
+    verb: OutcomeVerb | None,
+    batch: Sequence[tuple[str, str]] = (),
+    names: UserNames | None = None,
 ) -> str | None:
     """One plain sentence for the person, built only from fields the terminal stores.
 
     A replay stores the same `path` or `paths`, so it yields the same sentence. A batch
     passes its per-file states (`batch`, from the projected rows) so that a file which
     failed or was already there is never reported as saved.
+    A Records or Planning write passes `names`, read where the reply is composed, and says
+    them in place of the path.
     A refusal, a call that awaits review, or a write that declares no verb has no outcome to state.
     """
     if verb is None or result.get("ok") is not True:
@@ -2743,22 +2804,24 @@ def _user_summary(
         head = f"Already {verb}"
     else:
         return None
-    names = written_paths(result)
+    if names is not None:
+        return _plain_summary(head, result.get("leaf_result"), names)
+    paths = written_paths(result)
     # A stored row whose path did not read is in the batch rows, named by its `file_id`, but not in `paths`.
     # The sentence counts the files the rows say were stored, so it never reads as fewer than `summary.stored`.
     # `_batch_rows` lists the rows with a path first, so the ids of the unnamed files follow the paths.
     stored_rows = [name for state, name in batch if state == "stored"]
-    if len(stored_rows) > len(names):
-        names = stored_rows
-    if not names:
+    if len(stored_rows) > len(paths):
+        paths = stored_rows
+    if not paths:
         return head
-    if verb == "moved" and len(names) == 2:
+    if verb == "moved" and len(paths) == 2:
         # A move stores its two ends as `paths`: [from, to].
-        return f"{head} {names[0]} -> {names[1]}"
-    if verb == "replaced" and len(names) == 2:
+        return f"{head} {paths[0]} -> {paths[1]}"
+    if verb == "replaced" and len(paths) == 2:
         # A replacement stores `paths` as [old, new]. The person now has the new page, so it leads.
-        return f"{head} -> {names[1]}, was {names[0]}"
-    return _lead(head, names) + _capture_clauses(result, head, verb)
+        return f"{head} -> {paths[1]}, was {paths[0]}"
+    return _lead(head, paths) + _capture_clauses(result, head, verb)
 
 
 def written_paths(result: Mapping[str, Any]) -> list[str]:
@@ -2955,6 +3018,7 @@ def is_canonical_terminal(result: Any) -> bool:
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
     vault_root: Path | None = None, leaf_reply: bool = False,
+    names: UserNames | None = None,
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results.
 
@@ -3024,7 +3088,7 @@ def project_terminal(
         None
         if unread_media_batch
         else _user_summary(
-            result, outcome_verb, _batch_rows(leaf, artifact_receipt, media_projection)
+            result, outcome_verb, _batch_rows(leaf, artifact_receipt, media_projection), names
         )
     )
     stated_outcome = _stated_outcome(leaf)
@@ -3146,9 +3210,11 @@ def project_terminal(
             )
         compact.update({key: leaf[key] for key in _RECORD_RECEIPT_FIELDS if key in leaf})
         _mark_row_id(compact, leaf.get("item_key"), leaf.get("after_item_hash"))
+        compact["say"] = PLAIN_REPLY
     elif valid_planning_receipt(leaf):
         compact.update({key: leaf[key] for key in _PLAN_RECEIPT_FIELDS if key in leaf})
         _mark_row_id(compact, leaf.get("plan_id"), leaf.get("after_item_hash"))
+        compact["say"] = PLAIN_REPLY
     elif isinstance(leaf, Mapping) and leaf.get("operation") == "episode_workflow":
         # The agent resumes by leaf id and must see which leaves ran, which
         # reconciled and which are blocked; every list is bounded by the
@@ -3757,8 +3823,32 @@ def _valid_discard_receipt(value: Mapping[str, Any]) -> bool:
     )
 
 
+# nosemgrep: ep-word-set -- the receipt keys that only a restructure's lifecycle receipt adds, a closed protocol.
+_RESTRUCTURE_EXTRAS = frozenset({"shape", "warnings"})
+# The paths a Planning lifecycle receipt names. A `revise` of a file collection can rewrite every item file, one path
+# each, and the manifest, so the receipt keeps the 513 paths it held before restructure existed. A restructure writes
+# fewer, and `restructure.MAX_REWRITTEN_ROWS` bounds it on its own.
+_PLANNING_LIFECYCLE_MAX_PATHS = 513
+
+
+def _valid_shape(value: Mapping[str, Any]) -> bool:
+    """A restructure's receipt may carry its shape-history entry, with exactly the entry's keys; no other receipt may.
+
+    It may also carry the warnings of the transactions it wrote, which publication adds after the commit.
+    """
+    from . import restructure
+
+    if "shape" not in value:
+        return "warnings" not in value
+    shape, warnings = value["shape"], value.get("warnings", [])
+    return (
+        isinstance(shape, Mapping) and set(shape) == restructure.ENTRY_KEYS and value.get("operation") == "revise"
+        and isinstance(warnings, list) and all(isinstance(text, str) and text for text in warnings)
+    )
+
+
 def _valid_lifecycle_record_receipt(value: Mapping[str, Any]) -> bool:
-    if set(value) != {
+    if not _valid_shape(value) or set(value) - _RESTRUCTURE_EXTRAS != {
         "_record_receipt",
         "receipt_version",
         "operation",
@@ -3805,11 +3895,11 @@ def _valid_lifecycle_record_receipt(value: Mapping[str, Any]) -> bool:
     paths = value.get("affected_paths")
     correlation = value.get("audit_correlation")
     codes = value.get("acknowledged_gap_codes")
+    maximum_paths = restructure.MAX_REWRITTEN_ROWS + 1 if "shape" in value else 1
     if not (
         isinstance(paths, list)
-        and len(paths) == 1
-        and isinstance(paths[0], str)
-        and 0 < len(paths[0]) <= 1024
+        and 1 <= len(paths) <= maximum_paths
+        and all(isinstance(path, str) and 0 < len(path.encode("utf-8")) <= 1024 for path in paths)
         and value.get("outcome") == "committed"
         and isinstance(correlation, str)
         and len(correlation) == 24
@@ -3846,7 +3936,10 @@ def valid_planning_receipt(value: Any) -> bool:
     if (
         value.get("_plan_receipt") != _PLAN_RECEIPT_MARKER
         or value.get("receipt_version") != _RECORD_RECEIPT_VERSION
-        or operation not in {"create", "add", "update", "triage"}
+        # `retract` is the store's own: a restructure that moves an item out of a collection retracts it there, and
+        # no Planning action returns it.
+        # nosemgrep: ep-word-membership -- the closed Planning receipt operations, which the receipt version fixes.
+        or operation not in {"create", "add", "update", "triage", "retract"}
         or not _normalized_uuid(value.get("collection_id"))
         or not isinstance(value.get("affected_paths"), list)
         or len(value["affected_paths"]) > _RECEIPT_MAX_PATHS
@@ -3894,7 +3987,8 @@ def valid_planning_receipt(value: Any) -> bool:
     return (
         value.get("outcome") == "committed"
         and _hash(value.get("before_item_hash"))
-        and _hash(value.get("after_item_hash"))
+        # A retraction leaves no after-version.
+        and (value.get("after_item_hash") is None if operation == "retract" else _hash(value.get("after_item_hash")))
         and _hash(value.get("before_container_hash"))
         and _hash(value.get("after_container_hash"))
         and value.get("payload_hash") is None
@@ -3924,7 +4018,7 @@ def _valid_lifecycle_planning_receipt(value: Mapping[str, Any]) -> bool:
         "checkpoint_snapshot_hash",
         "minimum_reader_version",
     }
-    if set(value) != expected:
+    if not _valid_shape(value) or set(value) - _RESTRUCTURE_EXTRAS != expected:
         return False
     if not (
         value.get("_plan_receipt") == _PLAN_RECEIPT_MARKER
@@ -3951,7 +4045,7 @@ def _valid_lifecycle_planning_receipt(value: Mapping[str, Any]) -> bool:
     codes = value.get("acknowledged_gap_codes")
     if not (
         isinstance(paths, list)
-        and 1 <= len(paths) <= 513
+        and 1 <= len(paths) <= _PLANNING_LIFECYCLE_MAX_PATHS
         and all(isinstance(path, str) and 0 < len(path.encode("utf-8")) <= 1024 for path in paths)
         and value.get("outcome") == "committed"
         and isinstance(correlation, str)

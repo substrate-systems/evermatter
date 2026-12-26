@@ -215,15 +215,18 @@ def indexable_fields(manifest: structured_collections.CollectionManifest) -> lis
 
     A row is named by its natural key, by the field that its presentation takes as the title, and by the field that its
     title lookup reads. Whoever checks a row of an `Offer` against the row's current values takes the fields from here too.
-    A field that refers to another row or page is left out, because a reply never shows its text.
+    A field that refers to another row or page is left out, because a reply never shows its text. So is a retired field,
+    and a retired collection has no field to index: recall offers neither.
     """
+    if manifest.retired:
+        return []
     names = set(manifest.schema.natural_key)
     if manifest.item_presentation is not None:
         names.add(manifest.item_presentation.title.field)
     if manifest.title_lookup is not None:
         names.add(manifest.title_lookup.field)
     return [(name, name in names) for name, spec in manifest.schema.fields.items()
-            if spec.type == "string" and spec.references is None]
+            if spec.type == "string" and spec.references is None and not spec.retired]
 
 
 def _fields(store: sqlite3.Connection, root: Path, now: State) -> list[tuple[str, bool]]:

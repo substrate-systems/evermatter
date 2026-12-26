@@ -22,8 +22,7 @@ from types import SimpleNamespace
 import pytest
 from membench.outcome import billing
 from membench.outcome.incidents import __main__ as incidents
-from membench.outcome.incidents import openai_actor
-from membench.outcome.incidents import spend
+from membench.outcome.incidents import openai_actor, spend
 from membench.outcome.incidents import store as store_module
 from membench.outcome.incidents.server import loopback_mcp
 from membench.outcome.incidents.store import ENROLMENT_PATH
@@ -755,6 +754,8 @@ def option(argv: list[str], name: str) -> str | None:
 def test_one_turn_keeps_the_transcript_when_its_stop_hook_needs_it(
     tmp_path, monkeypatch, surface, hooks, persisted
 ) -> None:
+    """An unpersisted hooked turn leaves the capture hook no transcript, so the hook cannot see a save and reminds
+    after it, which no interactive session does."""
     case = {"id": "x", "prompt": "only turn", "pass": {"called_any": ["recall_context"]}}
     cap = spend.SpendCap(0.25)
     played, record, fake = play_claude(

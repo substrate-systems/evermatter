@@ -943,12 +943,10 @@ _DOOR_TEXT = {
     "read": ("Inspect memory",
              "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
-              "connections, media, or collection "
-              "and plan structure when no other tool fits. "
-              "Pull new items from a connected service such as a listening history, or send a list to one "
-              "(records.refresh_source, records.deliver_list). "
-              "Preview with the matching inspect_memory operation."),
+              "Change files (including skill pages and references), schema, sharing, imports, "
+              "repairs, connections, media, or list and plan structure. Pull or send lists with "
+              "records.refresh_source or records.deliver_list. Preview with inspect_memory, "
+              "or set preview on a restructure."),
 }
 
 

@@ -141,8 +141,9 @@ the structured error. For warming, busy, pending, or
 and unchanged payload; wait/reconcile/retry only as instructed, never with a new
 identity after an uncertain commit.
 
-Relay user_summary with the vault name. Name blockers and unfinished or uncertain saves.
-Follow reporting_detail when present. Give technical details when the person asks or chooses technical reporting.
+Relay user_summary with the vault name in the user's words, never Records, Planning, collections, schemas,
+entities or paths. Omit other changes unless asked. Name blockers and unfinished or uncertain saves.
+Follow reporting_detail. Technical details only if asked or chosen.
 Working on Evermatter does not make an unrelated conversation diagnostic.
 
 `recall_context` also returns `task_context`: source-bound leads and reusable methods.
@@ -263,8 +264,8 @@ or their past is saved in the turn they say it, even as an aside, whatever the t
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
-approval, then report the write; ask only for missing decisions or confirmation
-required by the envelope. Raw capture is not automatic compilation. At a
+approval, then report what you kept, in the user's words; ask only for missing decisions
+or confirmation required by the envelope. Raw capture is not automatic compilation. At a
 conversation's decision or stopping point, record one bounded recap with
 `save_episode` only when requested or permitted by the live proactive-capture
 disposition; it is what the next session on any client sees first.
@@ -364,15 +365,19 @@ Its **disposition** comes from prominence, a fixed rule, or the user's explicit 
 | Action class | Ceiling | What it covers |
 |---|---|---|
 | `hygiene_writes` | silent | index, log and back-reference upkeep riding a governed write |
-| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, and fields added to a Records collection (an automatic one holds at most 24 that no saved import fills); a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
+| `proactive_capture` | silent-capable | capture, record and plan writes you start yourself, including a new entity after resolve-before-create, your own typed edge, the owner's type, category or relation save, one minimal Records collection within the server's automatic-creation bounds, fields added to a Records collection (an automatic one holds at most 24 that no saved import fills), and a lossless restructure of a collection within the server's automatic-restructure bounds; a plan write that sets `window_start` or `window_end` adds both fields to its plan under the write's own authority, at every disposition |
 | `link_acceptance` | confirm | accepting a relation that the relation queue suggested |
 | `structural_suggestions` | advisory | structural advice on any channel — surface only |
-| `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, and any collection schema change other than adding fields, merge or migration |
+| `restructure_execution` | confirm-required | restructure application, supersession commit, entity merge, deletion, edge removal, promotion revert, a collection created outside the automatic-creation bounds or in Planning, a collection restructure outside its automatic bounds, and any permanent deletion or migration of a collection |
 | `disclosure` | governed by the governance plane | no disposition; not envelope-configurable |
 
 Registry promotion covers additive entries only. Changes to existing meanings,
 aliases, deprecation or deletion remain `restructure_execution`. The served map
 does not expand write scope or bypass v2 grants. An absent map grants no v1 authority.
+
+A list that changes shape takes one lossless, undoable `records.restructure` call; ask the
+user at most one plain question about it, and only when several shapes fit and the choice
+changes what they get ([Planning and Records](references/planning-records.md)).
 
 **The decider protocol.** Read-only recall follows governance without a capture or restructure disposition.
 

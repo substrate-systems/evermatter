@@ -247,8 +247,8 @@ Delivery is a later fact. Record it only after a committed Evidence receipt, wit
 Records collection whose link field names the Evidence page. Keep the reported remote identity apart
 from the verified one. Set a verified identity only from matching platform proof, and never infer
 remote byte equality. A missing collection follows the Records rule: one minimal collection under
-`proactive_capture` ([Planning and Records](planning-records.md)). Any larger collection or schema
-change is a confirmed `restructure_execution`. Adoption never waits on these later writes.
+`proactive_capture` ([Planning and Records](planning-records.md)). A larger collection, or a
+restructure outside its automatic bounds, is a confirmed `restructure_execution`. Adoption never waits on these later writes.
 
 ## Global stance
 

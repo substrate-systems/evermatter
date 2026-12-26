@@ -85,10 +85,10 @@ the row that the collection does not declare, including a field that a held cand
 when the call resumes it with `held`. Under `silent` the server adds each one, typed
 from its value (a whole number and a decimal are both a number), leaves the earlier rows
 without a value for it, and reports `added_fields` in the reply. Under `advisory` or `off`, or
-when an automatic collection would pass 12 fields, the call is refused with a proposal and the
+when an automatic collection would pass 24 fields that no saved import fills, the call is refused with a proposal and the
 confirmed `revise` that makes the change: under `advisory` the agent proposes it first, and
-under `off` it makes it only if you asked. Renaming, retyping or removing a field is never
-automatic.
+under `off` it makes it only if you asked. `new_fields` never renames, retypes or
+removes a field: that is a `restructure`, below.
 
 An automatic creation, whether through `new_collection` or `records.create` with
 `automatic: true`, gets `AUTOMATIC_CREATION_REFUSED`: the server names the failed
@@ -98,7 +98,7 @@ an object field count too; it declares only the keys of a minimal manifest, so n
 references, rollups, templates or governance; and the vault has created fewer than three collections
 automatically in the last 24 hours. A vault with a collection store and a vault of plain
 files both qualify. The limits live in `evermatter.automatic_collection`. Every other creation,
-every Planning collection and every schema change other than adding fields, merge or deletion still needs your
+every Planning collection and every restructure outside the bounds below still needs your
 confirmation. The inventory shows `created_automatically` for each collection, so you can
 review what the agent created. A file collection whose create the inventory cannot place in
 the recent activity log shows `null`.
@@ -121,6 +121,7 @@ Read `rows` in a standard `query_records` reply. To include an export, pass a su
 | `history` | Read retained prior payloads for one authorized item, with bounded pagination and explicit missing legacy content. Name the row by exactly one of `item_key`, `item_id` (a stale id still names its row) or `natural_key` (an object of the collection's natural-key values; a retracted row is found by it too). |
 | `revise` | Change a collection declaration with current manifest and container guards. |
 | `rebaseline` | Acknowledge an exact, positively established imported audit gap. |
+| `restructure` | Reshape a collection in one lossless, undoable call: field steps, rekey, merge, split, retitle, retire and restore. An agent passes `automatic` inside the bounds that [Agent-initiated collections](#agent-initiated-collections) lists (fewer than three in 24 hours, at most 24 fields that no saved import fills, nothing you chose or designed); otherwise it needs your confirmation. `inspect` pages the shape history, and the inventory shows the 5 newest entries and the total. |
 | `bulk_upsert` | Import a bounded batch of observations from preserved source references. |
 | `import` | Manage a resumable collection import. |
 | `discard` | Discard a held candidate with a reason. |

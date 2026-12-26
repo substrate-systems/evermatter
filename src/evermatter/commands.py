@@ -1603,36 +1603,36 @@ def op_bootstrap(
                 ),
             },
             "capture_examples": (
-                "Route durable measurements, completed sessions, transactions, maintenance "
-                "events, and current state here without waiting for a magic save or log verb. "
-                "Resolve one compatible collection before append or update; if none fits and the "
-                "identity, type and scope are clear, call add_record with new_collection under "
-                "silent capture to create the minimal collection from the row; under advisory "
-                "capture propose it, then records.create once confirmed. "
-                "A passing mention gets no collection. "
-                "A recorded outcome never closes Planning automatically; propose or perform "
-                "a guarded transition only with explicit user intent."
+                "Route durable measurements, sessions, transactions, maintenance and current state here "
+                "without waiting for a save request. Find a matching list before writing. If none fits "
+                "and identity, type and scope are clear, use add_record with new_collection under silent "
+                "capture. Under advisory, propose first, then records.create on confirmation. "
+                "Passing mentions need no list. Report what you kept in the user's words. "
+                "Use one lossless, undoable restructure. Use origin user_design for a shape the user "
+                "described. Under silent capture set automatic true. Mention or propose a change only "
+                "when it alters what the user gets. Ask one plain question, recommended answer first, "
+                "only when several choices fit and change that outcome. An outcome only changes "
+                "Planning with explicit user intent."
             ),
             "review_rule": (
-                "Review may compare planned intent with recorded reality; it must not make "
-                "Records silently infer goals, success, failure, or personal judgments."
+                "Review may compare planned intent with recorded reality; it never infers "
+                "goals, success, failure, or personal judgments."
             ),
             "manual_first": (
                 "Canonical Records remain ordinary editable files; manual edits without "
                 "Evermatter are a supported path."
             ),
             "template_rule": (
-                "Templates are ordinary editable entry scaffolds; collection schema and "
-                "validation remain independent of template content."
+                "Templates are ordinary editable entry scaffolds; schema and validation do "
+                "not depend on them."
             ),
             "activation_rule": (
-                "Bootstrap and knowledge-pack guidance does not create collections, folders, "
-                "templates, migrations, or canonical data."
+                "Guidance does not create collections, folders, templates, migrations, or "
+                "canonical data."
             ),
             "software_rule": (
-                "Evermatter Planning owns durable intent and prioritisation; a resolved workflow "
-                "contract may declare companion-owned execution artifacts without asserting "
-                "their availability or state."
+                "Planning owns intent and priorities. A resolved workflow contract can assign "
+                "execution artifacts to a companion without asserting their availability or state."
             ),
         }
     else:
@@ -1686,12 +1686,12 @@ def op_bootstrap(
             "After a stale refusal, inspect/query again before retrying."
         ),
         "evidence_execution_boundary": (
-            "Progress evidence is an opaque Records pointer and execution is a thin opaque pointer; "
-            "neither resolves, evaluates, or updates Planning automatically."
+            "Progress evidence and execution are opaque pointers; neither resolves, evaluates nor updates "
+            "Planning automatically."
         ),
         "execution_truth_boundary": (
-            "Planning owns durable intent and prioritisation. A resolved workflow contract "
-            "may declare companion ownership, while external execution truth remains opaque."
+            "Planning owns intent and priorities. A resolved workflow contract can name a companion "
+            "owner; external execution truth stays opaque."
         ),
     }
     # The doctrine every client tier has to receive. The shipped skill scaffold
@@ -2007,8 +2007,7 @@ def op_bootstrap(
                     f"{suggest_links}"
                 ),
                 (
-                    "Tell the user the reply's user_summary; follow next_action when present; "
-                    "relay notice in one sentence; never repeat a saved write."
+                    "Relay notice briefly; follow next_action; never repeat a saved write."
                     if profile == "compact" else
                     "tell the user the write reply's user_summary. Follow `next_action` when it is "
                     "present and relay `notice` in one sentence: it appears only when the "
@@ -2060,13 +2059,13 @@ def op_bootstrap(
                     "read-only link and relation check before a compiled note write"
                 ),
                 "near_duplicate_warnings": (
-                    "if they fire, prefer edit or replace over a parallel page; a write advisory "
-                    "carries a review ref and fingerprint so an exact dismissed or unexpired snoozed "
-                    "signal stays quiet until "
+                    "if they fire, prefer edit or replace over a parallel page"
                     + (
-                        "it changes"
+                        ""  # due_state_handling already says that a dismissed or snoozed fingerprint awaits change
                         if profile == "compact"
-                        else "the counterpart changes or the written page changes the detected signal class"
+                        else "; a write advisory carries a review ref and fingerprint so an exact dismissed "
+                        "or unexpired snoozed signal stays quiet until the counterpart changes or the "
+                        "written page changes the detected signal class"
                     )
                 ),
             },
@@ -2125,8 +2124,7 @@ def op_bootstrap(
                     "Never poll or interrupt. Dismissed/snoozed fingerprints await change. "
                     "Absent advice proves nothing; prefer silence. "
                     "Backlog: review a batch of the largest category, group by topic, "
-                    "write each group with the usual writers, check outstanding fell. "
-                    "Dismissal is not completion."
+                    "write each group, check outstanding fell; dismissal is not completion."
                     if profile == "compact"
                     else
                     "Read counts; do not poll or interrupt. Consult review when useful and judge semantic relevance. "
@@ -17842,6 +17840,7 @@ def op_record_memory(
         "update",
         "retract",
         "revise",
+        "restructure",
         "rebaseline",
         "discard",
         "import",
@@ -17870,6 +17869,7 @@ def op_record_memory(
     expand_child: str | None = None,
     continuation: str | None = None,
     include_agent_history: bool | None = None,
+    include_retired: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
     detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
@@ -17904,6 +17904,10 @@ def op_record_memory(
     sql: str | None = None,
     description: str | None = None,
     schedule: dict[str, Any] | str | None = None,
+    steps: list[dict[str, Any]] | None = None,
+    undo: str | None = None,
+    origin: str | None = None,
+    preview: bool | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
 
@@ -17923,6 +17927,7 @@ def op_record_memory(
         expected_manifest_hash: Current manifest hash for revise/rebaseline.
         expected_item_version: Queried item version.
         acknowledged_gap_codes: Inspect-reported rebaseline gaps.
+        include_retired: Inventory inspect: also list retired collections; the count always shows.
         why: Audit reason.
         delivery: Append receipt envelope; never sets values or creates collections.
         held: Resume append/update; item/changes override, null removes; discard deletes.
@@ -17934,8 +17939,8 @@ def op_record_memory(
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
-        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
-        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
+        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. Restructure: true under silent proactive_capture, with no origin. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. Use origin: user_design when the user named the details to keep. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
         references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
@@ -17946,6 +17951,10 @@ def op_record_memory(
         sql: save_view: one SQL SELECT naming each relation as ref:<id> and each view as "<view>@ref:<id>"; compiled under your admission.
         description: save_view: what the view reports, in one sentence.
         schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
+        steps: Restructure: 1-16 {step: add_field|rename_field|retype_field|retire_field|restore_field|rekey|merge_into|split_out|retitle|retire|restore, ...}; committed only when applying the inverse restores manifest and rows.
+        undo: Restructure: shape-history entry id whose inverse to apply, instead of steps.
+        origin: Restructure: user_choice (default), user_design, or declined (records the proposal, changes nothing).
+        preview: Restructure: true checks and returns the result without writing.
     """
     result = record_memory_module.record_memory(
         vault_root,
@@ -17970,6 +17979,7 @@ def op_record_memory(
         expand_child=expand_child,
         continuation=continuation,
         include_agent_history=include_agent_history,
+        include_retired=include_retired,
         output_format=output_format,
         detail=detail,
         item=item,
@@ -18004,6 +18014,10 @@ def op_record_memory(
         sql=sql,
         description=description,
         schedule=schedule,
+        steps=steps,
+        undo=undo,
+        origin=origin,
+        preview=preview,
     )
     if action == "query" and isinstance(result, dict):
         from . import source_refresh
@@ -18417,7 +18431,7 @@ def invocation_previews_write(command: Command, kwargs: dict[str, Any]) -> bool:
 
         request = kwargs.get("import_request")
         return isinstance(request, dict) and request.get("mode") in PREVIEW_MODES
-    return adapter in _PREVIEW_ADAPTERS
+    return adapter in _PREVIEW_ADAPTERS or value == "restructure"
 
 
 def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
@@ -18513,6 +18527,8 @@ def invocation_is_read_only(command: Command, kwargs: dict[str, Any]) -> bool:
         adapter = egress_module.assert_selector_covered(command.name, selector, value)
         if adapter == "validation":
             return kwargs.get("validate_only") is True
+        if value == "restructure":
+            return kwargs.get("preview") is True
         if adapter == "save-conditional":
             return kwargs.get("save") is not True
         if adapter == "dry-run-default":

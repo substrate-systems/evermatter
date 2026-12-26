@@ -73,6 +73,9 @@ _COMPACT_MUTATION_OPTIONAL = frozenset(
         # The id that the next edit of the row takes. A committed append or update of a row carries it;
         # a create names no row, so it carries none.
         "id",
+        # How the agent answers after a Records or Planning write: in the person's words, not the storage's.
+        # Optional because a server before it does not send it.
+        "say",
     }
 )
 _COMPACT_V1_RECEIPT = frozenset(

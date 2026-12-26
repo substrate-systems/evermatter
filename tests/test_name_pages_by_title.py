@@ -174,8 +174,8 @@ def test_records_receipts_name_the_item_after_save_and_edit(build) -> None:
                 **selector, "record": rows[0]["id"], "changes": {"condition": "intact"},
             })
 
-            assert saved["user_summary"].startswith("Saved -> Panel shipment (")
-            assert updated["user_summary"].startswith("Updated -> Panel shipment (")
+            assert saved["user_summary"].startswith("Saved 2026-02-01, Panel shipment, dispatch in Delivery events (")
+            assert updated["user_summary"].startswith("Updated Panel shipment in Delivery events (")
             assert saved["paths"] == updated["paths"]
 
     asyncio.run(run())
@@ -201,8 +201,8 @@ def test_planning_receipt_names_the_item(build) -> None:
                 "body": "Use the lower frame anchors.",
             })
 
-            assert saved["user_summary"].startswith("Saved -> Install the panel (")
-            assert edited["user_summary"].startswith("Updated -> Install the panel (")
+            assert saved["user_summary"].startswith("Saved Install the panel in Delivery plan (")
+            assert edited["user_summary"].startswith("Updated Install the panel in Delivery plan (")
             assert saved["paths"] == edited["paths"]
 
     asyncio.run(run())
@@ -245,21 +245,22 @@ def test_file_receipt_names_the_committed_crlf_title(vault) -> None:
         assert egress.filter_withheld_entries(vault, result, _item_receipt=True) == result
 
 
-def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configured(build, vault, monkeypatch) -> None:
+def test_a_replayed_row_receipt_reads_the_title_field_as_it_is_now_and_a_row_the_caller_cannot_read_stays_unnamed(
+    build, vault, monkeypatch,
+) -> None:
     from lifecycle_fixtures import RECORDS_PATH, records_manifest
 
-    from evermatter import access
-    from evermatter.governance import egress
+    from evermatter import access, reply_names
 
-    original_format = egress._name_receipt_title
+    label_for = reply_names._label
 
-    def configure_access_after_formatting(result, path, title):
-        named = original_format(result, path, title)
-        assert "-> Panel shipment (" in named["user_summary"]
+    def exclude_row_during_projection(manifest, item):
+        label = label_for(manifest, item)
+        assert label == "Warehouse alias"
         access.access_config_path(vault).write_text(
             "excluded: [Records/Deliveries/Events]\n", encoding="utf-8",
         )
-        return named
+        return label
 
     async def run() -> None:
         async with Client(build()) as client:
@@ -279,7 +280,7 @@ def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configu
             call = public_call("add_record", arguments)
             meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: "dispatch-shipment"}
             saved = (await client.call_tool(*call, meta=meta)).structured_content
-            assert saved["user_summary"].startswith("Saved -> Panel shipment (")
+            assert saved["user_summary"].startswith("Saved Panel shipment in Delivery events (")
             path = saved["paths"][0]
             committed = (vault / path).read_bytes()
 
@@ -287,19 +288,19 @@ def test_replayed_file_receipt_uses_the_committed_recipe_until_access_is_configu
             text = declaration.read_text(encoding="utf-8")
             declaration.write_text(text.replace("  title: label\n", "  title: alternate\n"), encoding="utf-8")
             replay = (await client.call_tool(*call, meta=meta)).structured_content
-            assert "-> Panel shipment (" in replay["user_summary"]
+            assert replay["user_summary"].startswith("Saved Warehouse alias in Delivery events (")
             assert replay["after_item_hash"] == saved["after_item_hash"]
 
             with monkeypatch.context() as patch:
-                patch.setattr(egress, "_name_receipt_title", configure_access_after_formatting)
+                patch.setattr(reply_names, "_label", exclude_row_during_projection)
                 excluded = (await client.call_tool(*call, meta=meta)).structured_content
-            assert excluded["user_summary"].endswith(f"-> {path} (personal Evermatter)")
+            assert excluded["user_summary"].startswith("Saved a row in Delivery events (")
+            assert path not in excluded["user_summary"]
             assert excluded["item_key"] == saved["item_key"]
             assert excluded["after_item_hash"] == saved["after_item_hash"]
-
             access.access_config_path(vault).write_text("readonly: []\n", encoding="utf-8")
             configured = (await client.call_tool(*call, meta=meta)).structured_content
-            assert configured["user_summary"] == excluded["user_summary"]
+            assert configured["user_summary"] == replay["user_summary"]
             assert (vault / path).read_bytes() == committed
 
     asyncio.run(run())
@@ -349,10 +350,10 @@ def test_receipt_does_not_wait_on_a_held_governance_lock(build, vault, monkeypat
     from evermatter import reserved_paths
     from evermatter.governance import egress, store
 
-    name_item = egress._name_committed_file_item
+    read_title = egress.committed_item_title
     observed = threading.Event()
 
-    def read_while_locked(root, result, path, version):
+    def read_while_locked(root, path, version):
         acquired, release, expired = threading.Event(), threading.Event(), threading.Event()
 
         def hold():
@@ -371,10 +372,10 @@ def test_receipt_does_not_wait_on_a_held_governance_lock(build, vault, monkeypat
         try:
             assert acquired.wait(3)
             assert (vault / path).is_file()
-            named = name_item(root, result, path, version)
+            title = read_title(root, path, version)
             assert not expired.is_set()
             observed.set()
-            return named
+            return title
         finally:
             release.set()
             holder.join(3)
@@ -382,18 +383,24 @@ def test_receipt_does_not_wait_on_a_held_governance_lock(build, vault, monkeypat
     async def run() -> None:
         async with Client(build()) as client:
             await _tool(client, "manage_memory", {"operation": "records.create", "arguments": {
-                "manifest_path": RECORDS_PATH, "manifest_text": records_manifest(join=False),
+                "manifest_path": RECORDS_PATH, "manifest_text": records_manifest(join=False).replace(
+                    "  fields:\n", "  fields:\n    condition: {type: string}\n"),
                 "why": "Track dispatch", "scaffold": True,
             }})
             store.open_connection(vault).close()
-            monkeypatch.setattr(egress, "_name_committed_file_item", read_while_locked)
-            result = await _tool(client, "add_record", {"collection": RECORDS_PATH,
+            saved = await _tool(client, "add_record", {"collection": RECORDS_PATH,
                 "item": {"occurred_on": "2026-02-01", "title": "Panel shipment", "event_type": "dispatch"},
                 "why": "Track dispatch",
             })
+            assert saved["user_summary"].startswith("Saved 2026-02-01, Panel shipment, dispatch in Delivery events (")
+            rows = (await _tool(client, "query_records", {"collection": RECORDS_PATH}))["rows"]
+            monkeypatch.setattr(egress, "committed_item_title", read_while_locked)
+            result = await _tool(client, "edit_record", {"collection": RECORDS_PATH, "record": rows[0]["id"],
+                "changes": {"condition": "intact"}, "why": "Note the condition",
+            })
             assert observed.is_set()
             assert result["outcome"] == "committed"
-            assert result["user_summary"].startswith("Saved -> Panel shipment (")
+            assert result["user_summary"].startswith("Updated Panel shipment in Delivery events (")
 
     asyncio.run(run())
 

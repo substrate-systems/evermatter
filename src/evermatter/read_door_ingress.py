@@ -44,7 +44,7 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "engine_off", "no_lease", "gate_closed", "slots", "surface", "not_owner", "not_dispatched",
-    "not_a_read", "saves_pending", "saves_unknown", "full_list",
+    "not_a_read", "saves_pending", "saves_unknown", "full_list", "collection_retired", "collections_unread",
     "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable")
 
 

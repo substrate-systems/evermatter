@@ -14,6 +14,7 @@ never parses a note itself.
     python arm_side.py records VAULT PATH...    # prints the rows of each Records collection, by knowledge-base path
     python arm_side.py history VAULT PATH KEY... # prints each row's kept history in the collection at PATH, by row key
     python arm_side.py collections VAULT        # prints every collection of the vault with its schema, rows (a plan's with classes) and automatic flag
+    python arm_side.py shape VAULT PATH...      # prints the identity, shape, shape history and rows of each collection, by knowledge-base path
     python arm_side.py instructions             # prints the text the arm's server hands every client
     python arm_side.py write_tools              # prints the names of the tools the arm's surface classes as writes
     python arm_side.py tool_classes             # prints each served tool's readOnlyHint and each door's operation kinds
@@ -837,6 +838,78 @@ def collections(vault: Path) -> dict:
     return {"collections": described}
 
 
+#: The most pages of shape history one collection is read through (each holds up to 100 entries): a longer history
+#: reports an error and is never cut short, because a check that read part of it would read it as the whole.
+HISTORY_PAGES = 50
+
+
+def read_shape(vault: Path, path: str) -> dict:
+    """One collection as the arm's own code reads it: identity, shape, every shape-history entry and rows.
+
+    ``history`` is the entries newest first, with each entry's undo call, paged through the arm's own inspection;
+    it is ``None`` for an arm whose inspection reports no shape history (a release before the restructure). The
+    collection is read by its path, so a retired one answers too. A collection the arm cannot read reports ``error``.
+    """
+    from evermatter import structured_collections
+
+    manifest = structured_collections.load_manifest(vault, vault / path)
+    entries, after, supported = [], None, False
+    for _ in range(HISTORY_PAGES):
+        # The first page is asked for without paging arguments, so an arm that has none is asked what it knows.
+        paging = {"continuation": after, "limit": 100} if after else {}
+        answer = record_memory(vault, action="inspect", collection=path, **paging)
+        page = answer.get("shape_history")
+        if answer.get("error") or (page is None and supported):
+            return {"error": json.dumps(answer, default=str)[:300]}
+        if page is None:
+            break
+        supported = True
+        entries += page["entries"]
+        after = page.get("continuation")
+        if after is None:
+            break
+    else:
+        return {"error": f"the shape history is longer than {HISTORY_PAGES} pages"}
+    answer = record_memory(vault, action="query", collection=path, limit=500)
+    rows = answer.get("rows")
+    return {
+        "path": path,
+        "collection_id": manifest.collection_id,
+        "title": manifest.title,
+        "lifecycle": manifest.lifecycle,
+        "natural_key": list(manifest.schema.natural_key),
+        "fields": list(manifest.schema.fields),
+        "history": entries if supported else None,
+        "rows": rows
+        if isinstance(rows, list)
+        else {"error": json.dumps(answer, default=str)[:300]},
+    }
+
+
+def shape(vault: Path, collections: list[str]) -> dict:
+    """The shape and the rows of each collection, by knowledge-base path, for the checks that follow a restructure.
+
+    A collection that does not read reports ``error`` in its place: unknown, never an unchanged or empty collection.
+    """
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import owner_principal, request_scope
+    from evermatter.structured_collections import CollectionError
+    from evermatter.vault import kb_root
+
+    described = {}
+    with served_store(), request_scope(owner_principal(surface="mcp")):
+        for relative in collections:
+            path = (kb_root(vault) / relative).relative_to(vault).as_posix()
+            try:
+                described[relative] = read_shape(vault, path)
+            except (
+                OpError,
+                CollectionError,
+            ) as error:  # the arm's refusal of this collection is its own answer
+                described[relative] = {"error": f"{type(error).__name__}: {error}"[:300]}
+    return described
+
+
 #: A run-relative date in a seed page: ``{{run_day}}`` or ``{{run_day-N}}``, N whole days before the run day.
 #: The runner writes the ISO date in its place, so an authored ``created``/``updated`` keeps its age on any run day
 #: (a fixed date ages out of the product's observation lookback, and an admitted case would change result).
@@ -1375,6 +1448,8 @@ if __name__ == "__main__":
         result = history(Path(args[0]), args[1], args[2:])
     elif command == "collections":
         result = collections(Path(args[0]))
+    elif command == "shape":
+        result = shape(Path(args[0]), args[1:])
     elif command == "instructions":
         result = instructions()
     elif command == "write_tools":

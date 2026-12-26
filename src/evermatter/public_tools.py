@@ -1298,6 +1298,8 @@ class NewCollection(Wire):
     references: dict[str, str] | None = Field(
         default=None,
         description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
+    origin: Literal["user_choice", "user_design"] | None = Field(
+        default=None, description="user_design: the user named the fields.")
 
 
 class AddRecord(Wire):
@@ -1306,8 +1308,7 @@ class AddRecord(Wire):
     why: str
     new_collection: NewCollection | None = Field(
         default=None,
-        description="Make a collection from this row. If the row belongs to a row of an existing collection (a "
-                    "batch of a recipe), set references so they link.",
+        description="Make a collection from this row; references link to a parent.",
     )
     body: str | None = None
     hold: bool | None = None
@@ -1743,7 +1744,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
           claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
-          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. " + MEASURED_NUMBER_RULE,
+          "Add what happened or is tracked. Plans: add_plan_item. If no collection fits, use new_collection. "
+          "Keep the user's words, proposals and outside claims in separate fields. "
+          + MEASURED_NUMBER_RULE + " Report what you kept in the user's words.",
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),
