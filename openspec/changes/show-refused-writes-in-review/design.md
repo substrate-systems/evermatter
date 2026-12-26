@@ -9,3 +9,5 @@
 **Unknown is not zero.** A store, manifest, folder or saved copy that cannot be read leaves the category's coverage unknown. Items that were read are still shown.
 
 **No automatic repair.** The correct value is a fact that only the user or a source can supply. The item says to ask instead of guessing.
+
+**One item for all Sources without a kind.** One import can leave thousands, and an item for each would bury every other finding. The weekly number is what shows new debt.

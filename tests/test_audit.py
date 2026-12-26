@@ -1571,3 +1571,26 @@ def test_a_budget_that_expires_inside_the_lookup_reports_unknown(
 
     assert report.metadata["coverage"]["custody_source"] == "unknown"
     assert not [f for f in report.findings if f.category == "custody_source"]
+
+
+def test_sources_without_a_kind_are_one_item_that_tells_a_backlog_from_new_arrivals(vault):
+    folder = vault / "Knowledge Base" / "Sources"
+    today = dt.date(2026, 6, 20)
+
+    def source(name, captured, kind):
+        page = folder / f"{name}.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"---\ntype: source\ntitle: {name}\n{kind}captured: {captured}\n---\n\nText.\n")
+        return page.relative_to(vault).as_posix()
+
+    def measured():
+        report = audit_module.audit(vault, categories=["source_kind_missing"], today=today, collect_counts=True)
+        return report.findings, report.metadata["coverage"]["checks"]["source_kind_missing"]
+
+    before = measured()[1]["count"]
+    source("old", "2026-01-02", "source_type: unclassified\n")
+    source("chosen", "2026-06-19", "source_type: article\n")
+    newest = source("new", "2026-06-18", "")
+    [finding], counted = measured()
+    assert counted == {"status": "complete", "count": before + 2}
+    assert finding.path == newest and finding.meta["recent_count"] == 1

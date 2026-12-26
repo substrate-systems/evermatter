@@ -218,6 +218,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "orphan_entity",
     "unprocessed_source",
     CUSTODY_SOURCE,
+    "source_kind_missing",
     "unresolved_source_citation",
     "index_drift",
     "tag_inconsistency",
@@ -824,6 +825,10 @@ def audit(
                     lookup=named_page,
                 )
             )
+    with stage("source_kind_missing", uses_pages=True) as run:
+        if run:
+            kindless, exact_counts["source_kind_missing"] = _check_source_kind_missing(vault_root, pages, today=today)
+            findings.extend(kindless)
     with stage(review_state_module.EPISODE_BACKLOG, uses_pages=True) as run:
         if run:
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
@@ -4019,6 +4024,43 @@ def _extract_wikilinks_from_value(value) -> list[str]:
 
 
 # ---------------- check: unprocessed_source ----------------
+
+
+@call_spans.timed("audit.source_kind_missing")
+def _check_source_kind_missing(
+    vault_root: Path, pages: list[find_module.ParsedPage], *, today: dt.date | None = None,
+) -> tuple[list[AuditFinding], int]:
+    """The Sources for which nobody chose a kind: one item with the total and the arrivals of the last week.
+
+    A vault can hold thousands from one import, so an item for each would hide every other finding. The recent
+    count tells a backlog that only waits from one that grows. It counts only Sources that the caller may read.
+    """
+    today = today or dt.date.today()
+    type_basis = note_types.Basis(vault_root)
+    replaced = source_corrections.silence(vault_root)
+    authorize = _release_filter(vault_root) or (lambda _path: True)
+    missing: list[tuple[dt.date, str]] = []
+    for page in foreground_priority.yielding_in_bulk(pages):
+        request_budget.checkpoint()
+        if not type_basis.selects(page.page_type, note_types.captured_source):
+            continue
+        kind = str(page.frontmatter.get("source_type") or "").strip().casefold()
+        if kind and kind not in source_taxonomy.UNCHOSEN_KINDS:
+            continue
+        if replaced.covers_page(page) or not authorize(page.rel_path):
+            continue
+        captured = _parse_fm_date(page.frontmatter.get("captured") or page.frontmatter.get("created"))
+        missing.append((captured or dt.date.min, page.rel_path))
+    if not missing:
+        return [], 0
+    recent = sum(0 <= (today - captured).days < 7 for captured, _path in missing)
+    return [AuditFinding(
+        category="source_kind_missing", severity="warn" if recent else "info", path=max(missing)[1],
+        detail=(f"{len(missing)} saved Sources have no chosen kind; {recent} of them were saved in the last 7 days. "
+                "The newest is named here."),
+        proposed_fix="Open a Source, then set its kind from what it is with the files.reclassify operation.",
+        meta={"source_count": len(missing), "recent_count": recent},
+    )], len(missing)
 
 
 @call_spans.timed("audit.unprocessed_sources")
