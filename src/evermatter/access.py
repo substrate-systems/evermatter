@@ -873,7 +873,7 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
     if principal.effective_principal().surface in {"cli", "library"}:  # nosemgrep: ep-word-membership -- closed local ingress surfaces, not a vocabulary
         return None
     root = Path(vault_root)
-    if not holds_access_rules(root, rel_path) and not (text is None and _holds_linked_rules(root, rel_path)):
+    if not holds_access_rules(root, rel_path) and not (text is None and holds_linked_rules(root, rel_path)):
         return None
     # A path through the file would put a folder in its place, whatever the text.
     if text is None or holds_access_rules(root, posixpath.dirname(rel_path.replace("\\", "/"))):
@@ -905,7 +905,7 @@ def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | No
     return None
 
 
-def _holds_linked_rules(root: Path, folder: str) -> bool:
+def holds_linked_rules(root: Path, folder: str) -> bool:
     """Whether the access file is a link into `folder`, so that the folder takes the rules along."""
     rules = access_config_path(root)
     try:

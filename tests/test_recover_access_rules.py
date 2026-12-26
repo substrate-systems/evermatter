@@ -35,7 +35,8 @@ def linked(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
 
     def ask(who: str, **arguments):
-        caller = writer if who == "writer" else principal.owner_principal(surface="mcp")
+        # No tool moves the file that holds the rules, so the owner does it on the command line.
+        caller = writer if who == "writer" else principal.owner_principal(surface="cli")
         with backend_writer(vault):
             return _call(vault, caller, "manage_memory_file", **arguments)
 
@@ -61,6 +62,18 @@ def test_a_restricted_writer_restores_no_folder_over_the_place_of_the_rules(link
     assert not (vault / KB / "Notes/Rules").exists()
     assert access.access_tier(vault, HIDDEN) == access.TIER_EXCLUDED
     assert _refused(answer), answer
+
+
+def test_a_restricted_writer_does_not_learn_which_folder_held_the_rules(linked, vault):
+    ask, drop = linked
+    drop("Rules"), drop("Plain")
+
+    held = ask("writer", operation="create", kind="dir", path=f"{KB}/Notes/Rules")
+    ask("writer", operation="create", kind="dir", path=f"{KB}/Notes/Plain")
+
+    assert _refused(held), held
+    assert not (vault / KB / "Notes/Rules").exists()
+    assert (vault / KB / "Notes/Plain").is_dir()
 
 
 def test_an_ordinary_folder_and_the_folder_of_the_owner_come_back(linked, vault):

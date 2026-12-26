@@ -816,12 +816,15 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
 def _is_policy_storage(root: Path, path: str) -> bool:
     """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
 
+    A folder that the access file links into holds them too.
+
     No writable scope admits it, because these files confine the writer.
     """
     return (
         policy.is_governance_path(path)
         or Path(root) / path == activation_manifest.manifest_path(root)
         or access.holds_access_rules(root, path)
+        or access.holds_linked_rules(Path(root), path)
     )
 
 
