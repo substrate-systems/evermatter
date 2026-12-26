@@ -415,6 +415,24 @@ def test_a_captured_file_that_a_row_places_still_follows_the_page_beside_it(stor
     assert f"{folder}/kiln.md" in placed and (f"{folder}/clay.md" in placed) is not overridden
 
 
+def test_an_import_report_is_placed_by_no_row_and_stays_the_owners(stored, writer):
+    """Its name alone decides it, so the rows, the computed scopes and the single decision give one answer."""
+    arrange(stored, writer)
+    report = "Knowledge Base/_Adoption/2026-01-02-adoption-run-a1.md"
+    commit(writer, {report: page("title: Import\ntype: note\n")})
+    run_owed_work(stored, writer)
+    found = agreed(stored, "import report")
+    for name, allowed in (("external", False), ("partner", False), ("owner", True)):
+        verdicts, placed = found[name]
+        assert verdicts[report] is allowed and report not in placed, name
+    with request_scope(EXTERNAL), read.request_snapshot(stored):
+        for named in (egress.visible_page_filter, egress.restricted_release_filter, egress.release_walk_filter):
+            keep = named(stored)
+            decided = published_admission.admission_of(keep).decide_many([report, OPEN])
+            assert {path: verdict for path, (verdict, _local) in decided.items()} == {report: False, OPEN: True}
+            assert not keep(report)
+
+
 def test_the_first_batch_reads_the_rows_of_every_page_that_the_reader_named(stored, writer, monkeypatch):
     """A name that is no page in the store, or no path at all, stays with the per-path chain."""
     arrange(stored, writer)

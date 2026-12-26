@@ -3156,15 +3156,17 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
+    # The name of a floored page decides who may know of it, and no scope says so: the scalar chain asks it.
+    ordinary = [path for path in paths if not raw_protection.floored(path)]
     # A verdict that outlives the request is never taken from a row. A row holds a page's own scopes, so a captured
     # file that it places is weighed with the page beside it below, as one with computed scopes is.
     placed = (
-        stored_sets.placed_pages(root, paths, policy)
+        stored_sets.placed_pages(root, ordinary, policy)
         if named is not None and not publish and _SCOPES_FROM_ROWS.get() else {}
     )
     scope_sets = {} if named is None else {
         **{path: page.scope_ids for path, page in placed.items()},
-        **page_admission.scopes_many(root, [path for path in paths if path not in placed], policy, described=True),
+        **page_admission.scopes_many(root, [path for path in ordinary if path not in placed], policy, described=True),
     }
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
