@@ -44,12 +44,14 @@ from evermatter import (
     find_corpus,
     foreground_priority,
     freshness,
+    note_types,
     page_citations,
     page_names,
     relation_registry,
     request_budget,
     semantic_contract,
     semantic_language_registry,
+    state_paths,
     writer_lease,
 )
 from evermatter import vault as vault_module
@@ -202,6 +204,23 @@ def test_detached_corpus_replays_both_sides_of_moves_across_its_cursor(stored, w
         assert old not in context.unparsed_titles
         assert old not in context.capture_inventory.inputs
         assert all(entry[0] != old for entry in build.census)
+
+
+def test_the_background_build_asks_for_the_state_directory_as_often_as_a_request(stored, monkeypatch):  # noqa: F811
+    """Each load of the note types asks at every step, and saves wait for what the build burns beside them."""
+    worker_writes(monkeypatch)
+    asked, loads = [], []
+    compute, load = state_paths._compute_vault_state_dir, note_types.Basis._load
+
+    def loaded(basis):
+        before = len(asked)
+        load(basis)
+        loads.append(len(asked) - before)
+
+    monkeypatch.setattr(state_paths, "_compute_vault_state_dir", lambda root: (asked.append(root), compute(root))[1])
+    monkeypatch.setattr(note_types.Basis, "_load", loaded)
+    assert semantic_contract.collect_store_corpus(stored) is not None
+    assert len(loads) >= 2 and max(loads) <= 1, loads
 
 
 def test_the_builder_publishes_when_a_scan_meets_more_changed_pages_than_one_delta_holds(

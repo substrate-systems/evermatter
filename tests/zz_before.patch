@@ -1,0 +1,489 @@
+diff --git a/src/evermatter/collection_store/governance.py b/src/evermatter/collection_store/governance.py
+index dbe7d24520..aafd254114 100644
+--- a/src/evermatter/collection_store/governance.py
++++ b/src/evermatter/collection_store/governance.py
+@@ -1515,8 +1515,6 @@ class ReleaseCache:
+         self.accounted = conn.total_changes
+         self.unmanaged = False
+         self.free = False
+-        #: The changes of the open transaction that `lineage_step` counted.
+-        self.lineage_changes = 0
+ 
+     def _stamp(self):
+         return (self.conn.total_changes, self.conn.execute("PRAGMA data_version").fetchone()[0],
+@@ -1532,7 +1530,7 @@ class ReleaseCache:
+             if stamp[0] != self.accounted or stamp[1:] != self.observed[1:] or self.unmanaged:
+                 self.unmanaged = True
+                 self.last_drop = self.last_whole_drop = self._moved(stamp, f"in {self.owner or 'an unnamed transaction'}")
+-                self.clear(events=not self._events_unmoved(stamp))
++                self.clear()
+         else:
+             changed = self._stamp() != self.observed
+             if changed or self.unmanaged:
+@@ -1547,29 +1545,10 @@ class ReleaseCache:
+         return ("other connection" if stamp[1] != self.observed[1] else
+                 "schema change" if stamp[2] != self.observed[2] else f"unrecorded write {where}")
+ 
+-    def _events_unmoved(self, stamp):
+-        """Whether the open transaction is accounted for but for its lineage steps, so each proven event holds."""
+-        return (stamp[0] == self.accounted + self.lineage_changes
+-                and self.history_before is not None and stamp[1:] == self.history_before.versions)
+-
+-    @contextmanager
+-    def lineage_step(self):
+-        """Count the writes inside as changes of class lineage alone, never of a collection, a row or an event.
+-
+-        They stay unaccounted for every kept decision, state and window: classes may reach rows of any collection. But
+-        the events that are proven already stay proven, so a save does not verify its collection's whole history again.
+-        The names are trusted as those of `account` are.
+-        """
+-        before = self.conn.total_changes
+-        yield
+-        self.lineage_changes += self.conn.total_changes - before
+-
+-    def clear(self, *, events=True):
+-        """Drop everything kept; without ``events``, everything but the proofs of the committed events."""
++    def clear(self):
+         self.discard_history()
+         self.inspections.clear()
+-        if events:
+-            self.history.clear()
++        self.history.clear()
+         self.states.clear()
+         self.contracts.clear()
+         self.memberships.clear()
+@@ -1677,7 +1656,6 @@ class ReleaseCache:
+         self.owner = owner
+         self.replacements = {}
+         self.accounted = self.conn.total_changes
+-        self.lineage_changes = 0
+         self.prepared = {}
+         # Proofs, windows and the sweep are immutable values. Copy only their bounded indexes, before
+         # a write can replace a prefix, withdraw a row or advance discovery past an uncommitted event.
+@@ -1818,8 +1796,7 @@ class ReleaseCache:
+         elif changed or self.unmanaged:
+             self.discard_history()
+             self.inspections.clear()
+-            if not (committed and self._events_unmoved(self.prepared_stamp)):
+-                self.history.clear()
++            self.history.clear()
+             self.states.clear()
+             self.contracts.clear()
+             self.memberships.clear()
+diff --git a/src/evermatter/collection_store/preview.py b/src/evermatter/collection_store/preview.py
+index 113b5dbc42..c4fad1a48d 100644
+--- a/src/evermatter/collection_store/preview.py
++++ b/src/evermatter/collection_store/preview.py
+@@ -822,10 +822,6 @@ def _mutate(vault_root, method, *args, _holder_kind="command", **kwargs):
+             "append_record", "update_record", "bulk_upsert_records"}:
+         return method(*args, **kwargs)
+ 
+-    if _holder_kind == "command" and source_dependencies.takes_boundary(method):
+-        # It prepares first and takes the same boundary itself, so that others wait only for its commit.
+-        return method(*args, **kwargs)
+-
+     if kwargs.get("_prepare") is not None:
+         # A prepare writes no row and rolls back. The curation command that asks already holds the
+         # boundary, so a second one would only advance the commit generation a second time.
+diff --git a/src/evermatter/collection_store/source_dependencies.py b/src/evermatter/collection_store/source_dependencies.py
+index 2aa8eb4069..a036c1d295 100644
+--- a/src/evermatter/collection_store/source_dependencies.py
++++ b/src/evermatter/collection_store/source_dependencies.py
+@@ -5,13 +5,11 @@ from __future__ import annotations
+ import hashlib
+ import inspect
+ import json
+-import time
+ import uuid
+ from contextlib import ExitStack, contextmanager, nullcontext
+ from contextvars import ContextVar
+ from dataclasses import dataclass, field
+ from functools import wraps
+-from typing import Any
+ 
+ from .. import context_refs, record_source_custody, records, source_custody, writer_lease
+ from . import (
+@@ -72,14 +70,6 @@ def preparing_acquisition():
+     return _ACQUISITION_PHASE.get() == "prepare"
+ 
+ 
+-def takes_boundary(method):
+-    """Whether this record entry point takes the vault boundary itself (`_write_record`), as each direct save does.
+-
+-    The commit of a request whose inputs were acquired apart does not: its dispatcher holds the boundary for it.
+-    """
+-    return _ACQUISITION_PHASE.get() is None and method.__name__ in {"append_record", "update_record"}
+-
+-
+ def dispatch_request(server, profile, action, values):
+     """Visit the selected facade on the store thread, retaining no checkout during acquisition."""
+     from . import preview
+@@ -534,9 +524,8 @@ def _observe_dependencies(root, selected, candidate):
+ def _record_configuration(writer):
+     """Keep one set of file inputs only from direct preparation to the same writer's commit.
+ 
+-    The mutation boundary excludes competing store writers, and a preparation before it is dropped when
+-    the store moved meanwhile (`_prepare_ahead`). Host changes and hand edits still have to pass the
+-    transaction's last check. Never carry the pins over a checkout or acquisition.
++    The mutation boundary excludes competing store writers. Host changes and hand edits still
++    have to pass the transaction's last check. Never carry the pins over a checkout or acquisition.
+     """
+     from .. import access, state_paths
+     from ..governance import connector_boundary, lifecycle, policy
+@@ -591,129 +580,48 @@ def _record_configuration(writer):
+         yield recheck
+ 
+ 
+-#: How long a preparation made before the boundary may wait for it. Then the save prepares again under the boundary.
+-_AHEAD_SECONDS = 1.0
+-
+-
+-@dataclass
+-class _Preparation:
+-    recheck: Any
+-    authorization: ExitStack
+-    prepared: Any
+-    plan: Any
+-    replay: Any
+-
+-
+-@contextmanager
+-def _preparation(writer, name, collection, arguments):
+-    """Prepare one record save; its file inputs and its authorization stay held until the commit or the end of the block."""
+-    with _record_configuration(writer) as recheck, ExitStack() as authorization:
+-        authorization.enter_context(writer._authorization())
+-        yield _Preparation(recheck, authorization, *_prepare_record(writer, name, collection, arguments))
+-
+-
+-def _prepare_ahead(root, original, name, collection, arguments, context, ahead):
+-    """Prepare a save before it takes the vault boundary, so that others wait only for its commit; None when it cannot.
+-
+-    What it read is proven again before anything is saved. Under the boundary, where no other writer can move them,
+-    `current` compares the store and the count of the vault's mutations. In the transaction, `recheck` compares every
+-    file input, as for any save. Without a class policy there is no such recheck, so that save prepares under the
+-    boundary.
+-    """
+-    from . import preview
+-
+-    phase = preview.source_metadata_phase(root)
+-    if phase is None:
+-        return None
+-    writer = phase.writer()._value
+-    if writer.handle is not original.handle or writer._operation is not None or writer.connection.in_transaction:
+-        return None
+-    for key, value in context.items():
+-        setattr(writer, key, value)
+-    generation, began = writer_lease.read_commit_generation(root), time.monotonic()
+-    if generation is None:
+-        return None
+-    stamp = writer.handle.release_cache._stamp()
+-
+-    def current(now):
+-        return (now is writer and time.monotonic() - began <= _AHEAD_SECONDS
+-                and writer_lease.read_commit_generation(root) == generation
+-                and writer.handle.release_cache._stamp() == stamp)
+-
+-    try:
+-        ready = ahead.enter_context(_preparation(writer, name, collection, arguments))
+-    except Exception:  # noqa: BLE001 - the preparation under the boundary decides again and gives the save's refusal
+-        return None
+-    if ready.recheck is None or ready.replay is not None:
+-        ahead.close()
+-        return None
+-    return ready, current
+-
+-
+-@contextmanager
+-def _entered(guard):
+-    """Take the boundary on live configuration, and never on the inputs that the preparation holds."""
+-    from .. import state_paths
+-    from ..governance import policy
+-
+-    with ExitStack() as boundary:
+-        with (state_paths.outside_resolution_scope(), state_paths.pinned_lookups({}),
+-              policy.outside_request_policy_snapshot()):
+-            boundary.enter_context(guard)
+-        yield
+-
+-
+ def _write_record(original, method, collection, arguments):
+     name = method.__name__
+     from . import preview
+ 
+     root, manager = original.root, writer_lease.active_manager()
+     coordinator = manager._mutation_coordinator_for(root)
+-    holds = coordinator.current_thread_holds_boundary()
+-    guard = (nullcontext() if holds and not coordinator.current_thread_borrows_boundary()
++    guard = (nullcontext() if coordinator.current_thread_holds_boundary() and not coordinator.current_thread_borrows_boundary()
+              else manager.mutation_guard(root, operation=name, reuse_operation_grant=True))
+     context = {"_facade_profile": original._facade_profile,
+                "_view_edit": None if original._view_edit is None else dict(original._view_edit)}
+-    with ExitStack() as ahead:
+-        early = None if holds else _prepare_ahead(root, original, name, collection, arguments, context, ahead)
+-        with guard if early is None else _entered(guard), ExitStack() as held:
+-            held.callback(ahead.close)  # The boundary ends on live configuration too.
++    with guard:
++        phase = preview.source_metadata_phase(root)
++        if phase is not None and phase.writer()._value.handle is not original.handle:
++            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record entry uses another store handle")
++        adapter = nullcontext() if phase is not None else preview.preview_store(root, original.handle)
++        with adapter, ExitStack() as lifetime:
+             phase = preview.source_metadata_phase(root)
+-            if phase is not None and phase.writer()._value.handle is not original.handle:
+-                raise connection.CollectionStoreError(
+-                    "COLLECTION_STORE_INPUT_CHANGED", "record entry uses another store handle")
+-            adapter = nullcontext() if phase is not None else preview.preview_store(root, original.handle)
+-            with adapter, ExitStack() as lifetime:
+-                phase = preview.source_metadata_phase(root)
+-                writer = phase.writer()._value
+-                if early is not None and not early[1](writer):
+-                    ahead.close()
+-                    early = None
+-                for key, value in context.items():
+-                    setattr(writer, key, value)
+-                with (nullcontext(early[0]) if early is not None
+-                      else _preparation(writer, name, collection, arguments)) as ready:
+-                    prepared, plan = ready.prepared, ready.plan
+-                    if ready.replay is not None:
+-                        if ready.recheck is not None:
+-                            ready.recheck()
+-                        return ready.replay
+-                    if (prepared.error is None and not plan.references and not arguments["sources"]
+-                            and prepared.adoption is None and not prepared.guards
+-                            and arguments == prepared.arguments and not record_inputs.requires_acquisition(prepared)):
+-                        # No acquisition or checkout departure intervenes; the leaf owns the same operation's final checks.
+-                        prepared.recheck_in_leaf = True
+-                        writer._record_authorization = ready.authorization, ready.recheck
+-                        try:
+-                            return _publish(root, method, collection, arguments, plan, prepared)
+-                        finally:
+-                            writer._record_authorization = None
+-                ahead.close()
+-                record_inputs.acquire(root, prepared, lifetime=lifetime)
+-                current = phase.writer()._value
+-                for key, value in context.items():
+-                    setattr(current, key, value)
+-                return _commit_record(root, method, collection, arguments, prepared, plan)
++            writer = phase.writer()._value
++            for key, value in context.items():
++                setattr(writer, key, value)
++            with _record_configuration(writer) as recheck, ExitStack() as authorization:
++                authorization.enter_context(writer._authorization())
++                prepared, plan, replay = _prepare_record(writer, name, collection, arguments)
++                if replay is not None:
++                    if recheck is not None:
++                        recheck()
++                    return replay
++                if (prepared.error is None and not plan.references and not arguments["sources"]
++                        and prepared.adoption is None and not prepared.guards
++                        and arguments == prepared.arguments and not record_inputs.requires_acquisition(prepared)):
++                    # No acquisition or checkout departure intervenes; the leaf owns the same operation's final checks.
++                    prepared.recheck_in_leaf = True
++                    writer._record_authorization = authorization, recheck
++                    try:
++                        return _publish(root, method, collection, arguments, plan, prepared)
++                    finally:
++                        writer._record_authorization = None
++            record_inputs.acquire(root, prepared, lifetime=lifetime)
++            current = phase.writer()._value
++            for key, value in context.items():
++                setattr(current, key, value)
++            return _commit_record(root, method, collection, arguments, prepared, plan)
+ 
+ 
+ def _prepare_record(writer, name, collection, arguments):
+diff --git a/src/evermatter/collection_store/writer.py b/src/evermatter/collection_store/writer.py
+index 95336ec97e..e9b26a4bb4 100644
+--- a/src/evermatter/collection_store/writer.py
++++ b/src/evermatter/collection_store/writer.py
+@@ -275,8 +275,7 @@ class CollectionWriter:
+         if not self._operation.withholds_unproven_classes:
+             self._operation.require_collection(cid, refresh=True)
+             return
+-        with self.handle.release_cache.lineage_step():
+-            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
++        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+         try:
+             self._operation.require_collection(cid, refresh=True)
+         except governance.RowsUnproven:
+@@ -1365,8 +1364,7 @@ class CollectionWriter:
+         if txn["manifest_version_before"] != txn["manifest_version_after"]:
+             from ..vault_store import sensitivity_lineage
+ 
+-            with self.handle.release_cache.lineage_step():
+-                sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
++            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
+         from . import history
+ 
+         through = history.verify(self.connection, txn["collection_id"],
+diff --git a/src/evermatter/governance/connector_boundary.py b/src/evermatter/governance/connector_boundary.py
+index 51a4e963dc..f4730215dd 100644
+--- a/src/evermatter/governance/connector_boundary.py
++++ b/src/evermatter/governance/connector_boundary.py
+@@ -23,7 +23,7 @@ from .. import (
+ )
+ from .. import structured_collections as collections
+ from ..cli_ops import target_unavailable
+-from ..kbdir import managed_join, managed_split, managed_state
++from ..kbdir import managed_join, managed_split
+ from . import companions, membership, policy
+ from .decisions import Decision, decide
+ from .principal import OWNER_AUDIENCE, ClientBinding, RequestPrincipal, effective_principal
+@@ -1277,28 +1277,7 @@ def requirement_relative_path() -> str:
+     return managed_join(reserved_paths.CONNECTOR_BOUNDARY_REQUIREMENT_NAME)
+ 
+ 
+-#: The exact documents that passed every check of `parse_requirement`, each with the managed root it was checked
+-#: under. Those checks read nothing else, and a request with several scopes reads the same document many times.
+-_CHECKED_MAX = 8
+-_CHECKED: OrderedDict[tuple, None] = OrderedDict()
+-_CHECKED_LOCK = threading.Lock()
+-
+-
+ def parse_requirement(raw: bytes) -> dict:
+-    key = (bytes(raw), managed_state())
+-    with _CHECKED_LOCK:
+-        checked = key in _CHECKED
+-    if checked:
+-        return json.loads(raw)
+-    data = _parse_requirement(raw)
+-    with _CHECKED_LOCK:
+-        _CHECKED[key] = None
+-        while len(_CHECKED) > _CHECKED_MAX:
+-            _CHECKED.popitem(last=False)
+-    return data
+-
+-
+-def _parse_requirement(raw: bytes) -> dict:
+     try:
+         data = json.loads(raw, object_pairs_hook=_object)
+         if not isinstance(data, dict) or type(data.get("version")) is not int:
+diff --git a/src/evermatter/semantic_contract.py b/src/evermatter/semantic_contract.py
+index 6212b667e5..d767c11163 100644
+--- a/src/evermatter/semantic_contract.py
++++ b/src/evermatter/semantic_contract.py
+@@ -4800,7 +4800,7 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
+     lineage or configuration, or ``_CORPUS_BUILD_ROUNDS`` rounds that never came within a page
+     delta leave the caller to start over at a later point.
+     """
+-    from . import capture_inventory, state_migration, state_paths
++    from . import capture_inventory, state_migration
+     from .collection_store import connection
+     from .collection_store.views import store_identity
+     from .vault_store import mode, ownership, read
+@@ -4890,12 +4890,8 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
+                 revision = view.revision
+             if initial is None or (start := _store_census_point(initial)) is None:
+                 return None
+-            # Each load asks for the vault's state directory at every step. A request asks once, and so does the build:
+-            # it runs beside saves, and what it burns here they wait for.
+-            for basis in (owner_type_basis, capture_basis := note_types.Basis(root)):
+-                with state_paths.resolution_scope():
+-                    basis.loaded_dependency()
+-            capture_type_dependency = capture_basis.dependency
++            owner_type_basis.loaded_dependency()
++            capture_type_dependency = note_types.Basis(root).loaded_dependency()
+ 
+             after = ""
+             while True:
+diff --git a/src/evermatter/vault_store/sensitivity_lineage.py b/src/evermatter/vault_store/sensitivity_lineage.py
+index 42255ba2f4..7e8f45d911 100644
+--- a/src/evermatter/vault_store/sensitivity_lineage.py
++++ b/src/evermatter/vault_store/sensitivity_lineage.py
+@@ -615,23 +615,16 @@ def _spread(batch: _Batch, cls: str, seeds: set[int]) -> None:
+     """Start at a newly classified item or at all the direct citers of a removed name."""
+     if not seeds:
+         return
+-    # One row of JSON, and not one row for each citer: each step of a statement gives the interpreter away, and a busy
+-    # reader would keep it from a save that holds the vault boundary.
+-    lacking = batch.tx.execute(
++    gained = batch.tx.execute(
+         "WITH RECURSIVE up(id) AS (SELECT value FROM json_each(?1) UNION SELECT e.citer FROM sensitivity_edges e "
+         "JOIN up ON e.target = up.id WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
+         "WHERE s.item_id = e.citer AND s.class = ?2)) "
+-        "SELECT json_group_array(id) FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
+-        "WHERE s.item_id = up.id AND s.class = ?2)",
++        "INSERT OR IGNORE INTO sensitivity_support(item_id, class, basis) "
++        f"SELECT id, ?2, '{CITED}' FROM up WHERE NOT EXISTS (SELECT 1 FROM sensitivity_support s "
++        "WHERE s.item_id = up.id AND s.class = ?2) RETURNING item_id",
+         (json.dumps(sorted(seeds)), cls),
+-    ).fetchone()[0]
+-    gained = json.loads(lacking)
+-    if gained:
+-        batch.tx.execute(
+-            f"INSERT INTO sensitivity_support(item_id, class, basis) SELECT value, ?2, '{CITED}' FROM json_each(?1)",
+-            (lacking, cls),
+-        )
+-        batch.changed.update(gained)
++    )
++    batch.changed.update(citer for (citer,) in gained)
+ 
+ 
+ def _take(batch: _Batch, items: Iterable[int], classes: Iterable[str]) -> None:
+@@ -1670,10 +1663,6 @@ def _has_assessments(conn: sqlite3.Connection) -> bool:
+     ).fetchone() is not None
+ 
+ 
+-#: The items of Records rows and of their history companions; every other changed item moves the pages stamp.
+-_ROW_ITEM = " OR ".join(f"i.key >= '{kind}' AND i.key < '{kind[:-1]}0'" for kind in (ROW_KEY, HISTORY_KEY))
+-
+-
+ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
+     """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it.
+ 
+@@ -1683,37 +1672,36 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
+     if batch.named is not None:
+         tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, batch.named))
+     if batch.changed:
+-        # The changed ids drive each statement here, one lookup for each: a class of a hub changes thousands at once.
+         changed = json.dumps(sorted(batch.changed))
+         tx.execute(
+-            "UPDATE sensitivity_items SET generation = generation + 1 FROM json_each(?) j WHERE item_id = j.value",
++            "UPDATE sensitivity_items SET generation = generation + 1 "
++            "WHERE item_id IN (SELECT value FROM json_each(?))",
+             (changed,),
+         )
+         if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scope_set_queue'").fetchone():
+             # A page whose classes moved needs a new scope-set row before a kept set can answer it.
+             tx.execute(
+-                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM json_each(?) j "
+-                "CROSS JOIN sensitivity_items i ON i.item_id = j.value "
+-                "WHERE EXISTS (SELECT 1 FROM store_pages p WHERE p.path = i.key)",
++                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM sensitivity_items i "
++                "JOIN store_pages p ON p.path = i.key WHERE i.item_id IN (SELECT value FROM json_each(?))",
+                 (changed,),
+             )
+     # Every item whose classes moved moves its stamp, one that this batch derived too: a registry pass or a dependent
+     # refresh derives a page again with the same bytes and other classes, and only the stamp tells a kept verdict.
+-    stamps = set()
+-    if batch.changed:
+-        others, found = tx.execute(
+-            f"SELECT MAX(NOT ({_ROW_ITEM})), json_group_array(i.key) FILTER (WHERE {_ROW_ITEM}) FROM json_each(?) j "
+-            "CROSS JOIN sensitivity_items i ON i.item_id = j.value", (changed,),
+-        ).fetchone()
+-        if others:
+-            stamps.add(PAGES_STAMP)
+-        if row_keys := [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in json.loads(found)]:
+-            stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
+-                "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
+-                (json.dumps(row_keys),),
+-            ))
++    keys = [key for (key,) in tx.execute(
++        "SELECT key FROM sensitivity_items WHERE item_id IN (SELECT value FROM json_each(?))",
++        (json.dumps(sorted(batch.changed)),),
++    )] if batch.changed else []
+     # History readers can keep a withheld version while its lineage is owed, even when no class will change.
+-    stamps.update(ROWS_STAMP + cid for cid in row_collections)
++    stamps = {ROWS_STAMP + cid for cid in row_collections}
++    row_keys = [key.removeprefix(ROW_KEY).removeprefix(HISTORY_KEY) for key in keys
++                if key.startswith((ROW_KEY, HISTORY_KEY))]
++    if len(row_keys) < len(keys):
++        stamps.add(PAGES_STAMP)
++    if row_keys:
++        stamps.update(ROWS_STAMP + cid for (cid,) in tx.execute(
++            "SELECT DISTINCT r.collection_id FROM json_each(?) j CROSS JOIN item_rows r ON r.row_id = j.value",
++            (json.dumps(row_keys),),
++        ))
+     for stamp in sorted(stamps):
+         tx.execute(
+             "INSERT INTO store_meta(key, value) VALUES (?, '1') "

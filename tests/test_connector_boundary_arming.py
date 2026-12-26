@@ -62,6 +62,34 @@ def test_arming_preserves_active_selectors_and_detects_same_id_reclassification(
         state_migration.require_vault_state_ready(vault)
 
 
+def test_an_unchanged_requirement_is_checked_once_and_a_changed_one_again(configured_boundary, vault, monkeypatch):
+    from evermatter.governance import policy
+
+    authority = state_migration.assert_offline_migration_authority(source="isolated test stop window")
+    state_migration.arm_connector_boundary_offline(vault, authority=authority)
+    raw = (vault / connector_boundary.requirement_relative_path()).read_bytes()
+    monkeypatch.setattr(connector_boundary, "_CHECKED", type(connector_boundary._CHECKED)())
+    checks = []
+    compile_scopes = policy.compile_protective_scopes
+    monkeypatch.setattr(policy, "compile_protective_scopes",
+                        lambda documents: (checks.append(documents), compile_scopes(documents))[1])
+
+    first = connector_boundary.parse_requirement(raw)
+    expected = json.loads(raw)
+    first["capture_paths"].clear()  # each reader holds its own copy
+    assert connector_boundary.parse_requirement(raw) == expected
+    assert len(checks) == 1
+    # The same bytes under another managed root are another question.
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Library")
+    assert connector_boundary.parse_requirement(raw) == expected
+    assert len(checks) == 2
+    changed = json.dumps({**expected, "selectors_sha256": "0" * 64}).encode()
+    for _ in range(2):  # a refusal is decided each time
+        with pytest.raises(connector_boundary.BoundaryUnavailable):
+            connector_boundary.parse_requirement(changed)
+    assert len(checks) == 4
+
+
 def test_arming_refuses_capture_namespace_with_private_content(configured_boundary, vault):
     target = vault / "Knowledge Base/Capture/old.md"
     target.parent.mkdir(parents=True)
