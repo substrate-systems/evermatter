@@ -408,13 +408,23 @@ def store_volume(job, monkeypatch):
 @pytest.mark.parametrize("missing", ["collections.sqlite", "collections-derived.sqlite", "writer-leases.sqlite"])
 def test_a_snapshot_missing_a_store_member_cannot_replace_the_last_backup(job, repository, monkeypatch, missing):
     directory = store_volume(job, monkeypatch)
+    good = backed_up(job, "none")
     # A same-named file elsewhere in the snapshot is no substitute for the cell's state.
     (job / "data/vault" / missing).write_bytes((directory / missing).read_bytes())
     monkeypatch.setattr(cell_backup, "STATE_EXCLUDES", (*cell_backup.STATE_EXCLUDES, missing))
     assert main(["cell-backup", "--retention", "daily", "--captured-at", CAPTURED]) == 1
     assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
-    snapshot, = restic_snapshots()
-    assert len(snapshot["id"]) == 64
+    assert [snapshot["id"] for snapshot in restic_snapshots()] == [good]
+
+
+@pytest.mark.parametrize("retention", ["restore-point", "daily", "none"])
+def test_an_incomplete_snapshot_is_forgotten_and_no_other(job, monkeypatch, retention):
+    """Defect: a refused snapshot keeps its restore-point tag for the whole window and takes retention slots."""
+    store_volume(job, monkeypatch)
+    assert main(["cell-backup", "--retention", retention, "--captured-at", CAPTURED]) == 1
+    assert (job / "report").read_text() == "BACKUP_STORE_INCOMPLETE"
+    # The listing of the stand-in restic is empty, so no member is in the snapshot.
+    assert [entry["argv"] for entry in calls(job) if entry["argv"][0] == "forget"] == [["forget", SNAPSHOT]]
 
 
 def test_a_store_manifest_without_its_store_fails_a_restic_restore(job, repository, monkeypatch):

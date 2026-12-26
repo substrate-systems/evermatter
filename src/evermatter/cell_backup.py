@@ -265,6 +265,8 @@ def backup_main(argv: list[str]) -> int:
     if snapshot is None:
         return _fail("BACKUP_SNAPSHOT_ID_FAILED")
     if not _verify_store(snapshot):
+        # This snapshot alone: left in place, it would hold a retention slot and look like a restore point.
+        _run(["restic", "forget", snapshot])
         return _fail("BACKUP_STORE_INCOMPLETE")
     if flags:
         # Keep the new restore point visible if the Job ends before the prune or its report can finish.

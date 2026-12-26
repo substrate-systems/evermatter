@@ -171,6 +171,7 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 - **WHEN** the operator enables store backup checks and a store-mode cell finishes a backup
 - **THEN** the Job checks the exact snapshot for the state manifest, store, coordinator, any captured derived database and their non-empty write-ahead logs
 - **AND** if the listing fails or omits a required file, the Job reports failure before pruning or reporting a restore point
+- **AND** the Job forgets that refused snapshot, and no other
 - **AND** a file-mode cell that keeps its collections in the store passes the same check
 - **AND** a cell with neither pages nor collections in a store needs no store listing
 
