@@ -55,6 +55,24 @@ def test_a_slow_role_check_leaves_time_for_later_checks(vault, monkeypatch):
     assert "audit.artifact_role_promotion" in budget.truncated
 
 
+def test_a_check_that_finishes_after_its_share_keeps_its_result(vault, monkeypatch):
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=50)
+    finding = audit.AuditFinding(category="tag_inconsistency", severity="warn", path="Notes/a.md", detail="Tag variants")
+
+    def finishes_late(pages):
+        nonlocal now
+        now += 26
+        return [finding]
+
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", finishes_late)
+    report = audit.audit(vault, categories=["tag_inconsistency", "semantic_contract_drift"], budget=budget)
+
+    assert finding in report.findings
+    assert "tag_inconsistency" in report.metadata["coverage"]["completed_categories"]
+
+
 @pytest.mark.parametrize("detail", ["actionable", "full"])
 def test_completed_category_survives_interrupted_semantic_check(vault, monkeypatch, detail):
     budget = request_budget.RequestBudget(seconds=50)

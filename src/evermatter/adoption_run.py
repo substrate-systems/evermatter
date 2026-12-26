@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime as dt
+import errno
 import functools
 import hashlib
 import json
@@ -3105,8 +3106,10 @@ def _open_file_items() -> int:
 
         limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
         free = limit - len(os.listdir("/dev/fd"))
-    except (ImportError, OSError):  # Windows sets no such limit on file handles
+    except ImportError:  # Windows sets no such limit on file handles
         return APPLY_CHUNK_ITEMS
+    except OSError as error:  # the listing itself takes a descriptor
+        return 1 if error.errno in (errno.EMFILE, errno.ENFILE) else APPLY_CHUNK_ITEMS
     if limit == resource.RLIM_INFINITY:
         return APPLY_CHUNK_ITEMS
     return min(APPLY_CHUNK_ITEMS, max(1, free * 3 // 4 // OPEN_FILES_PER_ITEM))

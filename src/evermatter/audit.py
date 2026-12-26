@@ -725,7 +725,8 @@ def audit(
                 request_budget.checking(request_budget.nearest_checkpoint()) if allowance else nullcontext(),
             ):
                 yield True
-                request_budget.checkpoint()
+            # A check that finished counts while the request itself has time, also after its own share.
+            request_budget.checkpoint()
         except request_budget.ReadBudgetExhausted:
             del findings[before:]
             metadata.clear()
@@ -758,8 +759,6 @@ def audit(
                     )
                 findings.extend(f for f in role_findings if f.category in role_families)
                 metadata["coverage"] = {key: coverage[key] for key in sorted(role_families)}
-            except request_budget.ReadBudgetExhausted:
-                raise
             except Exception:  # noqa: BLE001 - measurement failure is explicit, never a write failure
                 log.debug("artifact role audit unavailable", exc_info=True)
                 metadata["coverage"] = dict.fromkeys(sorted(role_families), "unknown")

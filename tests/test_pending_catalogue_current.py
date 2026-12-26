@@ -930,6 +930,18 @@ def test_filing_a_folder_fits_a_low_open_file_limit(importing, monkeypatch) -> N
     assert all(any(content.decode().strip() in page for page in sources) for content in files.values())
 
 
+def test_a_batch_holds_one_item_when_no_file_can_be_opened(monkeypatch) -> None:
+    import errno
+
+    pytest.importorskip("resource")
+
+    def refuse(path):
+        raise OSError(errno.EMFILE, "Too many open files", path)
+
+    monkeypatch.setattr(adoption_run.os, "listdir", refuse)
+    assert adoption_run._open_file_items() == 1
+
+
 @pytest.mark.parametrize("error_number", ["EMFILE", "ENFILE"])
 def test_original_read_reports_open_file_exhaustion(vault, monkeypatch, error_number) -> None:
     import errno
