@@ -62,3 +62,9 @@ def test_an_overlay_may_retire_one_origin_field(vault: Path) -> None:
 
     assert list(registry.load(page_fields.SPEC, vault).findings) == []
     assert "upload_device" not in fields and "origin_label" in fields
+
+
+def test_belongs_to_is_a_list_of_page_links_without_an_owning_writer() -> None:
+    assert "belongs_to" in page_fields.fields_carrying(None, "page-link")
+    assert "belongs_to" in page_fields.list_fields(None)
+    assert "belongs_to" not in page_fields.writers(None)

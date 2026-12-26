@@ -1,0 +1,63 @@
+{
+  "save_source": {
+    "reply": {
+      "user_summary": "Saved -> Knowledge Base/Sources/Sessions/2026-12-01-quay-notes.md (text only; no original file stored) (personal Evermatter)",
+      "path": "Knowledge Base/Sources/Sessions/2026-12-01-quay-notes.md",
+      "duplicate_check_unavailable": true,
+      "sensitivity": {
+        "classes": [],
+        "basis": "none",
+        "disclosure": {
+          "governance": "off",
+          "statement": "Governance is off, so every client signed in as the owner reads this page."
+        }
+      },
+      "semantic_compilation": {
+        "state": "unassessed",
+        "full_source_reads": [
+          {
+            "tool": "read_memory",
+            "args": {
+              "path": "Knowledge Base/Sources/Sessions/2026-12-01-quay-notes.md",
+              "include_raw": true
+            }
+          }
+        ],
+        "preparation_route": {
+          "tool": "compile_source",
+          "args": {
+            "sources": [
+              "Knowledge Base/Sources/Sessions/2026-12-01-quay-notes.md"
+            ]
+          }
+        }
+      },
+      "cite_as": [
+        "Knowledge Base/Sources/Sessions/2026-12-01-quay-notes.md"
+      ],
+      "warnings": [
+        "duplicate_check_unavailable: the duplicate index could not answer, so this text was stored without a check for an earlier copy; the audit reports any copy later"
+      ],
+      "next_action": "If the person presents this file as the current state, such as an applied or final export, update the note's current statement now and cite this Source; keep the earlier value as dated history."
+    },
+    "page": "---\ntype: source\nevermatter_id: 00000000-0000-4000-8000-0000000000c3\ntitle: Quay notes\nsource_type: session\ncaptured: 2026-12-01T00:00:00Z\ntags: []\ningested_into: []\n---\n\n# Quay notes\n\n## Capture\n\nQuay notes. Two boats tied up.\n"
+  },
+  "save_evidence": {
+    "reply": {
+      "user_summary": "Saved -> Knowledge Base/Evidence/quay/raw/berths.txt (personal Evermatter)",
+      "path": "Knowledge Base/Evidence/quay/raw/berths.txt",
+      "sensitivity": {
+        "classes": [],
+        "basis": "none",
+        "disclosure": {
+          "governance": "off",
+          "statement": "Governance is off, so every client signed in as the owner reads this page."
+        }
+      },
+      "warnings": [
+        "duplicate_check_unavailable: the duplicate index could not answer, so this text was stored without a check for an earlier copy; the audit reports any copy later"
+      ]
+    },
+    "page": "---\ntype: source\nevermatter_id: 00000000-0000-4000-8000-0000000000c3\ntitle: Quay notes\ntitle_set_by: capture\nsource_type: unclassified\ncaptured: 2026-12-01T00:00:00Z\nmedia_type: text\nevidence_file: Knowledge Base/Evidence/quay/raw/berths.txt\ngovernance_companion:\n  version: 1\n  state: classified\n  artifact_class: media\n  artifact_path: Knowledge Base/Evidence/quay/raw/berths.txt\n  artifact_sha256: 03881b8246ad458a0e3e1ab66e7caef20406c8b5e711127adfcae883e20de0f5\n  artifact_size: 30\n  media_type: text\n  original_filename: berths.txt\n  semantics:\n    projects: []\n    tags: []\n    types: []\n    classes: []\noriginal_filename: berths.txt\nbinary_sha256: 03881b8246ad458a0e3e1ab66e7caef20406c8b5e711127adfcae883e20de0f5\nbinary_size: 30\ntags: [evidence, quay, raw]\ningested_into: []\n---\n\n# Quay notes\n\nPreserved under `Evidence/quay/raw/`.\n\n## Extracted text\n\n<!-- exomem:sidecar-artifact -->\n## Artifact\n\n- Original filename: `berths.txt`\n- SHA-256: `03881b8246ad458a0e3e1ab66e7caef20406c8b5e711127adfcae883e20de0f5`\n- Bytes: 30\n"
+  }
+}

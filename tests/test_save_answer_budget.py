@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import test_collection_store_service
+from test_belongs_to import stage_files  # noqa: F401
 import test_write_intake
 from test_collection_store_service import (
     CID,
@@ -743,3 +744,52 @@ def test_a_save_the_store_took_is_waited_for_until_the_ceiling_and_no_longer(
     while titles(service.root, CID) != ["Budgeted row", "Canonical"] and time.monotonic() < deadline:
         time.sleep(0.1)
     assert titles(service.root, CID) == ["Budgeted row", "Canonical"] and _kept_rows(service.root) == []
+
+
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+@pytest.mark.parametrize("files", [(), ("log.md",)], ids=["text", "file"])
+@pytest.mark.usefixtures("stage_files")
+def test_a_default_save_reply_keeps_each_link_result(vault, monkeypatch, tool, files):
+    from test_belongs_to import FIRST, note, payload, send
+
+    note(vault, "rhea", FIRST)
+    names = [f"Unknown berth {n}" for n in range(6)] + ["Long name " * 120]
+    reply = send(vault, monkeypatch, tool, **payload(tool, files), belongs_to=[FIRST, *names])
+
+    assert reply.get("linked_to") == [FIRST], reply
+    assert len(reply["not_linked"]) == len(names)
+    assert all(value in sentence for value, sentence in zip(names[:-1], reply["not_linked"]))
+    assert names[-1] not in reply["not_linked"][-1]
+    assert all("[[" in sentence and sentence.endswith(".") for sentence in reply["not_linked"])
+
+
+def test_a_replayed_save_does_not_repeat_the_link_receipt(vault):
+    from test_belongs_to import FIRST, note
+
+    note(vault, "rhea", FIRST)
+    kwargs = dict(scope="quay", category="raw", filename="day.txt", content="First reading",
+                  belongs_to=[FIRST, "Unknown berth"], idempotency_key="saved-with-page-links",
+                  idempotency_principal_scope="local")
+    with _owner():
+        first = writer_lease.invoke_command(_command("preserve_evidence"), vault, **kwargs)
+        again = writer_lease.invoke_command(_command("preserve_evidence"), vault, **kwargs)
+
+    assert first["linked_to"] == [FIRST] and first["not_linked"]
+    assert {"linked_to", "not_linked"}.isdisjoint(again)
+
+
+@pytest.mark.usefixtures("drainer")
+def test_a_save_with_page_links_refuses_to_join_a_waiting_line(vault, managers, monkeypatch):
+    from test_belongs_to import FIRST, note
+
+    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
+    note(vault, "rhea", FIRST)
+    _writer, holder = managers
+    with _Hold(holder, vault):
+        queued = _send(_command("remember"), vault, _remember_kwargs(vault, 65))
+        assert queued["state"] == "queued"
+        with pytest.raises(OpError, match="belongs_to is not supported yet for waiting saves"):
+            _send(_command("preserve_evidence"), vault,
+                  dict(scope="quay", category="raw", filename="day.txt", content="First reading",
+                       belongs_to=[FIRST]))
+    assert not list(vault.rglob("day.txt"))

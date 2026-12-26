@@ -4,12 +4,12 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 
 ## 1. Failing tests
 
-- [ ] 1.1 In `tests/test_pointer_write.py`, assert the whole pointer set of "The shipped pointer set", and keep the test of a field outside the registry. In `tests/test_page_field_provenance.py`, assert that `belongs_to` is a list of page links without a writer of its own.
-- [ ] 1.2 Add `tests/test_belongs_to.py`. For each tool, save a picture, a PDF, a recording, a Markdown file and text. Assert the field on each file's page and the file's page in the inbound links of every named page. Assert the bytes of each named page before and after. Test two people and one job in one save, two files in one call, and two names of one page.
+- [x] 1.1 In `tests/test_pointer_write.py`, assert the whole pointer set of "The shipped pointer set", and keep the test of a field outside the registry. In `tests/test_page_field_provenance.py`, assert that `belongs_to` is a list of page links without a writer of its own.
+- [x] 1.2 Add `tests/test_belongs_to.py`. For each tool, save a picture, a PDF, a recording, a Markdown file and text. Assert the field on each file's page and the file's page in the inbound links of every named page. Assert the bytes of each named page before and after. Test two people and one job in one save, two files in one call, and two names of one page.
 - [ ] 1.3 In the same file, test an adopted file in each tool and `archive="members"`. Test an omitted field, an empty list, nine values and a value that is not text. For the omitted field and the empty list, compare the whole reply and page with a stored sample from before the change.
-- [ ] 1.4 Test "A linked file shows from both pages" in store mode and in file mode. Read the inbound links and the page with `links`. Read once before the file's page is derived. For the Markdown file, assert the name of the file's page.
-- [ ] 1.5 Test "A name links only the page that it names exactly". Use a part of a title, a similar name, and a nickname that the vault holds as an alias. Add a Source and an Evidence page with the title of a person's page, then remove the person's page. Give one title in link brackets, and one full path without its ending, bare and in brackets. Give a title that a current and an archived page share.
-- [ ] 1.6 Test "A name that links nothing never stops a save". Compare the bytes of whole replies for a missing page and a withheld page, by title, path and ref. Test a page in each append-only tree, a path with a link delimiter, two visible pages with one title, and one visible beside one hidden. Raise `PageTitlesWarming`, `PageLookupDeadline` and an unexpected error in the lookup.
+- [x] 1.4 Test "A linked file shows from both pages" in store mode and in file mode. Read the inbound links and the page with `links`. Read once before the file's page is derived. For the Markdown file, assert the name of the file's page.
+- [x] 1.5 Test "A name links only the page that it names exactly". Use a part of a title, a similar name, and a nickname that the vault holds as an alias. Add a Source and an Evidence page with the title of a person's page, then remove the person's page. Give one title in link brackets, and one full path without its ending, bare and in brackets. Give a title that a current and an archived page share.
+- [x] 1.6 Test "A name that links nothing never stops a save". Compare the bytes of whole replies for a missing page and a withheld page, by title, path and ref. Test a page in each append-only tree, a path with a link delimiter, two visible pages with one title, and one visible beside one hidden. Raise `PageTitlesWarming`, `PageLookupDeadline` and an unexpected error in the lookup.
 - [ ] 1.7 In `tests/test_save_answer_budget.py`, test the default reply of each tool for files and for text. Use eight names, one of them longer than the cut. Test a call with a new file and a repeated one, and a reply that is built again after a lost answer.
 - [ ] 1.8 In `tests/test_write_intake.py`, test "A save that waits resolves its names when it is written". Assert that the acceptance names no page as linked. Hide a page between the acceptance and the write. Send enough files for the shortened outcome, and lower the limit in a test of a text save for the other branch, because that outcome never holds the text.
 - [ ] 1.9 In `tests/test_one_step_upload.py`, test "An upload checks its names twice" for each tool, through the public save tools. Between issue and arrival, move, rename, delete and hide the named page, and give its title to a new page. Compare the answers for the deleted and the hidden page. Give the hidden page a new title first, and assert that no answer holds that title. For a Source and for Evidence, assert `linked_to` and each sentence of `not_linked` in the answer to a send in one piece. In a later status read and in the answer to a send in parts, assert the sentences and no title of a linked page. Send a picture and assert that its answer still asks for the meaning.
@@ -17,13 +17,13 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 - [ ] 1.11 Test "The links of a kept file last". Draw a page again in `tests/test_media_processing.py`. Move a named page, with and without a stored id, in `tests/test_pointer_write.py`. Give a Source another kind in `tests/test_reclassify_source.py`. Clear the field with a curation `edit` step and undo it in `tests/test_curation_execution.py`, and compare every other byte.
 - [ ] 1.12 Add `belongs_to` to the references of `PROPERTIES` in `tests/test_no_answer_confirms_a_guess.py`. Then test "A hidden page at either end of a link tells nothing" in `tests/test_belongs_to.py`. Compare whole replies with those of a second vault without the hidden page, and with those of one without the hidden file.
 - [ ] 1.13 In `tests/test_link_acquisition.py`, test "A link fetch says that it links no page". Assert that no lookup of a page runs, and that a known and an unknown name give equal replies.
-- [ ] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
+- [x] 1.14 In `tests/test_tool_surface_contract.py`, test "The save tools ask which pages a file belongs to". Keep the tests of the sentence on linking named identities unchanged.
 - [ ] 1.15 In `tests/test_source_corrections.py`, test "A Source correction keeps what the Source belongs to". Cover a correction of details only, one with a new file, one with new text, one through `upload`, one whose only name has no page, and one with both. Compare the restricted caller's reply with that of a second vault without the hidden link.
 - [ ] 1.16 In `native/test_page_links_parity.py`, add a page with a frontmatter link in `belongs_to`, and compare the page's links in both engines.
 
 ## 2. Code
 
-- [ ] 2.1 Add the entry to the core `page-fields` pack, and the function that turns values into links (design D1, D2).
+- [x] 2.1 Add the entry to the core `page-fields` pack, and the function that turns values into links (design D1, D2).
 - [ ] 2.2 Add the field to both save tools and carry it to every page writer: text, files, adoption and corrections. Refuse it with archive members (design D6).
 - [ ] 2.3 Write the field in the page of a Source and of an Evidence file. Keep it when a page is drawn again (design D7).
 - [ ] 2.4 Add `linked_to` and `not_linked` to the replies and to the shortened outcome (design D3, D4).
@@ -33,7 +33,7 @@ Requirement and scenario titles stand in quotation marks. Every test uses invent
 
 ## 3. Tool texts and contracts
 
-- [ ] 3.1 Write the two texts of design D11. Measure both tools. Raise the shared limit and the two tool limits in `tests/test_tool_schema_budget.py` once, to the measured size.
+- [x] 3.1 Write the two texts of design D11. Measure both tools. Raise the shared limit and the two tool limits in `tests/test_tool_schema_budget.py` once, to the measured size.
 - [ ] 3.2 Generate the contract files again with their own scripts: `src/evermatter/tool_surface_contract.json`, `tests/fixtures/mcp_tool_schemas.json`, `deploy/chatgpt/personal-plugin-contract.json`, `docs/capabilities.md` and the Claude server bundle. Assert that each holds the new field.
 
 ## 4. The deciding run

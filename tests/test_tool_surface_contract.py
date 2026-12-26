@@ -777,3 +777,16 @@ def test_the_server_tells_every_client_to_activate_context_first(
     assert {"recall_context", "read_instructions"} <= {tool.name for tool in tools}
     # Short enough that a client which truncates server instructions keeps it.
     assert len(instructions) <= 900
+
+
+def test_save_tools_ask_which_pages_the_file_belongs_to(tmp_path, monkeypatch) -> None:
+    tools = _mcp_tools(_build_server(tmp_path, monkeypatch))
+    assert "and name its people and work in belongs_to" in tools["save_source"]["description"].split(";")[0]
+    for name in ("save_source", "save_evidence"):
+        field = tools[name]["inputSchema"]["properties"]["belongs_to"]
+        assert field["description"] == (
+            "Pages this file belongs to, such as the person or job it is about: "
+            "titles or ids from recall_context or search_memory. Counts for every file in the call. "
+            "Leave out what has no page; never guess."
+        )
+        assert field["maxItems"] == 8

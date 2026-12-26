@@ -81,6 +81,7 @@ LINKING = {
 - [[taken]] [[{INSIGHTS}/taken]] [[kept]] [[Notes/Insights/kept]]
 - [[dated.v2]] [[Höhe]] [[höhe]] [[Ho\u0308he]] [[#Rules]] [[|x]] [[a|b|c]] [[tide-table|]]
 """, title="Rules", sources="['[[tide-table]]']"),
+    "survey": page("Survey record.", belongs_to=f"['[[{INSIGHTS}/tide-table]]']"),
     "heading": page("# About [[tide-table|tides]]\n\nPlain."),
     "comments": page(
         '# Comments\n\n<!-- [[tide-table]] -->\n\n<!-- exomem-origin:v1 {"reason":"Seen on the quay"} -->\n\nSee [[tide-table]].'),
@@ -131,6 +132,9 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
                 expected = await oracle(name)
                 assert "pictures_unchecked" not in expected, (name, expected)
                 same_reply(expected, await served(name), name)
+            tide = await oracle("tide-table")
+            assert f"{INSIGHTS}/survey.md" in {row["path"] for row in tide["links"]["inbound"]}
+            same_reply(tide, await served("tide-table"), "tide-table")
             shown = (await oracle("rules"))["body"]
             assert "- [[Tide table]] [[Tide table|the table]] [[Tide table#Low water]] ![[Tide table]]" in shown
             assert "[[New berth]]" in shown and "[[First tenant]]" in shown and "[[Settled]]" in shown

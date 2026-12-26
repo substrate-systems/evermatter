@@ -436,3 +436,12 @@ def test_a_stop_between_the_commit_and_the_record_keeps_the_record(vault: Path) 
         assert unknown.value.code == "POINTER_RECORD_UNKNOWN"
     finally:
         stopped.gen.close()
+
+
+def test_the_shipped_pointer_set() -> None:
+    assert page_fields.pointer_fields(None) == {
+        "project", "projects", "domain", "source_type", "ingested_into", "evidence_file",
+        "data_file", "artifact_path", "parent_media", "part_of", "next_part", "container_member",
+        "governance_companion", "raw_protection", "discussion", "transcripts", "transcripts_matched",
+        "text_from", "belongs_to", "sensitivity",
+    }

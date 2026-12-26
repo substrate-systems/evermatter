@@ -41,6 +41,7 @@ PROPERTIES: dict[str, dict[str, Any]] = {
         "evidence_file": FILE, "media_type": "pdf", "evidence": [FILE, PAGE, *TEXTS], "evidences": [PAGE], "sources": [FILE, PAGE, *TEXTS],
         "ingested_into": [PAGE], "supersedes": [PAGE, FILE, *TEXTS], "superseded_by": [PAGE, *TEXTS], "duplicate_of": PAGE,
         "parent_media": FILE, "discussion": [FILE], "transcripts": [FILE], "text_from": PAGE, "evidence_paths": [FILE, PAGE, *TEXTS],
+        "belongs_to": [PAGE, *TEXTS],
     },
     "words": {
         "tags": [PAGE, FILE, *TEXTS], "project": PAGE, "status": PAGE, "kind": FILE, "aliases": [PAGE], "topics": [FILE], "scope": PAGE,
