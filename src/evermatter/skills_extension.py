@@ -150,8 +150,8 @@ def _offered(
     own filter does not decide this, because a bound store gives the owner's view one too. None is also answered
     while the catalogue is not ready, and when `EVERMATTER_ACTIVATION_SKILLS=off`.
 
-    The offer is computed once per token: the catalogue's token and pending paths, the governance policy and
-    tombstones that decide each skill's release, and whether the view filters. A list, a get and each read reuse it,
+    The offer is computed once per token: the catalogue's token and pending paths, the governance policy, the
+    tombstones and the rules of `_access.yaml` that decide each skill's release, and whether the view filters. A list, a get and each read reuse it,
     and each skill's manifest built under it, for at most `RELIST_SECONDS`.
     """
     if not vault_skills.enabled() or not connector_boundary.unrestricted(root, who):
@@ -279,7 +279,7 @@ def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offe
         pending = catalogue.pending()
         token = (
             catalogue.token(), tuple(sorted(pending)), policy_module.load(root).fingerprint,
-            lifecycle.tombstone_snapshot(root).fingerprint, view.visible is None,
+            lifecycle.tombstone_snapshot(root).fingerprint, access.policy_fingerprint(root), view.visible is None,
         )
         with _LOCK:
             held = _OFFERS.get(key)
@@ -371,7 +371,7 @@ def _manifests(root: Path, offer: _Offer, skills: list[_Skill]) -> dict[str, _Se
     the client that the skill has no such file. When one of those files changes while it is read, the manifest served before stands.
     """
     walks = skill_files.walk_folders(root, [skill.path for skill in skills])
-    # The policy, the tombstones and whether the view filters: what decides a file's release besides the walk.
+    # The policy, the tombstones, the rules of `_access.yaml` and whether the view filters: what decides a file's release besides the walk.
     governance = offer.token[2:]
     with _LOCK:
         held = {skill.name: _HELD.get((*offer.key, skill.path)) for skill in skills}
