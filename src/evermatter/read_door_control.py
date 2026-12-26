@@ -106,6 +106,15 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
             if not isinstance(hello, dict) or hello.get("release") != __version__:
                 _send(sock, {"refused": "release"})
                 return
+            if hello.get("link") == "query_vector":
+                from . import read_engine_query
+
+                try:
+                    vector = read_engine_query.encode(vault_root(), hello)
+                except Exception:  # noqa: BLE001 - never log model errors containing query text
+                    vector = None
+                _send(sock, {"release": __version__, "vector": vector})
+                return
             _send(sock, {"release": __version__})
             if hello.get("link") == "lease":
                 _serve_lease(sock, lines, manager, vault_root)
@@ -350,6 +359,31 @@ class Link:
         assert self._state_sock is not None
         self._state_sock.settimeout(None)
         read_door_state.follow(self._state_sock)
+
+    def query_vector(self, request: dict[str, Any], until: float) -> list[float] | None:
+        """A separate connection per query keeps a late answer out of the next read and off the lease link."""
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.settimeout(max(0.0, until - time.monotonic()))
+                sock.connect(os.fspath(self._path))
+                sock.settimeout(max(0.0, until - time.monotonic()))
+                _send(sock, {**request, "release": __version__, "link": "query_vector", "until": until})
+                reply = bytearray()
+                while not reply.endswith(b"\n"):
+                    if time.monotonic() >= until or len(reply) >= 1 << 20:
+                        return None
+                    sock.settimeout(max(0.0, until - time.monotonic()))
+                    part = sock.recv(65536)
+                    if not part:
+                        return None
+                    reply.extend(part)
+                answer = json.loads(reply)
+                if isinstance(answer, dict) and answer.get("release") == __version__ and time.monotonic() < until:
+                    vector = answer.get("vector")
+                    return vector if isinstance(vector, list) else None
+        except (OSError, ValueError):
+            pass
+        return None
 
     def marks(self, copy: str) -> list[str] | None:
         """What the worker's own read of a shadowed request left to record, or None when the worker cannot say."""

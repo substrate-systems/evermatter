@@ -327,25 +327,39 @@ def _vectors(root: Path) -> dict[str, Any] | None:
 
     model = embeddings.MODEL_NAME
     served = embedding_backend.served_artifact(model)
-    if (
-        served is None
-        or cloud_cell.resource_policy() == "service-v1"
-        or recall_migration.building_sidecar(root) is not None
-    ):
+    if served is None:
         return None
-    artifact = embedding_backend.artifact_dir(model, served)
-    try:
-        written = (artifact / embedding_backend._ARTIFACT_MANIFEST).stat()  # noqa: SLF001
-    except OSError:
-        return None
-    files = _encoder_files(model, str(artifact), (written.st_ino, written.st_mtime_ns))
-    if files is None:
-        return None
-    settings, fingerprint = files
-    return {
-        "encoder": settings | _session(
+    if cloud_cell.resource_policy() == "service-v1":
+        from . import read_engine_query
+
+        rows = read_engine_query.block_rows()
+        if rows is None or recall_migration.building_sidecar(root) is not None:
+            return None
+        try:
+            identity = embedding_index.read_published_identity(root)
+        except embedding_index.RecallSpaceUnread:
+            return None
+        if identity is None or identity.model != model or not identity.fingerprint:
+            return None
+        fingerprint = identity.fingerprint
+        source: dict[str, Any] = {"block_rows": rows}
+    else:
+        if recall_migration.building_sidecar(root) is not None:
+            return None
+        artifact = embedding_backend.artifact_dir(model, served)
+        try:
+            written = (artifact / embedding_backend._ARTIFACT_MANIFEST).stat()  # noqa: SLF001
+        except OSError:
+            return None
+        files = _encoder_files(model, str(artifact), (written.st_ino, written.st_mtime_ns))
+        if files is None:
+            return None
+        settings, fingerprint = files
+        source = {"encoder": settings | _session(
             runtime_resources.configure_onnx_session_options, embedding_backend.SERVED_DEFAULT_THREADS
-        ),
+        )}
+    return {
+        **source,
         "sidecar": {
             "file": index_paths.sidecar_path(root).name,
             "model": [recall_space.META_MODEL, model],
