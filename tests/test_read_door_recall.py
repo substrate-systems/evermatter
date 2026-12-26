@@ -55,6 +55,7 @@ from evermatter import (
     read_door_control,
     read_door_ingress,
     read_door_recall,
+    read_door_release,
     read_door_serve,
     read_door_state,
     read_engine_client,
@@ -229,7 +230,11 @@ def connector(recall, vault, monkeypatch):
     command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
     tool = command_surface.bind_vault(command.leaf, vault, command=command)
     monkeypatch.setattr(read_door_serve, "dispatch", lambda _command, _vault, **arguments: tool(**arguments))
-    return recall
+    def fitted(reply, **how):
+        records = [{"path": PAGE, "unit": ref} for _, ref in read_door_release._names(reply)]
+        return recall(reply, records=records, **how)
+
+    return fitted
 
 
 def test_a_recall_that_is_cut_to_size_is_recorded_as_what_its_caller_holds(ask, connector, vault):  # noqa: F811
@@ -359,7 +364,7 @@ def test_a_rule_that_changes_while_the_engine_recalls_keeps_the_packet_back(reca
     assert recall()[0] == "served"
     way, _, receipts = recall(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))
     assert way in ("withheld", "governance_moved") and receipts == []
-    way, _, receipts = recall(records=[{"path": OTHER}], before_append=lambda: None)
+    way, _, receipts = recall(records=[{"path": PAGE}, {"path": OTHER}], before_append=lambda: None)
     assert way == "served"
 
 
@@ -370,59 +375,42 @@ def test_a_source_that_is_replaced_during_a_recall_keeps_the_packet_back(recall,
     assert recall()[0] == "served", "control: the receipt itself does not hold this recall back"
 
 
-def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shadow):  # noqa: F811
-    """Catches a shadow that calls every first recall different, one that counts such a part as equal, and one that
-    leaves a difference beside it out."""
+def test_the_shadow_compares_once_only_parts_and_reports_an_unread_part(shadow):  # noqa: F811
     plain, told = packet(), packet(vocabulary_delta=WORDS, episode_due={"rule": "save"})
-    found = compare(mcp(told), mcp(plain), recall=True)
-    assert found == Compared("same", ("not_compared:episode_due", "not_compared:vocabulary_delta"))
-    assert compare(mcp(told), mcp(plain)).verdict == "differs", "no other read may leave a part out"
-    assert compare(mcp(plain), mcp(plain), recall=True) == Compared("same")
-    wrong = compare(mcp(told), mcp({**plain, "limits": ["Recent changes may be missing, or shown as they were before."]}), recall=True)
+    assert compare(mcp(told), mcp(plain), recall=True).verdict == "differs"
+    equal = compare(mcp(told), mcp(told), ([], []), recall=True)
+    unread = compare(mcp(plain), mcp(plain), ([read_door.mark({"kind": read_door.VOCABULARY_UNREAD})], []), recall=True)
+    wrong = compare(mcp(told), mcp({**told, "limits": ["Recent changes may be missing, or shown as they were before."]}),
+                    ([], []), recall=True)
+    assert equal == Compared("same") and unread == Compared("same", ("not_compared:vocabulary_delta",))
     assert wrong.verdict == "differs" and "$.reply.limits:extra" in wrong.classes
     full = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1000}}}
     fuller = {"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1090}, "upkeep": {"items": []}}}
-    assert compare(mcp(fuller), mcp(full), recall=True) == Compared("same", ("not_compared:upkeep",))
-    assert compare(mcp(full), mcp({"diagnostics": {"budget": {"limit_chars": 6000, "used_chars": 1001}}}),
-                   recall=True).verdict == "differs", "the counts are left out only beside such a part"
-
-    settle = lambda one: settled(one, moved=False, marked=True, again=False)  # noqa: E731
-    shadow.keep([Read("activate_context", compared=settle(one), input=str(at)) for at, one in enumerate((found, wrong))], [])
+    assert compare(mcp(fuller), mcp(full), recall=True).verdict == "differs"
+    shadow.keep([Read("activate_context", compared=judged, input=str(at))
+                 for at, judged in enumerate((equal, unread, wrong))], [])
     status = shadow.summary()["activate_context"]
-    assert status["same"]["count"] == 0 and status["parts_not_compared"] == {"episode_due": 2, "vocabulary_delta": 2}
-    assert status["not_wholly_compared"] == {"count": 2, "share": 1.0}
-    assert status["compared"] == status["distinct_inputs"] == 0 and "truth" in status["blocks_a_switch"]
-    assert not [name for seen in status["classes"].values() for name in seen if "not_compared" in name]
-    assert not any(reason.startswith("not_compared:") for reason in status["blocks_a_switch"])
-    assert any(reason.startswith("too_many_not_compared: 2 of the 2 answers") for reason in status["blocks_a_switch"])
+    assert status["same"]["count"] == 1 and status["parts_not_compared"] == {"vocabulary_delta": 1}
+    assert status["not_wholly_compared"]["count"] == 1
+    assert status["compared"] == status["distinct_inputs"] == 2 and reply_judge.TRUTH in status["blocks_a_switch"]
 
 
-def test_a_cut_beside_a_part_that_is_told_once_says_nothing_of_the_engine():
-    """Catches a right engine that counts as wrong because only the worker's reply had to hold the new vocabulary and
-    lost its map to it, and a cut that hides a difference of its own."""
+def test_a_once_only_part_does_not_prove_a_cut():
     cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
-    found = compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), recall=True)
-    assert found.verdict == "told_apart" and "$.reply.map:extra" in found.classes and asks_again(found)
-    assert compare(mcp(cut), mcp({**packet(), "omitted": ["vocabulary_delta"]}), recall=True).verdict == "told_apart"
-    # The copy that asks again is told nothing, so then a difference counts.
-    assert compare(mcp(cut), mcp(packet()), recall=True).verdict == "differs"
-    assert compare(mcp(packet(vocabulary_delta=WORDS, limits=["One."])), mcp(packet()), recall=True).verdict == "differs"
-    assert compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(None, error="NOT_FOUND: no page"), recall=True).verdict == "differs"
-    kept_back = {f"{read_door.WITHHELD}:0": f"{read_door.WITHHELD} $.map"}
-    alone = compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), ([], []), kept_back, recall=True)
-    assert alone.verdict == "differs" and "governance" in alone.classes, "what only the door kept back counts all the same"
+    assert compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), recall=True).verdict == "differs"
+    assert compare(mcp(cut), mcp({**packet(), "omitted": ["vocabulary_delta"]}), recall=True).verdict == "differs"
 
 
 def test_a_recall_of_a_worker_that_just_started_is_not_compared():
     """Catches a right engine that counts as wrong after each restart, because the worker cannot quote a line of a
     linked page yet, and a right recall that no longer counts then."""
     cold = [read_door.mark({"kind": read_door.COLD_TITLES})]
-    quoted, plain = packet(positions=[{"why": "linked: \"Moor it at noon.\""}]), packet(positions=[{"why": "linked"}])
+    quoted, plain = leads(lead(0, QUOTED)), leads(lead(0, BARE))
     assert compare(mcp(plain), mcp(quoted), (cold, []), recall=True).verdict == "worker_warming"
     assert compare(mcp(plain), mcp(plain), (cold, []), recall=True).verdict == "same"
     assert compare(mcp(plain), mcp(quoted), ([], []), recall=True).verdict == "differs"
     # The line comes from another page, and its release has a receipt of its own. Nothing else that a read records may differ.
-    assert compare(mcp(plain), mcp(quoted), ([*cold, "receipt:a"], ["receipt:b"]), recall=True).verdict == "worker_warming"
+    assert compare(mcp(plain), mcp(quoted), ([*cold, "receipt:a"], ["receipt:b"]), recall=True).verdict == "differs"
     assert compare(mcp(plain), mcp(quoted), ([*cold, "heat:a"], []), recall=True).verdict == "differs"
 
 
@@ -451,6 +439,12 @@ def test_the_comparison_learns_which_pages_of_a_recall_the_door_let_go(ask, reca
     assert recall(**asked)[0] == "served"
     lets_go = ask.attempts[-1].lets_go
     assert (lets_go(PAGE), lets_go(HIDDEN)) == (True, False) if asked else lets_go is None
+
+
+def test_judge_requires_the_recall_page_record_before_serving(ask, recall):
+    assert recall(records=[])[0] == "unrecorded"
+    assert ask.attempts[-1].release_faults
+    assert recall()[0] == "served"
 
 
 @pytest.mark.parametrize("engine", [
@@ -496,15 +490,15 @@ def on_a_cut_recall(worker, engine, *left, kept_back=None, lets_go=LETS_GO):
     return compare(mcp(worker), mcp(engine), ([CUT, *left], []), kept_back, recall=True, lets_go=lets_go)
 
 
-@pytest.mark.parametrize("worker", [packet(**NO_TIME), packet(**UNREAD), packet()], ids=["no-time", "a-lane", "says-nothing"])
-def test_a_recall_that_the_worker_cut_short_is_no_measure_of_a_whole_one(worker):
-    """Catches a right engine that loses a release's switch, because the worker once had no time for a lead that the
-    engine names. And a recall that both answered alike and that does not count as equal."""
+@pytest.mark.parametrize(("warning", "verdict"), [
+    (NO_TIME, "worker_cut"), (UNREAD, "differs"), ({}, "differs"),
+], ids=["clock-cut", "another-lane", "no-cause"])
+def test_a_recall_cut_explains_only_a_gap_in_the_relevant_lane(warning, verdict):
+    worker = packet(**warning)
     found = on_a_cut_recall(worker, packet(**BY_REF))
-    assert found.verdict == "worker_cut" and not asks_again(found) and not forbidding(found.verdict, found.classes)
-    assert settled(found, moved=True, marked=True, again=False) == found
-    assert on_a_cut_recall(worker, packet(**BY_PATH)).verdict == "worker_cut", "a page that was let go, by its path"
-    assert on_a_cut_recall(worker, worker).verdict == "same"
+    assert found.verdict == verdict
+    assert on_a_cut_recall(worker, packet(**BY_PATH)).verdict == verdict
+    assert on_a_cut_recall(worker, worker).verdict == "worker_cut"
     unmarked = compare(mcp(worker), mcp(packet(**BY_REF)), ([], []), recall=True, lets_go=LETS_GO)
     assert unmarked.verdict == "differs" and "governance" in unmarked.classes
 
@@ -537,7 +531,8 @@ def test_a_gap_that_both_replies_name_explains_no_difference():
     wrong = on_a_cut_recall(packet(**UNREAD), packet(**UNREAD, **BY_REF))
     assert wrong.verdict == "differs" and forbidding(wrong.verdict, wrong.classes)
     both = {"limits": [*NO_TIME["limits"], *UNREAD["limits"]]}
-    assert on_a_cut_recall(packet(**both), packet(**UNREAD, **BY_REF)).verdict == "worker_cut"
+    same_gap = {"missing": [{"role": "task_context", "reason": "task_lookup_budget"}]}
+    assert on_a_cut_recall(packet(**both, **same_gap), packet(**UNREAD, **BY_REF, **same_gap)).verdict == "differs"
 
 
 @pytest.mark.parametrize(("said", "cut"), [
@@ -558,7 +553,8 @@ def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
         recall_summary.attach(summary_packet(**said))
     finally:
         read_door._LEFT.reset(token)
-    assert marks == ([CUT] if cut else [])
+    assert (CUT in marks) is cut
+    assert any(mark.startswith(read_door.RECALL_GAPS) for mark in marks) is cut
 
 
 def anchor(ref, **more):
@@ -678,7 +674,7 @@ FIRST = "linked (out): Two quays, one of them of stone."
     (leads(lead(0, FIRST)), leads(lead(0, BARE)), "python_cold_titles", "differs", WHY),
     (leads(lead(0, FIRST)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs", WHY),
     (leads(lead(0, FIRST)), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "differs", "governance"),
-    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "told_apart", WHY),
+    (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), lead(1)), "python_cold_titles", "differs", "governance"),
     (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED, text="Nine boats fit."), lead(1)), "python_cold_titles", "differs",
      "truth"),
     (leads(lead(0, FIRST), **FULL), leads(lead(0, QUOTED), positions={"items": [{"ref": REFS[3]}]}), "python_cold_titles",
@@ -688,15 +684,15 @@ FIRST = "linked (out): Two quays, one of them of stone."
     (leads(lead(0, BARE)), leads(lead(0, "contradicts (out): Moor it at noon.")), "python_cold_titles", "differs",
      WHY),
     (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED)), "python_cold_titles", "differs", "truth"),
-    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), **FULL), "python_cold_titles", "told_apart", "truth"),
-    (leads(lead(0, BARE, BARE)), leads(lead(0, QUOTED, links_omitted=1)), "python_cold_titles", "told_apart", "truth"),
+    (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), **FULL), "python_cold_titles", "differs", "truth"),
+    (leads(lead(0, BARE, BARE)), leads(lead(0, QUOTED, links_omitted=1)), "python_cold_titles", "differs", "truth"),
     (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED, text="Nine boats fit."), **FULL), "python_cold_titles", "differs", "truth"),
     (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), lead(3), **FULL), "python_cold_titles", "differs", "governance"),
     (leads(lead(0, BARE), lead(1)), leads(lead(0, QUOTED), **FULL, positions={"items": []}), "python_cold_titles", "differs",
      "$.reply.positions:extra"),
-    (leads(lead(0), lead(1)), leads(lead(2), lead(0)), "python_cold_leads", "told_apart", "truth"),
+    (leads(lead(0), lead(1)), leads(lead(2), lead(0)), "python_cold_leads", "differs", "truth"),
     (leads(lead(0), lead(1)), leads(lead(2), lead(0)), None, "differs", "governance"),
-    (leads(lead(0)), leads(lead(0, successor_ref=REFS[3])), "python_cold_leads", "told_apart", SUCCESSOR),
+    (leads(lead(0)), leads(lead(0, successor_ref=REFS[3])), "python_cold_leads", "differs", SUCCESSOR),
     (leads(lead(0), lead(1)), leads(lead(2), lead(0, text="Nine boats fit.")), "python_cold_leads", "differs", "truth"),
     (leads(lead(0)), leads(lead(0), positions={"items": [{"ref": REFS[3]}]}), "python_cold_leads", "differs", "governance"),
 ], ids=["quote", "another-quote", "another-quote-unmarked", "no-quote-of-the-engine", "another-quote-and-relation",
@@ -711,7 +707,7 @@ def test_a_worker_without_titles_explains_only_what_it_could_not_say(worker, eng
     found = compare(mcp(worker), mcp(engine), ([read_door.mark({"kind": marked})] if marked else [], []), recall=True)
     assert found.verdict == verdict and named in found.classes
     assert bool(forbidding(found.verdict, found.classes)) is (verdict == "differs")
-    assert asks_again(found) is (verdict == "told_apart")
+    assert asks_again(found) is (verdict in ("told_apart", "worker_warming"))
 
 
 @pytest.mark.parametrize(("worker", "engine", "marked"), [
@@ -728,7 +724,9 @@ def test_a_clock_that_ticks_beside_a_cut_says_nothing_of_the_engine(worker, engi
     began = datetime(2030, 1, 2, 3, 4, tzinfo=UTC).timestamp()
     windows = (began + 5, began + 5.9), (began + 6, began + 6.9)
     judged = lambda second: compare(said(worker, 5), said(engine, second), (marked, []), recall=True, observed=windows)  # noqa: E731
-    assert judged(6).verdict == "told_apart" and not forbidding(judged(6).verdict, judged(6).classes)
+    assert judged(6).verdict == "differs"
+    assert not any("read_at" in cls for cls in judged(6).classes)
+    assert any("read_at" in cls for cls in judged(40).classes)
     assert judged(40).verdict == "differs", "a time of outside its own read is no clock"
 
 
@@ -743,7 +741,7 @@ def test_a_cut_explains_only_the_blocks_that_it_names(engine, named, again):
     out of the count, on the first read and on the second one."""
     cut = {name: value for name, value in packet(omitted=["map"], save_notice="A save failed.").items() if name != "map"}
     right = settled(compare(mcp(cut), mcp(packet()), ([], []), recall=True), moved=False, marked=True, again=False)
-    assert asks_again(right)
+    assert right.verdict == "differs"
     found = settled(compare(mcp(cut), mcp(engine), ([], []), recall=True), moved=False, marked=True, again=again)
     assert found.verdict == "differs" and named in forbidding(found.verdict, found.classes)
 
@@ -754,9 +752,9 @@ def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many(
     cut = {name: value for name, value in packet(omitted=["map"], vocabulary_delta=WORDS).items() if name != "map"}
     engine = packet(map={"generation": "g1", "items": [{"ref": REFS[0]}]})
     marked, other = ([read_door.mark({"kind": read_door.CUT_OUT, "name": name})] for name in (REFS[0], REFS[1]))
-    assert compare(mcp(cut), mcp(engine), (marked, []), recall=True).verdict == "told_apart"
+    assert compare(mcp(cut), mcp(engine), (marked, []), recall=True).verdict == "differs"
     assert "governance" in compare(mcp(cut), mcp(engine), (other, []), recall=True).classes
-    assert compare(mcp(cut), mcp(engine), None, recall=True).verdict == "told_apart", "a worker without marks names the block"
+    assert compare(mcp(cut), mcp(engine), None, recall=True).verdict == "differs"
 
 
 # -- a recall over REST ------------------------------------------------------------------------------------------
@@ -1035,8 +1033,10 @@ def test_a_recall_records_its_collections_as_the_worker_decides_them(tmp_path, m
 def whole_packet(*whys, used=3000, **more):
     """A recall as REST sends it: the whole packet, with its sizes and the digest of its leads."""
     leads_of_it = context_task._with_generation({"state": "ready", "candidates": [lead(0, *whys)], "missing": []})
-    return packet(**{"task_context": leads_of_it, "budget": {
-        "limit_chars": 6000, "used_chars": used, "serialized_chars": used * 3}, **more})
+    result = packet(**{"task_context": leads_of_it, "budget": {
+        "limit_chars": 6000, "used_chars": used + context_task.packet_chars(leads_of_it)}, **more})
+    result["budget"]["serialized_chars"] = context_views.serialized_chars(result)
+    return result
 
 
 def rest(data) -> bytes:
@@ -1044,10 +1044,10 @@ def rest(data) -> bytes:
 
 
 @pytest.mark.parametrize(("worker", "engine", "marked", "verdict", "named"), [
-    (whole_packet(BARE), whole_packet(QUOTED, used=3020), True, "worker_warming", WHY),
+    (whole_packet(BARE), whole_packet(QUOTED), True, "worker_warming", WHY),
     (whole_packet(BARE), whole_packet(QUOTED, used=3020), False, "differs", WHY),
     (whole_packet(BARE), whole_packet(QUOTED, used=3020, capture_policy="Ask."), True, "differs", "$.reply.capture_policy:extra"),
-    (whole_packet(BARE, vocabulary_delta=WORDS, used=3100), whole_packet(BARE), False, "same", "not_compared:vocabulary_delta"),
+    (whole_packet(BARE, vocabulary_delta=WORDS, used=3100), whole_packet(BARE), False, "differs", "$.reply.vocabulary_delta:missing"),
     (whole_packet(BARE, used=3100), whole_packet(BARE), False, "differs", f"$.reply.{reply_judge.name('budget')}.*:value"),
 ], ids=["a line that only the engine quotes", "without the worker's word", "another block", "new vocabulary", "another size"])
 def test_the_whole_packet_of_a_recall_over_rest_is_excused_as_its_short_form_is(worker, engine, marked, verdict, named):
@@ -1092,7 +1092,7 @@ def test_a_whole_packet_that_the_worker_cut_short_is_no_measure_as_its_short_for
     """Catches a hook that loses the door because the worker once ran out of time, and an excuse for a gap that both name."""
     short, full = whole_packet(**NO_TIME), rest(whole_packet(**BY_REF))
     found = compare(rest(short), full, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO)
-    assert found.verdict == "worker_cut" and not forbidding(found.verdict, found.classes)
+    assert found.verdict == "differs"  # The worker also held other leads, which the engine dropped.
     assert compare(rest(short), full, ([], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
     both = rest(whole_packet(**NO_TIME, **BY_REF))
     assert compare(rest(short), both, ([CUT], []), recall=True, rest=True, lets_go=LETS_GO).verdict == "differs"
@@ -1105,7 +1105,7 @@ def test_a_lead_that_the_quoted_line_left_no_room_for_is_told_apart_over_rest_to
     fewer = {"state": "ready", "candidates": [lead(0, QUOTED)], "missing": [
         {"role": "task_context", "reason": "task_candidates_truncated"}]}
     worker, engine = (whole_packet(task_context=context_task._with_generation(block)) for block in (both, fewer))
-    assert compare(rest(worker), rest(engine), cold, recall=True, rest=True).verdict == "told_apart"
+    assert compare(rest(worker), rest(engine), cold, recall=True, rest=True).verdict == "differs"
     engine["task_context"]["missing"] = []
     assert compare(rest(worker), rest(engine), cold, recall=True, rest=True).verdict == "differs"
 

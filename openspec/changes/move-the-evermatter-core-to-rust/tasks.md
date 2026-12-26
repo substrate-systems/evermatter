@@ -78,8 +78,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_state.py`, and `test_what_is_due_since_a_moment_is_in_the_recall_right_after` in `native/test_read_door_recall.py`.
 - [x] 5.3 Serve the owner's recalls through the door, and tell a caller each thing once.
   - Proof: `tests/test_read_door_recall.py`. `test_a_session_is_told_each_thing_once_with_and_without_the_door` in `native/test_read_door_recall.py` plays one session with the worker alone and with the door.
-- [x] 5.4 Compare recalls in shadow, and name each part that the shadow leaves out.
-  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 5.4 Compare once-only recall decisions from the same conversation state. Check the proposal, claim, and fitted reply without recording a replay.
+  - Proof: `tests/test_read_door_judge_parts.py`, `tests/test_read_door_recall.py`, and the session sequence in `native/test_read_door_recall.py`.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The door has routes for MCP calls alone, so both stay with Python until then, and the shadow counts them as `surface`. For a recall the engine needs nothing more, because it admits one over REST. The door needs the route, and a judge that reads REST replies: the judge of today reads MCP replies only, so each comparison would end as `unreadable`. For a search the engine has to follow too: it answers one only as the MCP surface does.
 - [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Turn recalls on when the command has the three results.
 - [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
@@ -107,6 +107,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
+
+- [ ] 5.19 Check the release records for each search and recall page before filtering. Keep withholding evidence even when Python cannot answer.
+- [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Verify shared gaps and a complete worker read of the original packet.
+  - Proof for both tasks: `tests/test_read_door_judge_parts.py`.
 
 ## 6. Closure
 

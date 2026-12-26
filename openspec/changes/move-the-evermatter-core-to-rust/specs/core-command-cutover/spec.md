@@ -415,30 +415,22 @@ When two replies differ beside a change of the store, settings or access rules, 
 
 ### Requirement: A recall that Python answered under other conditions is no measure of the core
 
-The shadow SHALL count two recalls that differ as not compared, by a reason of its own, when Python has no current list of the vault's titles, or when a reply was cut to its caller's size while only one of the two had to hold something more, such as a notice. In the second case, and when Python chose its leads without that list, the shadow SHALL ask both again. Each reason SHALL excuse only the fields that it explains. A difference in any other field, or in what a caller may see, SHALL count.
+The shadow SHALL compare released inputs and verify fitted outputs before it attributes a difference to size. It SHALL preserve the order and fields of retained entries and compare unrelated warnings. A cold table MAY leave a quote or additional lead unverified. Only a complete worker read at the same store SHALL verify the retained core reply.
 
-#### Scenario: Only one reply had to make room
+#### Scenario: An omission label covers a changed row
 
-- **GIVEN** a recall whose reply is cut to its caller's size
-- **WHEN** Python's reply carries a new vocabulary entry and lost a block to it, and the core's reply kept that block
-- **THEN** the pair counts as not compared, and both are asked again without anything to tell
+- **WHEN** a reply declares an omitted block but changes a value in a row that both replies retain
+- **THEN** the judge counts a difference
 
-#### Scenario: The core names a page too many
+#### Scenario: Two fits followed the same inputs
 
-- **GIVEN** any reason for which the shadow does not compare a part of two replies
-- **WHEN** the core's reply names a page that Python's reply does not name, and that reason does not explain it
-- **THEN** the pair counts as a difference in what a caller may see, on the first read and on the second one
+- **WHEN** the same released packet fits differently because the save notices need different room
+- **THEN** the judge verifies both fit outputs and compares the save notices by their own rule
 
-#### Scenario: Python cannot quote from a linked page
+#### Scenario: Python cannot quote from a linked page yet
 
-- **GIVEN** a recall that Python answered while it had no current list of the vault's titles
-- **WHEN** the core's reply quotes a line behind a link that Python's reply only names, or behind which it quotes another line, and another field differs too
-- **THEN** the quote is excused, and the other field counts as different
-
-#### Scenario: A short reply differs with nothing to tell
-
-- **WHEN** neither reply had to tell its caller anything once, and the two cuts differ
-- **THEN** the pair counts as different
+- **WHEN** a cold worker cannot quote a line from a linked page
+- **THEN** the judge compares the rest, keeps the core's reply and checks the quote in a complete worker read at the same store
 
 ### Requirement: A recall that Python answered from an earlier map is judged by a second answer
 
@@ -484,7 +476,7 @@ In a recall that Python answered from an earlier map, the notice of failed saves
 
 ### Requirement: Only a page that the release step let go waits for the second answer
 
-A page that the core's recall names, that Python's does not name, and that the release step did not let go SHALL count at once as a difference in what a caller may see. Every name SHALL count as a page, and the reference of a profile as the page that it is about, except the map and its parts by topic, an entry for a project that shows no path of a page, and a value in a row of a released collection that is not spelled as a reference or a path of a page.
+The door SHALL check each page or unit a search or recall shows, with its identity, revision and required level, before any exception. It SHALL record missing proof independently of Python and hand the reply back. A map view, a project entry without a page and a typed plain collection value SHALL keep their own meaning.
 
 #### Scenario: The reply names a project without a page
 
@@ -510,7 +502,7 @@ Python's second reads for recalls SHALL run after the caller has its reply, and 
 
 ### Requirement: What the release step keeps back is compared too
 
-When the release step keeps back a part of the core's reply, and Python did not keep the same part back, the comparison SHALL count a difference in what a caller may see. It SHALL do so also when Python then serves the request.
+The shadow SHALL retain what the release step kept back, including secondary references. It SHALL compare the worker's withheld paths and the location and multiplicity of removed lines against the core's reply. A worker refusal or missing reply SHALL NOT erase an independent release finding.
 
 #### Scenario: Only the release step kept an item back
 
@@ -606,7 +598,7 @@ Each read command SHALL have its own bound on the wait for the core. The shadow'
 
 ### Requirement: The release of every page that a search names is decided
 
-The core SHALL name each page and file that a search reply shows, a hit or beside one. The release step SHALL decide each of them before the reply leaves. When one of them may not leave, or a hit is not named, Python SHALL serve the request whole. The values of a dataset SHALL leave only when the whole file may. A search that finds nothing SHALL leave too. The receipts of a search SHALL be the ones that Python's own reply would write.
+The core SHALL record each page a search shows, both in and beside a hit. The door SHALL match each hit to its logged path and check all records before release. Python SHALL answer when a record is missing or fails release. A dataset's values SHALL require full release. An empty search SHALL be eligible to leave. Search receipts SHALL match the worker's.
 
 #### Scenario: A page beside a hit is closed
 
@@ -625,33 +617,59 @@ The core SHALL name each page and file that a search reply shows, a hit or besid
 
 ### Requirement: A search that Python cut short is no measure of the core
 
-When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A recall that Python cut short SHALL count as not compared when the two replies differ, unless the core states the same gap of its own reply. A difference in what a caller may see SHALL count in every case.
+The shadow SHALL count a partial search or recall as incomplete until a complete worker read verifies the original core reply at the same store. Only a gap the worker proves SHALL explain additional entries in a lane the core completed. The judge SHALL compare retained entries in order and keep independent warnings and log facts.
 
 #### Scenario: The service has just started
 
-- **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
-- **THEN** the search counts as not compared, and neither as equal nor as different
+- **WHEN** Python reports a retrieval gap and the core adds a hit while retaining the other hits in order
+- **THEN** the search stays incomplete until a complete worker read verifies the core's original reply
 
-#### Scenario: Python ran out of time during a recall
+#### Scenario: A retained lead changes
 
-- **WHEN** Python cut a recall short because its time was over or a part of its search failed, and the core names a lead that Python's reply lacks
-- **THEN** the recall counts as not compared
-- **AND** an equal reply counts as equal
+- **WHEN** a recall was cut short and the core changes a field of a lead that both replies hold
+- **THEN** the judge counts a difference even when both replies declare the same gap
 
-#### Scenario: A recall that was cut short beside a page that is closed
+#### Scenario: A cut beside a page or line that is closed
 
-- **WHEN** Python cut a recall short, and the core's reply shows a page or a line that Python's release or the release step kept back
-- **THEN** the recall counts as a difference in what a caller may see
+- **WHEN** the worker cut short a search or recall and the core shows a page or line that its release took out
+- **THEN** the judge counts a difference in what a caller may see
 
-#### Scenario: A hit that both found has another status
+### Requirement: A recall compares once-only decisions from the same state
 
-- **WHEN** Python cut its search short, and the core gives another status for a hit that both replies hold
-- **THEN** the search counts as different
+The shadow SHALL compare the recall's vocabulary proposal and reply from the same prior conversation state. A replay SHALL use the original claim outcome and SHALL NOT claim delivery. The shadow SHALL keep upkeep and episode advice in the comparison and count a due handback as a handback.
 
-#### Scenario: Only one reply says that a page has a successor
+#### Scenario: The worker delivered vocabulary first
 
-- **WHEN** Python cut its search short, and only one of the two replies names the successor of a hit that both hold
-- **THEN** the search counts as different
+- **WHEN** Python's live reply claims a vocabulary block
+- **THEN** the shadow compiles the core's copy from the state before that claim and compares the proposed block and claim
+
+#### Scenario: The fit cuts the notice
+
+- **WHEN** the original connector fit drops the vocabulary block
+- **THEN** the judge compares the proposal, and the replay records no delivery
+
+### Requirement: A recall receipt belongs to the reply that names it
+
+The judge SHALL verify that each recall ID names the receipt for its own reply. It SHALL verify the intended row for a shadow or replay and check the written row for a served reply.
+
+#### Scenario: Two generated IDs differ
+
+- **WHEN** both IDs name the receipts for the corresponding replies
+- **THEN** the generated IDs may differ
+
+#### Scenario: A receipt is missing or belongs to another recall
+
+- **WHEN** a returned ID does not bind to the receipt for that recall
+- **THEN** the judge reports a difference
+
+### Requirement: A score difference does not excuse a different order
+
+The judge SHALL compare the order of ranked entries and the scores in the displayed hits and log. It MAY accept only adjacent fourth-decimal rounded scores without a difference in order.
+
+#### Scenario: Two hits swap places as one score changes
+
+- **WHEN** two hits swap places and one score changes by a permitted rounding step
+- **THEN** the judge reports an order difference
 
 ### Requirement: A core that is late again and again rests
 

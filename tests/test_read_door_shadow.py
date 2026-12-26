@@ -7,7 +7,6 @@ The ingress's half and the door's half run here against each other in one proces
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import hashlib
 import itertools
 import json
@@ -25,6 +24,7 @@ from test_service_ingress import _call, _scope
 
 from evermatter import (
     access,
+    commands,
     media_brakes,
     memory_settings,
     picture_pointers,
@@ -35,6 +35,7 @@ from evermatter import (
     read_door_shadow,
     read_door_supervisor,
     recall_canary,
+    recall_summary,
     reply_judge,
     state_paths,
     write_intake,
@@ -420,18 +421,14 @@ UNLIKE_ITS_BLOCK = [
 
 @SHORT
 @pytest.mark.parametrize("wrong", UNLIKE_ITS_BLOCK, ids=["name", "count", "no-word-of-them"])
-def test_a_summary_that_tells_of_other_saves_than_its_block_is_not_compared(wrong, short):
-    """Catches a judge that counts such a recall as equal, although nobody knows which of its words are about the saves."""
+def test_a_summary_that_tells_of_other_saves_than_its_block_needs_fit_proof(wrong, short):
+    """Keep the contradictory summary visible when neither reader can prove the words it added."""
     named, less = two_saves(), two_saves(**short)
     named["user_summary"] = wrong(named["user_summary"])
     for worker, door in ((named, less), (less, named)):
         found = compare(mcp(worker), mcp(door), ([], []), recall=True)
-        assert found == Compared("summary_unknown", ("$.reply.user_summary",), "notice_unknown")
-        first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
-        assert asks_again(first) and first == second and second.verdict == "summary_unknown"
-        # Later notices that say the same (``read_door_process``) leave the first replies' summaries as they were.
-        assert settled(dataclasses.replace(found, notice=None), moved=False, marked=True, again=True).verdict == "summary_unknown"
-        assert not forbidding(second.verdict, second.classes)
+        assert found.verdict == "differs"
+        assert "$.reply.user_summary:value" in forbidding(found.verdict, found.classes)
         # Another difference counts all the same, and names what was not compared.
         other = compare(mcp(worker), mcp({**door, "turn_slice": {"items": []}}), ([], []), recall=True)
         assert other.verdict == "differs" and "summary_unknown" in other.classes
@@ -444,8 +441,8 @@ def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared
     assert compare(mcp(REPLY), mcp(REPLY), (["heat:a", "query_log:b"], ["heat:a"])).classes == ("$.intents.marks[]:missing",)
     taken = read_door.filtered({**REPLY, "cited_by": ["Knowledge Base/Notes/Hidden.md"]}, REPLY)
     theirs = read_door.filtered({**REPLY, "links": {"inbound": ["Knowledge Base/Notes/Hidden.md"]}}, REPLY)
-    assert compare(mcp(REPLY), mcp(REPLY), (["heat:a", *theirs], ["heat:a"]), taken).verdict == "same"
-    for left in (["heat:a"], ["heat:a", *read_door.filtered({"body": "another line"}, {})]):
+    assert compare(mcp(REPLY), mcp(REPLY), (["heat:a", *taken], ["heat:a"]), taken).verdict == "same"
+    for left in (["heat:a"], ["heat:a", *theirs], ["heat:a", *read_door.filtered({"body": "another line"}, {})]):
         found = compare(mcp(REPLY), mcp(REPLY), (left, ["heat:a"]), taken)
         assert (found.verdict, found.classes) == ("differs", ("governance", "filtered $.cited_by[]"))
     assert "governance" in compare(mcp(REPLY), mcp(REPLY), None, taken).classes, "a worker that cannot say proves nothing"
@@ -569,7 +566,7 @@ ANOTHER = [{"name": "berth", "ref": "Knowledge Base/Skills/berth/SKILL.md"}]
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
     (UNLISTED, LISTED, "worker_warming", ("$.reply.skill.files",)),
-    (UNLISTED, SKILL, "worker_warming", ("$.reply.skill.files",)),
+    (UNLISTED, SKILL, "differs", None),
     (UNLISTED, {**LISTED, "skills": ANOTHER}, "differs",
      ("governance", "truth", "$.reply.skill.skills[].name:value", "$.reply.skill.skills[].ref:value", "worker_warming")),
     (UNLISTED, {**LISTED, "follow": "Run no step."}, "differs", ("$.reply.skill.follow:value", "worker_warming")),
@@ -620,8 +617,10 @@ EXCUSES = {
     "cold-titles": ({**REPLY, "body": STORED}, {**REPLY, "body": SHOWN}, [{"kind": read_door.COLD_TITLES}], {}),
     "citations": ({**REPLY, "cited_by": WARMING}, {**REPLY, "cited_by": CITED}, [], {}),
     "skill-files": ({**REPLY, "skill": UNLISTED}, {**REPLY, "skill": LISTED}, [], {}),
-    "cut-search": ({"hits": [], "notice": "Still starting."}, {"hits": [{"path": PAGE}]}, [{"kind": read_door.CUT_SEARCH}], {}),
-    "cut-recall": (RECALL, {**RECALL, "task_context": {"candidates": [{"title": "Fog"}]}}, [{"kind": read_door.CUT_SEARCH}],
+    "cut-search": ({"hits": [], "notice": commands._SEARCH_NOTICE_WARMING}, {"hits": [{"path": PAGE}]},
+                   [{"kind": read_door.CUT_SEARCH}], {}),
+    "cut-recall": ({**RECALL, "limits": [recall_summary._LIMIT_OUT_OF_TIME]},
+                   {**RECALL, "task_context": {"candidates": [{"ref": FOG}]}}, [{"kind": read_door.CUT_SEARCH}],
                    {"recall": True}),
     "told-once": ({**RECALL, "vocabulary_delta": WORDS}, RECALL, [], {"recall": True}),
     "told-apart": ({**RECALL, "vocabulary_delta": WORDS, "omitted": ["map"]}, {**RECALL, "map": {"items": [{"ref": FOG}]}},
@@ -650,11 +649,13 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
         from test_reply_volatile import window
 
         times = window("2030-01-02T03:04:05Z"), window("2030-01-02T03:04:06Z")
-        found = compare(mcp(worker), mcp(engine), marks, recall=asked.get("recall", False), observed=times)
+        found = compare(mcp(worker), mcp(engine), marks, recall=asked.get("recall", False), observed=times,
+                        lets_go={FOG}.__contains__)
         return settled(found, again=again, **how)
 
     excused = judged(door, False)
-    assert not forbidding(excused.verdict, excused.classes), "the excuse is one"
+    assert bool(forbidding(excused.verdict, excused.classes)) is (excuse in (
+        "told-once", "told-apart", "told-apart-by-a-notice", "told-apart-without-marks"))
     for again in (False, True):
         found = judged({**door, "related": [{"path": HIDDEN}]}, again)
         assert found.verdict == "differs" and "governance" in forbidding(found.verdict, found.classes)
@@ -662,9 +663,10 @@ def test_no_excuse_hides_a_page_that_only_the_engine_names(excuse):
 
 def test_an_excuse_takes_no_notice_of_a_failed_save_with_it():
     """Catches an engine that never tells of a failed save, and whose silence a warm-up or a cut explains away."""
-    for excuse in ("citations", "cut-search", "cut-recall", "told-apart-by-a-notice", "earlier-map"):
+    for excuse in ("citations", "cut-search", "cut-recall", "earlier-map"):
         worker, door, left, asked = EXCUSES[excuse]
-        found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []), **asked)
+        found = compare(mcp({**worker, "save_notice": NAMED}), mcp(door), ([read_door.mark(one) for one in left], []),
+                        lets_go={FOG}.__contains__, **asked)
         first, second = (settled(found, moved=False, marked=True, again=again) for again in (False, True))
         assert asks_again(first) and second.verdict == "differs"
         assert forbidding(second.verdict, second.classes)[0] == "notice"
@@ -682,11 +684,11 @@ def test_a_page_too_many_beside_a_change_waits_for_a_second_read_only_where_nobo
         assert settled(found, moved=moved_too, marked=True, again=at_once, at_once=at_once) == found
 
 
-def test_a_warm_up_is_neither_asked_again_nor_counted_as_equal():
+def test_a_warm_up_needs_a_full_read_before_it_can_count_as_equal():
     warming = Compared("worker_warming", ("$.reply.cited_by",))
     for change, marked in ((True, True), (False, False)):
         assert settled(warming, moved=change, marked=marked, again=False) == warming
-    assert not asks_again(warming)
+    assert asks_again(warming)
 
 
 @pytest.fixture
@@ -1188,6 +1190,17 @@ def test_a_kept_request_holds_nothing_that_was_said_and_no_key(halves, vault):
     assert not found
 
 
+def test_a_warm_worker_can_verify_the_original_packet(halves):
+    worker = mcp({**REPLY, "cited_by": {"state": "warming"}})
+    original = mcp({**REPLY, "cited_by": {"state": "ready", "count": 0}})
+    halves.answer = lambda _attempt: original
+    halves.again = (200, original)
+    asyncio.run(halves.read(worker))
+    found = halves.counted()
+    assert len(halves.asked) == 1
+    assert found["answers"] == found["compared"] == found["same"]["count"] == 1
+
+
 def test_a_store_of_an_earlier_release_forgets_its_requests(vault, monkeypatch):
     """Catches a request that an earlier release kept as it came, and that stays in the file or in the log beside it, also
     when that release ran again after a rollback; and an upgrade that loses the requests of a release with the rule."""
@@ -1377,6 +1390,29 @@ def recalled(halves, monkeypatch):
 
     halves.answers = answers
     return halves
+
+
+def test_the_shadow_compiles_vocabulary_from_before_the_worker_delivered_it(recalled, monkeypatch):
+    prior = "previous@"
+    token = read_door._LEFT.set([])
+    try:
+        read_door.vocabulary_mark(prior)
+        read_door.left_to_record(read_door.VOCABULARY_WON)
+        marks = list(read_door._LEFT.get())
+    finally:
+        read_door._LEFT.reset(token)
+    monkeypatch.setattr(DOOR.link, "marks", lambda _copy: marks)
+    presented = mcp({**RECALL, "vocabulary_delta": WORDS})
+
+    def engine(attempt):
+        assert attempt.vocabulary == (prior, True)
+        attempt.command = read_door.RECALL
+        return presented
+
+    recalled.answer = engine
+    asyncio.run(recalled.read(presented, tool="recall_context", arguments={"turn": "Find agate."}))
+    status = recalled.counted("activate_context")
+    assert status["same"]["count"] == 1 and status["not_wholly_compared"]["count"] == 0
 
 
 @pytest.mark.parametrize(("commits", "door", "again", "counts"), [
@@ -1834,7 +1870,7 @@ def enveloped(data, **around) -> bytes:
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
     (enveloped(RECALL), enveloped(RECALL), "same", ()),
-    (enveloped({**RECALL, "vocabulary_delta": WORDS}), enveloped(RECALL), "same", ("not_compared:vocabulary_delta",)),
+    (enveloped({**RECALL, "vocabulary_delta": WORDS}), enveloped(RECALL), "differs", ("$.reply.vocabulary_delta:missing",)),
     (enveloped(RECALL), enveloped({**RECALL, "limits": ["One."]}), "differs", ("$.reply.limits:extra",)),
     (enveloped(RECALL, reporting_detail="Be plain."), enveloped(RECALL), "differs", ("$.reply.*:missing",)),
     (enveloped(None, error="INVALID_ARGUMENT"), enveloped(RECALL), "differs", ("$.refused.INVALID_ARGUMENT:missing",)),

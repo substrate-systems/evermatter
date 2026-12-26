@@ -150,6 +150,7 @@ impl<'a> Links<'a> {
         };
         let mut shown = None;
         if let Some(Page { path, title: Some(title) }) = self.page(page)? {
+            self.named.insert(path.clone());
             let title = title.trim_matches(space).to_owned();
             if title.contains("<!--") {
                 return Err(Reason::PageUnported);
@@ -158,9 +159,6 @@ impl<'a> Links<'a> {
             if !title.is_empty() && !title.contains(TITLE_REFUSED) && !self.silence.covers(&path) {
                 let back = self.page(&title)?;
                 shown = back.filter(|back| back.path == path).map(|_| format!("{title}{anchor}"));
-                if shown.is_some() {
-                    self.named.insert(path);
-                }
             }
         }
         self.shown.insert(target.to_owned(), shown.clone());
