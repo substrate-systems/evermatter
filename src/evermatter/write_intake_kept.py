@@ -799,6 +799,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         ).fetchone()
         if existing is not None:
             missing = write_intake_pins.names_to_attach(write_intake_pins.states(existing["file_states"]))
+            if (owner := arrival_session.get()) is not None and attempt.state == KEPT and not missing:
+                owner.end_retries(write_intake.ref_for(existing["id"]))
             if attempt.write_attempt is not None and existing["write_attempt"] == attempt.write_attempt:
                 return Keeping(existing["id"], attempts=existing["attempt_count"], attach_again=missing)
             # A new attempt replaces the grace timestamp, including when no reply named it. An unknown attempt
@@ -1365,10 +1367,6 @@ def redeem_held_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) 
     if not references or (captured := capture(vault_root, command, leaf)) is None:
         return None
     try:
-        # A direct resend must still own its session's holds, even if the person could redeem the row.
-        owns = [held_uploads.pin_source(vault_root, reference, strict=True) is not None for reference in references]
-        if not any(owns):
-            return None
         with write_intake._bounded_receipt_snapshot(vault_root) as conn:  # noqa: SLF001 - point read on the exact call
             if not _has_index(conn, _HELD_CALL_INDEX):
                 return None
@@ -1378,17 +1376,21 @@ def redeem_held_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any]) 
                 "AND state IN (?, ?, ?) ORDER BY seq DESC LIMIT 1",
                 (captured.scope, captured.command, digest(captured.arguments), KEPT, REDEEMING, write_intake.APPLIED),
             ).fetchone()
+        if row is None or write_intake_pins.names_to_attach(write_intake_pins.states(row["file_states"])):
+            return None
+        partial = bool(write_intake_pins.saved_before(row["file_states"]))
+        # A save that landed or is running has spent the holds, so its row alone answers the same call. A kept one
+        # runs only for a caller that still owns its session's holds, even if the person could redeem the row.
+        if row["state"] == KEPT:
+            owns = [held_uploads.pin_source(vault_root, reference, strict=True) is not None for reference in references]
+            if not (all(owns) or partial and any(owns)):
+                return None
     except FileNotFoundError:
         return None
     except write_intake._ScopedRetryUnavailable as error:  # noqa: SLF001 - same snapshot above
         raise _hold_unreadable() from error
     except (OSError, sqlite3.Error, TimeoutError, RuntimeError, ValueError, AttributeError, KeyError, TypeError) as error:
         raise _hold_unreadable() from error
-    if row is None or write_intake_pins.names_to_attach(write_intake_pins.states(row["file_states"])):
-        return None
-    partial = bool(write_intake_pins.saved_before(row["file_states"]))
-    if not (all(owns) or partial):
-        return None
     declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
     original_files = {name: captured.arguments[name] for name in declared.handles if name in captured.arguments}
     # Use the original held handles on a resend, so the ordinary save also consumes its session's copy.
@@ -2328,6 +2330,8 @@ def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = No
             from .write_intake_settle import unknown_step
 
             error.kept_lead = _NOT_CONFIRMED_LEAD  # type: ignore[attr-defined]
+            error.kept_diagnostics.update(  # type: ignore[attr-defined]
+                kept_state="outcome_unknown", attempts=keeping.attempts, read_first=read_first)
             error.kept_fate = unknown_step(unconfirmed, read_first=read_first, kept=True)  # type: ignore[attr-defined]
             error.remediation = error.kept_fate  # type: ignore[attr-defined]
         return

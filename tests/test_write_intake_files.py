@@ -279,6 +279,9 @@ def test_unstaged_protected_source_resend_and_redeem_use_one_row(
             saved = saving.result(timeout=15)
     else:
         saved = resend()
+    # The landed save spent the hold. The same call sent once more, after a lost reply, still hears "saved".
+    again = resend()
+    assert again["redeemed"]["state"] == "applied" and again["redeemed"]["ref"] == saved["redeemed"]["ref"]
     assert saved["redeemed"]["state"] == "applied"
     assert _kept_row(vault, ref)["state"] == "applied"
     assert not _pinned_files(vault)
