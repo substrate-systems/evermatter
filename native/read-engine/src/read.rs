@@ -1452,6 +1452,29 @@ impl Reader<'_> {
         Ok(found)
     }
 
+    // Visit only this page's unit ids. A link to the page itself needs no unit on it.
+    const PAGE_LINKS: &str =
+        "SELECT EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_page \
+             WHERE target_page_path = ?1 AND retired_revision IS NULL) \
+         OR EXISTS(SELECT 1 FROM store_unit_ids AS unit INDEXED BY store_unit_ids_by_locator \
+             WHERE unit.parent_path = ?1 AND ( \
+                 EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_source \
+                     WHERE source_unit_id = unit.id AND retired_revision IS NULL) \
+                 OR EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_unit \
+                     WHERE target_unit_id = unit.id AND retired_revision IS NULL)))";
+
+    fn unlinked_page(&self, path: &str) -> Result<(), Reason> {
+        if !self.has_table("store_relationships")? {
+            return Ok(());
+        }
+        let linked: bool = self
+            .conn
+            .prepare_cached(Self::PAGE_LINKS)
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+            .map_err(self.fail(Reason::StoreError))?;
+        if linked { Err(Reason::UnitLinks) } else { Ok(()) }
+    }
+
     /// A row of the page's own canonicity that names a superseded revision: Python then serves the
     /// true original's facts (`canonicity.true_original`, vault_store/canonicity.py:325).
     pub(crate) fn superseded(&self, path: &str) -> Result<bool, Reason> {
@@ -1716,6 +1739,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
+    }
+    // Only an unrestricted owner reaches this snapshot. Python adds stored links to page replies.
+    if !matches!(admitted.part, Part::Unit(_)) {
+        reader.unlinked_page(&page.path)?;
     }
     let memory_ref = memory_ref(reference.as_deref(), state);
     let units = match &state.units {
@@ -2174,6 +2201,81 @@ mod tests {
             assert_eq!(look(Some("retired")), retired, "{row}");
             assert_eq!(look(Some("linked")), Err(Reason::UnitLinks), "{row}");
             assert_eq!((look(Some("free")), look(None)), (Ok(()), Ok(())), "{row}");
+        }
+    }
+
+    fn link_store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE store_unit_ids(id TEXT PRIMARY KEY, parent_path TEXT, parent_ref TEXT, anchor TEXT);
+             CREATE UNIQUE INDEX store_unit_ids_by_locator ON store_unit_ids(parent_path, anchor, COALESCE(parent_ref, ''));
+             CREATE TABLE store_relationships(id TEXT PRIMARY KEY, source_unit_id TEXT, relation_type TEXT,
+                 target_unit_id TEXT, target_page_path TEXT, retired_revision INTEGER);
+             CREATE INDEX store_relationships_by_source ON store_relationships(source_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_unit ON store_relationships(target_unit_id, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             CREATE INDEX store_relationships_by_target_page ON store_relationships(target_page_path, relation_type, id)
+                 WHERE retired_revision IS NULL;
+             INSERT INTO store_unit_ids VALUES ('a', 'Quay.md', NULL, 'one'), ('b', 'Pier.md', NULL, 'two');
+             INSERT INTO store_relationships VALUES ('1', 'a', 'r', 'b', NULL, NULL), ('2', 'a', 'r', NULL, 'Bay.md', NULL);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn check_page(conn: &Connection, path: &str) -> Result<(), Reason> {
+        let (state, control) = (state(), Control::until(Instant::now() + Duration::from_secs(60)));
+        Reader { conn, control: &control, state: &state }.unlinked_page(path)
+    }
+
+    #[test]
+    fn page_links_from_a_unit() {
+        assert_eq!(check_page(&link_store(), "Quay.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_to_a_unit() {
+        assert_eq!(check_page(&link_store(), "Pier.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_to_the_page_without_units() {
+        assert_eq!(check_page(&link_store(), "Bay.md"), Err(Reason::UnitLinks));
+    }
+
+    #[test]
+    fn page_links_retired_on_either_end_do_not_prevent_a_read() {
+        let conn = link_store();
+        conn.execute("UPDATE store_relationships SET retired_revision = 2", []).unwrap();
+        for path in ["Quay.md", "Pier.md", "Bay.md"] {
+            assert_eq!(check_page(&conn, path), Ok(()), "{path}");
+        }
+    }
+
+    #[test]
+    fn page_links_absent_or_on_other_pages_do_not_prevent_a_read() {
+        assert_eq!(check_page(&Connection::open_in_memory().unwrap(), "Port.md"), Ok(()));
+        assert_eq!(check_page(&link_store(), "Port.md"), Ok(()));
+    }
+
+    #[test]
+    fn page_links_use_the_page_locator_and_all_three_live_indexes() {
+        let conn = link_store();
+        let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {}", Reader::PAGE_LINKS)).unwrap();
+        let plan: Vec<String> = statement
+            .query_map(["Pier.md"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        println!("{}", plan.join("\n"));
+        for index in [
+            "store_unit_ids_by_locator",
+            "store_relationships_by_source",
+            "store_relationships_by_target_unit",
+            "store_relationships_by_target_page",
+        ] {
+            assert!(plan.iter().any(|line| line.starts_with("SEARCH ") && line.contains(index)), "{index}: {plan:?}");
         }
     }
 
