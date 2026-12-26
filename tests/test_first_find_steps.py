@@ -7,6 +7,7 @@ neighbours of its hits. These steps read less than the general form does; that f
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -22,8 +23,9 @@ from evermatter import (
     source_corrections,
     warmup,
 )
-from evermatter.collection_store import schema
-from evermatter.vault_store import read
+from evermatter.collection_store import connection, schema
+from evermatter.kbdir import Layout, Managed
+from evermatter.vault_store import ownership, read, store_guard
 from evermatter.vocabulary import registry as vocabulary_registry
 
 CIRCLE = f"{INSIGHTS}/Circle.md"
@@ -86,7 +88,22 @@ def test_the_edges_of_an_anchor_are_those_of_the_joined_read(tmp_path):
     assert all(seen.values()), seen
 
 
-def test_a_hub_read_fetches_no_row_of_a_file_at_the_other_end(tmp_path):
+def test_an_edge_names_the_path_that_the_far_node_holds():
+    """Defect: a path rebuilt from the node's key, which leaves out outer spaces, names another page to admission."""
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript(
+            "CREATE TABLE graph_nodes(node_key TEXT PRIMARY KEY, path TEXT NOT NULL);"
+            "CREATE TABLE graph_edges(src_key, dst_key, source_path, relation_type, parent_relation, registry_status, origin);"
+            "INSERT INTO graph_nodes VALUES ('file:Hub.md', 'Hub.md'), ('file:Far.md', ' Far.md');"
+            "INSERT INTO graph_edges VALUES ('file:Hub.md', 'file:Far.md', 'Hub.md', 'links_to', NULL, 'core', 'wikilink'),"
+            " ('file:Far.md', 'file:Hub.md', ' Far.md', 'links_to', NULL, 'core', 'wikilink');"
+        )
+        rows = epistemic_graph._anchor_rows(conn, "Hub.md", ["file:Hub.md"], "?")
+        assert [row[:2] for row in rows] == [("Hub.md", " Far.md"), (" Far.md", "Hub.md")]
+        assert set(rows) == joined_anchor_rows(conn, ["file:Hub.md"], "Hub.md")
+
+
+def test_a_hub_read_fetches_one_node_row_for_an_edge(tmp_path):
     """Defect: the read of a hub's edges fetches the wide node row of both ends of every edge for a path it knows."""
     index = a_graph(tmp_path / "vault")
     conn = index._open_read_snapshot()
@@ -99,8 +116,9 @@ def test_a_hub_read_fetches_no_row_of_a_file_at_the_other_end(tmp_path):
         edge_reads = [sql for sql in statements if "JOIN" in sql]
         assert len(edge_reads) == 2
         for sql in edge_reads:
-            plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}") if row[3].startswith("SEARCH n ")]
-            assert plan and all("COVERING INDEX" in step for step in plan), plan
+            plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+            assert len([step for step in plan if step.startswith("SEARCH n ")]) == 1, plan
+            assert sql.count("JOIN") == 1 and not any(step.startswith("SCAN") for step in plan), plan
     finally:
         conn.close()
 
@@ -122,6 +140,19 @@ def test_an_anchored_filter_answers_from_the_edges_of_the_joined_read(tmp_path, 
     }
     if not relations:
         assert quick[CLAIM].paths
+
+
+def test_a_process_keeps_a_bounded_number_of_ownership_configurations():
+    """Defect: each list of unmanaged entries that a process ever saw stays in memory until it ends."""
+    ownership._binding_of.cache_clear()
+    kept = ownership._binding_of.cache_info().maxsize
+    assert kept is not None
+    seen = [Managed(Layout.ROOT, (f"Left {number}",)) for number in range(kept + 5)]
+    for _ in range(2):
+        for number, managed in enumerate(seen):
+            assert ownership.classify(f"Left {number}/a.md", managed) is ownership.Ownership.NONE
+            assert ownership.classify("Left/a.md", managed) is ownership.Ownership.PAGE
+    assert ownership._binding_of.cache_info().currsize == kept
 
 
 ODD = ["a.md", "", ".", "..", "/a.md", "a.md/", "a//b.md", "./a.md", "a/./b.md", "a/../b.md", "a/..", "..a/b..md",
@@ -181,8 +212,28 @@ def test_an_owner_reads_neighbours_without_deciding_or_interpreting_page_by_page
     assert CLAIM in interpreted
 
 
-def test_the_revision_check_leaves_the_views_of_a_reader_unread():
-    """Defect: the revision check of each opened reader makes SQLite resolve every temporary view it holds."""
+def test_the_revision_check_passes_the_store_guard_and_leaves_the_views_of_a_reader_unread(tmp_path):
+    """Defect: the revision check of each opened reader makes SQLite resolve every temporary view it holds, or takes
+    a form that the guard of a reader refuses."""
+    path = tmp_path / "collections.sqlite"
+    connection.open_writer(path, lease_check=lambda: True).close()
+    with closing(connection.open_reader(path)) as reader:
+        views = {name for name, in reader.execute("SELECT name FROM temp.sqlite_master WHERE type = 'view'")}
+        guard, inside = store_guard._GUARDED[reader], set()
+
+        def seen(*action):
+            inside.add(action[4])
+            return guard(*action)
+
+        reader.set_authorizer(seen)
+        assert schema.schema_version(reader) == schema.SCHEMA_VERSION
+        assert views and inside and not views & inside
+        pages = next(name for name in views if name.endswith("_store_pages"))
+        reader.execute(f"SELECT 1 FROM temp.{pages} LIMIT 0")
+        assert views & inside, "control: a view that is read is seen"
+
+
+def test_the_revision_check_refuses_a_revision_table_that_is_not_strict():
     conn = sqlite3.connect(":memory:", isolation_level=None)
     conn.executescript(
         "CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT) STRICT;"
@@ -190,19 +241,7 @@ def test_the_revision_check_leaves_the_views_of_a_reader_unread():
         "CREATE TABLE alembic_version(version_num TEXT PRIMARY KEY) STRICT;"
         f"INSERT INTO alembic_version VALUES ('{schema.SCHEMA_VERSION}');"
     )
-    conn.execute("CREATE TEMP VIEW released AS SELECT version_num FROM main.alembic_version")
-    resolved = []
-
-    def seen(_action, _first, _second, _database, view):
-        resolved.append(view)
-        return sqlite3.SQLITE_OK
-
-    conn.set_authorizer(seen)
     assert schema.schema_version(conn) == schema.SCHEMA_VERSION
-    conn.set_authorizer(None)
-    assert resolved and "released" not in resolved
-    # The strict flag still decides.
-    conn.execute("DROP VIEW temp.released")
     conn.execute("DROP TABLE alembic_version")
     conn.execute("CREATE TABLE alembic_version(version_num TEXT PRIMARY KEY)")
     conn.execute("INSERT INTO alembic_version VALUES (?)", (str(schema.SCHEMA_VERSION),))

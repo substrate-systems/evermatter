@@ -114,6 +114,8 @@ def test_neighbors_for_is_deterministic(tmp_path: Path) -> None:
 def test_neighbors_validation_is_bounded_by_unique_endpoints(tmp_path: Path, monkeypatch) -> None:
     vault = tmp_path / "vault"
     _seed(vault)
+    with (vault / SEED).open("a", encoding="utf-8") as page:  # a second edge to a page that has one
+        page.write(f"- supports [[{TARGET.removesuffix('.md')}]]\n")
     idx = epistemic_graph.EpistemicGraphIndex(vault)
     idx.rebuild_all()
 
@@ -132,7 +134,8 @@ def test_neighbors_validation_is_bounded_by_unique_endpoints(tmp_path: Path, mon
         lambda root, rels: calls.extend(asked := list(rels)) or batch(root, asked),
     )
 
-    assert idx.neighbors_for([SEED])
+    neighbours = idx.neighbors_for([SEED])
+    assert sum(neighbour.other_rel == TARGET for neighbour in neighbours) >= 2, "control: two edges share an end"
     assert set(calls) == {SEED, TARGET, LINKED, INBOUND}
     assert len(calls) == 4
 

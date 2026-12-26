@@ -13916,44 +13916,25 @@ def _anchor_rows(
 ) -> list[tuple[Any, ...]]:
     """The rows of `_anchor_candidates` for a reader from whom nothing is withheld.
 
-    One end of each edge is the anchor, whose path the caller has. The other end is a node that must
-    exist, which the key index alone answers, and a file node's key names its path. So a hub's read
-    fetches a node's row only for an end that is a unit of a page. An edge between two of the
-    anchor's own nodes joins it to no other page, so it is no row here, and every other edge is
-    found once.
+    One end of each edge is the anchor, whose path the caller has, so a hub's read fetches a node's
+    row only for the other end. An edge between two of the anchor's own nodes joins it to no other
+    page, so it is no row here, and every other edge is found once.
     """
     edges = trusted_source(conn, "graph_edges")
     nodes = trusted_source(conn, "graph_nodes")
-    file_key = file_node_key("")
-    skip = len(file_key)
     found: list[tuple[Any, ...]] = []
-    units: list[tuple[bool, tuple[Any, ...]]] = []
-    for outbound, near, far in ((True, "src_key", "dst_key"), (False, "dst_key", "src_key")):
-        rows = conn.execute(
-            f"SELECT e.{far}, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+    for ends, near, far in (
+        ("?, n.path", "src_key", "dst_key"),
+        ("n.path, ?", "dst_key", "src_key"),
+    ):
+        found += conn.execute(
+            f"SELECT {ends}, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
             f"JOIN {nodes} n ON n.node_key = e.{far} "
             f"WHERE e.{near} IN ({marks}) AND e.{far} NOT IN ({marks}) "
             "AND (e.relation_type IS NOT NULL OR e.registry_status = ?) "
             f"AND NOT {derived_edge_sql('e')}",
-            (*anchor_node_keys, *anchor_node_keys, CANDIDATE_STATUS),
-        ).fetchall()
-        for row in rows:
-            key = row[0]
-            if not key.startswith(file_key):
-                units.append((outbound, row))
-            elif outbound:
-                found.append((anchor_rel, key[skip:], *row[1:]))
-            else:
-                found.append((key[skip:], anchor_rel, *row[1:]))
-    if units:
-        paths = dict(conn.execute(
-            f"SELECT node_key, path FROM {nodes}"
-            " WHERE node_key IN (SELECT value FROM json_each(?))",
-            (json.dumps(sorted({row[0] for _outbound, row in units})),),
-        ))
-        for outbound, (key, *edge) in units:
-            ends = (anchor_rel, paths[key]) if outbound else (paths[key], anchor_rel)
-            found.append((*ends, *edge))
+            (anchor_rel, *anchor_node_keys, *anchor_node_keys, CANDIDATE_STATUS),
+        )
     return found
 
 

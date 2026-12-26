@@ -213,7 +213,9 @@ class _Binding:
         self.managed = managed
 
 
-@functools.cache
+# A process classifies under the few layouts that it is bound to at a time. One that fell out is made again,
+# and its paths are classified again.
+@functools.lru_cache(maxsize=64)
 def _binding_of(managed: Managed, _kb: str, _profiles_id: int, _registry_id: int) -> _Binding:
     return _Binding(managed)
 
