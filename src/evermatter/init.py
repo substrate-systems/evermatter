@@ -590,7 +590,11 @@ def init_vault(
         from .collection_store import capability
         from .vault_store import default_migration
 
-        if capability.vault_store_default_enabled() and default_migration.new_vault_admitted():
+        if capability.vault_store_default_enabled():
+            if (refusal := default_migration.new_vault_refusal()) is not None:
+                report["store_mode"] = False
+                report["store_mode_reason"] = refusal
+                return report
             try:
                 migration = default_migration.migrate_new_vault(
                     vault_root, why="initializing this vault in store mode"

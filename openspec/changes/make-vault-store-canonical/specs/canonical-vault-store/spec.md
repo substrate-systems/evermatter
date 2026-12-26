@@ -963,7 +963,7 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
-Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
+Once the owner's vault has switched, restricted callers get file mode's answers, store paths fold case, the outcome evaluation shows no loss and every command that refuses a self-hosted store-mode vault is served or retired, a release SHALL make store mode the default. From then on, `exomem init` SHALL create a store-mode vault where `store-mode migrate` admits it and the environment has a loopback coordinator and the operator credential. Elsewhere it SHALL create a file-mode vault and report why.
 
 #### Scenario: A vault with an enrolled catalog keeps file mode when the default flips
 - **WHEN** a managed upgrade after the default flip finds a file-mode vault whose governance store is at schema v4
@@ -974,17 +974,36 @@ Once the owner's vault has switched, the restricted-caller read budgets pass, st
 - **THEN** it creates a working file-mode vault and exits 0
 - **AND** it reports file mode and the reason
 
+#### Scenario: A machine without the preconditions gets a file-mode vault and the reason
+- **WHEN** `exomem init` runs without a lease coordinator or without the operator credential
+- **THEN** it creates a working file-mode vault and exits 0
+- **AND** it reports file mode and names what is missing
+
 #### Scenario: Windows keeps file mode until its acceptance passes
 - **WHEN** `exomem init` runs on native Windows before Windows acceptance passes
 - **THEN** it creates a file-mode vault
 
 ### Requirement: A managed upgrade migrates a file-mode vault
-From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot to a reachable target. It SHALL find a knowable refusal while the new worker serves, without a second stop. A refusal or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline. Rollback SHALL remain until file mode retires.
+From the release that makes store mode the default, a managed upgrade SHALL migrate a file-mode vault, where `store-mode migrate` admits store mode, after a complete product-backup snapshot to a reachable target. It SHALL find a knowable refusal while the new worker runs, without a second stop. A refusal or a failed verification SHALL leave file mode and report why. An owner SHALL be able to decline for one upgrade. Rollback SHALL remain until file mode retires.
 
 #### Scenario: A move that cannot succeed costs no second stop
-- **WHEN** the new worker serves and the vault has no configured backup, or another check of the move refuses
+- **WHEN** the new worker runs and the vault has no configured backup, or another check of the move refuses
 - **THEN** the upgrade records `refused` with the reason
 - **AND** the worker is not stopped again
+
+#### Scenario: A vault without a recent complete backup is not stopped again
+- **WHEN** the last recorded backup failed, is partial, or is older than two of the backup's intervals
+- **THEN** the upgrade records `refused`, and the reason names `evermatter backup run`
+- **AND** the worker is not stopped again
+
+#### Scenario: A move that commits before the worker fails has a way out
+- **WHEN** the pages are in the store and the worker does not become ready, or the supervisor died during the move
+- **THEN** `store-mode rollback` returns the vault to files
+- **AND** the resume serves it from files and does not move it again
+
+#### Scenario: The owner reads what happened to the vault
+- **WHEN** `scripts/upgrade.sh` finishes on a release that makes store mode the default
+- **THEN** it prints whether the vault moved, stayed in files with the reason, was declined, or is unknown, and what is in the store
 
 #### Scenario: The second stop holds only the backup and the move
 - **WHEN** the upgrade moves a vault whose backup check, retention and sampled restore are due
@@ -1006,7 +1025,7 @@ From the release that makes store mode the default, a managed upgrade SHALL migr
 - **AND** the vault stays in file mode
 
 ### Requirement: A rolled-back vault stays in file mode
-After a completed `store-mode rollback`, no default step SHALL move the vault again. The step SHALL refuse with `VAULT_STORE_ROLLED_BACK` and name the owner's command. An explicit `store-mode migrate` SHALL still move the vault and SHALL end that state.
+After a completed `store-mode rollback`, no default step on the same state root SHALL move the vault again. The step SHALL refuse with `VAULT_STORE_ROLLED_BACK` and name the owner's command. An explicit `store-mode migrate` SHALL still move the vault and SHALL end that state.
 
 #### Scenario: The next upgrade leaves a rolled-back vault alone
 - **WHEN** a managed upgrade finds a vault whose last mode change was a rollback
@@ -1014,10 +1033,10 @@ After a completed `store-mode rollback`, no default step SHALL move the vault ag
 - **AND** the reason names `store-mode migrate`
 
 ### Requirement: A vault that needs source erasure does not enter store mode
-While store mode cannot erase a captured Source, every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` when the host's erasure policy enables a system or cannot be read, or when an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves.
+While store mode cannot erase a captured Source, every migration into store mode SHALL refuse with `VAULT_STORE_SOURCE_ERASURE_IN_USE` when the erasure policy in its environment enables a system or cannot be read, or when an admitted erasure is unfinished or its record cannot be read. The refusal SHALL come before anything moves.
 
 #### Scenario: Enabled erasure keeps the files
-- **WHEN** the policy enables a system and the owner's command, `init`, an upgrade or a Cloud cell starts the move
+- **WHEN** the environment's policy enables a system and the owner's command, `init` or an upgrade starts the move
 - **THEN** it refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE`
 - **AND** neither pages nor collections move
 

@@ -4288,8 +4288,9 @@ def _init_main(argv: list[str]) -> int:
         else:
             print(f"  {storage['action']}")
     if (reason := report.get("store_mode_reason")) is not None:
-        print(f"  This vault is in {'store' if report['store_mode'] else 'file'} mode and ready to use. "
-              f"The move to store mode reported: {reason}")
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(

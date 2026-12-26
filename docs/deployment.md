@@ -1309,7 +1309,8 @@ Linux. Windows migration awaits NTFS acceptance.
 Use an existing collection store and a loopback lease coordinator with
 `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`. Upgrade every host that can open the
 vault to a build that checks the vault's store-mode marker before migration.
-Keep the service's vault, state root, and lease environment in your shell.
+Keep the service's vault, state root, and lease environment in your shell, and
+`EVERMATTER_SOURCE_ERASURE_POLICY` if the service sets it.
 Start the service once to build the indexes, then stop it and set
 `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN`.
 
@@ -1328,11 +1329,11 @@ Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
 Check for `mode=file` before starting the service again.
 
-Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while the host enables source
-erasure or an admitted erasure is unfinished, because store mode cannot erase a
-captured Source yet.
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
+`EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
+admitted erasure is unfinished, because store mode cannot erase a captured Source yet.
 
-A rollback also stops later managed upgrades from moving the vault. Your own
+A rollback also stops later managed upgrades on the same state root from moving the vault. Your own
 `store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,
 what it needs and `--decline-store-migration`.
 
@@ -1369,6 +1370,10 @@ refuses saves with `COLLECTION_STORE_DIVERGED`.
    collections refuse with `COLLECTION_STORE_UNAVAILABLE`.
 8. Start the service, save a test note, and check for `mode=file` in
    `evermatter store-mode status`.
+9. Configure a backup for the restored vault. The backup settings belong to a vault path,
+   so the restored vault has none until you add it.
+10. To keep the restored vault in files, pass `--decline-store-migration` to each managed
+    upgrade. The new state root holds no record of a rollback, so an upgrade can move the vault again.
 
 If a former holder refuses with `VAULT_STORE_CLAIM_DISPLACED`, follow its
 offline rollback instructions on that state root. If it reports

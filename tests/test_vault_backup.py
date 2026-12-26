@@ -710,6 +710,48 @@ def test_the_readiness_check_refuses_what_a_backup_would_refuse(
     assert refused.value.code == code
 
 
+@pytest.mark.parametrize(("backup", "found"), [
+    (None, "no backup is recorded"),
+    ({"state": "failed", "age_hours": 1}, "the last backup is failed"),
+    ({"state": "partial", "age_hours": 1}, "the last backup is partial"),
+    ({"state": "complete", "age_hours": 13}, "older than two backup intervals (12 hours)"),
+    ({"state": "complete", "age_hours": 11}, None),
+])
+def test_an_outage_needs_a_recent_complete_backup(
+    vault: Path, configured, monkeypatch: pytest.MonkeyPatch, backup: dict | None, found: str | None
+) -> None:
+    """A copy taken in the outage after no recent backup reads the whole vault again, or fails as the last did.
+    The bound follows the owner's interval."""
+    configured(interval_hours=6)
+    monkeypatch.setattr(vault_backup, "_Restic", lambda *_args: pytest.fail("the check asked the repository"))
+    if backup is not None:
+        vault_backup._write_record(
+            vault, {"backup": {"state": backup["state"], "at": time.time() - backup["age_hours"] * 3600}})
+    if found is None:
+        vault_backup.require_recent(vault)
+        return
+    with pytest.raises(vault_backup.BackupError) as refused:
+        vault_backup.require_recent(vault)
+    assert refused.value.code == "backup_not_recent"
+    assert found in str(refused.value) and "evermatter backup run" in str(refused.value)
+
+
+def test_a_repository_that_stays_locked_refuses_the_backup_of_the_move(
+    vault: Path, tmp_path: Path, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plan lets a lock pass, because the service's own flight ends with the service. The move waits for the
+    lock to go, a bounded number of times, and then refuses."""
+    configured()
+    calls = tmp_path / "restic-calls"
+    _fake_restic(tmp_path, monkeypatch, f'echo x >> "{calls}"\nexit 11')
+    monkeypatch.setattr(vault_backup, "_RETRY_PAUSE_SECONDS", 0.01)
+    vault_backup.require_ready(vault)
+    calls.unlink()
+    with pytest.raises(vault_backup.BackupError) as refused:
+        vault_backup.run_now(vault, wait=0, only_backup=True)
+    assert refused.value.code == "repository_locked" and calls.read_text().count("x") == 3
+
+
 def test_a_config_file_inside_the_vault_is_refused(vault: Path, tmp_path: Path, configured, monkeypatch) -> None:
     configured()
     inside = vault / "backup.json"
