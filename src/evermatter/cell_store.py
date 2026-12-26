@@ -20,9 +20,12 @@ import os
 import re
 import shutil
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from . import log_events
 
 log = logging.getLogger(__name__)
 
@@ -278,6 +281,8 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
 
     if (key and key.strip()) or _may_hold_store(vault_root):
         with _cell_owner("cell-init"):
+            if key and key.strip():
+                _finish_pending_create(vault_root)
             run(vault_root, host_root=host_root, key=key)
     else:
         # Nothing acts and no store opens, so the start needs no owner identity (nor the cell id it names).
@@ -294,7 +299,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
 
 
 #: What a sound store answers while another process of the cell writes it. The next save asks again.
-STORE_HELD = frozenset({"WRITER_LEASE_REQUIRED", "COLLECTION_STORE_BUSY"})
+STORE_HELD = frozenset({"WRITER_LEASE_REQUIRED", "COLLECTION_STORE_BUSY", "COLLECTION_STORE_SERVICE_ACTIVE"})
 
 
 def _may_hold_store(vault_root: Path) -> bool:
@@ -320,11 +325,43 @@ def _cell_owner(surface: str):
 
 
 def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
-    """Admit the vault's store under this process's coordinator, and hand it back."""
+    """Admit the vault's store under this process's coordinator, finish a create that an ended process left in it,
+    and hand it back. Neither an unfinished create nor a copy that kept entries hold makes the store unusable: the
+    serving process finishes both."""
+    from . import cell_lease, writer_lease
     from .collection_store import admission
 
     with _cell_owner(surface):
-        admission.store_mode_route(vault_root, surface, lambda session, token, writer: None, operator=operator)
+        opened = admission.store_mode_route(vault_root, surface, lambda session, token, writer: None,
+                                            operator=operator, report_held_publication=True, resume_create=True)
+    if opened.get("lease") == "expires":
+        # The hand-back could not finish, so this step's lease would refuse the process's first request.
+        cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+
+
+def _finish_pending_create(vault_root: Path) -> None:
+    """Finish a create that an ended process left, so that the key's move does not refuse over it.
+
+    Any failure is left to the move and to the opening after it, which name it.
+    """
+    from . import cell_lease
+    from .collection_store import authority, connection
+
+    try:
+        with closing(connection.open_head_reader(connection.store_path(vault_root))) as reader:
+            if authority.pending_create(reader) is None:
+                return
+        cell_lease.embed("init", vault_root, operator=True)
+        _open_store(vault_root, "cell-init", operator=True)
+    except Exception as error:  # noqa: BLE001 - see above
+        _log_store_event(logging.WARNING, "cell_store_create_unfinished", error)
+
+
+def _log_store_event(level: int, event: str, error: Exception) -> str:
+    """Log what a store operation raised, by its code: a Cloud cell's log keeps an event's fields alone."""
+    code = getattr(error, "code", None) or type(error).__name__
+    log_events.log_event(log, level, event, fields={"code": code})
+    return code
 
 
 def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = False) -> None:
@@ -341,11 +378,10 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
             cell_lease.embed(role, vault_root, operator=operator)
             _open_store(vault_root, f"cell-{role}", operator=operator)
     except Exception as error:  # noqa: BLE001 - a file-mode cell serves its pages whatever its store does
-        code = getattr(error, "code", None) or type(error).__name__
-        if code in STORE_HELD:
-            log.warning("cell store: another process holds the collection store of a file-mode vault: %s", code)
+        if getattr(error, "code", None) in STORE_HELD:
+            _log_store_event(logging.WARNING, "cell_store_held", error)
             return
-        log.error("cell store: the collection store of a file-mode vault did not open: %s", code)
+        _log_store_event(logging.ERROR, "cell_store_not_opened", error)
         cell_lease.withdraw()
 
 

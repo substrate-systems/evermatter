@@ -9,21 +9,30 @@ from __future__ import annotations
 import multiprocessing
 import os
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
-from hard_kill import kill_self
+from hard_kill import KILLED, kill_self
 from record_fixtures import ledger_item
 from test_cell_store import CELL, FIRST, SECOND, SHIPPED, forget_lease, step
 from test_collection_store_migration import LEDGER_ID, legacy_vault
-from test_collection_store_service import Service, call
+from test_collection_store_service import DAILY, DAILY_PATH, DAILY_TEXT, Service, call, store_meta
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes
 
 from evermatter import cell_lease, cell_store, writer_lease
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import authority, capability, connection, custody, runtime, schema
+from evermatter.collection_store import (
+    admission,
+    authority,
+    capability,
+    connection,
+    custody,
+    replica,
+    runtime,
+    schema,
+)
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import availability, default_migration, mode
 
@@ -59,15 +68,16 @@ def _own_process(monkeypatch) -> None:
     forget_lease(monkeypatch)
 
 
-def served(root: Path, monkeypatch, *, save: str | None = None) -> set[str]:
+def served(root: Path, monkeypatch, *, save: str | None = None, held: bool = False) -> set[str]:
     """The slugs of the ledger's rows from a serving process that starts as `server_runtime` starts it."""
     _own_process(monkeypatch)
     cell_store.embed_for_serving(root)
-    return served_now(root, save=save)
+    return served_now(root, save=save, held=held)
 
 
-def served_now(root: Path, *, save: str | None = None) -> set[str]:
-    """`served` in the process as it is, after its coordinator started."""
+def served_now(root: Path, *, save: str | None = None, held: bool = False) -> set[str]:
+    """`served` in the process as it is, after its coordinator started. With `held`, kept copies hold the store's
+    publication, which a service reports when it stops."""
     availability.require_servable(root)
     service = Service(root, writer_lease.start_server_lifecycle())
     runtime.serve(root, service.manager)
@@ -78,7 +88,8 @@ def served_now(root: Path, *, save: str | None = None) -> set[str]:
         rows = call(root, "record_memory", action="query", collection=LEDGER_ID)["rows"]
         return {row["slug"] for row in rows}
     finally:
-        service.stop()
+        with pytest.raises((OpError, connection.CollectionStoreError)) if held else nullcontext():
+            service.stop()
 
 
 def test_a_cell_without_a_store_runs_no_coordinator(cell, monkeypatch):
@@ -221,3 +232,106 @@ def test_a_store_that_another_process_holds_at_the_start_is_served_afterwards(ce
         beside.setattr(cell_store, "_open_store", held)
         cell_store.embed_for_serving(root)
     assert served_now(root, save="after") >= {"after"}
+
+
+def _create_and_die(environment: dict, root: str, where: str) -> None:
+    """A serving process that ends while it creates a collection: before the copy, or before the marker names it."""
+    os.environ.clear()
+    os.environ.update(environment)
+    capability.RELEASED = SHIPPED
+    with library_scope():
+        cell_store.embed_for_serving(Path(root))
+        service = Service(Path(root), writer_lease.start_server_lifecycle())
+        runtime.serve(Path(root), service.manager)
+        setattr(admission, where, lambda *args, **kwargs: kill_self())
+        call(Path(root), "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
+             why="a create that its process does not survive", idempotency_key="unfinished")
+
+
+def _leave_a_create(root: Path, host: Path, monkeypatch, layout: str, where: str = "_finish_routine") -> None:
+    """Move the cell into `layout`, then end its serving process inside a create."""
+    twin = (root / ALPHA).with_name("alpha.md")
+    if layout == "files":
+        twin.write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    twin.unlink(missing_ok=True)
+    assert mode.store_mode_active(root) is (layout == "store")
+    _own_process(monkeypatch)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_create_and_die, args=(dict(os.environ), str(root), where))
+    child.start()
+    child.join(300)
+    assert child.exitcode == KILLED
+    assert authority.PENDING_CREATE in store_meta(root), "the create did not commit, so this proves nothing"
+
+
+@pytest.mark.parametrize("layout", ["store", "files"])
+@pytest.mark.parametrize("where", ["_finish_routine", "_cut_over"])
+def test_a_start_finishes_the_create_that_an_ended_process_left(cell, monkeypatch, layout, where):
+    """Defect: the cell never starts again, or loses its Records for good, after a restart inside a create."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, layout, where)
+
+    assert step(root, host, None, monkeypatch)["mode"] == (mode.STORE_MODE if layout == "store" else mode.FILE_MODE)
+
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert DAILY in {entry["collection_id"] for entry in authority.parse_marker(
+        root, authority.read_marker(root))["collections"]}
+    assert served(root, monkeypatch, save="after-the-create") == before | {"after-the-create"}
+
+
+def test_a_rollback_key_acts_on_a_cell_with_an_unfinished_create(cell, monkeypatch):
+    """Defect: the operator's way back uses up its key on a refusal that the start itself can repair."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, "store")
+
+    assert step(root, host, f"rollback:{SECOND}", monkeypatch) == {
+        "mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK}
+
+    assert served(root, monkeypatch) == before
+
+
+def test_a_restore_with_an_unfinished_create_starts_on_a_fresh_lease_database(cell, monkeypatch):
+    """Defect: a backup taken inside a create cannot be served, because nothing cuts the fence for it."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, "store")
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{cell_lease.database_path(root)}{suffix}").unlink(missing_ok=True)
+
+    assert step(root, host, None, monkeypatch)["mode"] == mode.STORE_MODE
+
+    assert authority.PENDING_CREATE not in store_meta(root)
+    assert served(root, monkeypatch) == before
+
+
+@pytest.mark.parametrize("layout", ["store", "files"])
+def test_a_create_that_kept_copies_hold_waits_and_the_cell_serves(cell, monkeypatch, layout):
+    """Defect: leftover copies that only their owner may delete keep the cell down."""
+    root, host = cell
+    before = served(root, monkeypatch)
+    _leave_a_create(root, host, monkeypatch, layout)
+    for letter in "ab":
+        workspace = replica.replica_path(root).parent / f"{replica.WORKSPACE_PREFIX}{letter * 32}"
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+
+    step(root, host, None, monkeypatch)
+
+    assert authority.PENDING_CREATE in store_meta(root)
+    assert served(root, monkeypatch, held=True) == before
+
+
+def test_a_file_mode_cell_logs_why_its_collection_store_did_not_open(cell, monkeypatch, caplog):
+    """Defect: a Cloud log drops a plain message, so nobody learns why the records are refused."""
+    root, host = cell
+    (root / ALPHA).with_name("alpha.md").write_text("# Twin\n")
+    step(root, host, f"migrate:{FIRST}", monkeypatch)
+    _damage(root, "the store is no database")
+
+    step(root, host, None, monkeypatch)
+
+    logged = [record for record in caplog.records if getattr(record, "event", None) == "cell_store_not_opened"]
+    assert logged and logged[-1].fields["code"]

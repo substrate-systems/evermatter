@@ -21,6 +21,12 @@ Every cell process that writes the vault store SHALL run an embedded writer-leas
 - **THEN** the cell starts, serves its pages from files and saves them as a cell without a store does
 - **AND** it logs the cause, and Records and Planning in that store stay refused
 
+#### Scenario: A process ends while it creates a collection
+
+- **WHEN** a serving process ends after a collection's create committed and before the vault's marker names the collection
+- **THEN** the next start finishes the create, or serves the cell with the create still pending
+- **AND** the cell answers every row that it answered before
+
 #### Scenario: A rolled back cell keeps its records
 
 - **WHEN** a cell with Records collections moved and an operator's rollback returned its pages to files
