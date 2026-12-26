@@ -11,6 +11,7 @@ second pass over the whole item set.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -792,8 +793,19 @@ def link_references(body: str) -> list[dict[str, Any]]:
     return refs
 
 
+def _out_of_open_files(error: BaseException | None) -> bool:
+    """Whether a refusal began with the process or the machine having no room for another open file."""
+    while error is not None:
+        if isinstance(error, OSError) and error.errno in {errno.EMFILE, errno.ENFILE}:
+            return True
+        error = error.__cause__ or getattr(error, "cause", None)
+    return False
+
+
 def source_failure(error: Exception) -> dict[str, str]:
     """Map the held-filesystem error protocol without exposing host paths."""
+    if _out_of_open_files(error):
+        return {"code": "TOO_MANY_OPEN_FILES", "reason": "Too many files are open. Retry with a smaller batch."}
     code = getattr(error, "code", "IO_REFUSED")
     if isinstance(error, FileNotFoundError):
         code = "MISSING"

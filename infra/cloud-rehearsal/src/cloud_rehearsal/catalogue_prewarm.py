@@ -666,8 +666,8 @@ def limit_pressure(peaks: dict[str, Any], limit: int) -> dict[str, Any]:
 
     The build's pod has the same limit as its one container and holds the sandbox's memory too, so a charge fails at the
     pod first. The kernel then counts the hit (`max` in memory.events) on the pod, which the container cannot read. The
-    container does read its own peak and the pages that its waiting tasks freed. Neither is proof alone: a build can
-    come near its limit without a hit, and a full node also makes tasks free pages.
+    container does read its own peak and the pages of its own that waiting tasks freed, but not whose tasks they were.
+    Neither is proof alone: a build can come near its limit without a hit, and a full node also makes tasks free pages.
     """
 
     hits, peak, freed = (peaks.get(key) for key in ("memory_limit_hits", "memory_peak_bytes", "memory_freed_pages"))
