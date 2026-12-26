@@ -1,0 +1,187 @@
+"""Write the Unicode facts that derivation reads from Python's own ``unicodedata`` into Rust tables.
+
+Python derives a page's rows with the tables of the interpreter that runs it. The tables hold the facts of the newest
+supported Python. For the older ones they hold the characters that had other facts there, and the engine gives a text
+with such a character back to that worker. Run with the newest supported Python; `uv` finds the older ones:
+
+    python3.14 native/read-engine/tools/unicode_tables.py [--check]
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+#: The Unicode version of each supported Python, the oldest first.
+VERSIONS = {"3.11": "14.0.0", "3.12": "15.0.0", "3.13": "15.1.0", "3.14": "16.0.0"}
+#: A letter whose case Unicode 17 took away. The Rust toolchain ends a word before it, so the engine refuses it beside
+#: a capital sigma (`fold.rs`).
+UNSETTLED = "\u0295"
+OUT = Path(__file__).resolve().parents[1] / "src/derive/unicode_tables.rs"
+#: One letter per general category class that a derivation rule reads. The order is `unicode.rs`'s `Class`.
+CLASSES = {"L": 1, "Nd": 2, "N": 3, "Mn": 4, "Mc": 5, "Me": 6, "S": 7, "Cn": 0}
+OTHER = 8
+
+
+def classify(character: str) -> int:
+    category = unicodedata.category(character)
+    return CLASSES.get(category, CLASSES.get(category[0], OTHER))
+
+
+def facts() -> list[str]:
+    """What each character is in this Python. Empty for a surrogate and for a character that it does not know."""
+    found = []
+    for code in range(sys.maxunicode + 1):
+        character = chr(code)
+        kind = classify(character)
+        if kind == 0 or 0xD800 <= code <= 0xDFFF:
+            found.append("")
+            continue
+        is_dash = code > 127 and unicodedata.category(character) == "Pd"
+        # A capital sigma ends its word or not by what follows it.
+        ends = ["aΣ" + character, "aΣ" + character + "a"] if character != UNSETTLED else []
+        parts = [f"{code:x} {kind} {character.isdigit():d}{is_dash:d}", character.lower(), character.casefold()]
+        parts += [unicodedata.normalize(form, character) for form in ("NFC", "NFD", "NFKC")]
+        found.append("|".join(parts + [text.lower() for text in ends]) + "\n")
+    return found
+
+
+def of(python: str) -> list[str]:
+    """The facts of another supported Python."""
+    found = subprocess.run(["uv", "python", "find", python], check=True, capture_output=True, text=True).stdout.strip()
+    told = subprocess.run([found, __file__, "--facts"], check=True, capture_output=True, text=True).stdout
+    version, *lines = json.loads(told)
+    if version != VERSIONS[python]:
+        raise SystemExit(f"Python {python} has Unicode {version}")
+    return lines
+
+
+def older() -> list[str]:
+    """The characters that an older version knew with other facts, and a digest of the facts of all the others."""
+    ours = facts()
+    changed: dict[int, str] = {}
+    digests = []
+    following = ""
+    for python, version in reversed(VERSIONS.items()):
+        theirs = of(python) if following else ours
+        for code, (then, now) in enumerate(zip(theirs, ours, strict=True)):
+            if then and then != now:
+                changed.setdefault(code, following)
+        known = "".join(then for then, now in zip(theirs, ours, strict=True) if then == now)
+        digests.append((version, hashlib.sha256(known.encode()).hexdigest()))
+        following = version
+    return [
+        "/// The characters that an older version knew with other facts, with the first version that has the facts above.",
+        f"pub const CHANGED: [(u32, &str); {len(changed)}] = [",
+        *[f'    (0x{code:x}, "{since}"),' for code, since in sorted(changed.items())],
+        "];",
+        "/// Each supported version, with the digest of all the facts that it shares with the newest one.",
+        f"pub const VERSIONS: [(&str, &str); {len(digests)}] = [",
+        *[f'    ("{version}", "{digest}"),' for version, digest in reversed(digests)],
+        "];",
+    ]
+
+
+def render() -> str:
+    runs: list[tuple[int, int]] = []
+    folds: list[tuple[int, str]] = []
+    digits: list[int] = []
+    for code in range(sys.maxunicode + 1):
+        character = chr(code)
+        kind = classify(character)
+        if character.isalnum() != (kind in (1, 2, 3)):
+            raise SystemExit(f"U+{code:04X}: isalnum is not L* or N*")
+        if character.isdigit() and kind != 2:
+            digits.append(code)
+        if not runs or runs[-1][1] != kind:
+            runs.append((code, kind))
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        if character.casefold() != character.lower():
+            folds.append((code, character.casefold()))
+    dashes = [code for code in range(128, sys.maxunicode + 1) if unicodedata.category(chr(code)) == "Pd"]
+    lines = [
+        f"// Generated by tools/unicode_tables.py from Python's unicodedata {unicodedata.unidata_version}; do not edit.",
+        "#![cfg_attr(rustfmt, rustfmt_skip)]",
+        "",
+        "/// The first code point of each run of one category class, and the class.",
+        f"pub const CLASSES: [(u32, u8); {len(runs)}] = [",
+    ]
+    lines += ["    " + " ".join(f"(0x{code:x},{kind})," for code, kind in runs[at : at + 10]) for at in range(0, len(runs), 10)]
+    lines += [
+        "];",
+        "/// The characters whose `casefold` is not their `lower`, with the folded text.",
+        f"pub const FOLDS: [(u32, &str); {len(folds)}] = [",
+    ]
+    escape = "\\u{{{:x}}}".format
+    escaped = [f'(0x{code:x},"{"".join(escape(ord(c)) for c in text)}"),' for code, text in folds]
+    lines += ["    " + " ".join(escaped[at : at + 6]) for at in range(0, len(escaped), 6)]
+    lines += [
+        "];",
+        "/// The characters that `str.isdigit` admits beside the decimal digits.",
+        f"pub const DIGITS: [u32; {len(digits)}] = [",
+        *("    " + " ".join(f"0x{code:x}," for code in digits[at : at + 16]) for at in range(0, len(digits), 16)),
+        "];",
+        "/// The dashes outside ASCII (category Pd).",
+        f"pub const DASHES: [u32; {len(dashes)}] = [",
+        *("    " + " ".join(f"0x{code:x}," for code in dashes[at : at + 16]) for at in range(0, len(dashes), 16)),
+        "];",
+    ]
+    lines += older()
+    lines += scripts()
+    return "\n".join(lines)
+
+
+def scripts() -> list[str]:
+    """The script blocks of ``evermatter.text_scripts``, each with the lower-case name of its script."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+    from evermatter import text_scripts
+
+    spaced = [
+        (start, end, text_scripts.SCRIPT_NAMES[script])
+        for script, blocks in text_scripts.LETTER_SCRIPT_BLOCKS.items()
+        for start, end in blocks
+    ]
+    unspaced = [
+        (start, end, text_scripts.SCRIPT_NAMES[script])
+        for start, end, _name, script in text_scripts.SCRIPTIO_CONTINUA_BLOCKS
+    ]
+    lines = []
+    for name, comment, blocks in (
+        ("SPACED", "The blocks of the scripts whose words the tokenizer stems or folds.", sorted(spaced)),
+        ("UNSPACED", "The blocks of the scripts written without spaces between words.", sorted(unspaced)),
+    ):
+        lines += [f"/// {comment}", f"pub const {name}: [(u32, u32, &str); {len(blocks)}] = ["]
+        lines += [f'    (0x{start:x}, 0x{end:x}, "{script}"),' for start, end, script in blocks]
+        lines += ["];"]
+    selectors = text_scripts.VARIATION_SELECTORS
+    lines += [
+        "/// The variation selectors, which the tokenizer deletes.",
+        f"pub const SELECTORS: [(u32, u32); {len(selectors)}] = [",
+        *[f"    (0x{start:x}, 0x{end:x})," for start, end in selectors],
+        "];",
+        f'pub const OTHER_SCRIPT: &str = "{text_scripts.OTHER_SCRIPT}";',
+        "",
+    ]
+    return lines
+
+
+def main() -> int:
+    if "--facts" in sys.argv[1:]:
+        json.dump([unicodedata.unidata_version, *facts()], sys.stdout)
+        return 0
+    if unicodedata.unidata_version != list(VERSIONS.values())[-1]:
+        raise SystemExit(f"run it with Python {list(VERSIONS)[-1]}")
+    text = render()
+    if "--check" in sys.argv[1:]:
+        return 0 if OUT.exists() and OUT.read_text(encoding="utf-8") == text else 1
+    OUT.write_text(text, encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
