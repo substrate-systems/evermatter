@@ -186,6 +186,17 @@ def test_waiting_for_the_title_index_does_not_hide_that_one_twin_had_lost_it() -
     assert "Before 1 of the saves" in report.markdown(both) and "made 1 of these saves" in report.markdown(both)
 
 
+def test_a_delayed_title_build_before_a_read_and_a_wrong_target_are_distinct() -> None:
+    def classes(behind: bool, path: str) -> set[str]:
+        ours = {"tool": "read_page", "titles_behind": behind, "titles": {"low water": ("Notes/Tides",)}}
+        theirs = {**ours, "titles_behind": False, "titles": {"low water": (path,)}, "python_made": READS}
+        return set(_board(ours, theirs)["classes"])
+
+    assert classes(True, "Notes/Tides") == set()
+    assert classes(False, "Notes/Other") == {"title_index:targets"}
+    assert classes(True, "Notes/Other") == {"title_index:targets"}
+
+
 def test_the_title_index_stays_where_another_writer_left_it_for_the_core_alone() -> None:
     # Another writer's page comes between the core's plan and its commit, and before Python's save, which waits for the
     # index. Without this the run accuses each save of a row that such a page met.
@@ -291,6 +302,29 @@ def test_only_the_time_of_a_collection_page_may_differ_in_the_catalogue(signatur
     python, candidate = ({"changed": {**SAVE, entry: (*entry.key, signed, digest)}}
                          for signed, digest in (("a1|7:588", "c3"), (signature, "d4")))
     assert set(_board(python, candidate, columns)["classes"]) == {f"{entry.sink}/{entry.table}.{name}" for name in found}
+
+
+@pytest.mark.parametrize("candidate", ["python", "served"])
+def test_only_filesystem_inode_and_change_time_are_drawn_in_artifact_roles(candidate: str) -> None:
+    page = Address("state:.artifact-role-state.sqlite", "rows", ("pages", "Records/Log/_collection.md"))
+    columns = {(page.sink, page.table): ("section", "key", "payload")}
+
+    def compare_roles(left: list[int], right: list[int], changed: bool = False) -> compare.Verdict:
+        twins = [compare.Twin(columns, {}, declared=entries(candidate)) for _ in range(2)]
+        rows = [{page: (*page.key, json.dumps({"generation": gen, "seen": seen}, separators=(",", ":")))}
+                for gen, seen in ((left, False), (right, changed))]
+        return compare.opened(*twins, *rows)
+
+    first, second = [2, 3, 5, 7, 11], [2, 13, 5, 7, 17]
+    result = compare_roles(first, second)
+    assert not result.diffs and sum(result.declared.values()) == 2
+    assert compare_roles(first, second, changed=True).diffs
+    for index in (0, 2, 3):
+        altered = second.copy()
+        altered[index] += 1
+        assert compare_roles(first, altered).diffs
+    # In a store generation the second number is the size.
+    assert compare_roles(first[:3], second[:3]).diffs
 
 
 def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:
