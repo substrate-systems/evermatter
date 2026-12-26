@@ -1,16 +1,20 @@
 cd "$W"
-echo H4sIAAAAAAACA8Va63PbNhL/rr8Cp34IdaIZy6/EvlEvia22nkvijO0mc+PxcCASlFBTBAuAttVe//fbBcCXRNlKetNTZiIRxC6Affz2Acc8ScjOzoxrQl8qGb1k90wuqNZMvoxEmrJIc5GFSgvJXipRyIiFMctZFrMs4kwF+ZJMv5Gwx+Hhkbw+juJX0UESTYOA7u4fRaN47/iQjHZ3jw4Oejs7O9+8s95wOPz23b15Q3YO93b9IzI0X0cERmKWkFBMFZP3bQpPCqF9ohjyZrFPIprFPKaaDU56pPxEhZQs06FkCYMfEVNjXeQp82Ie6SCRYnHHlsoruQTr8weDQY/Av+GbSGSaPeoFzeiMyd7QbE2ySMg4hHcJnxWS4jG9B8nh4LCPIe6h3+//i7GciIzBdjURCUl4ygjP8kIrGE6XBHdCYg7cNMkly6nlRLQgeg5kdMGI5fpCkUgsFlwHvaHlfw0TFoW2BFNRZDGVS8Ieo7SImZmdM82zGTHSd2xUQH4SSpNoTrMZzALhkTn+x2IOm1Kap6llP6f3DPeRU6XMZrSkmaJGobCZlBouLLoLyEfUOihCwvo4M+cZnA/HqJ0iCjg+PEW/Flxx5BBUMrI/jCCCgPBFLiT4SAQqUKBmOB4Lc6rnqjVvhtwzCooqKUATGUhRyLAUhU9SnrBoGaXMJ7lIebTcwCPIJQfjymlacmNJgqYLtle9atHe0yLV1qxLEsUyPNo918sw5RkDY2mTiIhOixQ2Fkg240qDsBzppXueSClkqV60czJ2agvwyY7zpBwLRc6cvXBFMpj+EWzNWR9+lpylsRmsxyTThczs8wPXczJ55PpK0+jOGxCqjO4aLPAxAM9gMnR+4DV0EoBiFY8ZuIMSaWF9PYJteeA92/KA1xmLw1SIuyJX3u9/tGhTGrEFEIMomkSlAnAE/MegQoOssgYgW7cMUEDKqGJIv8hXaUERDQEYmRUpuMq46yDWroIiyyWYUxaWnO24A6sOa/IGzVOC07JcOyMNrsD0QZKXltXPjvXKnr4jBlzQ3QCIeIa+n8IS1uEUeZgDkFkQsewQKNFGpgxsALBG4UFiMl2Ckxo5BO0FzGGjVChQZvtNl1mtmpazVFzQnSoVNLaiBq6AKdZQQh6rk//1wjGLOB75aZ1ZCAeADJ2EworOW1FOWpTsLDCBvo0tgdlaZtYSVy2pY21HP4WQHLZZlLZSrdbcw4LKOwDv7vNUMFe6khaLKWBT5qJlk5ELdN2MOiDMSSl0kMUbLJvyTkAHxvC8wZqdXrIdGkPgMsZY8zHog4EhokAJUQjDknFuDBW1A7dCbEBOcZXVJZAzxlYIYEWep0uMenpOIY7Awtb6MV75ODEjsRQ5wZC1RCGAQyQI43kxBTXQRnDaDAgVeG6Hha041oF3HdzxA0RTyBfGxHsW+ch4XENlN7f6g+He2cGqh3VP3sLocQO16W7DtPJCC5gPNL0Ly10ZwB18AxebW7X5+DUebMVyu3iBB65mdvDdjGIOGp12ccXagSvPDVVGczUXul7NYcAGY1nFwEZY8S6uTGbhtxMNv+uk79yPnzN6T3mKWzRpAUOKjqUl5YqVjNB1plRxFS4gYsVe34JH24UxVylq7v2BTZCYzX3+JG+b1sb9FjzZsOEACl/0bHlh0iiXyXtC8hlE0dQnCwa4hIVFVb/4hMpZga6lyiIjw8x87OYGYYjPYWjf2YSvTO4g1N5z9mDLnINdf/SKDI924fu4qnP+zEYqODI5IeL6HCw1sI/eIAjvaVqw9lzAOwL1j0/MOyhIiIsAARAtlLfK24ARA2fX0tU4foN+0NtZw8WVpJIWcBLJfzNKWrEiM//Jego5OO35z3Bed+jm+5VwV6bRrTkY+te42NIMq00AWdACPKZ0CcIO3ZtSeaV00Bw2KW6dPU9Kjt15/NpcI4stJltgcIG5Rzbjhlu/c2teefrA+Cgui0sa5DL5HYgkqAvnarw68U3fVv6qf9t7GszLhWgs8hIr2muVM2YFlbF6ml21ARMdK97VaMnU2Z6NHXASKFIhhoeNarUSwaDLNWwO8lE061uTw5Slb4zEIGZ0NY0dDcjM/mGSFggrCREPmarL/aqogyI7QSBwGX3QvXB1LqdnOEZouI7JtQTH3+kiKi3fnbzlAJjkNp+7LetrOPgV9naewKRXZLP5GvsMTXqm5i5LfhIaSy+tlNbN3Qg3hbXjr+nNuYNv1Y6r5roOXDQ9ovuHe8eHe0HAjqd7R/RgOj34ug5czXO7pls9HwPQ/uiVf0yG9gsGTCVGTiuiL2Z2Qx3NptSY/P5H7wm1fUfO1jtZKctiRbC31LYR0/4qMs1TMH1w86qThfP9Mimn8T1XAhJ1yWgMLrCzEduxP8DSZINFgjdmRZqWyL+SkXVb67McvRZL3yDViq09wWBsC9n12GlosCeH+WDdc8MVVjZqua+Er67wuomllXJoG4tjd+6t1+kKFiWeZhF3ya0hbiRx7JFFBZQN3U7Zv5q8n5xekxH54fLig21dhuDtlHz5aXI5wbRj/E/y9uOZzT3GL0Yv+j4USLDzBQ0+TK7fhp/PJ1/Cs/PPk8sfJ2d+h/MPgoTpaA7Sx1M85f2NNt/LruK4CwWep3FocDhi8av9KIn2g+AVe50cHMbHo9GTaLAF705U2IIO0WHv8PjYH+2SYfnDJaimARWKB6j8pHhQnn48IerXFKBiPzitNOubluUJ+QRlahOZQx7DdC2xH7vgvZalALeGHbkappEWQmiEhM1t00VoWxGd1J5TtucAzPgiNE+rnZhyimPYnNO03iKDNFenUF7oR98SBTGfMQX+PWjnW13FV7WjORYcYywEfmPIstVZMZgLjHFSaK4hVps0jtxtFp+ae42ZxFai04SVum9E6bY8dmUvEo7xP3uTgRo+OBgd4EWL/R7VNy2b5GzV2XR2U03Zq5HwcnJ6cXkGXz+eX11fnk+uYNenFhA/U+n1S4ZrTaQ+FuUJWuXYoiZWZd1XLd0NKLcvsvM9OdeYMAl5cwrhHEvKm5tbCCBCpLe39VXM1RxSARt1TM8UD/xCkboVb29laCSFu+8AiaLli0Th1Q1moa7kLENV6yYmgsWZLLuvSI89PmxExSIyeQkgoYmKLF0G2BTDkIbvGY3mpFAsrjdjercQRBnVrpdib6owbpjMtmprYT9GNpJHPJYPh8FLINsFw61lIuOwQXMnY8qMDJu+mInGxGDDhuuY+s6irGbLLTan1e9oXIrEnMckDG4AVWkP4amcRc0whc0QGApMTY0eBttD+rVO4gVqrxJSLQSTHNg0IgfDIWXvJCBvay1Ws+obtbU2Yh0amzIEKwaV/lJU12ama97KWoKOoIvrmWoC4GOlndNRruGBbyox3GLyAQ9+dVzbP3djK+BmU+QVDjej26bsq4bfyVqDvkPWjqWpIIbtSn0zJPtfcWRsQdjDuEzP6TwwYV15XSKiie1wbCGSZvlqFwh4pjRe9kE4In8bW2atQdiRm2pgKNPhnKp5Pbc5urncrrnUtz42hNScVt8MnuzpkR9oqtZu8Jxu7LAWdwwzynVADjD6tO7My0DT7mrbHpkzEufcZX1UTepgj/dI2jPrOxBvxJM6zDbg+hSj9CW+cZxtP7x79zNWJeugSjezbAqAqO3Ize4tCtcstCanDVmBe1vvxnO8RreeZKnx6rCytKtPk9NBoJc5VpOrx6wCdOOUVei/Afrbv+ak35JurJHWUuhiYuUAJoKBeNDopbrIEirGYuVye0z6n08U/46wsRDg9+rERG2/R4wIQXDkP8T82cYNCpJn+haN2IoUEggemZ8+CT8xE2rbg1d4OxHDWK1jUITNgvYgvd3HNOj1Af6o0qCOU9jQ8M6iVOMKa3nigi91VbS9ivDNdar5gwt3v+Wgkph+vyqvYe2VGP45x1qr4+NFeP323fvJ1f8rEwYYV6ZCrfNh1OVaRtxrdyUN0XNJspvXIjUZrY2jqIEworlb0AZhFiYUysl4jJg36GbbX6DMFcWUBpMARR4oCBjjjCm33JVg5hI5GqMibLrW/4sS96qAwhgmHsKYTbU75wVUq+/f/js8v558uCJDMhpUdVLKMq+iHJDv23PXqqeWIMxilRwqQ9wkhv8CyGowyKUmAAA= | base64 -d | gzip -d > $T/repair.patch
-export HUB_CLIENT=1 HUB_STOP=100 EVERMATTER_DISABLE_CLIP=1 EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 PYTHONDONTWRITEBYTECODE=1
+export HUB_STOP=100 EVERMATTER_DISABLE_CLIP=1 EVERMATTER_DISABLE_EMBEDDINGS=1 EVERMATTER_DISABLE_MEDIA_EXTRACTION=1 PYTHONDONTWRITEBYTECODE=1
 failed=0
 measure() {
-  export HUB_PAGES=$2 HUB_LINKS=$3 HUB_OUT="$T/hold-$1-$2.txt"
-  python -m pytest -p no:randomly -p no:xdist -p no:cacheprovider -q tests/test_boundary_hold_probe.py --timeout 5000 --basetemp "$T/tmp-$1-$2" > "$T/log-$1-$2.txt" 2>&1 || failed=1
-  echo "ARM $1 $2 $3"
-  grep -a -E "HOLDWIDE|HOLDFN|HOLDAT" "$HUB_OUT" | cut -c1-420 | head -60
-  tail -3 "$T/log-$1-$2.txt" | cut -c1-240
+  local arm=$1 pages=$2 links=$3; shift 3
+  echo "ARM $arm $pages $links $*"
+  env "$@" HUB_PAGES=$pages HUB_LINKS=$links HUB_OUT="$T/hold-$arm-$pages.txt" \
+    python -m pytest -p no:randomly -p no:xdist -p no:cacheprovider -q tests/test_boundary_hold_probe.py --timeout 5000 \
+    --basetemp "$T/tmp-$arm-$pages" > "$T/log-$arm-$pages.txt" 2>&1 || failed=1
+  grep -a HOLD "$T/hold-$arm-$pages.txt" | cut -c10-1700
+  tail -3 "$T/log-$arm-$pages.txt" | cut -c1-240
+  rm -rf "$T/tmp-$arm-$pages"
 }
-measure after 300 150
-git apply -R $T/repair.patch && measure before 300 150
-git apply $T/repair.patch && measure after2 300 150
-measure after 20000 10000
+measure plain 20000 10000 HUB_X=1
+measure quick 20000 10000 HUB_SWITCH_MS=0.1
+measure alone 20000 10000 HUB_NOREADER=1
+measure plain 300 150 HUB_X=1
+measure quick 300 150 HUB_SWITCH_MS=0.1
+measure alone 300 150 HUB_NOREADER=1
 exit $failed
