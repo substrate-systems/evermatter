@@ -943,7 +943,6 @@ _DOOR_TEXT = {
     "read": ("Inspect memory",
              "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. "
              "For \"what did you keep today?\" or \"did you save X last week?\" run saves.on_day even if search missed. "
-             "Its from and to are dates. Pass continuation for more items and read not_covered before drawing a conclusion. "
              "read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
               "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
