@@ -23,5 +23,5 @@
 ## 5. Guidance and proof
 
 - [x] 5.1 The bootstrap line, and the page types reference in the skill. Test: the scaffold leak test and the bootstrap budget.
-- [ ] 5.2 Compare a real model with and without the change on a few invented turns that state an age, a birthday and a death, at one draw each. Expected cost: under 1 dollar. Report it as a single draw, not as proof.
-- [ ] 5.3 Add the user note, sync the specs and archive the change.
+- [x] 5.2 Compare a real model with and without the change on a few invented turns that state an age, a birthday and a death, at one draw each. Expected cost: under 1 dollar. Report it as a single draw, not as proof.
+- [x] 5.3 Add the user note, sync the specs and archive the change.

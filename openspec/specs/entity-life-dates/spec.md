@@ -1,4 +1,10 @@
-## ADDED Requirements
+# entity-life-dates Specification
+
+## Purpose
+
+Entity pages hold a birth date and a death date with how well each is known, and every reader gets the age worked out for its own day, so a stated age stays right in later years. Agents that save a person or an animal are told where these dates go.
+
+## Requirements
 
 ### Requirement: A Life Date Is One Value That States Its Precision
 `birth_date` and `death_date` SHALL each hold one value: a day, a month or a year in ISO form, with `~` after it for an estimate. `death_date` SHALL also accept `../` before a day, for a death on or before it. A value that YAML reads as a number or a date SHALL read as that year or day. One call SHALL save the date and its precision.
@@ -108,3 +114,14 @@ The first bootstrap SHALL name the section that says how to save a birthday or a
 #### Scenario: A stated age
 - **WHEN** a person says on 3 May 2024 that their horse is 12, and the agent saves it
 - **THEN** the horse's page holds `birth_date: 2011~`, and a read that day gives about 12
+
+### Requirement: A Refused Page Type Leads To The Entity And Its Dates
+When a typed note names an active entity type or the entity page type, the refusal SHALL name the operation that creates the entity, its arguments and the entity type. For a type with a life span it SHALL also say that life dates go in `facets`, which field takes a birthday, an age or a death, and the date form. A name that is a line category SHALL keep its own answer.
+
+#### Scenario: A note of type person
+- **WHEN** an agent creates a note with the type `person`
+- **THEN** nothing is saved, and the refusal names `connections.create_entity`, `entity_type: 'person'`, and `birth_date` and `death_date` in `facets`
+
+#### Scenario: A type without a life span
+- **WHEN** an agent creates a note with the type `library`
+- **THEN** the refusal names the entity operation and no life date
