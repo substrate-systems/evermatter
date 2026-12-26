@@ -391,7 +391,7 @@ def test_two_filings_of_one_pooled_original_go_one_after_the_other(vault, browse
 
 def test_a_closed_folder_is_absent_from_the_reply_and_shown_to_the_person(service, browser):  # noqa: F811
     """Defect: a reply names or counts a page of a closed folder, or the removal leaves such a page behind unseen."""
-    link = ask(service)
+    link, of_comments = ask(service), ask(service, COMMENTS)
     never = code(service, "remove_source", source=f"{SOURCES}/Videos/never-there.md")
     (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Threads\n  - Notes\n", encoding="utf-8")
 
@@ -403,12 +403,13 @@ def test_a_closed_folder_is_absent_from_the_reply_and_shown_to_the_person(servic
     assert "left out of this answer" in plan["user_summary"] and "left out" not in link["user_summary"]
     assert COMMENTS in opened(browser, plan)[0]
 
-    (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Videos\n", encoding="utf-8")
-    for named in (FILM, f"evermatter://memory/{FILM_ID}"):
+    # A Source in the closed folder is not there, also for a link from before.
+    for named in (COMMENTS, f"evermatter://memory/{IDS[COMMENTS]}"):
         assert code(service, "remove_source", source=named) == never == "NOT_FOUND"
-    assert FILM in held(service)
+    token = parse_qs(urlsplit(of_comments["confirm"]["url"]).query)["link"][0]
+    with pytest.raises(OpError, match="this Source is not there"):
+        source_removal.preview(service, token, details=True)
 
-    (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Threads\n  - Notes\n", encoding="utf-8")
     confirmed(browser, service)
     finish(service)
     assert COMMENTS not in held(service) and REVIEW in held(service)
