@@ -29,6 +29,10 @@ from evermatter.governance.principal import RequestPrincipal, request_scope
 
 TURN = "what do we know about the tidal ledger?"
 CALLER = RequestPrincipal("principal:person-a", surface="mcp")
+DURABLE_SENTENCE = (
+    "Durable includes what they say beside another request: plans, ideas they are only thinking of, "
+    "dates, people, preferences, each no firmer than they said it."
+)
 
 
 @pytest.fixture
@@ -163,12 +167,14 @@ def test_a_saved_preference_reaches_the_next_turn_that_holds_a_token(served) -> 
 def test_a_full_map_still_delivers_the_block_inside_limit_chars(served) -> None:
     # 2,000 -> 2,200 on 2026-11-09: the block grew by the correction rule; it still fits with the minimum map.
     # 2,200 -> 2,300 on 2026-11-17: the block carries the document-identity rule.
+    # Allow for the durable sentence, which counts toward the map's budget.
     # The full capture rule rides under `rules` with its own bound, so it did not move this threshold.
+    limit = 2470
     with request_scope(CALLER):
-        packet = _activate(served, max_chars=2300)
+        packet = _activate(served, max_chars=limit)
 
     assert "capture_policy" in packet
-    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"] == 2300
+    assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"] == limit
 
 
 def test_a_request_too_small_for_the_block_is_not_starved_and_is_owed_it_later(served) -> None:
@@ -311,6 +317,47 @@ def test_every_carrying_block_survives_the_hooks_cap_with_the_epistemic_sentence
             assert rules == block["rules"], (disposition, acceptance)
             assert len(rules) <= hook._CAPTURE_RULES_MAX_CHARS, (disposition, acceptance)
             assert rendered.isascii() and rules.isascii(), (disposition, acceptance)
+
+
+@pytest.mark.parametrize("disposition", envelope.RANGES["proactive_capture"])
+@pytest.mark.parametrize("acceptance", envelope.RANGES["link_acceptance"])
+def test_the_new_durable_sentence_rides_the_policy_without_reaching_the_hook(disposition, acceptance) -> None:
+    from test_retrieve_nudge_working_set import hook
+
+    block = prominence.capture_policy(disposition, acceptance)
+    assert DURABLE_SENTENCE not in block["say"]
+    if disposition == "off":
+        assert set(block) == {"disposition", "say"}
+        return
+
+    assert block["durable"] == DURABLE_SENTENCE
+    without_durable = {key: value for key, value in block.items() if key != "durable"}
+    say = hook._capture_policy_text(block)
+    rules = hook._capture_rules_text(block)
+    assert say == hook._capture_policy_text(without_durable) == f"{hook._CAPTURE_POLICY_HEADER}\n{block['say']}"
+    assert rules == hook._capture_rules_text(without_durable) == block["rules"]
+    assert len(say) <= hook._CAPTURE_POLICY_MAX_CHARS
+    assert len(rules) <= hook._CAPTURE_RULES_MAX_CHARS
+    assert DURABLE_SENTENCE not in f"{say}\n{rules}"
+
+
+def test_an_attached_policy_charges_durable_to_the_map_and_keeps_rules_separate() -> None:
+    block = prominence.capture_policy("silent", "advisory")
+    rules = block["rules"]
+    assert "idea only thought of is saved attributed to its holder, with doubt" in rules
+    # Keep the idea within the full rule's existing allocation.
+    assert len(rules) <= 1635
+    without_durable = {key: value for key, value in block.items() if key != "durable"}
+    without_rules = {key: value for key, value in block.items() if key != "rules"}
+    size = capture_carrier.size(block)
+    assert size == capture_carrier.size(without_rules) == capture_carrier.size(without_durable) + 169
+
+    packet = {"budget": {"limit_chars": 4000, "used_chars": 1000}}
+    policy = capture_carrier.owed(block, None, capture_carrier.PACKET_KEY, room=3000)
+    assert policy.reserve == size
+    capture_carrier.for_packet(packet, policy)
+    assert packet["capture_policy"] == block
+    assert packet["budget"]["used_chars"] == 1000 + size
 
 
 @pytest.mark.parametrize("disposition", ("advisory", "silent"))

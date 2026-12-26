@@ -466,6 +466,8 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
         if setting := block.get("link_acceptance"):
             # A second setting of the owner: without it, "save without asking" would seem to allow accepting relations.
             lead = {**lead, "say": f"{lead['say']} {prominence.link_lead(setting)}"}
+        if prominence.CAPTURE_DURABLE_KEY in block:
+            lead[prominence.CAPTURE_DURABLE_KEY] = block[prominence.CAPTURE_DURABLE_KEY]
         shorter = (lead,
                    {key: value for key, value in block.items() if key != prominence.CAPTURE_RULES_KEY})
         return [{**form, "say": form["say"] + rest} for form in shorter if form != block] + [block]
