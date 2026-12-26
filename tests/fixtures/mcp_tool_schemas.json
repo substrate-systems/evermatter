@@ -165,36 +165,8 @@
               "type": "array"
             },
             "references": {
-              "additionalProperties": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "additionalProperties": false,
-                    "description": "A parent collection whose rows several fields identify together, and the row's field that holds each.",
-                    "properties": {
-                      "collection": {
-                        "type": "string"
-                      },
-                      "key": {
-                        "additionalProperties": {
-                          "type": "string"
-                        },
-                        "description": "Its key field: the field of this row that holds it.",
-                        "type": "object"
-                      }
-                    },
-                    "required": [
-                      "collection",
-                      "key"
-                    ],
-                    "type": "object"
-                  }
-                ]
-              },
               "type": "object",
-              "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}. When several fields identify that row, give collection and key."
+              "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}."
             }
           },
           "required": [

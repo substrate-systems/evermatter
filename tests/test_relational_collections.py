@@ -29,7 +29,14 @@ from test_collection_store_sqlite_only import SQLITE as SQLITE_MANIFEST
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import automatic_collection, commands, measurement_units, writer_lease
+from evermatter import (
+    automatic_collection,
+    commands,
+    measurement_units,
+    public_surface,
+    public_tools,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import typed_storage, unit_declarations
 from evermatter.governance.principal import request_scope
@@ -985,6 +992,19 @@ def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_the_refer
     assert fixed == {"new_collection.references": MAPPED}
     assert json.dumps(MAPPED) in refused["message"]
     assert add_reading(batches, fixed["new_collection.references"])["created_collection"]["title"] == READINGS_OF
+
+
+def test_the_add_record_tool_passes_on_a_link_that_maps_every_key_field(batches):
+    """Defect: the tool took only a title for each link, so no agent could link to a parent keyed on two fields."""
+    tool = public_tools.TOOLS["add_record"]
+    wire = tool.model.model_validate({
+        "collection": READINGS_OF, "item": READING, "why": WHY,
+        "new_collection": {"natural_key": ["fruit", "batch", "hour"], "references": MAPPED}})
+
+    command, leaf = tool.translate(wire.model_dump(exclude_unset=True), public_surface._CONTEXT)  # noqa: SLF001
+    receipt = served_call(batches, command, **leaf)
+
+    assert [link["reference"] for link in inspected(batches, receipt["collection_id"])["references"]] == ["batch"]
 
 
 def test_a_key_field_that_no_field_of_the_row_is_named_after_is_left_for_the_caller(batches):

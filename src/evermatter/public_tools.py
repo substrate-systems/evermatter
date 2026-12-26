@@ -1291,21 +1291,14 @@ def _spell_collection_list(arguments: Mapping[str, Any]) -> dict[str, Any] | Non
 _EFFECTIVE_AT = "When the values took effect: a date or a dated time, not after now. Omit for now."
 
 
-class LinkTarget(Wire):
-    """A parent collection whose rows several fields identify together, and the row's field that holds each."""
-
-    collection: str
-    key: dict[str, str] = Field(description="Its key field: the field of this row that holds it.")
-
-
 class NewCollection(Wire):
     """The collection `add_record` creates from the row: its natural key, and the fields that link to a parent."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
-    references: dict[str, str | LinkTarget] | None = Field(
+    #: A target is untyped because a parent with several key fields takes an object; its refusal gives that object.
+    references: dict[str, Any] | None = Field(
         default=None,
-        description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}. "
-                    "When several fields identify that row, give collection and key.")
+        description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
 
 
 class AddRecord(Wire):
