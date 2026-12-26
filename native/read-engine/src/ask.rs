@@ -93,6 +93,16 @@ impl<'a> Client<'a> {
         }
     }
 
+    /// The worker encodes only the text of this request, under the same deadline as the read.
+    pub fn query_vector(&self) -> Result<Vec<f32>, Reason> {
+        if !self.ask("query_vector", Value::Null)? {
+            return Err(Reason::VectorLane);
+        }
+        self.answer::<Vec<f32>>(self.deadline)?
+            .filter(|query| crate::resident::matrix::unit(query))
+            .ok_or(Reason::VectorLane)
+    }
+
     pub fn asked(&self) -> Option<Asked> {
         self.asked.get()
     }

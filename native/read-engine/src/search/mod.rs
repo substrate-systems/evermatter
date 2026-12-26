@@ -10,6 +10,7 @@
 
 mod behind;
 mod dataset;
+mod disk;
 mod excerpt;
 mod filters;
 mod frames;
@@ -43,6 +44,7 @@ use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::ask::Client;
 use crate::citations::Citations;
 use crate::encoder::Settings;
 use crate::fold;
@@ -260,6 +262,14 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
         return Err(Reason::RegistrySkew);
     }
     read::governance_inert(vault)?;
+    if let Some(vectors) = &search.vectors {
+        if vectors.block_rows.is_some() == vectors.encoder.is_some() {
+            return Err(Reason::BadFrame);
+        }
+        if vectors.block_rows.is_some() && vectors.unchecked {
+            return Err(Reason::VectorsBehind);
+        }
+    }
     if search.embeddings != search.vectors.is_some() {
         return Err(Reason::VectorLane);
     }
@@ -272,7 +282,7 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 }
 
 /// The decisions that read no store. They run before the window opens.
-pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
+pub fn admit(request: &Request, resident: &Arc<Resident>, client: &Client) -> Result<Admitted, Reason> {
     let (read, search) = open(request, &["mcp"])?;
     // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
     if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
@@ -294,7 +304,11 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
         None | Some(Err(Reason::Warming)) => Ok(None),
         Some(encoder) => encoder?.query(&query.text).map(Some).map_err(|_| lane),
     };
-    let vector = encoded(search.vectors.as_ref().map(|vectors| &vectors.encoder), Reason::VectorLane)?;
+    let vector = match &search.vectors {
+        Some(vectors) if vectors.block_rows.is_some() => Some(client.query_vector()?),
+        Some(vectors) => encoded(vectors.encoder.as_ref(), Reason::VectorLane)?,
+        None => None,
+    };
     let pictures = search.images.as_ref().and_then(|images| images.encoder.as_ref());
     let pictured = encoded(pictures.filter(|_| resident.pictured()), Reason::ImageLane)?;
     Ok(Admitted { read, search, query, cue, vector, pictured })
@@ -469,11 +483,21 @@ pub fn serve(
             let name = Path::new(&vectors.sidecar.file);
             let sidecar = window.opened(name)?;
             let width = vectors.sidecar.width(sidecar)?;
-            let matrix = resident.pages(sidecar, &request.store, name, width, &control)?;
+            let matrix = match vectors.block_rows {
+                None => Some(resident.pages(sidecar, &request.store, name, width, &control)?),
+                Some(_) => None,
+            };
             let vector = vector.as_ref().filter(|_| !cold).ok_or(Reason::Warming)?;
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
-            let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
+            let allowed = |path: &str| Ok(!withheld.contains(path) && held(path)?);
+            let near = match (&matrix, vectors.block_rows) {
+                (Some(matrix), _) => matrix.nearest(vector, most, allowed)?,
+                (None, Some(rows)) if vector.len() == width => {
+                    disk::nearest(sidecar, vector, rows.get(), most, &control, allowed)?
+                }
+                _ => return Err(Reason::VectorLane),
+            };
             // Python says that a lane without rows is behind when a page that the search admits waits for its vectors.
             if near.is_empty() {
                 for path in &withheld {
@@ -482,7 +506,8 @@ pub fn serve(
                     }
                 }
             }
-            Some((Meaning { sidecar, matrix, query: vector, withheld }, matrix::decisive(near, most)))
+            let ranked = if matrix.is_some() { matrix::decisive(near, most) } else { (near, most) };
+            Some((Meaning { sidecar, matrix, query: vector, withheld }, ranked))
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
@@ -543,6 +568,9 @@ pub fn serve(
     let (Some((meaning, (near, most))), Some(vectors)) = (&meaning, &search.vectors) else {
         return answer(Lane::default());
     };
+    if meaning.matrix.is_none() {
+        return answer(Lane::new(near, *most, depth));
+    }
     // A filter that most pages pass leaves more rows to read than any other step of a search, and a hit is seldom far
     // down among them. So the first rows are read alone, and all of them only when the reply depends on the others.
     if eligible.is_some() && near.len().min(*most) > vectors.first_rows {

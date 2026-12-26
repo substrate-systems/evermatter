@@ -442,6 +442,13 @@ class ReadEngineClient:
         """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
+        search = state.get("search") if state and op in ("search", "recall") else None
+        vectors = search.get("vectors") if isinstance(search, dict) else None
+        if isinstance(vectors, dict) and "block_rows" in vectors:
+            from . import read_engine_query
+
+            until = time.monotonic() + (budget_ms - guard_reserve_ms - REPLY_GRACE_MS) / 1000
+            answer = read_engine_query.answers(vectors, args, min(until, deadline), answer)
         frame = {
             "v": PROTOCOL_VERSION,
             "id": f"r{os.getpid()}-{next(self._ids)}",

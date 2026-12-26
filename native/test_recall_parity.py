@@ -456,6 +456,11 @@ def unread(packet: dict) -> set[str]:
 def loaded(root: Path) -> None:
     """Load the encoder and the vectors, which a service has in memory. A recall loads neither, and is silent about it."""
     embeddings.embed_texts(["lamp"], is_query=True)
+    from evermatter import read_engine_query
+
+    if read_engine_query.block_rows():
+        assert embeddings.get_embedding_index(root).resident_matrix() is None
+        return
     embeddings.get_embedding_index(root).all_vectors()
     assert embeddings.resident_page_scorer(root), (recall_migration.status(root), embeddings.activation_fingerprint())
 
@@ -509,7 +514,7 @@ def same_parts(
                 assert not reply.is_error, reply
             [kept] = packets
             # A packet that ran out of time is asked again. One that ran out of characters is compared like any other.
-            cold = [reading for reading in read if meaning and reading["state"] != "ready"]
+            cold = [reading for reading in read if meaning and reading["state"] != ("off" if meaning == "cell" else "ready")]
             if "request_budget" not in kept["packet"] and not cold:
                 return kept
             await asyncio.sleep(0.2)
@@ -605,7 +610,7 @@ def same_parts(
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
-@pytest.mark.parametrize("meaning", ["", "uncalibrated", "ready"], ids=["words", "vectors", "vectors_that_tell_chance"])
+@pytest.mark.parametrize("meaning", ["", "uncalibrated", "ready", "cell"], ids=["words", "vectors", "vectors_that_tell_chance", "cell"])
 def test_the_engine_adds_each_part_of_a_recall_as_python_does(
     vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
@@ -625,8 +630,17 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
     if meaning == "ready":
         # Python ranks by the vectors that it has while its pass over the pages is not done, as after each start.
         monkeypatch.setattr(recall_migration, "coverage_unchecked", lambda _root: True)
+    if meaning in ("ready", "cell"):
         few = dataclasses.replace(ranking_config.DEFAULT_RANKING, working_set_semantic_min_population=3)
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
+    if meaning == "cell":
+        from cell_parity import cell
+
+        with cell(vault_root, engine, monkeypatch, 7):
+            served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, meaning)
+        assert '"semantic_evidence":"ready"' in compact(served)
+        print(f"CELL recalls={len(TURNS) - len(CARRIED)} handed_back={len(CARRIED)}")
+        return
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
     assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
 
