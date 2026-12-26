@@ -17,7 +17,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import freshness, install_names, privacy_log, request_budget
+from . import access, freshness, install_names, privacy_log, request_budget
 from .find_types import ParsedPage
 from .kbdir import managed_root, managed_split, outside_managed_root
 from .project_membership import all_projects as all_projects
@@ -480,6 +480,8 @@ class StoreCorpus:
     #: The walk of the disk for this scope; it runs once for each pass over ``other_paths``, with
     #: the ``skip`` test that drops a stored page's projected file unstatted.
     disk: Callable[..., Iterable[Path]] = field(repr=False)
+    #: The test of the open pages, or None where every page belongs to the corpus (``_open_pages``).
+    opened: Callable[[str], bool] | None = field(default=None, repr=False)
 
     def __iter__(self):
         for meta in self.pages:
@@ -493,7 +495,7 @@ class StoreCorpus:
         its file may lag, be damaged or be absent.
         """
         _corpus_read_ran(self.vault_root)
-        return self.disk(skip=self._owned)
+        return _opened(self.disk(skip=self._owned), self.vault_root, self.opened)
 
     def _owned(self, path: str) -> bool:
         return _store_owned_path(path, self.vault_root)
@@ -561,9 +563,13 @@ def corpus_paths(
     disk_walk: Callable[..., Iterable[Path]],
     *,
     member: Callable[[str], bool] | None = None,
+    with_closed_pages: bool = False,
 ):
     """The page paths of ``scope`` ("kb" or "vault"): ``disk_walk()`` in file mode, a
     ``StoreCorpus`` in store mode.
+
+    A page in an `excluded` folder of `_access.yaml` is not among them, for any caller. An index that keeps such a
+    page's row apart, and work on the pages themselves, pass ``with_closed_pages=True`` and say why.
 
     A caller hands over its own walk of the disk, as a function, so that a file-mode vault pays only
     a read of the mode records and calls the walk it always called. In store mode the walk also
@@ -576,14 +582,22 @@ def corpus_paths(
     """
     from .vault_store import read
 
+    opened = None if with_closed_pages else access.indexable_filter(vault_root)[1]
     if not store_serves(vault_root):
-        return disk_walk()
+        return _opened(disk_walk(), vault_root, opened)
     with read.snapshot(vault_root) as view:
         listed = stored_page_lister(scope, member)
-        members = tuple(meta for meta in view.pages() if listed(meta.path))
+        members = tuple(
+            meta for meta in view.pages() if listed(meta.path) and (opened is None or opened(meta.path))
+        )
     return StoreCorpus(
-        vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk
+        vault_root=Path(vault_root), revision=view.revision, pages=members, disk=disk_walk, opened=opened
     )
+
+
+def _opened(paths: Iterable[Path], vault_root: Path, opened: Callable[[str], bool] | None) -> Iterable[Path]:
+    """`paths` without the pages in an `excluded` folder; the walk itself where the policy excludes nothing."""
+    return paths if opened is None else (path for path in paths if opened(relative_posix(path, vault_root)))
 
 
 def stored_page_lister(scope: str, member: Callable[[str], bool] | None = None) -> Callable[[str], bool]:
@@ -667,7 +681,9 @@ def _page_key(meta: PageMeta) -> str:
     return memory_refs.read_identity(fields).id or meta.sha256
 
 
-def _bulk_sources(root: Path, scope: str) -> Iterator[CorpusSource]:
+def _bulk_sources(
+    root: Path, scope: str, opened: Callable[[str], bool] | None
+) -> Iterator[CorpusSource]:
     """The stored pages of a bulk pass, in batches, each read in a snapshot that closes before the pass gets it.
 
     A bulk pass parks for requests between its pages. A snapshot that stayed open meanwhile would keep the store's
@@ -683,7 +699,7 @@ def _bulk_sources(root: Path, scope: str) -> Iterator[CorpusSource]:
         stored, new = set(), []
         with read.snapshot(root) as view:
             for meta in view.pages():
-                if read.corpus_member(meta.path, scope):
+                if read.corpus_member(meta.path, scope) and (opened is None or opened(meta.path)):
                     stored.add(meta.path)
                     if meta.path not in given:
                         new.append((meta.path, meta.size, _page_key(meta) if given else None))
@@ -710,9 +726,11 @@ def _bulk_sources(root: Path, scope: str) -> Iterator[CorpusSource]:
 
 
 def corpus_sources(
-    vault_root: Path, scope: str, disk_walk: Callable[..., Iterable[Path]],
+    vault_root: Path, scope: str, disk_walk: Callable[..., Iterable[Path]], *, with_closed_pages: bool = False,
 ) -> Iterable[CorpusSource]:
     """Read a corpus's stored bytes and metadata, then its unowned files.
+
+    A page in an `excluded` folder is no source; ``with_closed_pages`` is the exception, as in ``corpus_paths``.
 
     The stored pages come from one query at one revision, except in a bulk pass (``_bulk_sources``).
     File mode keeps the caller's walk. A source reads a file only when the consumer asks for it,
@@ -722,20 +740,21 @@ def corpus_sources(
     from .vault_store import read
 
     root = Path(vault_root)
+    opened = None if with_closed_pages else access.indexable_filter(root)[1]
     if store_serves(root):
         if foreground_priority.in_bulk() and not read.snapshot_open():
-            yield from _bulk_sources(root, scope)
+            yield from _bulk_sources(root, scope, opened)
         else:
             with read.snapshot(root) as view:
                 for source in view.page_sources():
                     request_budget.checkpoint()
-                    if read.corpus_member(source.meta.path, scope):
+                    if read.corpus_member(source.meta.path, scope) and (opened is None or opened(source.meta.path)):
                         yield CorpusSource(root / source.meta.path, root, source)
         _corpus_read_ran(root)
         paths = disk_walk(skip=lambda path: _store_owned_path(path, root))
     else:
         paths = disk_walk()
-    for path in paths:
+    for path in _opened(paths, root, opened):
         request_budget.checkpoint()
         yield CorpusSource(path, root)
 
@@ -751,7 +770,8 @@ def corpus_pages(
 ) -> Iterable[ParsedPage]:
     """Parse admitted corpus sources without a query or a file probe per stored page.
 
-    A replaced Source is not among them: the walk asks for them itself. A caller that must read those
+    A page in an `excluded` folder is not among them (``corpus_sources``).
+    A replaced Source is not either: the walk asks for them itself. A caller that must read those
     pages too passes `source_corrections.READS_REPLACED_PAGES` and says why.
     """
     if replaced is None:
