@@ -65,13 +65,20 @@ def test_a_session_description_with_a_video_name_is_refused_and_starts_no_protoc
         assert "not on whitelist" in str(refused.value.log)
 
 
+def _remux(path: Path) -> None:
+    from evermatter import (
+        link_save,  # its yt-dlp import is in the link extra alone, which the other cases do without
+    )
+
+    link_save._remux_to_mp4(path, path.with_name("out.mp4"))
+
+
 def _openers():
     from evermatter import (
         capture_metadata,
         embeddings,
         extract,
         frame_decode,
-        link_save,
         media_preview_child,
         onnx_asr_runtime,
         speech_attach,
@@ -97,7 +104,7 @@ def _openers():
         "embeddings frames": (lambda path: embeddings._decode_frames_at(path, [0.0]), "raises"),
         "extract probe": (extract._diarizer_timeout, 900.0),
         "frame_decode": (timeline, "raises"),
-        "link_save": (lambda path: link_save._remux_to_mp4(path, path.with_name("out.mp4")), "raises"),
+        "link_save": (_remux, "raises"),
         "media_preview_child": (held(media_preview_child._video_poster, 100_000), "raises"),
         "onnx_asr_runtime": (lambda path: onnx_asr_runtime.decode_audio(path, 16000), "raises"),
         "speech_attach": (speech_attach.container_duration, None),
