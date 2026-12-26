@@ -2373,6 +2373,7 @@ def _commit_staged_sources(
         source_corrections,
         source_imports,
     )
+    from .write_intake_inputs import saved_by_core
 
     resolution: dict | None = None
     sensitivity_reports: list[dict] = []
@@ -2397,6 +2398,10 @@ def _commit_staged_sources(
                 # page. A batch would otherwise land several pages under one
                 # name and rely on uniquify to tell them apart.
                 item_title = title if len(staged) + settled == 1 else _batch_title(title, artifact.filename)
+                if (leaf := saved_by_core(vault_root, index, item_title)) is not None:
+                    resolution = resolution or leaf.get("vocabulary_resolution")
+                    sensitivity_reports += [leaf["sensitivity"]] if "sensitivity" in leaf else []
+                    continue
                 # Read before the guard, so a slow or hostile PDF never holds the mutation boundary.
                 claimed_url = source_fields.get("url")
                 identity = (
@@ -2712,6 +2717,11 @@ def evidence_source_access(resolve: Callable[[], tuple[bool, list[str]]]) -> Ite
         _EVIDENCE_SOURCE_ACCESS.reset(token)
 
 
+def current_evidence_source_access() -> Callable[[], tuple[bool, list[str]]] | None:
+    """Return the resolver without reading Source access outside the commit guard."""
+    return _EVIDENCE_SOURCE_ACCESS.get()
+
+
 @_names_unapplied_files
 def preserve_artifacts(
     vault_root: Path,
@@ -2828,7 +2838,7 @@ def preserve_artifacts(
     batch_deadline = _monotonic() + _BATCH_DEADLINE_SECONDS
     staged: dict[int, StagedArtifact] = {}
     outcomes: list[dict | None] = [None] * len(files)
-    from .write_intake_inputs import BorrowedSource, current_source_attempt
+    from .write_intake_inputs import BorrowedSource, current_source_attempt, saved_by_core
 
     if is_claimed := isinstance(borrowed := current_source_attempt(vault_root), BorrowedSource):
         # The save core's door claimed the upload before it asked the core (`save_state_files.hold_evidence`).
@@ -2899,9 +2909,12 @@ def preserve_artifacts(
                         vault_root, artifact, scope=scope, category=category, guard=commit_guard
                     )
                     continue
+                if (leaf := saved_by_core(vault_root, index, page_title)) is not None:
+                    sensitivity_reports += [leaf["sensitivity"]] if "sensitivity" in leaf else []
+                    continue
                 transcription = transcribed.get(index)
                 with commit_guard():
-                    resolve_access = _EVIDENCE_SOURCE_ACCESS.get()
+                    resolve_access = current_evidence_source_access()
                     current_protection, current_sensitivity = (
                         resolve_access() if resolve_access is not None else (raw_protection, declared_sensitivity)
                     )
@@ -3005,11 +3018,7 @@ def preserve_artifacts(
                     outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
                 if title is not None and not one_file:
                     # One title cannot tell several pages apart, so each keeps its file name; say so.
-                    outcomes[index]["warnings"] = [
-                        *outcomes[index]["warnings"],
-                        f"`title` names one file and this call saved {len(files)}, so each page keeps its file name. "
-                        "Save each file in its own call to title it.",
-                    ]
+                    outcomes[index]["warnings"] = [*outcomes[index]["warnings"], one_title_warning(len(files))]
                 _add_citation(outcomes[index], payload.get("sidecar_path"))
                 if isinstance(payload.get("tables"), Mapping):
                     outcomes[index]["tables"] = payload["tables"]
@@ -3033,6 +3042,11 @@ def preserve_artifacts(
 
 #: Characters that end or split a wikilink target (`#` heading, `|` alias, brackets), so a path holding one cannot be cited.
 _WIKILINK_DELIMITERS = frozenset("#|[]")
+
+
+def one_title_warning(count: int) -> str:
+    return (f"`title` names one file and this call saved {count}, so each page keeps its file name. "
+            "Save each file in its own call to title it.")
 
 
 def _add_citation(outcome: dict, page_path: object) -> None:

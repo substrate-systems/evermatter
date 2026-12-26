@@ -5450,15 +5450,20 @@ class IdempotencyStore:
         with self._connect() as conn:
             return self._open_token(conn, key, self.clock())
 
+    def is_first_ask(self, key: str) -> bool:
+        """Whether the claim that this process executes has no earlier answer to settle and names no save of the core."""
+        attempt = self._attempts.get(key)
+        return attempt is not None and not attempt.reconciling and attempt.core_token is None
+
     def ask_core(self, key: str, token: str) -> bool:
         """Write ``token`` into the claim that this process executes, before it asks the save core for the save.
 
         False for a claim that already had an answer to settle: that save is served here. Until `core_refused`, only
         the store can say whether the save happened, so the claim stays for the caller's retry when this call fails.
         """
-        attempt = self._attempts.get(key)
-        if attempt is None or attempt.reconciling or attempt.core_token is not None:
+        if not self.is_first_ask(key):
             return False
+        attempt = self._attempts[key]
         attempt.core_token = token  # first, because a write that fails may have reached the claim all the same
         with self._connect() as conn:
             asked = conn.execute(
@@ -5500,7 +5505,7 @@ class IdempotencyStore:
             terminal = follow(settled)
             if terminal != settled.result:
                 self._replace_completed(key, digest, terminal)
-        except (Exception, request_budget.ReadBudgetExhausted):
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save already committed
             logger.warning("what follows a settled save could not be done", exc_info=True)
             return settled.result
         return terminal

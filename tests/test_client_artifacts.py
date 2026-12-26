@@ -727,6 +727,17 @@ def test_preserve_artifacts_refuses_invalid_destination_before_any_fetch(
     assert "'.' or '..'" in refused.value.details["reason"]
 
 
+def test_preserve_artifacts_names_the_refusal_of_a_protected_upload_destination(tmp_path: Path) -> None:
+    from evermatter import access, vault
+
+    policy = vault.kb_root(tmp_path) / access.ACCESS_FILENAME
+    policy.parent.mkdir(parents=True, exist_ok=True)
+    policy.write_text("readonly: [Evidence/Harbor watch/Lamp logs]\n")
+    with pytest.raises(ValueError, match=r"READONLY_PROTECTED: .*findable but write-protected"):
+        commands.op_preserve_artifacts(tmp_path, scope="Harbor watch", category="Lamp logs",
+                                       upload={"path": str(tmp_path / "wicks.csv")})
+
+
 def test_preserve_artifacts_rejects_over_eight_files_before_fetch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

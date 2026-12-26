@@ -18,10 +18,11 @@ import sys
 import time
 import unicodedata
 from collections.abc import Iterator, Mapping
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import test_hunt_S3 as hunt  # its folder is on the path, or is that of this script
 
@@ -50,14 +51,66 @@ def child(argv: list[str]) -> int:
             return Outcome(False, {})
         if step.tool == "save_evidence" and "held" in arguments:
             held = arguments["held"]
-            cases_evidence_files._worker(held["worker"])
-            file = cases_evidence_files._held(
-                held["name"], bytes.fromhex(held["hex"]), held["mark"], held["type"], lane="evidence")
-            arguments = {**{name: value for name, value in arguments.items() if name != "held"}, "files": [file]}
+            uploads = held if isinstance(held, list) else [held]
+            files = [cases_evidence_files._held(
+                item["name"], bytes.fromhex(item["hex"]), item["mark"], item["type"], lane="evidence") for item in uploads]
+            cases_evidence_files._worker(uploads[0]["worker"])
+            arguments = {name: value for name, value in arguments.items() if name != "held"}
+            if "preborrowed" in arguments:
+                preborrowed = arguments.pop("preborrowed")
+                with _source_access(preborrowed):
+                    return await product(self, at, step, {**arguments, "files": files})
+            arguments["files"] = files
         return await product(self, at, step, arguments)
 
     candidate.Python.call = call
     return hunt.child(argv)
+
+
+@contextmanager
+def _source_access(preborrowed: bool) -> Iterator[None]:
+    from evermatter import client_artifacts, save_route, sensitivity_classes, vault, write_intake_inputs
+    from evermatter.governance import raw_protection
+
+    run, ask = save_route.run, save_route._ask
+    asked = False
+
+    def asking(*args: Any, **kwargs: Any) -> Any:
+        nonlocal asked
+        asked = True
+        return ask(*args, **kwargs)
+
+    def restricted(manager: Any, command: Any, injected: tuple[Any, ...], arguments: dict[str, Any], **keys: Any) -> Any:
+        root = Path(injected[0])
+        boundary = manager._mutation_coordinator_for(root)
+        resolved = 0
+
+        def resolve() -> tuple[bool, list[str]]:
+            nonlocal resolved
+            assert boundary.current_thread_holds_boundary()
+            resolved += 1
+            return True, ["health"]
+
+        files = arguments["files"]
+        with ExitStack() as stack:
+            if preborrowed:
+                borrowed = stack.enter_context(write_intake_inputs.borrow_source(root, files, lane="evidence"))
+                stack.enter_context(write_intake_inputs.source_attempt(root, borrowed))
+            stack.enter_context(client_artifacts.evidence_source_access(resolve))
+            leaf, terminal = run(manager, command, injected, arguments, **keys)
+        assert [row["state"] for row in leaf["files"]] == ["stored"] * len(files)
+        for row in leaf["files"]:
+            assert raw_protection.marked(row["stored_path"])
+            page, _guard = vault.read_guarded_text(root, root / row["sidecar_path"])
+            fields, _body, _marker = vault.parse_frontmatter(page)
+            assert fields[raw_protection.FIELD][raw_protection.ARTIFACT_PATH_KEY] == row["stored_path"]
+            assert fields[sensitivity_classes.FIELD] == ["health"]
+        assert resolved == len(files)
+        assert not asked
+        return leaf, terminal
+
+    with patch.object(save_route, "run", restricted), patch.object(save_route, "_ask", asking):
+        yield
 
 
 def _answer_late(*, ends: bool) -> None:
@@ -85,6 +138,7 @@ from evermatter import (  # noqa: E402
     client_artifacts,
     commands,
     held_uploads,
+    media_capacity,
     media_processing,
     save_route,
     save_state_evidence,
@@ -244,17 +298,16 @@ def test_a_state_that_cannot_be_read_leaves_the_save_to_python(root: Path, monke
 
 
 @pytest.mark.parametrize("more", [
-    {"files": 2}, {"files": 0}, {"scope": " "}, {"category": None}, {"text": "Nine"}, {"name": "winch.csv"}, {"upload": {}},
+    {"files": 1}, {"files": 0}, {"scope": " "}, {"category": None}, {"text": "Nine"}, {"name": "winch.csv"}, {"upload": {}},
     {"sensitivity": ["health"]}, {"options": {"adoption": {}}}, {"options": {"archive": "members"}},
     {"options": {"transcriptions": []}}, {"options": {"raw_protection": False}},
 ], ids=str)
 def test_any_other_call_is_left_as_it_is(root: Path, more: dict[str, Any]) -> None:
     files = [_upload(root), _upload(root, "winch-plan.csv")]
     call = _call(files[0], **more)
-    if more.get("files") == 2:
-        call["files"] = files
-    elif more.get("files") == 0:
-        call["files"] = [{"download_url": "https://winches.invalid/list.csv", "file_id": "winch"}]
+    if "files" in more:  # with one that is fetched, after so many uploads
+        fetched = {"download_url": "https://winches.invalid/list.csv", "file_id": "winch"}
+        call["files"] = [*files[:more["files"]], fetched]
     with _hold(root, call) as filed:
         assert (filed.state, write_intake_inputs.current_source_attempt(root)) == (None, None)
         assert all(_is_held(root, file) for file in files)
@@ -264,6 +317,18 @@ def test_the_copies_of_a_queued_save_are_left_as_they_are(root: Path) -> None:
     queued = {"version": 1}
     with write_intake_inputs.source_attempt(root, queued), _hold(root, _call(_upload(root))) as filed:
         assert (filed.state, write_intake_inputs.current_source_attempt(root)) == (None, queued)
+
+
+@pytest.mark.parametrize("lane", ["source", "evidence"])
+def test_an_upload_that_draws_on_commit_credit_stays_with_python(root: Path, lane: str) -> None:
+    file = _upload(root, lane=lane)
+    holder, call = (
+        (save_state_files.hold, {"title": "Winch list", "source_kind": "app-note", "files": [file]})
+        if lane == "source" else (save_state_files.hold_evidence, _call(file))
+    )
+    with media_capacity.commit_credit("invented session"), holder(None, root, call) as filed:  # type: ignore[arg-type]
+        assert (filed.state, filed.parts) == (None, None)
+        assert _is_held(root, file)
 
 
 def test_an_upload_for_another_command_stays_where_it_is(root: Path) -> None:
@@ -383,6 +448,18 @@ def _save(name: str, content: bytes, mark: str = "", *, content_type: str | None
 
 
 TREE = {"tool": hunt.TREE, "arguments": {}}
+
+
+@needs_engine
+@pytest.mark.parametrize("count", [1, 2])
+@pytest.mark.parametrize("preborrowed", [False, True])
+def test_source_access_is_resolved_under_the_evidence_guard(twins: Any, count: int, preborrowed: bool) -> None:
+    step = _save("winch.csv", b"winch\n4\n", preborrowed=preborrowed)
+    if count == 2:
+        step["arguments"]["held"] = [step["arguments"]["held"], _save("anchor.csv", b"anchor\n5\n")["arguments"]["held"]]
+    found = twins("root", [step, TREE])
+    assert found.differences() == []
+    assert found.refused == {"args_unported": 1}
 
 
 @needs_engine

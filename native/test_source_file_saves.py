@@ -33,6 +33,7 @@ from evermatter import (
     write_intake_pins,
 )
 from evermatter.cli_ops import OpError
+from evermatter.request_budget import ReadBudgetExhausted
 
 pytestmark = pytest.mark.timeout(900)
 
@@ -161,18 +162,28 @@ def test_a_state_that_cannot_be_read_leaves_the_save_to_python(root: Path, monke
         assert filed.state is None
 
 
+def test_a_source_that_needs_a_blocked_media_update_stays_with_python(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    media = save_state_files.media_processing
+    monkeypatch.setattr(media, "_RUNTIME_UNAVAILABLE", {})
+    file = _upload(root, "winch-talk.txt", content=b"A winch turns.")
+    with save_state_files.hold(None, root, _call(file)) as filed:
+        assert filed.state["media"] == "text"
+    media.set_media_runtime_unavailable(root, reason="none", next_action="none")
+    with save_state_files.hold(None, root, _call(file)) as filed:
+        assert filed.state is None
+
+
 @pytest.mark.parametrize("more", [
-    {"files": 2}, {"files": 0}, {"title": " "}, {"source_kind": None}, {"options": {"correction": {}}}, {"options": {"adoption": {}}}, {"options": {"custody_only": True}},
+    {"files": 1}, {"files": 0}, {"title": " "}, {"source_kind": None}, {"options": {"correction": {}}}, {"options": {"adoption": {}}}, {"options": {"custody_only": True}},
 ], ids=str)
 def test_any_other_call_is_left_as_it_is(root: Path, more: dict[str, Any]) -> None:
     """A correction and an adoption claim their file themselves, another handle would be fetched too early, and a call
     that lacks a field is refused before a file is claimed."""
     files = [_upload(root), _upload(root, "winch-plan.csv")]
     call = _call(files[0], **more)
-    if more.get("files") == 2:
-        call["files"] = files
-    elif more.get("files") == 0:
-        call["files"] = [{"download_url": "https://winches.invalid/list.csv", "file_id": "winch"}]
+    if "files" in more:  # with one that is fetched, after so many uploads
+        fetched = {"download_url": "https://winches.invalid/list.csv", "file_id": "winch"}
+        call["files"] = [*files[:more["files"]], fetched]
     with save_state_files.hold(None, root, call) as filed:
         assert (filed.state, write_intake_inputs.current_source_attempt(root)) == (None, None)
         assert all(_is_held(root, file) for file in files)
@@ -209,13 +220,14 @@ def test_too_many_files_at_once_leave_the_save_to_python(root: Path, monkeypatch
 def test_a_save_of_the_core_spends_the_upload_once(
     root: Path, let_go: list[bool], monkeypatch: pytest.MonkeyPatch, fails: bool,
 ) -> None:
-    """Catches a file that the vault holds and that can still be saved again, also where the media job is refused."""
+    """Catches a file that the vault holds and that can still be saved again, also where the media job is refused, and a
+    caller who hears of that as of a save that failed."""
     said: list[Any] = []
 
     def job(_manager: Any, _root: Path, path: str, warnings: list[str], **_how: Any) -> None:
         said.append(path)
         if fails:
-            raise RuntimeError("an invented fault")
+            raise ReadBudgetExhausted("an invented fault")  # as a spent budget, which is no `Exception`
         warnings.append("the job waits")
 
     monkeypatch.setattr(client_artifacts, "_schedule_media", job)
@@ -224,13 +236,10 @@ def test_a_save_of_the_core_spends_the_upload_once(
     file = _upload(root)
     row = _row(file)
     terminal = {"warnings_count": 0, "leaf_result": {"files": [row], "summary": {"stored": 1, "failed": 0}}}
-    try:
-        with save_state_files.hold(None, root, _call(file)) as filed:
-            filed.follow(terminal)
-    except RuntimeError:
-        assert fails
-    else:
-        assert (said, row["tables"], terminal["warnings_count"]) == (["Sources/winch-list.csv", 1], "winch-list.csv", 1)
+    with save_state_files.hold(None, root, _call(file)) as filed:
+        filed.follow(terminal)
+    assert (said, row["tables"]) == (["Sources/winch-list.csv", 1], "winch-list.csv")
+    assert terminal["warnings_count"] == (0 if fails else 1)
     assert (let_go, _is_held(root, file)) == ([True], False)
 
 

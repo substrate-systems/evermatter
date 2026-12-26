@@ -32,7 +32,7 @@ from read_conformance.serve import Outcome
 
 from evermatter.stored_rows import STORE
 
-from . import between, planned
+from . import between, planned, sources
 from .candidate import At, Python
 from .cases import Edit, Row, Step
 from .parts import new_bytes
@@ -70,6 +70,15 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
     # The transition of a row is the first 24 digits of an id.
     return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
             and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
+
+
+def _is_stored(store: Path, value: str) -> bool:
+    """Whether a row of the store holds the id ``value``, in either form."""
+    dashed = "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))
+    # The transition of a row is the first 24 digits of an id. The dump writes a blob in hexadecimal digits.
+    forms = [form for text in (value[:24], dashed) for form in (text, text.encode().hex().upper())]
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+        return any(form in line for line in conn.iterdump() for form in forms)
 
 
 class Core:
@@ -270,7 +279,11 @@ class Served(Python):
         self._spare = map("{:032x}".format, count(1))
         self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
         self._at: At | None = None
-        self._derives = False
+        #: Whether this step asked the engine for a save already.
+        self._asked = False
+        #: How many saves of this step Python would still have derived in a commit of its own.
+        self._derives = 0
+        sources.is_taken = self._is_taken
         #: What another writer commits inside this step's save, until it did.
         self._edits: Sequence[Edit | Row] = ()
         #: Why that commit failed. The route tells its caller only that the save's outcome is not known.
@@ -344,14 +357,18 @@ class Served(Python):
                     break
             if reply.status == save_protocol.SAVED:
                 self.timings.append(reply.timings)
-                self._derives = any(said.get("wrote") for said in reply.intents)
+                self._derives += any(said.get("wrote") for said in reply.intents)
             elif reply.status != save_protocol.REFUSED and reply.reason != _LATE:
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
 
         def replayed(**named: Any) -> Any:
             assert self._at is not None
-            return dataclasses.replace(given(**named), ids=[*self._ids[tuple(self._at)], *islice(self._spare, _SPARE)], turn_ns=time.time_ns())
+            ids = self._ids[tuple(self._at)]
+            if self._asked:  # a call of several files is a save for each, and Python drew the ids of the earlier ones first
+                ids = [value for value in ids if not _is_stored(core.store, value)]
+            self._asked = True
+            return dataclasses.replace(given(**named), ids=[*ids, *islice(self._spare, _SPARE)], turn_ns=time.time_ns())
 
         serving = save_settle.serving
 
@@ -379,17 +396,21 @@ class Served(Python):
         return made()
 
     async def call(self, at: At, step: Step, arguments: Mapping[str, Any]) -> Outcome:
-        made, self._at, self._edits = self.made, at, step.meanwhile
+        made, self._at, self._edits, self._asked, self._derives = self.made, at, step.meanwhile, False, 0
         outcome = await super().call(at, step, arguments)
         if self._broken is not None:
             raise RuntimeError(f"the other writer's commit in {at.case}#{at.step} failed, so nothing came between") from self._broken
         if self._edits:
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
-        for by in self.made - made:
-            self._by[at] = by
-        if self._by.get(at) == "core" and self._derives:
-            self._move_on()
+        if by := self.made - made:  # a call of several files is Python's as soon as one of them is
+            self._by[at] = next((name for name in by if name != "core"), "core")
+        self._move_on()
         return outcome
+
+    def _is_taken(self, value: bytes) -> bool:
+        """Python goes on after the ids that the engine stored for the earlier files of this call."""
+        return (bool(self._derives) and self._at is not None and value.hex() in self._ids[tuple(self._at)]
+                and _is_stored(self.core.store, value.hex()))
 
     def by(self, at: At) -> str | None:
         """Why the engine did not make this step's save, or None when it did."""
@@ -398,4 +419,5 @@ class Served(Python):
 
     def _move_on(self) -> None:
         """Python derives in a commit of its own (`planned.Transaction._commit`)."""
-        between.with_writer(self.vault, planned.move_on)
+        for _save in range(self._derives):
+            between.with_writer(self.vault, planned.move_on)

@@ -60,6 +60,16 @@ class SourceReplay:
 class BorrowedSource:
     files: Mapping[int, StagedArtifact]
     refusals: list[dict | None]
+    #: Puts the file at a position, with a title of its own, to the save core. Gives the core's leaf result once the file
+    #: is stored and has its outcome in ``refusals``, or None where this process saves it. None where no core is asked.
+    part: Callable[[int, str | None], dict[str, Any] | None] | None = None
+
+
+def saved_by_core(root: Path, index: int, title: str | None) -> dict[str, Any] | None:
+    """What `BorrowedSource.part` of this call answers for the file at ``index``."""
+    borrowed = current_source_attempt(root)
+    part = borrowed.part if isinstance(borrowed, BorrowedSource) else None
+    return None if part is None else part(index, title)
 
 
 _SOURCE_ATTEMPT: contextvars.ContextVar[tuple[Path, Mapping[str, Any] | BorrowedSource] | None] = contextvars.ContextVar(

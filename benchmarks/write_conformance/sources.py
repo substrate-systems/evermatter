@@ -57,6 +57,11 @@ def _site(frame: FrameType | None) -> str:
     return "<".join(names)
 
 
+def is_taken(value: bytes) -> bool:
+    """Whether another process stored this value in the current step. `served.Served` puts its own answer here."""
+    return False
+
+
 class Sources:
     """Controls the clock and the random ids of this process from ``__enter__`` on, for good.
 
@@ -109,17 +114,23 @@ class Sources:
         with self._lock:
             return list(self._mints)
 
+    def _drawn(self, site: str, size: int, uuid: bool) -> bytes:
+        self._asked[site] += 1
+        seed = f"{self._step}|{site}|{self._asked[site]}".encode()
+        value = b"".join(
+            hashlib.sha256(seed + block.to_bytes(4, "big")).digest() for block in range(size // 32 + 1)
+        )[:size]
+        if uuid:  # the version and the variant, as `uuid.uuid4` sets them
+            value = value[:6] + bytes([value[6] & 0x0F | 0x40, value[7], value[8] & 0x3F | 0x80]) + value[9:]
+        return value
+
     def _mint(self, frame: FrameType, size: int, *, uuid: bool = False) -> bytes | None:
         site = _site(frame)
         if not site:
             return None
         with self._lock:
-            self._asked[site] += 1
-            seed = f"{self._step}|{site}|{self._asked[site]}".encode()
-            value = b"".join(
-                hashlib.sha256(seed + block.to_bytes(4, "big")).digest() for block in range(size // 32 + 1)
-            )[:size]
-            if uuid:  # the version and the variant, as `uuid.uuid4` sets them
-                value = value[:6] + bytes([value[6] & 0x0F | 0x40, value[7], value[8] & 0x3F | 0x80]) + value[9:]
+            value = self._drawn(site, size, uuid)
+            while is_taken(value):
+                value = self._drawn(site, size, uuid)
             self._mints.append(Mint(self._step, site, value))
             return value

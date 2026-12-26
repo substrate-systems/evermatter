@@ -115,6 +115,13 @@ class Filed(NamedTuple):
     """What the core reads as ``state.file``. None where only this process can keep the files."""
     follow: Callable[[dict[str, Any]], None]
     """Does for a terminal of the core what this process does after it kept such files itself."""
+    parts: Callable[[AskPart], AbstractContextManager[None]] | None = None
+    """For several files, which this process's own leaf keeps one by one. Inside the body the leaf puts each to the core."""
+
+
+#: Asks the core for one file of several: its call as a call of one file, and the file as the core reads it. Gives the
+#: terminal, or None where this process keeps the file.
+AskPart = Callable[[Mapping[str, Any], dict[str, Any] | None], dict[str, Any] | None]
 
 
 def _source_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
@@ -380,6 +387,9 @@ def run(
     root = Path(injected[0]).resolve()
     holder = _FILED.get(public) if tool is not None and wire.get("files") else None
     with nullcontext() if holder is None else holder(manager, root, wire) as filed:
+        if filed is not None and filed.parts is not None:
+            with filed.parts(partial(_save_part, manager, root, public, key=key, public_key=public_key)):
+                return command.leaf(*injected, **arguments), None
         token = save_protocol.new_token()
         try:
             if tool is None or filed is not None and filed.state is None:
@@ -392,13 +402,32 @@ def run(
                 _advise_text(root, wire, terminal)
             return terminal["leaf_result"], terminal
         except _Passed as passed:
-            metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+            _count_passed(public, passed)
         # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
         # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
         # saved.
         held = key is not None and manager.idempotency.holds(key, token)
         with save_settle.serving(token if held else None):
             return command.leaf(*injected, **arguments), None
+
+
+def _count_passed(public: str, passed: _Passed) -> None:
+    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+
+
+def _save_part(
+    manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], file: dict[str, Any] | None,
+    *, key: str | None, public_key: str | None,
+) -> dict[str, Any] | None:
+    """`AskPart` for a call under ``key``. Each file has a token of its own, which the claim of the call never names:
+    a retry would settle it and answer with the one file as with the whole call."""
+    try:
+        if file is None:
+            raise _Passed("args_unported")
+        return _save(manager, root, public, wire, save_protocol.new_token(), key=key, public_key=public_key, file=file, is_part=True)
+    except _Passed as passed:
+        _count_passed(public, passed)
+        return None
 
 
 def _advise_text(root: Path, wire: Mapping[str, Any], terminal: dict[str, Any]) -> None:
@@ -414,11 +443,11 @@ def _advise_text(root: Path, wire: Mapping[str, Any], terminal: dict[str, Any]) 
 
 def _save(
     manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], token: str,
-    *, key: str | None, public_key: str | None, file: dict[str, Any] | None = None,
+    *, key: str | None, public_key: str | None, file: dict[str, Any] | None = None, is_part: bool = False,
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
-        request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, wire, key=key, public_key=public_key, is_part=is_part)
     except _Passed:
         raise
     except save_protocol.FAILED as error:  # the core knows nothing of this save yet, so it is served here
@@ -443,7 +472,8 @@ def _save(
             if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
     if reply.status != save_protocol.SAVED:
         assert key is not None
-        manager.idempotency.core_refused(key)
+        if not is_part:
+            manager.idempotency.core_refused(key)
         raise _Passed(reply.reason or reply.status)
     metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
     if "turn_ms" in reply.timings:
@@ -532,9 +562,9 @@ def _python_refuses(root: Path, owners: tuple[str, ...]) -> str | None:
 
 def _request(
     manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
-    key: str | None, public_key: str | None,
+    key: str | None, public_key: str | None, is_part: bool = False,
 ) -> tuple[Route, dict[str, Any], Callable[[], bool] | None]:
-    """The route of this save and what it tells the core, once the save's claim holds ``token``.
+    """The route of this save and what it tells the core, once the save's claim holds ``token``, unless it is a part.
 
     The third part tells of a row whether what its state was read from beside the store is still the same."""
     from . import access, save_state_records, save_state_rows, vault, write_intake, writer_lease
@@ -574,13 +604,14 @@ def _request(
     given = save_protocol.Given.here(
         request_id=request_id, receipt_id=None if receipt == "none" else receipt, idempotency_key=public_key)
     who_frame = read_engine_client.principal_frame(root, who)
-    if not manager.idempotency.ask_core(key, token):
+    if not (manager.idempotency.is_first_ask(key) if is_part else manager.idempotency.ask_core(key, token)):
         raise _Passed("claimed_before")
     try:
         # A queued save that stops after this point is settled by its claim's token, and never sent as a new one.
         write_intake.mark_replay_reached_commit()
     except Exception:
-        manager.idempotency.core_refused(key)
+        if not is_part:
+            manager.idempotency.core_refused(key)
         raise
     return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}, stands
 
