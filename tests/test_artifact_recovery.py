@@ -967,6 +967,8 @@ def test_scene_parent_proof_is_reused_off_loop_and_rechecked_before_headers(
         for _ in range(64):
             source.write(block)
             digest.update(block)
+    (vault / f"{parent}.md").write_text(
+        f"---\ntype: source\nmedia_type: video\nevidence_file: {parent}\n---\nThe film.\n", encoding="utf-8")
     original = b"frame original"
     (vault / frame).write_bytes(original)
     (vault / (frame + ".md")).write_text(_render_sidecar(

@@ -558,7 +558,7 @@ Received entries appear within ten minutes of receipt. An entry shows time, iden
 
    **Exposure.** Before this change, an agent could not read the cluster without a production grant. After it, these can read it at any time:
    - every machine whose secret-store access reads the shared project, which holds the token;
-   - from the peers in the company-wide NetBird administrator group, any local process, because the SOCKS listener takes no login. That includes CI jobs on a self-hosted runner there. Without the token, such a process reaches the port but cannot read.
+   - from the peers in the company-wide NetBird administrator group, any local process: with a user-space client, because the SOCKS listener takes no login, and with a native client, because every process on the machine reaches the NetBird interface directly. That includes CI jobs on a self-hosted runner there. Without the token, such a process reaches the port but cannot read.
 
    Port 6443 also serves the K3s supervisor: agent join, kubelet certificate issue and server bootstrap. Those need the agent or server token, so for such a process the custody of those two tokens is now the only guard. Task 4.5 therefore inventories the agent token beside the server token and moves both into presence-gated custody.
 

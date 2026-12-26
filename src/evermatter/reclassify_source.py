@@ -1879,8 +1879,14 @@ def revert(
     _refuse_episode_kind(current_kind, kind)
     from .vault_store import read as store_read
 
-    if (protected := access.writable_reason_among(vault_root, (rel, destination))) is not None:
+    if (protected := access.writable_reason_among(vault_root, (rel,))) is not None:
         raise ReclassifyError("READONLY_PROTECTED", protected)
+    if destination != rel:
+        # The rule of the move, before the answer below says what the place holds.
+        try:
+            move_file_module.admit_destination(vault_root, destination)
+        except move_file_module.MoveFileError as error:
+            raise ReclassifyError(error.code, error.reason) from None
     # The store's answer where it serves the path: a store move leaves the file it vacated.
     if destination != rel and store_read.holds_file(vault_root, destination):
         raise ReclassifyError(

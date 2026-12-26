@@ -490,8 +490,8 @@ def protected_target_refusal(root: Path, path: str, reason: str) -> Exception:
         return target_unavailable()
     return LeafRefusal(
         "WRITE_REFUSED", f"{path}: {reason}",
-        f"Edit the page in the vault directly, or change this tree's entry in {access.ACCESS_FILENAME}, "
-        "then send the save again.",
+        f"A person can edit the page in the vault directly, or send the save again once this tree's entry is out of "
+        f"{access.ACCESS_FILENAME}. {access.who_opens()}",
     )
 
 

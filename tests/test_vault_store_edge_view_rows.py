@@ -31,7 +31,7 @@ from test_vault_store_scope_sets import FRAME, OPEN, SECRET, VIDEO, commit, page
 from evermatter import find, published_admission
 from evermatter.collection_store import connection
 from evermatter.collection_store.writer import CollectionWriter
-from evermatter.governance import egress, lifecycle, policy, scope_sets
+from evermatter.governance import admitted_view, egress, lifecycle, policy, scope_sets
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 from evermatter.graph_released import governed_reads
 from evermatter.vault_store import governed_views, read, rederive, sensitivity_lineage
@@ -390,6 +390,29 @@ def test_a_path_that_the_store_does_not_own_as_a_page_is_left_to_the_chain(store
         snapshot.governed()
         monkeypatch.setattr(sensitivity_lineage, "owner_tables_present", lambda _conn: False)
         assert scope_sets.placed_pages(stored, [OPEN, SECRET], policy.load(stored)) == {}
+
+
+@pytest.mark.parametrize("overridden", [True, False])
+def test_a_captured_file_that_a_row_places_still_follows_the_page_beside_it(stored, writer, monkeypatch, overridden):
+    """Its row holds the file's own scopes alone. Without `overridden`, the view names no exception, so the row of the
+    withheld file is read too, and the page beside it must still decide."""
+    arrange(stored, writer)
+    folder = "Knowledge Base/Sources/Other"
+    commit(writer, {
+        f"{folder}/clay.md": page("title: Clay\ntype: source\n"),
+        f"{folder}/clay-notes.md": page("title: About clay\ntype: source\ntags: [secret]\n"),
+        f"{folder}/kiln.md": page("title: Kiln\ntype: source\n"),
+        f"{folder}/kiln-notes.md": page("title: About the kiln\ntype: source\n"),
+    })
+    run_owed_work(stored, writer)
+    if not overridden:
+        real = admitted_view.AdmittedView.row_basis
+        monkeypatch.setattr(admitted_view.AdmittedView, "row_basis", lambda self, compiled: (
+            None if (basis := real(self, compiled)) is None else (basis[0], frozenset())))
+
+    verdicts, placed = agreed(stored, "captured files")["external"]
+    assert (verdicts[f"{folder}/clay.md"], verdicts[f"{folder}/kiln.md"]) == (False, True)
+    assert f"{folder}/kiln.md" in placed and (f"{folder}/clay.md" in placed) is not overridden
 
 
 def test_the_first_batch_reads_the_rows_of_every_page_that_the_reader_named(stored, writer, monkeypatch):
