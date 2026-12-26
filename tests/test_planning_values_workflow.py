@@ -291,6 +291,21 @@ def test_plan_write_help_exposes_only_admitted_values_and_parent_rules(
             assert "reconciling" not in restricted
 
 
+def test_plan_write_help_answers_when_no_commitment_value_means_agreed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    seed_vault(vault)
+    (vault / "Knowledge Base/_Schema/planning-values.yaml").write_text(
+        "schema_version: 1\nentries:\n  commitment.committed:\n"
+        "    attributes: {agreed: false}\n", encoding="utf-8")
+
+    parent = call("bootstrap", {"topic": "add_plan_item"})["arguments"]["item"]["properties"]["parent"]["description"]
+
+    assert "active committed item requires a parent" in parent
+    assert "Without a parent" not in parent
+
+
 def _inbox_item(call, title: str, **fields: str) -> dict:
     """The collection and row id that the public edit takes, of one default inbox item."""
     added = call("add_plan_item", {"collection": PLANNING_PATH, "item": {"title": title, **fields}, "why": "keep it"})

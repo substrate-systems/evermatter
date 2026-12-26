@@ -59,7 +59,7 @@ CEILINGS = {
     # reach the people they know, so a contact detail that a task uses once is kept too.
     "mcp activation": (retrieve._MCP_ACTIVATION, 1760),
     # Sent only with a prompt that carries a pasted picture.
-    "picture capture": (retrieve._PICTURE_CAPTURE, 600),
+    "picture capture": (retrieve._PICTURE_CAPTURE, 720),
     # 159 in use before the refresh command, which is machine-specific and sent only to a session
     # whose hooks are older than its service, once.
     "stale hooks line": (retrieve._STALE_LINE, 170),
@@ -115,6 +115,11 @@ def test_the_activation_texts_keep_the_disconnect_sentence(monkeypatch):
 def test_the_picture_text_tells_a_client_without_a_path_what_to_do():
     """Without this sentence such a client is asked for a call that it cannot make, and nobody hears of the loss."""
     assert "No path? Do only 2 and say the picture was not kept." in retrieve._PICTURE_CAPTURE
+
+
+def test_the_picture_text_sends_proof_to_evidence():
+    """A receipt or a label is proof, and the skill keeps proof as Evidence, never as a Source."""
+    assert "for proof such as a receipt or label, save_evidence" in retrieve._PICTURE_CAPTURE
 
 
 def test_the_short_capture_check_uses_rules_available_without_a_vault_copy():

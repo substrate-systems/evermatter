@@ -95,11 +95,12 @@ later decision. Write each page through the [agent write loop](writing.md#agent-
   just that statement, not the task detail around it, and put a fact about a known person on that
   person's entity. How to reach them (a handle, number or address) is such a fact, also when the task
   only uses it once; names of strangers are not.
-- **What a shared picture means**: a chat client keeps a pasted picture in a temporary folder, so keep
-  its exact bytes as a Source in that turn, unless it shows a secret. Its text is not its meaning. When
-  a later session needs it, also save who is in it, when, why the person showed it, what was decided or
-  promised and what followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in that text. A
-  picture that shows nothing lasting gets no such note.
+- **What a shared picture means**: a chat client keeps a pasted picture in a temporary folder, so
+  keep its exact bytes in that turn, as a Source or, for proof such as a receipt or label, as
+  Evidence, unless it shows a secret. Its text is not its meaning. When a later session needs it,
+  also save who is in it, when, why the person showed it, what was decided or promised and what
+  followed, on the pages of the people and the work, with a [[link]] to the kept picture's page in
+  that text. A picture that shows nothing lasting gets no such note.
 
 Not a stepping-stone: mid-thought exploration, brainstorm tangents and incidental names. A write
 never mentions what stays unwritten. Capture at the landing, not during the flight. Do not wait to
