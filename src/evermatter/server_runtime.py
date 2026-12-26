@@ -210,7 +210,7 @@ def initialize_runtime(
     if cloud_cell.cloud_mode_enabled():
         from . import cell_lease
 
-        cell_lease.embed_in_store_mode("serve", vault_root)
+        cell_lease.embed_for_store("serve", vault_root)
     availability.require_servable(vault_root)
     from . import runtime_readiness
 
