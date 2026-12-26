@@ -638,32 +638,6 @@ def resolve(vault_root: Path, reference: str) -> Resolved:
                     str(record.get("filename") or ""), status if isinstance(status, str) else None)
 
 
-def require_released(file_states: str | None) -> None:
-    if any(file.get("arrival") for file in states(file_states)):
-        from .cli_ops import OpError
-
-        raise OpError("UPLOAD_SESSION_BUSY", "The upload is still finishing. Check its status shortly.")
-
-
-def finish_arrival(root: Path, record: dict) -> None:
-    """Only the recorded owner may publish or discard a provisional pin."""
-    from . import write_intake
-
-    candidate = record["candidate"]
-    with write_intake._write(root) as conn:  # noqa: SLF001
-        row = conn.execute("SELECT file_states FROM intake WHERE id = ?", (candidate,)).fetchone()
-        files = states(row[0]) if row else []
-        if not files or files[0].get("arrival") != record["id"]:
-            return
-        save = record.get("receipt", {}).get("diagnostics", {}).get("save", {})
-        if save.get("kept_as") == write_intake.ref_for(candidate):
-            released = [{k: v for k, v in file.items() if k != "arrival"} for file in files]
-            conn.execute("UPDATE intake SET file_states = ? WHERE id = ?", (json.dumps(released), candidate))
-            return
-        write_intake.delete_rows(conn, candidate)
-    release(root, pinned_ids(row[0]))
-
-
 def held_by(conn: sqlite3.Connection, *intake_ids: str) -> tuple[str, ...]:
     """The pinned files of the named rows, read inside the caller's transaction."""
     if not intake_ids:
@@ -673,8 +647,6 @@ def held_by(conn: sqlite3.Connection, *intake_ids: str) -> tuple[str, ...]:
         rows = conn.execute(f"SELECT file_states FROM intake WHERE id IN ({marks})", intake_ids).fetchall()
     except sqlite3.OperationalError:
         return ()  # a store from before kept rows pins nothing
-    for row in rows:
-        require_released(row[0])
     return tuple(pin for row in rows for pin in pinned_ids(row[0]))
 
 

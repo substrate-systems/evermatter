@@ -121,11 +121,11 @@ When a Source-bound ticket's send is held, the server SHALL save the held bytes 
 #### Scenario: A busy intake does not queue the arrival save
 
 - **WHEN** an arrival save meets a busy write intake
-- **THEN** it runs or is refused at once, and never becomes a deferred write
+- **THEN** it runs or is refused at once, and never enters the write intake queue. An admitted session retries a temporary refusal itself
 
 ### Requirement: A committed arrival save answers saved
 
-An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A kept refusal that committed nothing SHALL NOT answer saved. An uncertain outcome, or a refusal that `commit_answer` cannot settle, SHALL answer "Whether it was saved is not known yet." with HTTP 202.
+An arrival save SHALL answer "Saved <title>." with HTTP 201 when it committed, also when its reply was withheld or `commit_answer` reads its refusal as committed; its status SHALL then read `saved` with `receipt: pending` until the receipt is known. A kept refusal that committed nothing SHALL NOT answer saved. An outcome still uncertain after checking the claim SHALL answer "Whether it was saved is not known yet." with HTTP 202.
 
 #### Scenario: A committed save whose reply was withheld
 
@@ -185,8 +185,8 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 #### Scenario: The send's outcome is readable after a break
 
 - **WHEN** a save-bound ticket is sent and its reply is lost
-- **THEN** `uploads.status` reports the save's outcome, or `unknown` when it cannot be proven
-- **AND** its `outcome` sentence says "Kept as <title>.", "Not kept:" with the reason, or "Not known yet:" with what to do
+- **THEN** `uploads.status` reports the save's outcome, `waiting` with the retry deadline, or `unknown` when the outcome cannot be proven
+- **AND** its `outcome` sentence names the saved file, the reason for refusal, the automatic retry deadline or what to do while the result is unknown
 
 #### Scenario: Another session learns nothing
 
@@ -195,7 +195,7 @@ The reply to an `upload` call SHALL carry a `status` name that cannot redeem the
 
 ### Requirement: The status settles a withheld arrival save without writing
 
-After an uncertain save, `uploads.status` SHALL check replay without writing or outliving the key. A commit or reuse reads `saved` with its receipt. A proven refusal with a live released hold reads `held` with redemption. Otherwise it reads `unknown`, never `failed`. A waiting session SHALL offer rechecking and cancellation. An outcome that cannot change with no remaining copy SHALL name a new save of the same file.
+After an uncertain save, `uploads.status` SHALL read the session or check replay without writing. A commit or reuse reads `saved` with its receipt. A proven refusal with a live released hold reads `held` with redemption. Otherwise it reads `unknown`, never `failed`. A waiting session SHALL offer rechecking and cancellation. When an uncertain session ends, the status SHALL tell the sender to look for the file before sending again.
 
 #### Scenario: The receipt arrives after a withheld reply
 
@@ -204,12 +204,12 @@ After an uncertain save, `uploads.status` SHALL check replay without writing or 
 
 #### Scenario: Nothing committed and the hold lives
 
-- **WHEN** the arrival save's outcome was uncertain and nothing committed
+- **WHEN** the arrival save's outcome was uncertain, nothing committed and no automatic session holds the file
 - **THEN** `uploads.status` reads `held` with the `save_source` redeem call, never `failed`
 
 #### Scenario: An unknown that cannot change
 
-- **WHEN** the arrival save has ended, its replay cannot tell whether it committed, and nothing holds the file
+- **WHEN** the arrival save has ended outside an automatic session, its replay cannot tell whether it committed, and nothing holds the file
 - **THEN** `uploads.status` reads `unknown` and names a new save of the same file, never a later read
 - **AND** that save answers "Already saved as <title>" when this upload kept the file and the earlier save can be read
 - **AND** when the earlier save cannot be read, the status text SHALL NOT promise that no second copy is kept

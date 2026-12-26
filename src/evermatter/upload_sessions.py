@@ -97,8 +97,10 @@ TICKET_METADATA = ("filename", "sha256")
 BOUND_TICKET_METADATA = ("sha256",)
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
-# Bound each login's timers and disk use for a day without consuming its open upload slots.
+# Bound each login's timers and disk use without consuming its open upload slots.
 MAX_ARRIVALS_PER_BINDING = 8
+# Leave an hour for the last queued call before its 24-hour explicit claim can expire.
+ARRIVAL_TTL_SECONDS = 23 * 3600
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
 SESSIONS_PATH = "/upload/sessions"
 #: tus 1.0 (tus.io resumable-upload protocol): the version every request names.
@@ -388,19 +390,20 @@ def _finish(store: Path, record: dict, vault_root: Path | None) -> None:
     if delegated:
         record = {**record, "expires": _now() + TTL_SECONDS}
     _write_record(store, record)
-    if record.get("arrival"):
-        # The terminal record is the cleanup log until the move to receipts.
-        from . import held_uploads, write_intake_pins
+    _retire(store, record, vault_root)
 
-        if record.get("candidate"):
-            write_intake_pins.finish_arrival(vault_root, record)
-        if record.get("state") == FAILED:
-            _end_ticket_arrival(record, vault_root, state="unknown" if record.get("attempt") else "failed",
-                                code=record["code"], reason=record["reason"])
-        if not record.get("receipt", {}).get("diagnostics", {}).get("file"):
+
+def _retire(store: Path, record: dict, vault_root: Path | None) -> None:
+    delegated = delegated_source(record["id"])
+    if record.get("arrival"):
+        from . import held_uploads, upload_handoff
+
+        # The terminal record survives until its remedy is usable and cleanup can no longer expose a private hold.
+        part = store / f"{record['id']}.part"
+        if not upload_handoff.release_remedy(vault_root, record, part):
             held_uploads.release_arrival(vault_root, record["target"]["hold_secret"])
-        (store / f"{record['id']}.part").unlink(missing_ok=True)
-        _release_credit(vault_root, record["id"])
+        part.unlink(missing_ok=True)
+        media_capacity.release_commit_credit(vault_root, record["id"])
     if delegated:
         # The live record already holds the outcome if a stop interrupts this move.
         receipts = store / _RECEIPTS_DIRNAME
@@ -486,6 +489,9 @@ def _expire(store: Path, session_id: str, vault_root: Path | None, now: float, *
         record = _read_record(store, session_id, strict=strict)
         expiry = _expiry_timestamp(record)
         if expiry is None:
+            return None
+        if record.get("arrival") and record["state"] in (FAILED, COMMITTED) and (store / f"{session_id}.json").exists():
+            _retire(store, record, vault_root)
             return None
         if expiry > now:
             return record
@@ -624,12 +630,7 @@ def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
             terminal = path.parent == store and record and record.get("arrival") and record["state"] in (FAILED, COMMITTED)
             if terminal or (expiry is not None and expiry <= now):
                 try:
-                    if terminal:
-                        with _session_lock(store, path.stem):
-                            if latest := _read_record_at(store, path.stem):
-                                _finish(store, latest, vault_root)
-                    else:
-                        _expire(store, path.stem, vault_root, now)
+                    _expire(store, path.stem, vault_root, now)
                 except Timeout:
                     pass
                 except (OpError, OSError, sqlite3.Error):
@@ -646,12 +647,13 @@ def _sweep_entry(vault_root: Path, store: Path, path: Path, now: float) -> None:
             return
         with _session_lock(store, session_id):
             record = _read_record(store, session_id)
-            if path.suffix == ".tmp" or (record is not None and record.get("state") in (COMMITTED, FAILED)):
+            if path.suffix == ".tmp" or (record and not record.get("arrival") and record.get("state") in (COMMITTED, FAILED)):
                 _remove(path)
             elif record is None:
                 # An unreadable record is not proof that its bytes are abandoned.
                 leaf = f"{session_id}.json"
                 if _absent(store / leaf, store / _RECEIPTS_DIRNAME / leaf):
+                    _release_credit(vault_root, session_id)
                     _remove(path)
     except (OSError, Timeout):
         pass
@@ -734,11 +736,11 @@ class Session:
             return _part_size(self.part)
         return self.length
 
-    def record_attempt(self, **fields) -> None:
-        """Flush under the session lock before invoking the save or publishing its candidate pin."""
-        running = {**self.record, "state": COMMITTING, "attempt": True, **fields}
-        _write_record(self.store, running)
-        self.record.update(running)
+    def end_retries(self, ref: str) -> None:
+        """End the save before another writer can redeem its intake row."""
+        ended = {**self.record, "state": COMMITTED, "kept_as": ref}
+        _write_record(self.store, ended)
+        self.record.update(ended)
 
     def view(self) -> dict[str, Any]:
         """What `GET` answers: the state, and the receipt once committed."""
@@ -771,19 +773,6 @@ def _open_commits(vault_root: Path) -> Iterator[tuple[Path, dict]]:
 
 def startup_sweep(vault_root: Path) -> list[Session]:
     """At the serving runtime's start: sweep an existing store; return the commits to resume."""
-    for store in _existing_stores(vault_root):
-        for path in (store / "opening").glob("*.json"):
-            try:
-                with _session_lock(store, path.stem):
-                    record = _read_record_at(path.parent, path.stem, strict=True)
-                    if record and record.get("arrival") and not _read_record(store, path.stem, strict=True):
-                        try:
-                            _publish_arrival(Session(store, record, vault_root))
-                        except FileNotFoundError:
-                            _fail(store, record, "UPLOAD_INTERRUPTED", "The upload was interrupted.", vault_root)
-                            _remove(path)
-            except (Timeout, OSError, SessionError):
-                log.warning("upload admission could not finish yet", exc_info=True)
     sweep(vault_root)
     return [Session(store, record, vault_root) for store, record in _open_commits(vault_root)]
 
@@ -995,29 +984,12 @@ def arrival_id(name: str) -> str:
 
 
 def arrival_record(root: Path, name: str) -> dict | None:
-    record = _read_record_at(_store(root, delegated=True), arrival_id(name), strict=True)
-    return record if record and record.get("arrival") and _ticket_status_name(record) == name else None
-
-
-def _publish_arrival(session: Session) -> None:
-    """Only the live rename admits a save. Restart can finish a staged link or partial copy."""
-    from . import held_uploads
-
-    store, root, record = session.store, session.vault_root, session.record
-    opening = store / "opening"
-    leaf = f"{session.id}.json"
-    with media_capacity.commit_credit(session.id), _vault_upload_room(root, reserve=True) as room:
-        exists = session.part.exists()
-        copy = not exists or _part_size(session.part) != session.length
-        if room is not None:
-            room.reserve_commit(session.length, 1, incoming=session.length if copy else 0, offset=0)
-        if copy:
-            if exists:
-                session.part.unlink()
-            held_uploads.link_arrival(root, record["target"]["hold_secret"], session.part)
-    os.replace(opening / leaf, store / leaf)
-    private_state.sync_directory(store)
-    private_state.sync_directory(opening)
+    store, sid = _store(root, delegated=True), arrival_id(name)
+    record = _read_record(store, sid, strict=True)
+    if record and record.get("arrival") and _ticket_status_name(record) == name:
+        record["retired"] = (store / _RECEIPTS_DIRNAME / f"{sid}.json").is_file()
+        return record
+    return None
 
 
 def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) -> dict | None:
@@ -1034,7 +1006,7 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
         "target": {"hold": True, "lane": held["lane"], "save": ticket["save"],
                    "hold_secret": held_uploads._reference_secret(held["file"]["download_url"]),
                    "filename": held["file"]["file_name"], "content_type": held["content_type"]},
-        "state": VERIFYING, "created": now, "expires": now + TTL_SECONDS,
+        "state": VERIFYING, "created": now, "expires": now + ARRIVAL_TTL_SECONDS,
     }
     try:
         upload_handoff.source_principal(root, record)
@@ -1044,40 +1016,37 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
         return None
     with locked:
         session = Session(store, record, root)
-        opening = store / "opening"
-        staged = False
+        linked = False
         try:
             with FileLock(_store(root) / ".create.lock", timeout=_LOCK_WAIT_SECONDS):
                 count, reserved, _ = _open_sessions(root, now, binding=binding, arrivals=True)
                 if (count >= MAX_ARRIVALS_PER_BINDING or reserved + 2 * length >= shutil.disk_usage(store).free
-                        or (opening / f"{sid}.json").exists() or session.part.exists() or _read_record(store, sid, strict=True)):
+                        or _read_record(store, sid, strict=True)):
                     return None
-                with _vault_upload_room(root) as room:
+                with media_capacity.commit_credit(sid), _vault_upload_room(root, reserve=True) as room:
                     if room is not None:
                         room.require(2 * length + reserved, upload_size=length)
-                opening.mkdir(mode=0o700, exist_ok=True)
-                private_state.sync_directory(store.parent)
-                private_state.sync_directory(store)
-                staged = True
-                private_state.write_record(opening, sid, record, temp_suffix=".tmp", durable=True)
-                private_state.sync_directory(opening)
-                _publish_arrival(session)
+                    private_state.sync_directory(store.parent)
+                    if not upload_handoff.extend_status(root, name, session.expires):
+                        raise OSError("the ticket status could not be extended")
+                    # Until the live rename the hold owns the file. A stop can leave only an orphan part.
+                    if session.part.exists():
+                        session.part.unlink()
+                    linked = held_uploads.link_arrival(root, record["target"]["hold_secret"], session.part)
+                    if room is not None:
+                        room.reserve_commit(length, 1, incoming=length, offset=0)
+                    _write_record(store, record)
         except (ValueError, OSError, SessionError):
-            if not staged:
+            if not _read_record_at(store, sid, strict=True):
+                _remove(session.part)
+                _release_credit(root, sid)
                 return None
-            if _read_record(store, sid, strict=True):
-                raise
-            (opening / f"{sid}.json").unlink(missing_ok=True)
-            private_state.sync_directory(opening)
-            _drop(store, sid, root)
-            return None
         ticket["admitted"] = True
-        keep_status(root, record)
-        _commit(store, sid, committer, None, _running(sid), root)
-        current = _read_record(store, sid, strict=True)
-        if current["state"] == COMMITTED:
+        _commit(store, sid, committer, None, _running(sid), root, linked=linked)
+        current = arrival_record(root, name)
+        if current["state"] == COMMITTED and current.get("retired") and current.get("receipt"):
             return current["receipt"]
-        if current.get("attempt") or current["state"] != RETRYABLE:
+        if current.get("uncertain") or current["state"] != RETRYABLE:
             return {"outcome": upload_handoff.SENT_UNKNOWN,
                     "diagnostics": {"status": name, "save": {"state": "unknown"}}}
         return {"outcome": upload_handoff.arrival_wait(session.expires),
@@ -1087,12 +1056,14 @@ def admit_arrival(root: Path, held: dict, ticket: dict, committer: Committer) ->
 def cancel_arrival(root: Path, name: str, bindings: tuple[str, ...]) -> int:
     from . import held_uploads
 
-    store = _store(root, delegated=True)
     try:
+        record = arrival_record(root, name)
+        if not record or record["binding"] not in bindings:
+            raise held_uploads._unavailable()
+        store = _store(root, delegated=True)
         with _session_lock(store, arrival_id(name)):
             record = arrival_record(root, name)
-            if not record or record["binding"] not in bindings or (
-                    record["state"] not in _LIVE and record.get("code") != "UPLOAD_CANCELLED"):
+            if not record or record["binding"] not in bindings or record["state"] not in _LIVE:
                 raise held_uploads._unavailable()
             _fail(store, record, "UPLOAD_CANCELLED", "The waiting copy was cancelled.", root)
             return record["length"]
@@ -1403,7 +1374,9 @@ Committer = Callable[[Path, dict], dict]
 def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | None) -> None:
     # The status goes first: a reader who sees the session failed then finds it settled, and a stop between
     # the two writes leaves a live session that the sweep expires, not a status stuck at `arriving`.
-    if not record.get("arrival"):
+    if record.get("arrival"):
+        record["uncertain"] = record.get("uncertain") or record["state"] in (VERIFYING, COMMITTING)
+    else:
         _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
     _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
 
@@ -1438,7 +1411,7 @@ def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -
     # The ticket's status store belongs to the handoff module, which builds on this one.
     from . import upload_handoff
 
-    upload_handoff.end_arrival(vault_root, name, interrupted=bool(record.get("attempt")), **outcome)
+    upload_handoff.end_arrival(vault_root, name, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:
@@ -1452,14 +1425,14 @@ def _release_credit(vault_root: Path | None, session_id: str) -> None:
 
 def _commit(
     store: Path, session_id: str, committer: Committer, lock: FileLock | None,
-    running: _Running, vault_root: Path | None,
+    running: _Running, vault_root: Path | None, *, linked: bool = False,
 ) -> None:
     try:
-        _commit_locked(store, session_id, committer, running, vault_root)
+        _commit_locked(store, session_id, committer, running, vault_root, linked=linked)
     except OSError:
         if not (_read_record(store, session_id) or {}).get("arrival"):
             raise
-        # The timer resumes only from what made it to disk, including a running attempt.
+        # The timer resumes from the last durable state.
         log.warning("upload outcome could not be written", exc_info=True)
     finally:
         if lock is not None:  # Synchronous admission holds its lock through the reply snapshot.
@@ -1476,8 +1449,7 @@ def _schedule_reattempt(store: Path, session_id: str, committer: Committer, vaul
     """
     record = _read_record(store, session_id)
     expiry = _expiry_timestamp(record)
-    if record is None or expiry is None or not (
-            record.get("state") == RETRYABLE or record.get("arrival") and record.get("state") in _COMMITTABLE):
+    if expiry is None or record.get("state") not in (_COMMITTABLE if record.get("arrival") else (RETRYABLE,)):
         return
     with _RUNNING_LOCK:
         running = _RUNNING.get(session_id)
@@ -1514,8 +1486,7 @@ def _reattempt(
         running.reattempt_at = 0
     record = _read_record(store, session_id)
     expiry = _expiry_timestamp(record)
-    if record is None or expiry is None or not (
-            record.get("state") == RETRYABLE or record.get("arrival") and record.get("state") in _COMMITTABLE):
+    if expiry is None or record.get("state") not in (_COMMITTABLE if record.get("arrival") else (RETRYABLE,)):
         return
     now = _now()
     if expiry <= now:
@@ -1539,13 +1510,16 @@ def _reattempt(
     contextvars.Context().run(start_commit, Session(store, record, vault_root), committer)
 
 
-def _commit_locked(store: Path, session_id: str, committer: Committer, running: _Running, vault_root: Path | None) -> None:
+def _commit_locked(store: Path, session_id: str, committer: Committer, running: _Running,
+                   vault_root: Path | None, *, linked: bool = False) -> None:
     record = _read_record(store, session_id)
     if record is None or record.get("state") not in _COMMITTABLE:
         return
     part = store / f"{session_id}.part"
     size = _part_size(part)
-    if running.size == size and running.digest is not None:
+    if linked:  # This request just verified the same inode. A copy or restart must hash its own bytes.
+        digest = record["sha256"]
+    elif running.size == size and running.digest is not None:
         digest = running.digest.hexdigest()
     else:
         hasher = hashlib.sha256()
@@ -1555,6 +1529,9 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         digest = hasher.hexdigest()
     if size != int(record["length"]) or not hmac.compare_digest(digest, record["sha256"]):
         _fail(store, record, "UPLOAD_SHA256_MISMATCH", "the bytes received do not match the declared SHA-256", vault_root)
+        return
+    if record.get("arrival") and _expired(record, _now()):
+        _fail(store, record, "UPLOAD_SESSION_EXPIRED", "The waiting copy expired.", vault_root)
         return
     from .mutation_journal import retrying_park
     from .writer_lease import caller_holds_no_request_worker
@@ -1575,6 +1552,9 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         refusal = exc
     else:
         _finish(store, {**record, "state": COMMITTED, "receipt": receipt}, vault_root)
+        return
+    if record.get("kept_as"):
+        _retire(store, record, vault_root)
         return
     # The committer ran outside any request's dispatcher, so the park records itself. A poll retries a parked
     # session and parks it again for the same reason: that is one refusal, not a new one. A new process

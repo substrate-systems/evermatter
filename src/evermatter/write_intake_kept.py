@@ -806,9 +806,8 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         # Only a row that keeps the input takes the attempt's files.
         pins = encoded is not None and bool(attempt.files)
         if pins and pinning is not None:
-            if (owner := _ARRIVAL.get()) is not None and attempt.state == KEPT:
-                owner.record_attempt(candidate=intake_id)
-                attempt = replace(attempt, files=[{**file, "arrival": owner.id} for file in attempt.files])
+            if (owner := arrival_session.get()) is not None and attempt.state == KEPT:
+                owner.end_retries(write_intake.ref_for(intake_id))
             write_intake_pins.place(vault_root, intake_id, attempt.scope, pinning, deadline=deadline)
         declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
         names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
@@ -952,17 +951,7 @@ INPUT_HELD_UNKNOWN = "Your input is kept: Evermatter holds a copy while the outc
 
 
 _WIRE_CALL: ContextVar[tuple[str, str, dict[str, Any]] | None] = ContextVar("exomem_kept_wire_call", default=None)
-_ARRIVAL: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
-
-
-@contextmanager
-def retry_owner(session: Session | None) -> Iterator[None]:
-    """Leave a definite refusal to the caller that holds the file and retries this code."""
-    reset = _ARRIVAL.set(session)
-    try:
-        yield
-    finally:
-        _ARRIVAL.reset(reset)
+arrival_session: ContextVar[Session | None] = ContextVar("arrival_session", default=None)
 
 
 @contextmanager
@@ -1348,15 +1337,15 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
         return None
     refusal = cli_ops.public_refusal(error)
     if refusal is not None and refusal.get("code") == OUTCOME_UNKNOWN:
-        _settle_unknown(vault_root, command, leaf, error, refusal)
+        if arrival_session.get() is None:
+            _settle_unknown(vault_root, command, leaf, error, refusal)
         return None
     if (partial := _partial(error)) is not None:
         return _keep_partial(vault_root, command, leaf, partial)
     if refusal is None or _committed(refusal) is not False or write_intake.refuses_login(error):
         return None
-    # Keep uncertain and partial outcomes above. A second redeemable save here could
-    # race the caller's retry, even if the caller dismissed it immediately afterwards.
-    if (owner := _ARRIVAL.get()) is not None:
+    # A redeemable row could race the session's retry.
+    if (owner := arrival_session.get()) is not None:
         from . import held_uploads, upload_sessions, write_intake_pins
 
         if upload_sessions.retries_itself(str(refusal.get("code"))):

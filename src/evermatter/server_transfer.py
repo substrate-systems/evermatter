@@ -828,36 +828,6 @@ def _commit_session(vault_root: Path, part: Path, record: dict) -> dict:
     return receipt
 
 
-def _arrival_proof(root: Path, name: str, record: dict, reply: dict | None = None) -> dict:
-    """A running attempt can finish from proof or transfer custody. It can never invoke the save."""
-    from . import held_uploads, write_intake, write_intake_kept, write_intake_pins
-
-    status = upload_handoff._status_record(root, name, proof=True)  # noqa: SLF001
-    if recovered := _saved_send_outcome(name, status):
-        if reply:
-            reply["diagnostics"].pop("file", None)
-        return reply or recovered
-    ref = write_intake.ref_for(record["candidate"]) if record.get("candidate") else status.get("kept_as")
-    if ref:
-        custody = write_intake_pins.upload_custody(root, ref)
-        if custody == "kept" and status.get("state") != "not_found":
-            if (status.get("kept_as") != ref or not status.get("redeem")) and not upload_handoff.update_status(
-                    root, name, state="kept", kept_as=ref, redeem=write_intake_kept.redeem_call(ref),
-                    next="The call in redeem saves the kept file."):
-                raise OSError("the kept save could not be published")
-            return reply or {"diagnostics": {"status": name, "save": {"state": "kept", "kept_as": ref}}}
-        if custody == "missing" and record.get("candidate"):
-            record.pop("candidate")
-            record["remedy"] = True
-    if status.get("state") == "held":
-        live = held_uploads.live(root, status["file"]["download_url"])
-        if live and live["hash"] == record["sha256"]:
-            return reply or {"diagnostics": {"status": name, "file": live["file"]}}
-    if record.get("remedy") and reply is None and status["state"] != "not_found":
-        return {}
-    raise upload_sessions.CommitFailed("UPLOAD_STATUS_UNAVAILABLE", "The save has no confirmed outcome yet.", retryable=True)
-
-
 def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     """Hold a verified session's bytes for the issuing session and return the file handle.
 
@@ -875,8 +845,6 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     handoff = record["source_handoff"]
     status = upload_handoff.status_name_of(handoff["ticket_sha256"]) if bound else None
     secret = target.get("hold_secret") or held_uploads.session_secret(record["id"])
-    if record.get("attempt") and (verdict := _arrival_proof(vault_root, status, record)):
-        return verdict
     handle = held_uploads.existing(vault_root, secret)
     try:
         if handle is None:
@@ -894,17 +862,11 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     if status is None:
         return handle
     arrival = upload_sessions.Session(part.parent, record, vault_root) if record.get("arrival") else None
-    if arrival and not record.get("attempt"):
-        arrival.record_attempt()
+    token = write_intake_kept.arrival_session.set(arrival)
     try:
-        if record.get("remedy"):
-            saved = {"diagnostics": {"status": status, "file": handle["file"],
-                     "save": {"state": "failed", "code": record.get("code")},
-                     "next": upload_handoff.redeem_step(handle["lane"])}}
-        elif "save" in target:
-            with write_intake_kept.retry_owner(arrival):
-                saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
-                                               ticket_key=handoff["ticket_sha256"], admitted=bool(arrival))
+        if "save" in target:
+            saved = _save_bound_on_arrival(vault_root, handle, target["save"], status,
+                                           ticket_key=handoff["ticket_sha256"])
         else:
             saved = _save_on_arrival(vault_root, handle, target["destination"],
                                      key=_arrival_key(handoff["ticket_sha256"]),
@@ -914,13 +876,15 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         if not arrival:
             upload_handoff.update_status(vault_root, status, state="unknown", code="UPLOAD_SEND_FAILED")
         raise
+    finally:
+        write_intake_kept.arrival_session.reset(token)
     diagnostics = saved.get("diagnostics") if isinstance(saved, Mapping) else None
     save_reply = saved.get("save") if isinstance(saved, Mapping) else None
     if not isinstance(save_reply, Mapping) and isinstance(diagnostics, Mapping):
         save_reply = diagnostics.get("save")
     # A covered save's kept row is still a retryable save failure: the session parks until its redeem path can finish.
     if (isinstance(save_reply, Mapping) and save_reply.get("state") in ("failed", "kept")
-            and not (record.get("arrival") and save_reply["state"] == "kept")
+            and not record.get("kept_as")
             and upload_sessions.retries_itself(str(save_reply.get("code")))):
         if save_reply.get("state") == "kept":
             # A concurrent redeem may have saved. Leave the arrival state open for the parked session's wait.
@@ -928,16 +892,16 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
             if recovered := _saved_send_outcome(status, current):
                 return _held_session_recovery(vault_root, target, recovered)
         if arrival:
-            record.pop("attempt", None)
             held_uploads.release_arrival(vault_root, secret)
         raise upload_sessions.CommitFailed(
             str(save_reply["code"]), str(save_reply.get("reason") or "the save could not be preserved yet"),
             retryable=True)
-    if arrival and save_reply and save_reply["state"] == "failed":
-        arrival.record_attempt(remedy=True)
+    if arrival and save_reply and save_reply["state"] == "unknown":
+        record["uncertain"] = True
+        raise upload_sessions.CommitFailed("UPLOAD_STATUS_UNAVAILABLE", upload_handoff.SENT_UNKNOWN, retryable=True)
+    if arrival and save_reply and save_reply["state"] in ("failed", "kept"):
+        return saved  # Publish a manual remedy only after retries have durably ended.
     recovered = _record_send_outcome(vault_root, status, 201, saved)
-    if arrival:
-        return _arrival_proof(vault_root, status, record, recovered or saved)
     return _held_session_recovery(vault_root, target, recovered) if recovered else saved
 
 
@@ -1724,7 +1688,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
     if status == 201 and ("save" in ticket or recovered is not None):
         body = await run_in_threadpool(
             _project_saved_receipt, vault_root, ticket["principal"], body, title_requested=title_requested,
-            recheck=recovered is not None,
+            recheck=recovered is not None or bool(ticket.get("admitted")),
         )
     if status == 201 and "save" in ticket:
         body = _saved_answer(body)
@@ -2323,21 +2287,20 @@ def _arrival_key(ticket_key: str) -> str:
     return _ARRIVAL_KEY_PREFIX + ticket_key
 
 
-def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str,
-                           admitted: bool = False) -> dict:
+def _save_bound_on_arrival(vault_root: Path, held: dict, save: dict, name: str, *, ticket_key: str) -> dict:
     """Run the save a bound ticket carries on its just-held file; the reply leads with one plain sentence."""
-    from . import held_uploads
+    from . import held_uploads, write_intake_kept
     from .client_artifacts import reused_copy
 
+    admitted = write_intake_kept.arrival_session.get() is not None
     key, remember = _arrival_key(ticket_key), _remembering(vault_root, name)
     if save["command"] == "preserve_artifacts":
         row = _save_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     else:
         row = _save_source_on_arrival(vault_root, held, save["arguments"], key=key, remember=remember)
     refusal = row.get("save")
-    if refusal is not None and refusal.get("state") in ("failed", "unknown") and row.get("file"):
-        if (found := upload_handoff.reused_save(vault_root, name)) is not None:
-            # The save found the file already saved and spent the hold; only its reply was lost.
+    if refusal is not None and (admitted or refusal.get("state") in ("failed", "unknown") and row.get("file")):
+        if (found := upload_handoff.recovered_save(vault_root, name, committed=admitted)) is not None:
             row, refusal = found, None
         elif not admitted and refusal["state"] == "failed" and held_uploads.live(vault_root, row["file"]["download_url"]) is None:
             # A save that wrote nothing leaves its hold; a spent hold means the file went where no reply says.

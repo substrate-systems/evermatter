@@ -8334,6 +8334,9 @@ class LeaseManager:
             # A call that the intake can keep ends its own unknown terminal unless an intake row holds it.
             from . import write_intake_kept
 
+            # Only a person resending can accept the risk of a second copy.
+            if write_intake_kept.arrival_session.get() is not None:
+                return _mutation_outcome_unknown_error()
             captured = kept_capture
             if runs_through_claim:
                 captured = write_intake_kept.capture(receipt_vault_root, command, received_kwargs, settling=True)

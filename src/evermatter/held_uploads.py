@@ -605,15 +605,17 @@ def _handle(record: dict, secret: str, key: str) -> dict:
     }
 
 
-def link_arrival(vault_root: Path, secret: str, part: Path) -> None:
+def link_arrival(vault_root: Path, secret: str, part: Path) -> bool:
     """The caller holds the session and allocation locks through publication."""
     payload = _store(vault_root) / f"{_key(secret)}.bin"
-    if not _linked(payload, part):
+    linked = _linked(payload, part)
+    if not linked:
         with payload.open("rb") as source, part.open("xb") as target:
             shutil.copyfileobj(source, target, _CHUNK)
     with part.open("r+b") as durable:
         os.fsync(durable.fileno())
     private_state.sync_directory(part.parent)
+    return linked
 
 
 def release_arrival(vault_root: Path, secret: str) -> None:

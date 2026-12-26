@@ -7,7 +7,7 @@ The one-step upload change requires a manual remedy for every refused Source sav
 ## What Changes
 
 - Admit the complete Source or Evidence file before attempting the save on its ticket. Use the same session lock on arrival, on a timer and after a restart.
-- Check the evidence for an interrupted attempt without repeating the save. Let the sender cancel the waiting copy by its status name.
+- Repeat an interrupted call under its original key. Never replace an unknown claim automatically. Let the sender cancel the waiting copy by its status name.
 - Tell the sender and anyone checking the upload when automatic retries end. Keep the existing way to save the file if the service cannot take over.
 
 ## Capabilities
@@ -18,4 +18,4 @@ The one-step upload change requires a manual remedy for every refused Source sav
 
 ## Impact
 
-The personal server and Cloud cell share the ticket receiver. The upload session alone retries for up to 24 hours. A personal server rechecks the issuing login. A Cloud cell checks its stored binding and current access. Each login has a separate limit for files that have already arrived.
+The personal server and Cloud cell share the ticket receiver. The upload session alone retries for up to 23 hours. A personal server rechecks the issuing login. A Cloud cell checks its stored binding and current access. Each login has a separate limit for files that have already arrived.

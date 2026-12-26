@@ -254,19 +254,22 @@ def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | 
         # A terminal write waits for the lock until it lands; a non-terminal write may skip after the short wait.
         # The lock covers one small read and write, so the wait is short; a stuck holder would pin this thread.
         with FileLock(store / ".lock", timeout=-1 if terminal else _STATUS_LOCK_SECONDS):
-            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            try:
+                record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                # A later redemption can still settle the session after the original ticket expired.
+                if not (session := upload_sessions.arrival_record(vault_root, name)):
+                    return None
+                record = {"binding": session["binding"], "expires": session["expires"]}
             if not isinstance(record, dict):
                 return None
             changed = change(record)
             # A redeem may save while the arrival is still publishing its earlier refusal.
             if changed is None or (record.get("state") == "saved" and changed.get("state") != "saved"):
                 return record
-            durable = terminal and bool(record.get("save_bound"))
-            private_state.write_record(store, name, changed, temp_suffix=".part", durable=durable)
-            if durable:
-                private_state.sync_directory(store)
+            private_state.write_record(store, name, changed, temp_suffix=".part")
             return changed
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, upload_sessions.SessionError):
         return None
 
 
@@ -366,7 +369,7 @@ def _merged(record: dict, fields: Mapping[str, object]) -> dict | None:
     return changed
 
 
-def extend_status(vault_root: Path, name: str, until: float) -> None:
+def extend_status(vault_root: Path, name: str, until: float) -> bool:
     """Mark the opened parts session as arriving and keep its status through `until`."""
     def extend(record: dict) -> dict | None:
         state = record.get("state")
@@ -377,21 +380,16 @@ def extend_status(vault_root: Path, name: str, until: float) -> None:
             return {**record, "expires": until}
         return None
 
-    _change_status(vault_root, name, extend)
+    return _change_status(vault_root, name, extend) is not None
 
 
-def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str, interrupted: bool = False) -> None:
+def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: str) -> None:
     """Settle a status that still reads arriving or waiting when its parts session ends.
 
     If the save kept the file in intake, the pin survives the session and its reference stays available.
     """
     def settled(record: dict) -> dict | None:
-        if interrupted:
-            terminal, committed, _, _ = _replayed(record)
-            if terminal or committed:
-                return _merged(record, {"state": "saved", "receipt": _first_row(terminal) if terminal else "pending"})
-            record = {key: value for key, value in record.items() if key not in _UNSAVED_FIELDS}
-        elif record.get("state") not in (*_UNSETTLED, "not_received"):
+        if record.get("state") not in (*_UNSETTLED, "not_received"):
             return None
         kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         if isinstance(kept.get("kept_as"), str):
@@ -399,6 +397,46 @@ def end_arrival(vault_root: Path, name: str, *, state: str, code: str, reason: s
         return {**kept, "state": state, "code": code, "reason": reason}
 
     _change_status(vault_root, name, settled, terminal=True)
+
+
+def release_remedy(root: Path, session: dict, part: Path) -> bool:
+    """Finish a permanent refusal under the session lock. Only a released hold needs the private bytes."""
+    from . import write_intake_kept, write_intake_pins
+
+    details = session.get("receipt", {}).get("diagnostics", {})
+    save = details.get("save", {})
+    ref = session.get("kept_as") or save.get("kept_as")
+    if "receipt" in details or not (ref or details.get("file")):
+        return False
+    name, target = session["source_handoff"]["status"], session["target"]
+    # A redeem can finish as soon as the row commits, even before its publication hook.
+    custody = write_intake_pins.upload_custody(root, ref) if ref else "missing"
+    if custody == "missing" and part.exists():
+        with held_uploads.job_binding(session["binding"]):
+            try:
+                handle = held_uploads.existing(root, target["hold_secret"]) or held_uploads.hold_verified_file(
+                    root, part, sha256=session["sha256"], lane=target["lane"], filename=target["filename"],
+                    content_type=target["content_type"], max_bytes=held_uploads.hold_limit(session=True),
+                    secret=target["hold_secret"], status=name, part_sent=True)
+            except held_uploads.HeldUploadError as error:
+                raise OSError("the session still owns the file") from error
+        fields = {"state": "held", "file": handle["file"], "next": redeem_step(target["lane"]),
+                  "hold_expires": datetime.fromisoformat(handle["expires_at"]).timestamp()}
+    elif custody == "kept":
+        fields = {"state": "kept", "kept_as": ref, "redeem": write_intake_kept.redeem_call(ref),
+                  "next": "the call in `redeem` saves the kept file"}
+    else:
+        fields = session.get("remedy", {"state": "unknown", "next": _READ_AGAIN})
+    published = update_status(root, name, **fields, code=save.get("code"), expires=session["expires"])
+    if published and published["state"] == "saved":
+        session["receipt"] = {"outcome": "Saved the file.", "diagnostics": {"status": name, "receipt": published["receipt"]}}
+        fields = {"state": "saved"}
+    elif custody == "unknown":
+        raise OSError("the kept save cannot be checked yet")
+    if session.get("remedy") != fields:
+        session["remedy"] = fields
+        upload_sessions._write_record(part.parent, session)  # noqa: SLF001 - durably transfer custody before unlink
+    return fields["state"] == "held"
 
 
 def arrival_wait(expires: float) -> str:
@@ -449,9 +487,12 @@ def remember_save(vault_root: Path, name: str, *, key: str, digest: str, expires
 def mark_saved(vault_root: Path, name: str, receipt: Mapping[str, Any]) -> None:
     """Say on a status record that a save of its held file stored it, by whichever call redeemed the hold.
 
-    A status still in its arrival is left to the arrival, which records its own fuller receipt.
+    A redemption can beat publication of its remedy. A running arrival records its own fuller receipt.
     """
-    _change_status(vault_root, name, lambda record: None if record.get("state") == "arriving" else _merged(
+    _change_status(vault_root, name, lambda record: None if (
+        record.get("state") == "arriving"
+        and (upload_sessions.arrival_record(vault_root, name) or {}).get("state") != upload_sessions.COMMITTED
+    ) else _merged(
         {key: value for key, value in record.items() if key not in ("code", "reason")},
         {"state": "saved", "receipt": dict(receipt)}), terminal=True)
 
@@ -551,13 +592,15 @@ def _status_outcome(status: Mapping[str, Any], title: str | None) -> str:
         return "Not kept: this upload expired before a file arrived."
     if state == "not_found":
         return "Not known: no upload with this status is readable here."
+    if state == "unknown" and reason:
+        return reason + "."
     if status.get("next") == _SAVE_AGAIN:
         return "Not known yet: save the file again; if it is already kept, that save says so."
     # `unknown` that can still change, and a save of a held file that is still running.
     return "Not known yet: check again shortly."
 
 
-def _status_record(vault_root: Path, name: object, *, proof: bool = False) -> dict:
+def _status_record(vault_root: Path, name: object) -> dict:
     """The bound session's view of one upload ticket's state, or the one shared not-found answer.
 
     Unknown, expired and other sessions' records answer identically, so a foreign session learns
@@ -575,20 +618,11 @@ def _status_record(vault_root: Path, name: object, *, proof: bool = False) -> di
         with contextlib.suppress(OSError, ValueError):
             store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
             record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        if not proof and (session := upload_sessions.arrival_record(vault_root, name)):
-            if session["binding"] != held_uploads.principal_binding(principal.effective_principal()):
-                return answer
-            # A saved receipt is ready at the terminal write. Holds and pins stay private until retirement.
-            if session["state"] in (upload_sessions.COMMITTED, upload_sessions.FAILED):
-                if record.get("state") != "saved":
-                    return {"status": name, "state": "unknown", "next": _READ_AGAIN}
-            elif session.get("attempt"):
-                return {"status": name, "state": "unknown", "next": _READ_AGAIN,
-                        "cancel": "To discard the waiting copy, pass this status name to cancel_uploads in uploads."}
-            elif session["state"] == upload_sessions.RETRYABLE:
-                return {"status": name, "state": "waiting", "retry_until": session["expires"]}
-            else:
-                return {"status": name, "state": "arriving"}
+        session = None
+        with contextlib.suppress(OSError, upload_sessions.SessionError):
+            session = upload_sessions.arrival_record(vault_root, name)
+        if session:
+            record = _arrival_status(session, record if record.get("binding") == session["binding"] else {})
         if float(record.get("expires", 0)) <= _now():
             # The serving sweep checks expiry under the status lock before it removes a record.
             return answer
@@ -598,7 +632,7 @@ def _status_record(vault_root: Path, name: object, *, proof: bool = False) -> di
             # An unused ticket past its expiry can no longer be sent: say so, not "not yet".
             if record.get("state") == "not_received" and float(record.get("ticket_expires", 0)) <= _now():
                 return {"status": name, "state": "expired"}
-            settled = _settled(vault_root, record)
+            settled = {} if session and record["state"] == "unknown" else _settled(vault_root, record)
             if settled.get("state", record.get("state")) != record.get("state"):
                 # The record's code and reason described the state the settle replaced.
                 record = {key: value for key, value in record.items() if key not in ("code", "reason")}
@@ -616,9 +650,36 @@ def _status_record(vault_root: Path, name: object, *, proof: bool = False) -> di
                 answer["hold_until"] = datetime.fromtimestamp(
                     float(record["hold_expires"]), UTC).isoformat(timespec="seconds")
             return answer
-    except (OSError, ValueError, TypeError, AttributeError, upload_sessions.SessionError):
+    except (OSError, ValueError, TypeError, AttributeError):
         pass
     return answer
+
+
+def _arrival_status(session: dict, ticket: dict) -> dict:
+    """The session owns the outcome. A later redemption can advance its remedy."""
+    state = session["state"]
+    receipt = session.get("receipt", {}).get("diagnostics", {}).get("receipt")
+    base = {"binding": session["binding"], "expires": session["expires"]}
+    if receipt is not None:
+        return {**base, "state": "saved", "receipt": receipt, "replay": ticket.get("replay", [])}
+    if ticket.get("state") == "saved":
+        return {**ticket, **base}
+    if state == upload_sessions.COMMITTED:
+        remedy = session.get("remedy", {})
+        if not session.get("retired") and remedy.get("state") != "kept":
+            return {**base, "state": "unknown", "next": _READ_AGAIN}
+        if ticket.get("state") in ("held", "kept", _REDEEMING):
+            return {**ticket, **base}
+        return {**base, **remedy}
+    if state == upload_sessions.FAILED:
+        if session.get("uncertain"):
+            return {**base, "state": "unknown", "code": session["code"],
+                    "reason": "It may not have been saved; look for it before you send it again."}
+        return {**base, "state": "failed", "code": session["code"], "reason": session["reason"]}
+    if session.get("uncertain") or state != upload_sessions.RETRYABLE:
+        return {**base, "state": "unknown", "next": _READ_AGAIN,
+                "cancel": "To discard the waiting copy, pass this status name to cancel_uploads in uploads."}
+    return {**base, "state": "waiting", "retry_until": session["expires"]}
 
 
 def _expired_pin_status(vault_root: Path, record: dict) -> dict:
@@ -685,12 +746,8 @@ def _first_row(terminal: Mapping[str, Any]) -> dict:
     return receipt
 
 
-def reused_save(vault_root: Path, name: str) -> dict | None:
-    """The receipt of status `name`'s arrival save when that save found its file already saved, else None.
-
-    That save wrote nothing and spent its hold, so a send whose reply was withheld names the page that keeps the
-    file. The receipt comes from the save's own replay record, never from a lookup by the file's bytes.
-    """
+def recovered_save(vault_root: Path, name: str, *, committed: bool) -> dict | None:
+    """Recover a reuse or confirmed session receipt from the original claim, never a lookup by bytes."""
     from . import mutation_terminal
 
     try:
@@ -699,7 +756,7 @@ def reused_save(vault_root: Path, name: str) -> dict | None:
     except (OSError, ValueError):
         return None
     terminal = _replayed(record)[0] if isinstance(record, dict) else None
-    if terminal is None or not mutation_terminal.is_reused_capture(terminal["leaf_result"]):
+    if terminal is None or not (committed or mutation_terminal.is_reused_capture(terminal["leaf_result"])):
         return None
     return _first_row(terminal) or None
 
