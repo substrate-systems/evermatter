@@ -686,7 +686,7 @@ pub(super) mod tests {
             let held = params![path, 3, hex_digest(text.as_bytes()), text.as_bytes()];
             store.execute("INSERT INTO store_pages VALUES (?1, ?2, ?3, ?4, NULL)", held).unwrap();
         }
-        images(&store, &plan(writes)).map(|images| images.len())
+        images(&store, &Plan { collection_free, ..plan(writes) }).map(|images| images.len())
     }
 
     pub fn plan(writes: Vec<Write>) -> Plan {
@@ -700,7 +700,7 @@ pub(super) mod tests {
             meta: Vec::new(),
             records: None,
             derived: None,
-            collection_free,
+            collection_free: true,
             intents: Vec::new(),
             finish: Box::new(|_| J::Null),
         }

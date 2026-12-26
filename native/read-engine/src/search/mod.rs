@@ -641,7 +641,7 @@ fn ranked<T>(
     };
     if apart {
         let rows = matrix::exact(meaning.sidecar, meaning.query, near.clone(), control)?;
-        return answer(Lane::new(&rows, |_| false, *most, depth));
+        return answer(Lane::new(&rows, *most, depth));
     }
     // A filter that most pages pass leaves more rows to read than any other step of a search, and a hit is seldom far
     // down among them. So the first rows are read alone, and all of them only when the reply depends on the others.

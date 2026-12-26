@@ -268,7 +268,7 @@ fn place(
         require(naming.is_plain(&planned), ArgsUnported)?;
         return Ok(Named { stem: planned.clone(), slug: planned, warning: None });
     }
-    naming.free(store, names.names(), folder, &call.name, |path| holds_name(vault, store, path))
+    naming.free(store, names.names(), folder, "", &call.name, |path| holds_name(vault, store, path))
 }
 
 /// A link that the caller asks for, as the page writes it.
