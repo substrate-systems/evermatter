@@ -71,6 +71,7 @@ from .vault import (
     content_hash,
     find_inbound_wikilinks_many,
     folder_split_warnings,
+    hidden_folder_notices,
     in_append_only_tree,
     in_curated_tree,
     kept_name_refusal,
@@ -1747,7 +1748,7 @@ def _move_file_local(
         if referrer_visible is None or referrer_visible(rel)
     ]
 
-    warnings: list[str] = folder_split_warnings(vault_root, new_abs.parent)
+    warnings: list[str] = [*folder_split_warnings(vault_root, new_abs.parent), *hidden_folder_notices(new_rel)]
     if mention_lookup is not None and not mention_lookup.complete:
         warnings.append(path_mentions.NOT_CHECKED)
     unimported = {link.path for item in stored_checks.values() for link in item.unimported}

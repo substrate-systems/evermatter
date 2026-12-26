@@ -7,6 +7,7 @@ both beside the real page, here in a file-mode vault; ``test_hidden_folders_in_s
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -16,6 +17,7 @@ import numpy as np
 import pytest
 
 from evermatter import (
+    create_file,
     embeddings,
     epistemic_graph,
     file_watcher,
@@ -26,6 +28,7 @@ from evermatter import (
     index_sync,
     lexstore,
     memory_refs,
+    move_file,
     recall_policy,
     reconcile,
     semantic_contract,
@@ -38,7 +41,7 @@ PAGE = KB + "Skills/knot-tying/SKILL.md"
 COPY = KB + "Skills/.tool-backups/old-skill/SKILL.md"
 NOTE_COPY = KB + "Notes/.tool-backups/Rope.md"
 SOURCE = KB + "Sources/Articles/Harbour Survey.md"
-PART = KB + "Sources/Articles/.Harbour Survey.parts/part-2.md"
+PART = KB + "Sources/Articles/.Harbour Survey.parts/part-02.md"
 OUTSIDE_COPY = ".tool-backups/Rope.md"
 FOREIGN = (COPY, NOTE_COPY)
 
@@ -52,8 +55,15 @@ TEXTS = {
         "---\ntitle: Rope\ntype: note\nexomem_id: 7f3c1d52-6f0e-4b7a-9a55-0c3f5a1b2c3d\n---\n# Rope\n\n"
         "A marlinspike opens the strands.\n\n- [fact] The marlinspike is steel. ^m2\n"
     ),
-    SOURCE: "---\ntitle: Harbour Survey\ntype: source\n---\n# Harbour Survey\n\nThe first part of the survey.\n",
-    PART: "---\ntitle: Harbour Survey, part 2\ntype: source\n---\n\nThe quernstone lies past the breakwater.\n",
+    SOURCE: (
+        "---\ntitle: Harbour Survey\ntype: source\nextraction_parts: 2\n"
+        "next_part: .Harbour Survey.parts/part-02.md\n---\n# Harbour Survey\n\n"
+        "## Extracted text\n\nThe first part of the survey.\n"
+    ),
+    PART: (
+        "---\ntitle: \"Part 2 of 2: Harbour Survey\"\ntype: source\npart_of: ../Harbour Survey.md\npart: 2\nparts: 2\n"
+        "---\n\n# Part 2 of 2: Harbour Survey\n\n## Extracted text\n\nThe quernstone lies past the breakwater.\n"
+    ),
 }
 
 
@@ -98,8 +108,37 @@ def vector_paths(root: Path) -> set[str]:
     return paths_in(index_paths.sidecar_path(root), "chunks", "file_path")
 
 
+def search(root: Path, query: str, scope: str = "kb") -> list:
+    return find.find(root, query=query, mode="keyword", graph=False, scope=scope)
+
+
 def found(root: Path, query: str, scope: str = "kb") -> set[str]:
-    return {hit.path for hit in find.find(root, query=query, mode="keyword", graph=False, scope=scope)}
+    return {hit.path for hit in search(root, query, scope)}
+
+
+def assert_the_part_is_found(root: Path, scope: str = "kb") -> None:
+    """The words of a part page lead to its Source, with the part as the matched passage."""
+    (hit,) = search(root, "quernstone", scope)
+    assert (hit.path, hit.matched_part) == (SOURCE, 2) and "quernstone" in hit.passage["text"]
+
+
+def save_page(root: Path, path: str):
+    return create_file.create_file(
+        root, path=path, content="# Splice\n\n## Observations\n\n- [constraint] Tuck each strand twice.\n",
+        frontmatter={"type": "insight", "title": "Splice", "status": "active"}, today=dt.date(2026, 5, 24),
+        relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
+    )
+
+
+def assert_a_save_says_that_search_leaves_the_page_out(root: Path) -> None:
+    hidden, plain = KB + "Notes/.tool-backups/Splice.md", KB + "Notes/Insights/Splice.md"
+
+    result = save_page(root, hidden)
+
+    assert (root / hidden).is_file(), "the save succeeds"
+    assert result.warnings.count(vault_module.HIDDEN_FOLDER_NOTICE) == 1
+    assert found(root, "strand") == set()
+    assert vault_module.HIDDEN_FOLDER_NOTICE not in save_page(root, plain).warnings
 
 
 @pytest.fixture
@@ -144,7 +183,7 @@ def test_file_mode_search_finds_the_part_page_and_not_the_foreign_copy(filed: Pa
     outside.write_text(TEXTS[NOTE_COPY], encoding="utf-8")
     assert lexstore.get_store(filed).rebuild_atomic()
 
-    assert found(filed, "quernstone", scope) == {PART}
+    assert_the_part_is_found(filed, scope)
     assert found(filed, "marlinspike", scope) == set()
     assert PAGE in found(filed, "bowline", scope)
 
@@ -191,31 +230,88 @@ def test_a_write_fan_out_below_a_foreign_folder_indexes_nothing(filed: Path) -> 
     assert COPY not in paths_in(lexstore.lexical_path(filed), "pages")
 
 
-def test_a_file_mode_reconcile_drops_the_rows_of_the_release_before(filed: Path) -> None:
+def indexed(root: Path) -> dict[str, set[str]]:
+    """The pages that each file-mode index names."""
+    lexical = lexstore.lexical_path(root)
+    return {
+        "pages": paths_in(lexical, "pages"),
+        "semantic_units": paths_in(lexical, "semantic_units", "parent_path"),
+        "identities": paths_in(memory_refs.ReferenceIndex(root).path, "identities"),
+        "chunks": vector_paths(root),
+    }
+
+
+def index_as_the_release_before(root: Path) -> None:
     """Words, page list, units, identities and vectors, each indexed while the folder was entered."""
-    with before_the_rule(filed):
-        assert lexstore.get_store(filed).rebuild_atomic()
-        memory_refs.ReferenceIndex(filed).rebuild_all()
-        add_vectors(filed, PAGE, PART, *FOREIGN)
-        lexical, references = lexstore.lexical_path(filed), memory_refs.ReferenceIndex(filed).path
-        assert set(FOREIGN) <= paths_in(lexical, "pages")
-        assert set(FOREIGN) <= paths_in(lexical, "semantic_units", "parent_path")
-        assert set(FOREIGN) <= paths_in(references, "identities")
-        assert set(FOREIGN) <= vector_paths(filed)
-        assert set(FOREIGN) <= found(filed, "marlinspike")
+    with before_the_rule(root):
+        assert lexstore.get_store(root).rebuild_atomic()
+        memory_refs.ReferenceIndex(root).rebuild_all()
+        add_vectors(root, PAGE, PART, *FOREIGN)
+        assert all(set(FOREIGN) <= rows for rows in indexed(root).values())
+        assert set(FOREIGN) <= found(root, "marlinspike")
+
+
+def assert_only_the_real_pages_are_indexed(root: Path) -> None:
+    rows = indexed(root)
+    assert not {table for table, paths in rows.items() if paths & set(FOREIGN)}
+    assert all({PAGE, PART} <= rows[table] for table in ("pages", "identities", "chunks"))
+    assert found(root, "marlinspike") == set()
+    assert_the_part_is_found(root)
+    assert all((root / rel).read_text(encoding="utf-8") == TEXTS[rel] for rel in FOREIGN), "the files stay"
+
+
+def test_a_file_mode_reconcile_drops_the_rows_of_the_release_before(filed: Path) -> None:
+    index_as_the_release_before(filed)
 
     reconcile.reconcile(filed)
 
-    kept = {PAGE, PART}
-    pages = paths_in(lexical, "pages")
-    assert kept <= pages and not pages & set(FOREIGN)
-    assert not paths_in(lexical, "semantic_units", "parent_path") & set(FOREIGN)
-    identities = paths_in(references, "identities")
-    assert kept <= identities and not identities & set(FOREIGN)
-    vectors = vector_paths(filed)
-    assert kept <= vectors and not vectors & set(FOREIGN)
-    assert found(filed, "marlinspike") == set() and found(filed, "quernstone") == {PART}
-    assert all((filed / rel).read_text(encoding="utf-8") == TEXTS[rel] for rel in FOREIGN), "the files stay"
+    assert_only_the_real_pages_are_indexed(filed)
+
+
+def test_the_file_mode_watcher_drops_the_rows_of_the_release_before(filed: Path) -> None:
+    """Nobody runs an operation: the running service asks its indexes, and stops asking when they hold none."""
+    index_as_the_release_before(filed)
+    graph = epistemic_graph.sidecar_path(filed)
+    with before_the_rule(filed):
+        epistemic_graph.EpistemicGraphIndex(filed).rebuild_all()
+        assert set(FOREIGN) <= paths_in(graph, "graph_nodes")
+    watcher = file_watcher.FileWatcher(filed)
+    asked: list[bool] = []
+    drop = index_sync.drop_hidden_folder_rows
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(index_sync, "drop_hidden_folder_rows", lambda root: asked.append(drop(root)) or asked[-1])
+        assert watcher._reconcile_once(seed=True)
+        for _ in range(3):
+            watcher._reconcile_once(seed=False)
+
+    assert asked == [False, True]
+    assert not paths_in(graph, "graph_nodes") & set(FOREIGN)
+    assert_only_the_real_pages_are_indexed(filed)
+
+
+def test_a_save_below_a_hidden_folder_says_that_search_leaves_it_out(filed: Path) -> None:
+    assert_a_save_says_that_search_leaves_the_page_out(filed)
+
+
+def test_a_move_below_a_hidden_folder_says_that_search_leaves_it_out(filed: Path) -> None:
+    old_path, new_path = KB + "Notes/Insights/Splice.md", KB + "Notes/.tool-backups/Splice.md"
+    save_page(filed, old_path)
+
+    moved = move_file.move_file(filed, old_path=old_path, new_path=new_path)
+
+    assert vault_module.HIDDEN_FOLDER_NOTICE in moved.warnings
+
+
+def test_a_media_event_below_a_hidden_folder_starts_no_media_work(filed: Path) -> None:
+    watcher = file_watcher.FileWatcher(filed)
+    for folder in ("Notes/.tool-backups", "Notes"):
+        recording = filed / KB / folder / "memo.m4a"
+        recording.parent.mkdir(parents=True, exist_ok=True)
+        recording.write_bytes(b"sound")
+        watcher._record(recording, deleted=False)
+
+    assert [Path(path).relative_to(filed).as_posix() for path in watcher._pending_media] == [KB + "Notes/memo.m4a"]
 
 
 def test_a_file_mode_reconcile_drops_the_graph_rows_of_the_release_before(filed: Path) -> None:
@@ -231,8 +327,8 @@ def test_a_file_mode_reconcile_drops_the_graph_rows_of_the_release_before(filed:
     assert {PAGE, PART} <= nodes and not nodes & set(FOREIGN)
 
 
-def test_a_row_of_a_foreign_copy_is_no_answer_before_a_reconcile_drops_it(filed: Path) -> None:
-    """The rows of the release before wait for a reconcile; no read serves them in the meantime."""
+def test_a_row_of_a_foreign_copy_is_no_answer_before_the_watcher_drops_it(filed: Path) -> None:
+    """The rows of the release before wait for the watcher's pass; no read serves them in the meantime."""
     with before_the_rule(filed):
         assert lexstore.get_store(filed).rebuild_atomic()
     assert set(FOREIGN) <= paths_in(lexstore.lexical_path(filed), "pages")

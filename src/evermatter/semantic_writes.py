@@ -1120,14 +1120,14 @@ class CreationCommit:
     ignored_review_fields: tuple[str, ...] = ()
     #: The hash of the page as this commit wrote it, as `ExistingCommit.after_hash` is for an edit.
     after_hash: str | None = None
-    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
-    not_a_skill: bool = False
+    #: What the receipt says about the page that this commit wrote (`_page_notices`).
+    page_notices: tuple[str, ...] = ()
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and the page's notices."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *self.page_notices]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1298,14 +1298,14 @@ class ExistingCommit:
     after_hash: str | None = None
     #: Review fields the commit dropped because the page takes no relation review.
     ignored_review_fields: tuple[str, ...] = ()
-    #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
-    not_a_skill: bool = False
+    #: What the receipt says about the page that this commit wrote (`_page_notices`).
+    page_notices: tuple[str, ...] = ()
     #: Where the request worker puts the advice it computes for this commit (`write_advice`).
     advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
-        """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
-        return [*relation_review.review_field_warnings(self.ignored_review_fields), *_not_a_skill_warning(self)]
+        """What a commit adds to its receipt's warnings: the review fields it dropped, and the page's notices."""
+        return [*relation_review.review_field_warnings(self.ignored_review_fields), *self.page_notices]
 
     def as_dict(self) -> dict[str, Any]:
         value = {
@@ -1406,13 +1406,10 @@ class MovePreflight:
         }
 
 
-def _not_a_skill_warning(commit: CreationCommit | ExistingCommit) -> list[str]:
-    return [vault_skills.NOT_A_SKILL] if commit.not_a_skill else []
-
-
-def _leaves_no_skill(state: Any) -> bool:
-    """Whether the page `state` describes is a `SKILL.md` page without the fields that make it a skill."""
-    return vault_skills.is_skill_file(state.path) and vault_skills.recognise(state.path, state.frontmatter) is None
+def _page_notices(state: Any) -> tuple[str, ...]:
+    """What a receipt says about the page `state` describes: a `SKILL.md` page that is no skill, a page no search finds."""
+    no_skill = vault_skills.is_skill_file(state.path) and vault_skills.recognise(state.path, state.frontmatter) is None
+    return (*((vault_skills.NOT_A_SKILL,) if no_skill else ()), *vault.hidden_folder_notices(state.path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -3937,7 +3934,7 @@ def commit_existing(
         return replace(
             committed,
             ignored_review_fields=preflight.ignored_review_fields,
-            not_a_skill=_leaves_no_skill(preflight.after),
+            page_notices=_page_notices(preflight.after),
             relation_advisory_context=_relation_advisory_context(vault_root, preflight.after),
             advice_slot=collector.defer(advice),
         )
@@ -3974,7 +3971,7 @@ def commit_existing(
     return replace(
         committed,
         ignored_review_fields=preflight.ignored_review_fields,
-        not_a_skill=_leaves_no_skill(preflight.after),
+        page_notices=_page_notices(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,
@@ -6585,7 +6582,7 @@ def _creation_post_commit(
         return replace(
             committed,
             after_hash=vault.content_hash(preflight.source),
-            not_a_skill=_leaves_no_skill(preflight.semantic_state),
+            page_notices=_page_notices(preflight.semantic_state),
             relation_advisory_context=_relation_advisory_context(vault_root, preflight.semantic_state),
             vocabulary_resolution=(
                 preflight.vocabulary_binding.as_dict()
@@ -6627,7 +6624,7 @@ def _creation_post_commit(
     return replace(
         committed,
         after_hash=vault.content_hash(preflight.source),
-        not_a_skill=_leaves_no_skill(preflight.semantic_state),
+        page_notices=_page_notices(preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,

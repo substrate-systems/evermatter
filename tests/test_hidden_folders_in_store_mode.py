@@ -17,6 +17,8 @@ from test_hidden_folders_stay_out_of_search import (
     NOTE_COPY,
     PART,
     add_vectors,
+    assert_a_save_says_that_search_leaves_the_page_out,
+    assert_the_part_is_found,
     before_the_rule,
     found,
     vector_paths,
@@ -24,7 +26,7 @@ from test_hidden_folders_stay_out_of_search import (
 )
 from test_managed_collections_migration import coordinator_url as coordinator_url
 
-from evermatter import memory_refs, reconcile
+from evermatter import file_watcher, memory_refs, reconcile
 from evermatter.vault_store import importer
 
 TABLES = (
@@ -61,7 +63,7 @@ def test_store_mode_search_finds_the_part_page_and_not_the_foreign_copy(
 
     pages = store_paths(copied, "pages")
     assert PART in pages and not pages & set(FOREIGN)
-    assert found(copied, "quernstone") == {PART}
+    assert_the_part_is_found(copied)
     assert found(copied, "marlinspike") == set()
 
 
@@ -93,7 +95,8 @@ def test_a_store_mode_row_of_a_foreign_copy_is_no_answer_before_a_sweep_drops_it
         importing.sweep()
     assert set(FOREIGN) <= store_paths(copied, "pages")
 
-    assert found(copied, "marlinspike") == set() and found(copied, "quernstone") == {PART}
+    assert found(copied, "marlinspike") == set()
+    assert_the_part_is_found(copied)
 
 
 @pytest.mark.parametrize("by_event", [False, True], ids=["sweep", "event"])
@@ -113,7 +116,8 @@ def test_a_store_mode_sweep_drops_the_rows_of_the_release_before(
     for table, column in TABLES:
         assert not store_paths(copied, table, column) & set(FOREIGN), table
     assert PART in store_paths(copied, "pages") and PART in store_paths(copied, "identities")
-    assert found(copied, "marlinspike") == set() and found(copied, "quernstone") == {PART}
+    assert found(copied, "marlinspike") == set()
+    assert_the_part_is_found(copied)
     assert importing.sweep().settled == 0, "the next sweep has nothing left to drop"
     assert all((copied / rel).is_file() for rel in FOREIGN), "the files stay"
 
@@ -127,3 +131,27 @@ def test_a_store_mode_reconcile_drops_the_vectors_of_the_release_before(served: 
 
     vectors = vector_paths(served)
     assert PART in vectors and not vectors & set(FOREIGN)
+
+
+def test_the_store_mode_watcher_drops_the_rows_of_the_release_before(
+    copied: Path, importing: importer.Importer
+) -> None:
+    """The comparison drops the store's rows, and the same pass drops the vectors that lie beside the store."""
+    with before_the_rule(copied):
+        importing.sweep()
+        add_vectors(copied, PART, *FOREIGN)
+        assert set(FOREIGN) <= store_paths(copied, "pages") and set(FOREIGN) <= vector_paths(copied)
+    watcher = file_watcher.FileWatcher(copied, importer=importing)
+
+    assert watcher._sweep_store() and watcher._sweep_store()
+
+    for table, column in TABLES:
+        assert not store_paths(copied, table, column) & set(FOREIGN), table
+    vectors = vector_paths(copied)
+    assert PART in vectors and not vectors & set(FOREIGN)
+    assert not watcher._hidden_rows_may_remain, "the next pass does not ask again"
+    assert all((copied / rel).is_file() for rel in FOREIGN), "the files stay"
+
+
+def test_a_store_mode_save_below_a_hidden_folder_says_that_search_leaves_it_out(served: Path) -> None:
+    assert_a_save_says_that_search_leaves_the_page_out(served)

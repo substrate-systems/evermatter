@@ -414,6 +414,19 @@ def in_hidden_folder(rel_path: str) -> bool:
     return any(is_hidden_folder_name(name) for name in rel_path.replace("\\", "/").split("/")[:-1])
 
 
+#: What a reply says about a page that it saved below a hidden folder: the save holds, and no search finds the page.
+HIDDEN_FOLDER_NOTICE = (
+    "Search does not find pages in a hidden folder, whose name starts with a dot; "
+    "it finds this page in a folder without the dot."
+)
+
+
+def hidden_folder_notices(rel_path: str) -> tuple[str, ...]:
+    """`HIDDEN_FOLDER_NOTICE` for a page at `rel_path` that no search finds because of its folder; else nothing."""
+    hidden = rel_path.casefold().endswith(".md") and in_hidden_folder(rel_path)
+    return (HIDDEN_FOLDER_NOTICE,) if hidden else ()
+
+
 _GRAPH_RESET_RUNTIME_DIR_NAME = re.compile(r"^\.graph-reset-[0-9a-f]{24}$", re.ASCII)
 _GRAPH_REBUILD_RUNTIME_FILE_NAME = re.compile(
     r"^\.graph-rebuild-[0-9a-f]{64}-[0-9a-f]{24}\.sqlite"

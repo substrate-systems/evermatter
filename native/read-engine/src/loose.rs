@@ -75,6 +75,18 @@ static KEPT: Mutex<Option<Arc<Titles>>> = Mutex::new(None);
 /// A file edited twice within the file system's clock tick keeps its signature.
 const TICK: Duration = Duration::from_secs(2);
 
+/// Whether a folder of this name is dot-named and no part folder, whose name ends in `parts`
+/// (`vault.is_hidden_folder_name`). No scan enters one.
+fn hidden(name: &str, parts: &str) -> bool {
+    let page = |rest: &str| rest.strip_suffix(parts).is_some_and(|page| !page.is_empty());
+    name.strip_prefix('.').is_some_and(|rest| !page(rest))
+}
+
+/// Whether the file at `path` lies below such a folder (`vault.in_hidden_folder`).
+pub(crate) fn in_hidden(path: &str, parts: &str) -> bool {
+    path.rsplit('/').skip(1).any(|folder| hidden(folder, parts))
+}
+
 impl Rule<'_> {
     /// Whether a folder is the root of a collection layer (`structured_collections._portable_path_key`), or may be one.
     fn layered(&self) -> impl Fn(&str) -> bool {
@@ -85,10 +97,9 @@ impl Rule<'_> {
         }
     }
 
-    /// Whether no scan enters a folder with this name (`vault.is_hidden_folder_name` is the rule for a dot-named one).
+    /// Whether no scan enters a folder with this name.
     fn closed(&self, name: &str) -> bool {
-        let page = |rest: &str| rest.strip_suffix(self.parts).is_some_and(|page| !page.is_empty());
-        name.strip_prefix('.').is_some_and(|rest| !page(rest)) || self.skipped.iter().any(|skipped| skipped == name)
+        hidden(name, self.parts) || self.skipped.iter().any(|skipped| skipped == name)
     }
 
     /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
@@ -360,7 +371,14 @@ mod tests {
         write("Base/Skills/.tool-backups/tides/SKILL.md", "# Backup\n");
         write("Outside/.parts/odd.md", "# Odd\n");
         let (layers, skipped) = (["Base/Records".to_owned()], [".git".to_owned()]);
-        let rule = Rule { root: &root, managed: "Base", layers: &layers, skipped: &skipped, parts: ".parts", append_only: &[] };
+        let rule = Rule {
+            root: &root,
+            managed: "Base",
+            layers: &layers,
+            skipped: &skipped,
+            parts: ".parts",
+            append_only: &[],
+        };
         let deadline = Instant::now() + Duration::from_secs(60);
         let ask = |name: &str| {
             let files = Files::list(&rule, deadline).unwrap();
@@ -384,7 +402,14 @@ mod tests {
     #[test]
     fn a_skill_is_titled_by_its_name() {
         let captured = ["Sources".to_owned()];
-        let rule = Rule { root: Path::new("/"), managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &captured };
+        let rule = Rule {
+            root: Path::new("/"),
+            managed: "Base",
+            layers: &[],
+            skipped: &[],
+            parts: ".parts",
+            append_only: &captured,
+        };
         let title = |path: &str, header: &str| {
             let text = format!("---\n{header}\n---\n\n# Heading\n");
             title_in(path, text.as_bytes(), rule.authored(path), &|| true).map(|title| title.unwrap())

@@ -6,13 +6,15 @@ A tool can leave a copy of a page in a dot-named folder, for example `Skills/.to
 
 The cause is that the readers disagree about a dot-named folder. The search walks skip folders by a fixed list of names and enter every other one. The store owns no page in a dot-named folder, and the directory listing hides it unless asked. In store mode the corpus is the stored pages and a walk of the files that the store does not own, so a tool's backup folder lands in the gap.
 
-One kind of dot-named folder must stay searchable. `.<page>.parts` holds the further parts of a long extraction, and `automatic-media-processing` requires that search finds their text.
+One kind of dot-named folder must stay searchable. `.<page>.parts` holds the further parts of a long extraction (`automatic-media-processing`). `find-recall-efficiency` requires that a search for their words returns the Source page, with the part as its matched passage ("A hit on a long Source is one hit with its matched passage").
 
 ## What changes
 
 - One rule in `vault.py` decides whether a reader enters a dot-named folder: only a part folder, `.<page>.parts`, is entered. The rule reads the form of the name. It adds no list of names, and the lists that exist stay for the names without a dot.
 - Every reader that feeds an index uses it, in file mode and in store mode: the search walks, the vault walk, the page and identity census, the path checks for file events and writes, the reference scan, the id backfill, and the read engine's walk of loose files.
-- Search refuses a row of a hidden folder at once. In file mode the next reconcile removes it, although the file has not changed. In store mode two passes share the work: the file watcher's sweep, at start and at each interval, removes the store's rows (words, page list, units, identities and graph), and the reconcile operation removes the vectors.
+- Search and recall refuse a row of a hidden folder at once, in Python and in the read engine, so a row of the release before is no answer.
+- The running service removes those rows itself, in both modes; nobody runs an operation. The file watcher's periodic pass asks each index once for paths below a hidden folder, drops what it finds, and stops asking after a pass that finds nothing. No folder is walked for this. In store mode the watcher's comparison with the disk drops the store's own rows, and the same pass drops the vectors, which lie beside the store.
+- A save or a move into a hidden folder succeeds, and its reply says in one sentence that search does not find the page there.
 - The files stay where they are. Listing a folder and opening a file by its path work as before.
 
 ## Decisions
@@ -27,10 +29,10 @@ One kind of dot-named folder must stay searchable. `.<page>.parts` holds the fur
 
 ### Modified capabilities
 
-- `live-index-freshness` gains the rule, its effect on file events, and the removal of rows that the rule no longer admits. This capability already owns the scopes that the indexes walk, the handling of file events, and reconcile. `corpus-activation` only counts coverage of an existing corpus, and `command-surface` only describes how commands are exposed, so neither fits.
+- `live-index-freshness` gains the rule, its effect on file events and on the reply to a save, and the removal of rows that the rule no longer admits. Its requirement on media events now names hidden folders as the exception, which the code already made. This capability already owns the scopes that the indexes walk, the handling of file events, and reconcile. `corpus-activation` only counts coverage of an existing corpus, and `command-surface` only describes how commands are exposed, so neither fits.
 
 ## Impact
 
-A page that a person keeps in a dot-named folder leaves search. The remedy is to move it to a folder without the dot. Obsidian does not show such folders either.
+A page that a person keeps in a dot-named folder leaves search. The remedy is to move it to a folder without the dot, and the reply to a save says so. Obsidian does not show such folders either.
 
 No stored data changes form, and no index needs a rebuild. A vault without foreign dot-named folders sees no difference.
