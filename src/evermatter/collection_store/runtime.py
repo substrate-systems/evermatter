@@ -3345,16 +3345,17 @@ class StoreServer:
         if reader_gate.current() is not None:
             yield
             return
-        gate = reader_gate.gate_for(connection.store_path(self.root))
+        path = connection.store_path(self.root)
+        gate = reader_gate.gate_for(path)
         wait_until = until if until is not None else self._deadlines(time.monotonic(), request_budget.current_checkpoint())[2]
         with call_spans.span("store.reader_wait"):
             slot = gate.take_store_read(client=reader_gate.request_client(),
                                         until=wait_until)
         if slot is None:
             raise connection.readers_busy("the store's readers are in use; send the same read again shortly")
-        # The slot's lends reuse their readers (`read_readers`). Those close before the slot is given back: a
-        # closed gate waits only for slots, then replaces the store file, which an open reader would refuse.
-        with slot, reader_gate.holding(slot), connection.read_readers():
+        # A writer's idle readers close with its handle before file replacement.
+        # Without a writer, all readers still close before this slot is given back.
+        with slot, reader_gate.holding(slot), connection.read_readers(reader_pool(self.root, path)):
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
@@ -3581,7 +3582,8 @@ class StoreServer:
                                 return _WriterAdmission(records_query, open_writer=False)
                             raise
                     # One rollback check after admission, as a borrow checks after its checkout.
-                    capability.require_not_disabled(self.root)
+                    with call_spans.span("store.snapshot_capability"):
+                        capability.require_not_disabled(self.root)
                 with call_spans.span("store.writer_handle"):
                     handle = admitted_handle(token)
                 if handle is not None and reached is not None:
