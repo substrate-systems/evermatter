@@ -20,8 +20,14 @@ on:
       mode:
         description: "full: P3. full-coexistence: P3 with TopoLVM. owner-export: C6 after steps 1-2. relay-throughput: reporting-only protected relay measurement after steps 1-2. operator-restore-abort: interrupted recovery. local-storage-drill: node-loss recovery. large-import: a large agent-led import into a local-storage cell whose volume is below twice the data and below what staged copies left behind would need, judged by what a search finds while files are filed and for two hours after. raw-import: messy generated notes into a new and an existing vault, compared item by item with the same journey run locally. home-import: a fixture tree sent through the real import Job and filed by the cell alone, with one cell restart during filing, checked against the fixture's manifest. original-fixity: time the fixity pass on a cell after steps 1-2, then restore one damaged original by the restore runbook. catalogue-prewarm: after steps 1-2, one set of upgrade scenarios for the staged catalogue build, chosen by catalogue_prewarm_scenarios. release: the cloud-release rollout on three local-storage cells (the deploy token sets the image, upgrade windows and idle rules order the rolls, a failed canary pauses the rollout and is restored, only the admin token clears the pause); a partial proof that never gates a node. store-mode-measure: three jobs measure store mode on Cloud cells for the store-on-Cloud go/no-go gates (A: write and read pairing; B: backup, restore and idle CPU; C: cell-init time and Job memory); each uploads only its report encrypted to report_recipient."
         type: choice
-        options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release, store-mode-measure]
+        options: [full, full-coexistence, owner-export, relay-throughput, operator-restore-abort, local-storage-drill, large-import, raw-import, home-import, original-fixity, catalogue-prewarm, release, store-mode-measure, store-lifecycle]
         default: full
+      store_candidate:
+        description: "store-lifecycle only. Qualified Cloud digest for the first start, return and restore (sha256:...)."
+        type: string
+      store_upgrade:
+        description: "store-lifecycle only. Qualified Cloud digest of the compatible upgrade (sha256:...)."
+        type: string
       report_recipient:
         description: "store-mode-measure only: the age public key (age1...) that each job encrypts its report to. The log and step summary carry verdicts only."
         type: string
@@ -122,7 +128,7 @@ jobs:
   rehearsal:
     name: P3 local rehearsal on disposable K3s
     needs: checks
-    if: needs.checks.outputs.p3 == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.mode != 'local-storage-drill' && inputs.mode != 'large-import' && inputs.mode != 'raw-import' && inputs.mode != 'home-import' && inputs.mode != 'store-mode-measure'))
+    if: needs.checks.outputs.p3 == 'true' && (github.event_name != 'workflow_dispatch' || (inputs.mode != 'local-storage-drill' && inputs.mode != 'large-import' && inputs.mode != 'raw-import' && inputs.mode != 'home-import' && inputs.mode != 'store-mode-measure' && inputs.mode != 'store-lifecycle'))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -555,3 +561,28 @@ jobs:
           path: ${{ runner.temp }}/store-mode-measure-${{ matrix.job }}.json.age
           if-no-files-found: error
           retention-days: 30
+
+  store-lifecycle:
+    name: Recover a new store cell on the unmodified candidate
+    needs: checks
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'store-lifecycle'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Load the pinned tool versions
+        run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Free runner disk
+        uses: ./.github/actions/free-runner-disk
+      - name: Save, restart, upgrade, return and restore
+        working-directory: infra/cloud-rehearsal
+        env:
+          STORE_CANDIDATE: ${{ inputs.store_candidate }}
+          STORE_UPGRADE: ${{ inputs.store_upgrade }}
+        run: uv run --frozen python -u -m cloud_rehearsal.store_lifecycle
