@@ -191,9 +191,9 @@ def _resolve(root: Path, selected: str) -> tuple[str, dict]:
     return path, metadata
 
 
-def _page_original(root: Path, page: str) -> tuple[str, dict]:
+def _page_original(root: Path, page: str, *, max_bytes: int | None = None) -> tuple[str, dict]:
     """The original that `page` names and that names `page` as its own."""
-    raw = reserved_paths.read_generic_bytes(root, page).data
+    raw = reserved_paths.read_generic_bytes(root, page, max_bytes=max_bytes).data
     metadata, _, marker = vault.parse_frontmatter(raw.decode("utf-8"), strict=True)
     descriptor = metadata.get("governance_companion", {})
     artifact = descriptor.get("artifact_path") if isinstance(descriptor, dict) else None
@@ -207,15 +207,22 @@ def _page_original(root: Path, page: str) -> tuple[str, dict]:
     return artifact, metadata
 
 
+#: The largest page that a preview opens to learn which file it holds. Past it, the caller names the file instead.
+_MAX_NAMED_PAGE_BYTES = 8 * 1024 * 1024
+
+
 def _named(root: Path, selected: str) -> tuple[str, dict]:
     """The original that this one page holds, or that `selected` is. It follows no correction."""
     from .record_governance import full_release_filter
 
-    # A page is read before its path is tried as an original, which would open the pages beside it. It tells which
-    # file it holds, so the caller must be allowed to read the page itself.
-    if selected.lower().endswith(".md") and full_release_filter(root)(selected):
+    # A page is read before its path is tried as an original, which would open the pages beside it. The path may
+    # also be a stored Markdown original of any size, so the read is bounded and comes before the release check,
+    # which reads the whole page. The page tells which file it holds, so a caller who may not read it learns nothing.
+    if selected.lower().endswith(".md"):
         try:
-            return _page_original(root, selected)
+            held = _page_original(root, selected, max_bytes=_MAX_NAMED_PAGE_BYTES)
+            if full_release_filter(root)(selected):
+                return held
         except (RecoveryUnavailable, reserved_paths.ReservedPathLeafError, *vault.MALFORMED_FRONTMATTER_ERRORS):
             pass  # This page holds no file, so it can only be a stored Markdown original.
     return selected, _companion(root, selected)[1]

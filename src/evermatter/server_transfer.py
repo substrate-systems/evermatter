@@ -604,9 +604,9 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
     return receipt
 
 
-def _session_kind_missing(target: dict) -> bool:
+def _session_kind_missing(record: dict) -> bool:
     """Whether the session's upload named no kind. A session opened by an older release did not record it."""
-    return target.get("kind_missing") is True
+    return record.get("kind_missing") is True
 
 
 def _source_outcome_unknown() -> upload_sessions.CommitFailed:
@@ -651,7 +651,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
             return None
         # A recovered receipt replays an earlier commit, so this attempt cannot know its derived work.
         return {
-            **_source_upload_receipt(vault_root, recovered, kind_missing=_session_kind_missing(record["target"])),
+            **_source_upload_receipt(vault_root, recovered, kind_missing=_session_kind_missing(record)),
             "derived_sync": "pending",
         }
 
@@ -684,7 +684,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
                 # Canonical bytes may remain, so the replay store must never execute this leaf again.
                 raise _PostCommitOutcomeUncertain() from error
             raise
-        published[:] = [_source_upload_receipt(root, result, kind_missing=_session_kind_missing(target))]
+        published[:] = [_source_upload_receipt(root, result, kind_missing=_session_kind_missing(record))]
         return dict(published[0])
 
     if (recovered := recovered_receipt()) is not None:
@@ -731,7 +731,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
         result = published[0]
     # Also project older cached results before they leave the transfer principal's scope.
     return {
-        **_source_upload_receipt(vault_root, result, inspection, kind_missing=_session_kind_missing(record["target"])),
+        **_source_upload_receipt(vault_root, result, inspection, kind_missing=_session_kind_missing(record)),
         "derived_sync": fanout.derived_sync,
     }
 
@@ -2732,8 +2732,6 @@ async def _serve_session_create(
                 "raw_protection": raw_protection,
                 "title": metadata.get("title", "").strip() or target["filename"],
                 "source_type": add.capture_kind(vault_root, metadata.get("source_kind") or None, unattended=True),
-                # Only when true, so that a session which names its kind still matches one of an older release.
-                **({} if metadata.get("source_kind", "").strip() else {"kind_missing": True}),
                 "domain": metadata.get("domain", "").strip() or None,
                 "url": metadata.get("url", "").strip() or None,
                 "content_type": metadata.get("content_type", "").strip() or None,
@@ -2896,6 +2894,7 @@ async def _serve_session_create(
             source_handoff=ticket["source_handoff"] if ticket is not None else None,
             recover_open=bound_ticket,
             supersede=supersede_older,
+            kind_missing=lane == "source" and not metadata.get("source_kind", "").strip(),
         )
     except preserve_module.PreserveError as exc:
         return await refused(exc.code, exc.reason, 400)

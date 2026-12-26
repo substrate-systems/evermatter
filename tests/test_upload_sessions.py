@@ -412,6 +412,18 @@ def test_an_upload_receipt_says_when_the_file_has_no_kind(vault, monkeypatch, tr
     assert ("kind_missing" in receipt) == (kind is None)
 
 
+def test_a_retry_replaces_a_session_that_an_older_release_opened(vault) -> None:
+    """A fact for the receipt alone kept an abandoned session of the older release, with its slot and disk room."""
+    target = {"lane": "source", "filename": "material.bin", "source_type": "unclassified", "destination": "Inbox"}
+    opened = [
+        upload_sessions.create(
+            vault, binding="sender", length=8, sha256="a" * 64, target=dict(target), max_bytes=64, supersede=True,
+            kind_missing=kind_missing,
+        )[0] for kind_missing in (False, True, False)  # an older release records nothing
+    ]
+    assert [session.part.exists() for session in opened] == [False, False, True]
+
+
 @pytest.mark.parametrize("transport", ["resumable", "multipart"])
 def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeypatch, transport) -> None:
     """A private near-duplicate advisory must not escape through either byte transport."""

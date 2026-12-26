@@ -760,6 +760,7 @@ def create(
     source_handoff: dict[str, Any] | None = None,
     recover_open: bool = False,
     supersede: bool = False,
+    kind_missing: bool = False,
 ) -> tuple[Session, str]:
     """Open a session for `length` bytes and return it with its secret.
 
@@ -768,6 +769,8 @@ def create(
     that `supersedes` matches, so its slot and room come back before they are counted.
     The Cloud route that supersedes fenced the commit's room before it spent the ticket,
     counting those sessions as free; when one of them stays, the open fences it again.
+    `kind_missing` says that the sender named no kind. It is for the receipt alone, so it stays out of
+    `target`, which decides what an open supersedes and which save a commit repeats.
     """
     if length < 0:
         raise SessionError("INVALID_UPLOAD", "`Upload-Length` must be a non-negative integer", 400)
@@ -788,7 +791,7 @@ def create(
                 # An older session stayed with the room that the precheck counted as free. This refusal comes
                 # before any record, so the route gives the ticket back.
                 require_commit_room(vault_root, length, target)
-            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open)
+            return _create_locked(vault_root, store, binding, length, sha256, target, source_handoff, recover_open, kind_missing)
     except Timeout as exc:
         raise SessionError("UPLOAD_SESSION_BUSY", "another upload session is being opened", 409) from exc
 
@@ -890,7 +893,7 @@ def _bound_session_id(ticket_sha256: str) -> str:
 
 def _create_locked(
     vault_root: Path, store: Path, binding: str, length: int, sha256: str, target: dict[str, Any],
-    source_handoff: dict[str, Any] | None, recover_open: bool,
+    source_handoff: dict[str, Any] | None, recover_open: bool, kind_missing: bool,
 ) -> tuple[Session, str]:
     now = _now()
     live, reserved, _ = _open_sessions(vault_root, now, binding=binding)
@@ -923,6 +926,7 @@ def _create_locked(
         "state": RECEIVING if length else VERIFYING,
         "created": now,
         "expires": now + TTL_SECONDS,
+        **({"kind_missing": True} if kind_missing else {}),
         **({"source_handoff": source_handoff, "durable_offset": 0} if source_handoff is not None else {}),
     }
     if ticket_sha256 is not None:

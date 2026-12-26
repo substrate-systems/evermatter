@@ -127,6 +127,38 @@ def test_a_preview_by_its_page_opens_no_unrelated_page(vault, source_schema, ser
     assert selected in opened and neighbour not in opened
 
 
+def test_a_preview_gives_up_on_a_markdown_original_too_large_to_be_a_page(vault, source_schema, served, monkeypatch):
+    """A stored Markdown original shares its suffix with a page, so asking for its preview read all of it into memory."""
+    from test_source_corrections import _legacy_markdown_pair
+
+    from evermatter import add, reserved_paths
+    from evermatter.governance.principal import library_scope
+
+    mcp, _ = served
+    with library_scope():
+        saved = add.add(
+            vault, source_schema, content="", title="A report", source_type="session",
+            artifact=add.SourceArtifact(io.BytesIO(b"# A long report\n" * 64), "report.md", "text/plain"),
+        )
+    original, _page = _legacy_markdown_pair(vault, vault / saved.artifact_path, vault / saved.path)
+    stored = original.relative_to(vault).as_posix()
+    refused = []
+    read = reserved_paths.read_generic_bytes
+
+    def recorded(root, relative, *args, **kwargs):
+        try:
+            return read(root, relative, *args, **kwargs)
+        except reserved_paths.ReservedPathLeafError as error:
+            refused.append((str(relative), kwargs.get("max_bytes"), error.code))
+            raise
+
+    monkeypatch.setattr(artifact_recovery, "_MAX_NAMED_PAGE_BYTES", 512)
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", recorded)
+    reply = _call(mcp, {"kind": "preview", "path": stored}).structured_content
+    assert reply["path"] == stored and "Previews are unavailable for .md files." in reply["reason"]
+    assert (stored, 512, "INPUT_TOO_LARGE") in refused
+
+
 def test_the_preview_child_inherits_no_server_secret(monkeypatch):
     """The process that draws an untrusted file held the server's signing key and upload token in its environment."""
     seen = {}
