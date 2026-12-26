@@ -131,7 +131,7 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **AND** no page that the scope withholds is released
 
 ### Requirement: The former managed folder proves no scope
-In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its own path and that path without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its places with and without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
 
 #### Scenario: A device brings a page back at its old place
 - **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`

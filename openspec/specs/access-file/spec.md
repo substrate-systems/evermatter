@@ -29,8 +29,19 @@ In the `root` layout, where a note area or a home is a top folder, an entry `Not
 - **THEN** the pages below `Notes/Diary/` and below `Diary/` are excluded, before and after
 
 #### Scenario: An index from before both places counted
-- **WHEN** a `root` vault has an entry `Notes/Diary`
+- **WHEN** a `root` vault has an entry `Notes/Diary`, or a relayout moved a vault with an entry to `root`
 - **THEN** the file's identity differs from the one that the earlier release gave it, and each other vault keeps its identity
+
+### Requirement: An entry holds a page at its old place
+In a `root` vault that holds a relayout record, a page below the former managed folder SHALL have the strictest tier of its own path and of each place that its path without that folder can mean, so `Notes/<X>/...` counts as `<X>/...` too. No registry SHALL have a say in it, also when a home has the name of that folder. In a vault without such a record, the folder SHALL be an ordinary one.
+
+#### Scenario: A home gets the name of the former managed folder
+- **WHEN** the file says `excluded: [Notes/Diary]`, a relayout moved the vault to `root`, and a registry then gains a home with the folder `Notes/Knowledge Base`
+- **THEN** a page below `Knowledge Base/Notes/Diary/` is excluded, before and after
+
+#### Scenario: The home of a closed folder goes
+- **WHEN** the file says `readonly: [Diary]`, a relayout moved the vault to `root`, and the home with the folder `Notes/Diary` is removed
+- **THEN** a page below `Knowledge Base/Notes/Diary/` is read-only, before and after
 
 ### Requirement: A fault in the access file opens nothing that was closed
 Whatever `_access.yaml` says beyond entries of `readonly` and `excluded` SHALL be a fault, an unknown key, an entry that names no folder and an entry with a YAML tag other than `!!str` included. While the file has a fault, the system SHALL keep closed each folder that either the rules in force before or a readable entry of the file closes, also after a restart. With no earlier rules, the readable entries SHALL apply alone.

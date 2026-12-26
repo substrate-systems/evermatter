@@ -41,7 +41,7 @@ from pathlib import Path
 
 import yaml
 
-from . import state_paths
+from . import kbdir, state_paths
 from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
@@ -336,15 +336,19 @@ def _policy_signature(path: Path) -> _PolicySignature:
 def _bound_to_areas(rules: _Rules) -> str:
     """The identity of exact policy bytes, bound to the areas that read its tiers in a `root` vault.
 
-    An earlier release read an entry below `Notes/` there at one place alone, so its indexes do not count as current.
+    An earlier release read an entry below `Notes/` there at one place alone, and a page in the folder that a relayout
+    moved the vault out of as the registries said, so its indexes do not count as current.
     """
     # layout imports modules that import access, so it waits for the first call.
     from . import layout
 
     bound = layout.fold_selector_identity(rules.fingerprint)
-    if all(layout.tier_selectors(tuple(tier)) == layout.read_selectors(tuple(tier)) for tier in rules.tiers.values()):
+    former = kbdir.bound().former if any(rules.tiers.values()) else ""
+    if not former and all(
+        layout.tier_selectors(tuple(tier)) == layout.read_selectors(tuple(tier)) for tier in rules.tiers.values()
+    ):
         return bound
-    return hashlib.sha256(f"{bound}\0every place".encode()).hexdigest()
+    return hashlib.sha256(f"{bound}\0every place\0{former}".encode()).hexdigest()
 
 
 def _empty_policy() -> dict[str, list[str]]:
@@ -719,7 +723,7 @@ def matches_below(prefixes: list[str], folder: str) -> bool | None:
     from . import layout
 
     form = _kb_relative(folder + "x")[:-1]
-    if layout.at_former_place(form):
+    if layout.in_former_folder(form):
         return None if prefixes else False  # a tier can name the new place of some files below it
     if form and _matches(prefixes, form.rstrip("/")):
         return True

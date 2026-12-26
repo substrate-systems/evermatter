@@ -788,13 +788,22 @@ def former_folder() -> str:
     return "" if areas is not None and former in {vault_name_key(name) for name in areas.names} else former
 
 
+def in_former_folder(rel: str) -> bool:
+    """Whether `rel`, spelled as an `_access.yaml` tier compares it, lies in the folder that a relayout moved this vault
+    out of. Unlike `at_former_place` it asks no registry: a tool can give the folder's name to a home."""
+    former = kbdir.bound().former
+    return bool(former) and vault_name_key(rel.partition("/")[0]) in (
+        former, vault_name_key(reserved_paths.name_key(former)))
+
+
 def tier_places(rel: str) -> tuple[str, ...]:
-    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, at a former place, the same path as a
-    selector reads it now, without the wrapper. The strictest tier wins, so the second path can only restrict."""
-    if not at_former_place(rel):
+    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, in the folder that a relayout moved the
+    vault out of, each place of the old path (`entry_places`). The strictest tier wins, so a further path can only
+    restrict."""
+    if not in_former_folder(rel):
         return (rel,)
     old = kbdir.managed_join(rel.partition("/")[2], layout=Layout.NESTED)
-    return rel, translate_path(old, Layout.ROOT, selector_areas() or Areas())
+    return rel, *entry_places(old, Layout.ROOT, selector_areas() or Areas())
 
 
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
@@ -891,7 +900,7 @@ def fold_selector_identity(fingerprint: str) -> str:
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
     recall checkpoint that follows such a fingerprint must therefore follow the area set too, and
-    the folder that a relayout moved the vault out of (`tier_places`). In
+    the folder that a relayout moved the vault out of (`at_former_place`). In
     `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
     state of a `nested` vault is invalidated.
 

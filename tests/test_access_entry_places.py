@@ -8,7 +8,7 @@ import hashlib
 from pathlib import Path
 
 import pytest
-from test_root_selectors import KB, _page, _write
+from test_root_selectors import KB, _forget, _page, _write
 from test_root_selectors import _clear_caches as _clear_caches
 from test_root_selectors import root_vault as root_vault
 
@@ -27,6 +27,48 @@ ENTRIES = {
     "excluded, with the managed folder in front": (f"excluded:\n  - {KB}/Notes/Diary\n", access.TIER_EXCLUDED),
     "readonly": ("readonly:\n  - Notes/Diary\n", access.TIER_READONLY),
 }
+#: A home with the name of the managed folder, and each set of homes that a vault can have beside it.
+OLD_NAME = {"label": KB, "attributes": {"folder": f"Notes/{KB}", "topics": ["old"]}}
+OLD_NAME_TEXT = f"\n  old-name:\n    label: {KB}\n    attributes: {{folder: Notes/{KB}, topics: [old]}}\n"
+HOME_SETS = {
+    "none": NO_HOMES, "the folder": HOMES_TEXT, "the old name": NO_HOMES.replace(" {}\n", OLD_NAME_TEXT),
+    "both": HOMES_TEXT.rstrip("\n") + OLD_NAME_TEXT,
+}
+#: An entry, and a page that it holds below the folder that a relayout moved the vault out of.
+OLD_PAGES = (
+    ("Notes/Diary", f"{KB}/Notes/Diary/old.md"),
+    ("Notes/Diary", f"{KB}/Diary/old.md"),
+    ("Diary", f"{KB}/Notes/Diary/old.md"),
+    ("Notes/Insights", f"{KB}/Notes/Insights/old.md"),
+    ("Insights", f"{KB}/Notes/Insights/old.md"),
+)
+
+
+@pytest.fixture
+def moved_vault(root_vault: Path) -> Path:
+    """`root_vault` as a relayout leaves it, which moved it out of the managed folder."""
+    _move(root_vault)
+    return root_vault
+
+
+def _move(vault: Path) -> None:
+    _write(vault, "_Schema/relayout-record.yaml", "schema_version: 1\nrelayouts: {}\n")
+    layout.bind(vault)
+    _forget()
+
+
+def _write_homes(vault: Path, text: str) -> None:
+    homes.registry_path(vault).write_text(text, encoding="utf-8")
+    assert homes.load(vault).findings == ()  # The next call that reads the homes.
+
+
+def _identities(vault: Path, text: str) -> tuple[str, str]:
+    """The identity of the access file with `text`, and the one that a release before gave it."""
+    _write(vault, "_access.yaml", text)
+    before = layout.fold_selector_identity(hashlib.sha256(text.encode()).hexdigest())
+    snapshot = access.publication_policy_snapshot(vault)
+    assert snapshot is not None and snapshot.fingerprint == access.policy_fingerprint(vault)
+    return snapshot.fingerprint, before
 
 
 def _save_homes(vault: Path, change: dict) -> None:
@@ -78,17 +120,13 @@ def test_a_folder_stays_closed_when_a_tool_removes_its_home(root_vault: Path, en
 
 @pytest.mark.parametrize("first", [True, False], ids=["the file gains the home", "the file loses the home"])
 def test_a_folder_stays_closed_when_the_registry_file_is_written_over(root_vault: Path, first: bool) -> None:
-    def write_over(text: str) -> None:
-        homes.registry_path(root_vault).write_text(text, encoding="utf-8")
-        homes.load(root_vault)  # The next call that reads the homes.
-
     before, after = (NO_HOMES, HOMES_TEXT) if first else (HOMES_TEXT, NO_HOMES)
-    write_over(before)
+    _write_homes(root_vault, before)
     _write(root_vault, "_access.yaml", "excluded:\n  - Notes/Diary\n")
     page = PLACES[0 if first else 1]
     assert (access.access_tier(root_vault, page), "Diary" in _areas()) == (access.TIER_EXCLUDED, not first)
 
-    write_over(after)
+    _write_homes(root_vault, after)
 
     assert (_tiers(root_vault), "Diary" in _areas()) == ({access.TIER_EXCLUDED}, first)
 
@@ -126,19 +164,83 @@ def test_a_tool_keeps_an_entry_at_both_places(root_vault: Path) -> None:
 
 
 def test_an_index_from_before_counts_as_current_only_where_no_entry_reads_differently(root_vault: Path) -> None:
-    def identity(text: str) -> tuple[str, str]:
-        _write(root_vault, "_access.yaml", text)
-        before = layout.fold_selector_identity(hashlib.sha256(text.encode()).hexdigest())
-        snapshot = access.publication_policy_snapshot(root_vault)
-        assert snapshot is not None and snapshot.fingerprint == access.policy_fingerprint(root_vault)
-        return snapshot.fingerprint, before
-
     for changed in ("excluded:\n  - Notes/Diary\n", "readonly:\n  - Notes/Diary/Old\n"):
-        now, before = identity(changed)
+        now, before = _identities(root_vault, changed)
         assert now != before
     for same in ("excluded:\n  - Diary\n", "excluded:\n  - Notes/Sources\n", "readonly:\n  - Notes\n"):
-        now, before = identity(same)
+        now, before = _identities(root_vault, same)
         assert now == before
+
+
+@pytest.mark.parametrize("tier", [access.TIER_EXCLUDED, access.TIER_READONLY])
+def test_a_page_at_its_old_place_stays_closed_when_a_tool_changes_the_homes(moved_vault: Path, tier: str) -> None:
+    pages = (f"{KB}/Notes/Insights/old.md", f"{KB}/Notes/Diary/old.md")
+    for page in pages:
+        _write(moved_vault, page, _page("Old"))
+    _write(moved_vault, "_access.yaml", f"{tier}:\n  - Notes/Insights\n  - Diary\n")
+
+    def tiers() -> list[str]:
+        return [access.access_tier(moved_vault, page) for page in pages]
+
+    _save_homes(moved_vault, {"upsert": {"diary": HOME}})
+    assert tiers() == [tier, tier]
+    _save_homes(moved_vault, {"upsert": {"old-name": OLD_NAME}})
+    assert (tiers(), KB in _areas()) == ([tier, tier], True)
+    _save_homes(moved_vault, {"remove": ["diary", "old-name"]})
+    assert (tiers(), _areas() & {KB, "Diary"}) == ([tier, tier], set())
+
+
+@pytest.mark.parametrize("tier", [access.TIER_EXCLUDED, access.TIER_READONLY])
+@pytest.mark.parametrize(("entry", "page"), OLD_PAGES)
+def test_an_entry_holds_a_page_at_its_old_place_whatever_homes_there_are(
+    moved_vault: Path, entry: str, page: str, tier: str
+) -> None:
+    _write(moved_vault, "_access.yaml", f"{tier}:\n  - {entry}\n")
+
+    held = {}
+    for name, text in HOME_SETS.items():
+        _write_homes(moved_vault, text)
+        below = access.matches_below([entry], page.removesuffix("old.md"))
+        held[name] = access.access_tier(moved_vault, page), below is not False
+
+    assert held == dict.fromkeys(HOME_SETS, (tier, True))
+
+
+@pytest.mark.parametrize(
+    ("name", "unmoved"),
+    [
+        ("Sources", access.TIER_APPEND_ONLY),  # The product uses the name too.
+        ("Base\N{SUPERSCRIPT TWO}", access.TIER_READ_WRITE),  # A rule compares the name as `Base2`.
+    ],
+)
+def test_an_entry_holds_a_page_at_its_old_place_whatever_the_old_folder_is_called(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch, name: str, unmoved: str
+) -> None:
+    page = f"{name}/Notes/Diary/old.md"
+    _write(root_vault, "_access.yaml", "excluded:\n  - Diary\n")
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", name)
+    layout.bind(root_vault)
+    assert access.access_tier(root_vault, page) == unmoved
+
+    _move(root_vault)
+
+    assert access.access_tier(root_vault, page) == access.TIER_EXCLUDED
+    assert access.matches_below(["Diary"], f"{name}/Notes/Diary/") is None
+    assert access.access_tier(root_vault, f"{name}/Articles/page.md") == unmoved
+
+
+def test_an_index_from_before_a_moved_vault_held_each_old_place_is_not_current(root_vault: Path) -> None:
+    _write_homes(root_vault, HOME_SETS["the old name"])
+    unmoved, _before = _identities(root_vault, "excluded:\n  - Notes/Diary\n")
+
+    _move(root_vault)
+
+    assert access.policy_fingerprint(root_vault) != unmoved
+    for text in ("excluded:\n  - Diary\n", "readonly:\n  - Notes/Insights\n"):
+        now, before = _identities(root_vault, text)
+        assert now != before
+    now, before = _identities(root_vault, "excluded: []\n")
+    assert now == before
 
 
 def test_a_nested_vault_reads_an_entry_as_written() -> None:
