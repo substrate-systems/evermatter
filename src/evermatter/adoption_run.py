@@ -99,6 +99,9 @@ IMPORT_STAGE_DIR = import_stage.STAGE_DIR
 # work plus about 20-60 ms per item (2026-11-25 rehearsal, and a local 25/100/250-page batch stayed linear), so
 # the pacer, not this cap, sizes a chunk to its budget share; the cap only bounds one batch's memory and reply.
 APPLY_CHUNK_ITEMS = 250
+# A batch keeps every original and every stage of its writes open until the commit, so that what it checked is what
+# it files: at most this many descriptors for one item.
+OPEN_FILES_PER_ITEM = 10
 APPLY_CHUNK_BYTES = 64 * 1024 * 1024
 # A chunk is also cut so its predicted cost stays at most this share of the call's budget.
 APPLY_CHUNK_BUDGET_SHARE = 0.1
@@ -3025,14 +3028,14 @@ class _ApplyPacer:
         size is the writer's wait.
         """
         share = max(APPLY_CHUNK_BUDGET_SHARE * self._budget.seconds, 2 * self._commit_seconds)
-        limit = APPLY_CHUNK_ITEMS
+        most = limit = _open_file_items()
         timed = {size for size, _ in self._item_chunks}
-        if len(timed) == 1 and min(APPLY_CHUNK_ITEMS, 2 * next(iter(timed))) not in timed:
+        if len(timed) == 1 and min(most, 2 * next(iter(timed))) not in timed:
             # A second size, twice the first, so the fit can tell the fixed part from the per-item rate.
-            limit = min(APPLY_CHUNK_ITEMS, 2 * next(iter(timed)))
+            limit = min(most, 2 * next(iter(timed)))
             share = float("inf")
         elif timed:
-            limit = min(APPLY_CHUNK_ITEMS, APPLY_CHUNK_GROWTH * max(timed))
+            limit = min(most, APPLY_CHUNK_GROWTH * max(timed))
         if writer_waits:
             share = min(share, max(TURN_SECONDS, 2 * self._commit_seconds))
         chunk = _take_chunk(pending, limit)
@@ -3044,7 +3047,7 @@ class _ApplyPacer:
 
     def next_unit(self, pending: list[dict]) -> tuple[float, int, float]:
         """The full next chunk, before any trim: its predicted seconds, its batches and its room."""
-        chunk = _take_chunk(pending, APPLY_CHUNK_ITEMS)
+        chunk = _take_chunk(pending, _open_file_items())
         return self._cost(chunk), _custody_batches(chunk), self._room(chunk)
 
     def note_fits(self, chunk: list[dict], seconds: float) -> bool:
@@ -3093,6 +3096,20 @@ class _ApplyPacer:
 def _custody_batches(chunk: list[dict]) -> int:
     """The custody batches a chunk may commit: one for its Sources, at most one per draft note."""
     return 1 + sum(_owes_note(planned) for planned in chunk)
+
+
+def _open_file_items() -> int:
+    """How many items one batch can hold open, with a quarter of the free descriptors left to the rest of the process."""
+    try:
+        import resource
+
+        limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+        free = limit - len(os.listdir("/dev/fd"))
+    except (ImportError, OSError):  # Windows sets no such limit on file handles
+        return APPLY_CHUNK_ITEMS
+    if limit == resource.RLIM_INFINITY:
+        return APPLY_CHUNK_ITEMS
+    return min(APPLY_CHUNK_ITEMS, max(1, free * 3 // 4 // OPEN_FILES_PER_ITEM))
 
 
 def _take_chunk(pending: list[dict], limit: int) -> list[dict]:
