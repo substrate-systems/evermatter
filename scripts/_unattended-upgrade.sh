@@ -40,6 +40,7 @@ UNATT_SCRATCH_TEMPLATE=unattended.XXXXXX   # the run's scratch directory; prepar
 UNATT_OWNS_RESERVE=0
 UNATT_ACTIVE=0             # 1 inside an unattended run, where a death is a stop-and-report outcome (unattended_exit)
 UNATT_DETAIL=""            # what went wrong, for the report
+UNATT_STORE=""             # what the upgrade did with the vault's files and store, in plain words
 UNATT_COPY_NOTE=""         # a launcher copy retired without a matching digest, for every report of the run (D4c)
 UNATT_RESTORE_CHANGED=0    # 1 after resume stopped a replacement whose launcher matches no recorded digest (D4c)
 UNATT_SUPERSEDE_FAILURE=""  # why a resume could not supersede a verified replacement, when it is not the replacement itself
@@ -299,7 +300,7 @@ unattended_report() {
         "journal_unit=$SERVICE_ID" "run_unit=$(unattended_unit_name)" "next_step=$next" \
         "refreshed=$([[ "$UNATT_REFRESHED" == 1 ]] && echo true || echo false)" "triggers=$UNATT_TRIGGERS" \
         "rollback_version=$UNATT_ROLLBACK_VERSION" "restored_version=$UNATT_RESTORED_VERSION" \
-        "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished" \
+        "vault_store=$UNATT_STORE" "warm_state=$UNATT_WARM" "started_at=$UNATT_STARTED" "finished_at=$finished" \
         "deferred_since=$([[ "$outcome" != deferred ]] || echo "$UNATT_DEFERRED_SINCE")"
 }
 

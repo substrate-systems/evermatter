@@ -205,6 +205,8 @@ managed_post_switch() {
     # as a standby and whether the offline migrator ran.
     printf '%s' "$result" | "$VENV_PYTHON" -c 'import json,sys; s=json.load(sys.stdin); h=(s.get("handoff") or (s.get("last_transition") or {}).get("handoff")) or {}; m=h.get("migration") or {}; p=h.get("promotion") or {}; print("Handoff: standby={} migration={}({}) snapshot={} unavailable_ms={}{}".format(h.get("standby","unknown"), m.get("state","unknown"), m.get("reason",""), p.get("snapshot","n/a") + ("(" + p["reason"] + ")" if p.get("reason") else ""), h.get("unavailable_ms","n/a"), "" if h.get("standby") != "discarded" else "; waited on " + str(h.get("waiting")))) if h else None' \
         || echo "Handoff: this supervisor predates the standby sequence"
+    UNATT_STORE="$(printf '%s' "$result" | evermatter_store_outcome "$VENV_PYTHON")" || UNATT_STORE=""
+    [[ -z "$UNATT_STORE" ]] || echo "Vault: $UNATT_STORE"
     # The diarizer sidecar venv is keyed by the active release's sidecar lock; building it is a
     # no-op when the lock is unchanged. The switch already succeeded, so a failure here is reported.
     # The build runs with the unit's EVERMATTER_STATE_ROOT, so it lands where the service looks.
@@ -296,6 +298,12 @@ elif phase == "recovery-required":
               "collections.sqlite.superseded-<suffix> there back to collections.sqlite, as "
               "docs/managed-service-upgrades.md describes under \"A migrator that timed out or left the "
               "store unsafe\"; then run: {}".format(stopped, sys.argv[1]))
+    elif (handoff.get("vault_store") or {}).get("state") in ("migrated", "requested", "unknown"):
+        # The move can have committed, and a resume alone starts the worker on the store again.
+        print("{}, and the vault can be in the store already; fix the cause, then run: {}. If the worker still does "
+              "not start, first go back to files with {} -m evermatter store-mode rollback --apply, as "
+              "docs/managed-service-upgrades.md describes under \"When no worker starts after the move\"; then run: "
+              "{}".format(stopped, sys.argv[1], (pending.get("target") or {}).get("python") or "python", sys.argv[1]))
     else:
         print("{}; fix the cause, then run: {}".format(stopped, sys.argv[1]))
 else:

@@ -253,6 +253,10 @@ async def daemon(root, port, unit, env_file=None):
                     command.append("--migrate-store-default")
             await super()._spawn(command, standby=standby, **options)
 
+        async def store_default_plan(self, target):
+            # The fixture's vault meets no precondition of the move, and its migrator below moves nothing either.
+            return {"downtime": {"expected_seconds": 1.0}}
+
         def migration_required(self, target):
             if (root / "declare-migration").exists():
                 return True, "descriptors_changed"

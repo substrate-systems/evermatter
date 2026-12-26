@@ -435,7 +435,7 @@ def launcher_or_active(which, args):
             state["move_returncode"] = moved.returncode
         state["handed_off"] = True
         save(state)
-        print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted"}}))
+        print(json.dumps({"ok": True, "phase": "ready", "active": CONFIG["status"]["active"], "handoff": {"standby": "promoted", **CONFIG.get("handoff", {})}}))
         return 0
     if args and args[0].endswith("supervisor-revision.py"):
         environment = dict(os.environ, PYTHONPATH=CONFIG["trees"][which])
@@ -1332,6 +1332,72 @@ def _recovery_required(
         last_transition={"transition": "t1", "ok": False, "error": "upgrade failed after shutdown", "handoff": handoff},
     )
     world.set(status=dict(world.config["status"], upgrade_blocker=None), stage_fails=True, status_after_failed_stage=waiting)
+
+
+@pytest.mark.parametrize(
+    ("record", "said"),
+    [
+        ({"state": "migrated", "migration": {"status": "migrated", "in_store": {"pages": True, "collections": 0}}},
+         "The vault moved into the store. In the store: the pages, and no collections."),
+        ({"state": "migrated", "reason": "late failure", "in_store": {"pages": True, "collections": 3}},
+         "The vault moved into the store, but the move also reported: late failure. "
+         "In the store: the pages and 3 collections."),
+        ({"state": "already-store"}, "The vault was in the store already."),
+        ({"state": "declined"}, "The vault stays in files, because this upgrade was told not to move it."),
+        ({"state": "refused", "reason": "not_configured"},
+         "The vault stays in files. Reason: not_configured. The next upgrade tries again."),
+        ({"state": "refused", "reason": "VAULT_STORE_ROLLED_BACK: it went back"},
+         "The vault stays in files. Reason: VAULT_STORE_ROLLED_BACK: it went back."),
+        ({"state": "refused", "reason": "no space", "in_store": {"pages": False, "collections": 1}},
+         "The vault stays in files. Reason: no space. In the store: 1 collection, and no pages. "
+         "The next upgrade tries again."),
+        ({"state": "unknown", "in_store": None, "reason": "no answer"},
+         "It is unknown whether the vault moved into the store. Reason: no answer. "
+         "`evermatter store-mode status` shows what is in the store."),
+        (None, None),
+    ],
+    ids=["moved", "moved_and_failed", "already", "declined", "refused", "rolled_back", "part_moved", "unknown", "no_default"],
+)
+def test_the_upgrade_says_what_happened_to_the_vault(tmp_path: Path, record: dict | None, said: str | None) -> None:
+    """Defect: the move, the largest change that an upgrade makes, appeared only in a JSON record."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    world.set(status=dict(world.config["status"], upgrade_blocker=None),
+              handoff={} if record is None else {"vault_store": record})
+    result = world.run("--unattended")
+
+    assert result.returncode == 0, result.stderr + result.stdout
+    line = next((line for line in result.stdout.splitlines() if line.startswith("Vault: ")), None)
+    assert line == (None if said is None else f"Vault: {said}")
+    assert world.report().get("vault_store") == said
+
+
+@pytest.mark.parametrize(
+    ("record", "way_out"),
+    [
+        ({"state": "migrated", "migration": {"in_store": {"pages": True, "collections": 2}}}, True),
+        ({"state": "requested"}, True),
+        ({"state": "refused", "reason": "no space", "in_store": {"pages": False, "collections": 0}}, False),
+    ],
+    ids=["moved", "interrupted", "stayed"],
+)
+def test_a_handoff_that_failed_after_the_move_names_the_way_back(
+    tmp_path: Path, record: dict, way_out: bool
+) -> None:
+    """The pages are in the store and nothing serves, so a bare resume repeats the failure. Fails when the report
+    leaves out the rollback, or names it for a vault that stayed in files."""
+    require_posix_executable_scripts()
+    world = _world(tmp_path)
+    _recovery_required(world, "starting", None)
+    waiting = world.config["status_after_failed_stage"]
+    waiting["last_transition"]["handoff"]["vault_store"] = record
+    waiting["pending"]["target"] = {"python": "/releases/new/bin/python"}
+    world.set(status_after_failed_stage=waiting)
+    world.run("--unattended")
+
+    next_step = world.report()["next_step"]
+    assert ("/releases/new/bin/python -m evermatter store-mode rollback --apply" in next_step) is way_out
+    assert next_step.rfind(HANDOFF_RESUME) > next_step.find("store-mode rollback")
 
 
 @pytest.mark.parametrize(
