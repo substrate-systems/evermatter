@@ -308,12 +308,13 @@ class DoorUpstream:
             finally:
                 rest.ended(reason)
                 if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
+                    if reply is not None:
+                        self._missed(sample, "memory" if reply.kept == b"memory" else "door_not_ready")
                     sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
                 if reply.kept == b"memory":
-                    self._samples["memory"] += 1
                     self._shadow_ended(command, "memory")
                 return replace(reply, sample=sample)
         self._passes[reason] += 1
@@ -450,6 +451,7 @@ class DoorUpstream:
             return
         if copy.sampled:
             self._samples[reason] += 1
+            self._unasked[copy.command, read_door.MISSED_SAMPLE + reason] += 1
         elif _let_in(copy):
             self._unasked[copy.command, reason] += 1
 

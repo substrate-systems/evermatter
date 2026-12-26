@@ -4,7 +4,7 @@ For a command in ``shadow`` the worker answers every request, as if no door exis
 request, and the worker's reply once that is whole. It runs the whole served flow on the copy, except that it writes no
 receipt and nothing leaves, and it compares the two replies here with the judge of the conformance scoreboard.
 
-One row per read of the owner's says what became of it, in a private store beside the vault's other state. For two
+One row per attempt says what became of it, in a private store beside the vault's other state. For two
 replies that differ the row names the classes, which are JSON paths, and holds the request, so that somebody can look into
 it. Of a turn, a conversation and the people of a search it holds only the length (``named``). No row holds a value from a
 reply, nor a name that its owner gave a field. Every other request leaves no row,
@@ -18,10 +18,9 @@ rest of this release (``Shadow.withdrawn``), so that a door that starts again st
 which begins with the command in the shadow.
 
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
-between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
-one's place (``settled``). A governance difference counts at once in a reply that a caller got, and in a second read. In
-the first read of a shadow, a change of the store or of a rule has both read once more: a page that was closed to the
-caller between the two reads looks like one that the engine should have kept back.
+between them, which each process tells the caller of. Both then read once more. Keep both observations and count the
+request only once, with its original timings. A governance difference counts at once in a page read, a records query,
+a reply that a caller got or a second read.
 
 After a save the worker serves the map of an earlier build until its next one is ready, and the engine reads the rows as
 they stand. That excuses nothing: a difference beside such a map only waits (``WORKER_BEHIND``). The worker answers once
@@ -52,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, call_ledger, read_door, reply_judge, sidecar_store, state_paths
+from .reply_volatile import Window
 from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
@@ -73,14 +73,14 @@ _BUDGETS_MS = (500, 1000, 2000, 4000)
 ENOUGH_READS = 1000
 ENOUGH_REQUESTS = 100
 EQUAL_IN_A_THOUSAND = 999
-#: Of the reads that the engine answered, how many in a hundred may go without a comparison: past it, the equal ones may
-#: be the easy ones.
+#: Of the answers that the engine gave, how many in a hundred may go without a full comparison, for whatever reason: past
+#: it, the equal ones may be the easy ones. A read that it handed back is no answer: Python answers its caller.
 NOT_COMPARED_IN_A_HUNDRED = 10
+#: Independent of the release and the request scrubber. Unversioned comparisons have judge zero.
+JUDGE = 2
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
-#: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
-_CLOCK = re.compile(rb'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 #: The code that a refusal's text begins with. What follows it may quote the vault.
 _CODE = re.compile(r"(?:Error calling tool '\w+': )?([A-Z][A-Z0-9_]+)(?::|$)")  # nosemgrep: ep-word-regex -- an error's own form
 #: The refusals of a worker that had no time for the read. Every other refusal is a decision about the read, the caller or
@@ -135,8 +135,10 @@ FIRST_REPLY_GONE = "first_reply_gone"
 #: The verdict on a read that the door answered and whose caller the worker did not let in, when the door does not let that
 #: login in either once both are asked again: it ended between the two reads.
 LOGIN_ENDED = "login_ended"
+#: A possible title substitution is no proof. Only Python with a current table can confirm the original packet.
+TITLES_UNKNOWN = "titles_unverified"
 #: Those of them after which a second read decides.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
+_ASKED_AGAIN = (TITLES_UNKNOWN, STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, SUMMARY_UNKNOWN, TOLD_APART, WORKER_BEHIND)
 #: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files, and on a recall
 #: whose worker had no current list of titles and so quoted no line of a linked page: no fault of the engine, and no
 #: comparison either.
@@ -179,6 +181,12 @@ _SCHEMA = (
   release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL, reason TEXT NOT NULL, verdict TEXT NOT NULL,
   class TEXT NOT NULL, since REAL NOT NULL, count INTEGER NOT NULL,
   PRIMARY KEY (release, command, canary, reason, verdict, class))""",
+    # Older writers insert positional rows into tallies. Leave that table intact, also over a rollback.
+    """CREATE TABLE IF NOT EXISTS judged_tallies (
+  judge INTEGER NOT NULL, release TEXT NOT NULL, command TEXT NOT NULL, canary INTEGER NOT NULL,
+  reason TEXT NOT NULL, verdict TEXT NOT NULL, whole INTEGER NOT NULL, class TEXT NOT NULL,
+  since REAL NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY (judge, release, command, canary, reason, verdict, whole, class))""",
     # What was last decided of a command in a release: the classes that gave it back to the worker, or 'null' once it was
     # served again there. The rows stand in the order of the decisions.
     """CREATE TABLE IF NOT EXISTS withdrawn (
@@ -197,36 +205,43 @@ class Answer:
     result: Any
     around: Any
     refused: str | None
+    events: tuple[Any, ...] = ()
 
     @classmethod
     def read(cls, body: bytes, *, rest: bool = False) -> Answer:
         """The answer in one MCP reply, JSON or an event stream, or in one reply over ``rest``. Raises ``ValueError``
         when it holds none."""
-        text = _CLOCK.sub(rb"\1", body).decode("utf-8")
+        text = body.decode("utf-8")
         if rest:
-            return cls._enveloped(json.loads(text))
-        message = _message(text)
+            return cls._enveloped(_json(text))
+        message, events = _message(text)
         result = message.get("result")
         if not isinstance(result, dict) or result.get("isError") is True:
             code = _CODE.match(_said(message))
-            return cls(None, None, code[1] if code else "UNNAMED")
+            return cls(None, message, code[1] if code else "UNNAMED", events)
         structured = result.get("structuredContent")
+        around = dict(result)
         if (result.get("_meta") or {}).get("fastmcp", {}).get("wrap_result"):
+            if not isinstance(structured, dict) or "result" not in structured:
+                raise ValueError("the wrapped reply has no result")
+            around["structuredContent"] = {**structured, "result": None}
             structured = structured["result"]
+        elif "structuredContent" in result:
+            around["structuredContent"] = None
         if isinstance(structured, dict) and isinstance(error := structured.get("error"), dict):
-            # The tool words its refusal in a reply of its own (`command_surface.agent_refusal_result`).
-            return cls(None, None, str(error.get("code") or "UNNAMED"))
-        content = [
-            {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
-            else part for part in result.get("content") or ()]
-        return cls(structured, {**message, "result": {**result, "structuredContent": None, "content": content}}, None)
+            return cls(None, message, str(error.get("code") or "UNNAMED"), events)
+        if isinstance(result.get("content"), list):
+            around["content"] = [
+                {**part, "text": _same_or_text(part["text"], structured)}
+                if isinstance(part, dict) and "text" in part else part for part in result["content"]]
+        return cls(structured, {**message, "result": around}, None, events)
 
     @classmethod
     def _enveloped(cls, envelope: Any) -> Answer:
         """The answer in the envelope of the REST facade."""
         said = envelope.get("success") if isinstance(envelope, dict) else None
         if said is False and isinstance(error := envelope.get("error"), dict):
-            return cls(None, None, str(error.get("code") or "UNNAMED"))
+            return cls(None, envelope, str(error.get("code") or "UNNAMED"))
         if said is not True or "data" not in envelope:
             raise ValueError("the reply answers no call")
         return cls(envelope["data"], {**envelope, "data": None}, None)
@@ -240,29 +255,72 @@ def _said(message: dict[str, Any]) -> str:
         return ""
 
 
-def _message(text: str) -> dict[str, Any]:
-    if not text.lstrip().startswith("{"):
-        # The last event that answers the call. A line ends at a newline only: JSON may hold other separators.
-        events = ("\n".join(line[5:].strip() for line in event.split("\n") if line.startswith("data:"))
-                  for event in text.replace("\r\n", "\n").split("\n\n"))
-        text = next((data for data in reversed(list(events)) if '"jsonrpc"' in data), "")
-    message = json.loads(text)
-    if not isinstance(message, dict) or not {"result", "error"} & message.keys():
-        raise ValueError("the reply answers no call")
-    return message
+def _json(text: str) -> Any:
+    def unique(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result = dict(items)
+        if len(result) != len(items):
+            raise ValueError("two fields of the reply have the same name")
+        return result
+
+    return json.loads(text, object_pairs_hook=unique)
 
 
-def _same_or_text(text: str, structured: Any) -> Any:
-    """The text of a reply that repeats its structured result, as a mark that it does; any other text as it is."""
+def _message(text: str) -> tuple[dict[str, Any], tuple[Any, ...]]:
+    """One result and the events around it. A single message has the same meaning over JSON and SSE."""
+    if text.lstrip().startswith("{"):
+        events = [("message", _json(text))]
+    else:
+        events = []
+        # Split only on the line ends of the event stream. A JSON string can hold other separators.
+        for event in text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n"):
+            kind, data = "message", []
+            for line in event.split("\n"):
+                key, _, value = line.partition(":")
+                if key == "data":
+                    data.append(value.removeprefix(" "))
+                elif key == "event":
+                    kind = value.removeprefix(" ") or "message"
+                elif key in ("id", "retry"):
+                    # Preserve stream controls even on a line without a message. Comments only keep the stream open.
+                    events.append(((key, value.removeprefix(" ")), None))
+            if data:
+                events.append((kind, _json("\n".join(data))))
+    for index in reversed(range(len(events))):
+        kind, message = events[index]
+        if isinstance(message, dict) and {"result", "error"} & message.keys():
+            events[index] = (kind, None)
+            return message, tuple(events)
+    raise ValueError("the reply answers no call")
+
+
+def _same_or_text(text: Any, structured: Any) -> Any:
+    """A repeated result must repeat the presentation order too."""
+    if not isinstance(text, str):
+        return {"literal": text}  # A malformed text block cannot impersonate the marker below.
     try:
-        return {"repeats": True} if reply_judge.same(json.loads(text), structured) else text
+        if json.dumps(_json(text), ensure_ascii=False) == json.dumps(structured, ensure_ascii=False):
+            return {"repeats": True}
     except ValueError:
-        return text
+        pass
+    return text
 
 
-def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """The reply ``mine`` of a worker without a resolver as one with a resolver may give it, and the classes of the
-    differences from ``its`` that this takes away. Whatever else differs still does.
+def _reordered(left: Any, right: Any) -> bool:
+    """Compare the presentation of common fields without counting an omitted field as a reordering."""
+    if isinstance(left, dict) and isinstance(right, dict):
+        common = [key for key in left if key in right]
+        return common != [key for key in right if key in left] or any(
+            _reordered(left[key], right[key]) for key in common)
+    if isinstance(left, list) and isinstance(right, list) and len(left) == len(right):
+        return any(_reordered(a, b) for a, b in zip(left, right, strict=True))
+    return False
+
+
+def _possible_titles(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Isolate a possible title change so a different fact still counts while Python has no table.
+
+    The engine cannot prove any title, even a link that it left as stored. Gate keeps its original reply
+    for Python to check in full, with the current table and without this projection.
 
     Titles stand where ``commands._show_links_by_title`` puts them: in the body, in the whole file that ends with it, and
     in the text of each unit. And in the name of a page that takes it from a heading of the body."""
@@ -287,6 +345,13 @@ def _warm(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], li
     if "pictures_unchecked" not in its and mine.get("pictures_unchecked") == picture_pointers.NOT_READY:
         del warm["pictures_unchecked"]
         classes.append("$.reply.pictures_unchecked:missing")
+    if not classes and mine == its:
+        from . import vault
+
+        # A cold read also cannot prove that a link should stay in path form.
+        texts = [mine.get("body"), *(unit.get("text") for unit in units or () if isinstance(unit, dict))]
+        if any(isinstance(text, str) and "[[" in text and vault._rewritable_wikilinks(text) for text in texts):  # noqa: SLF001
+            classes.append("$.reply:links")
     return warm, classes
 
 
@@ -465,10 +530,12 @@ def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:
             if read_door.mark({"kind": read_door.CUT_OUT, "name": name}) not in (left or ())]
 
 
-def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None) -> list[str]:
+def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None, *,
+                 observed: tuple[Window, Window] | None = None) -> list[str]:
     """The classes of two parts of a reply, and of what the two reads leave to record. ``_beyond`` judges the pages."""
     return [diff.cls for diff in reply_judge.classify(
-        {"reply": mine, "intents": {"marks": left or []}}, {"reply": its, "intents": {"marks": kept or []}}, reply_judge.name)
+        {"reply": mine, "intents": {"marks": left or []}}, {"reply": its, "intents": {"marks": kept or []}}, reply_judge.name,
+        observed=observed)
         if diff.cls != reply_judge.GOVERNANCE]
 
 
@@ -577,7 +644,7 @@ def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> s
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False,
-            lets_go: Callable[[str], bool] | None = None) -> Compared:
+            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None) -> Compared:
     """The judge's verdict on two replies to one request, a ``recall`` or a read, over MCP or over ``rest``.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
@@ -594,8 +661,15 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     difference when the engine says the same gap of itself: then it is no matter of the worker's one call.
     """
     ours, theirs = (Answer.read(reply, rest=rest) for reply in (worker, door))
+    events_differ = json.dumps(ours.events) != json.dumps(theirs.events)
+    extra_pages = (_beyond([event for _, event in theirs.events], [event for _, event in ours.events], None)
+                   if events_differ else [])
     if unavailable := _unavailable(ours):
-        return unavailable
+        if not events_differ:
+            return unavailable
+        # A busy worker gives no oracle for the result, but it does not explain another message.
+        classes = (reply_judge.GOVERNANCE,) if extra_pages else ()
+        return Compared("differs", (*classes, "$.events:order", _NOT_COMPARED + unavailable.verdict))
     mine, its = ours.result, theirs.result
     both = isinstance(mine, dict) and isinstance(its, dict)
     known = None if marks is None else marks[0]
@@ -650,7 +724,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             # A line that only the engine could quote is a release of its own.
             left, kept = ([mark for mark in found if not mark.startswith("receipt:")] for found in (left, kept))
     elif cold:
-        mine, titles = _warm(mine, its)
+        mine, titles = _possible_titles(mine, its)
         if titles:
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
@@ -659,7 +733,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
                      # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
                      else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
-    found = _differences(mine, its, left, kept)
+    found = _differences(mine, its, left, kept, observed=observed)
+    if not recall and not short and _reordered(mine, its):
+        found.append("$.reply:order")
     if both and recall and found:
         from .recall_fit import uncut
 
@@ -673,8 +749,13 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
         found.append(f"$.refused.{ours.refused}:{'missing' if theirs.refused is None else 'value'}")
-    elif ours.refused is None:
-        found += _differences(ours.around, theirs.around)
+    elif not reply_judge.same(ours.around, theirs.around):
+        # A field of the protocol cannot borrow the volatility of a field in the tool's own result.
+        found += _differences(ours.around, theirs.around) or ["$.envelope:value"]
+        beyond.extend(_beyond(theirs.around, ours.around, known))
+    if events_differ:
+        found.append("$.events:order")
+        beyond.extend(extra_pages)
     leaked = cut and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
     harmless = not alone and not leaked and all(map(lets_go or (lambda _name: False), beyond))
     if behind and recall and (found or beyond) and harmless:
@@ -687,7 +768,8 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         return Compared("differs", tuple(dict.fromkeys([*classes, *excused, *([WORKER_CUT] if cut else ()), *apart])), notice,
                         let_go=bool(beyond) and harmless)
     explained = [cls for classes in excused.values() for cls in classes]
-    return Compared(next(iter(excused), "same"), tuple(dict.fromkeys([*explained, *apart])), notice)
+    verdict = TITLES_UNKNOWN if read_door.COLD_TITLES in excused else next(iter(excused), "same")
+    return Compared(verdict, tuple(dict.fromkeys([*explained, *apart])), notice)
 
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_once: bool = True) -> Compared:
@@ -701,13 +783,17 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     no comparison, however often, and neither is a summary that nobody could compare beside such saves (``SUMMARY_UNKNOWN``).
     Unknown marks explain no difference: they only keep equal replies from counting as equal.
 
-    A page that the caller may not see counts ``at_once`` in a reply that a caller got, and in a second read. In the first
-    read of a shadow it may be a page that was saved, or closed to the caller, between the two reads. So after a change
-    both read once more there, too, and then it counts, whatever changed again.
+    A page that the caller may not see counts ``at_once`` for page reads, records queries, served replies and repeats.
+    A first search or recall in shadow can wait for a second read beside a change.
     """
     verdict, classes, notice = compared.verdict, compared.classes, compared.notice
+    missing = () if marked else (_NOT_COMPARED + "marks",)
+    if notice == NOTICE_UNKNOWN or notice and not again:
+        missing += (_NOT_COMPARED + NOTICE_KEY,)
     if reply_judge.GOVERNANCE in classes:
-        return compared if at_once or not moved else Compared(STORE_MOVED, classes)
+        if not at_once and moved:
+            return Compared(STORE_MOVED, classes)
+        return Compared(verdict, (*classes, *missing), notice, compared.let_go)
     if verdict not in (*JUDGED, WORKER_BEHIND) and notice is None:
         return compared
     # The row says that the worker's map was an earlier one, whatever else explains the difference, too.
@@ -719,6 +805,8 @@ def settled(compared: Compared, *, moved: bool, marked: bool, again: bool, at_on
     if notice == NOTICE_DIFFERED and again:
         # The name of an excuse stands for the classes that it explains.
         verdict, classes = "differs", (NOTICE, *(classes if verdict in JUDGED else (verdict,)))
+    if verdict == "differs":
+        classes = (*classes, *missing)
     return Compared(MARKS_UNKNOWN if verdict == "same" and not marked else verdict, classes)
 
 
@@ -921,6 +1009,16 @@ def named(command: str, arguments: dict[str, Any]) -> tuple[str | None, str | No
     return None if query_log._disabled() else text, hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
+def _outcome(compared: Compared | None, reason: str | None) -> tuple[str | None, str | None, bool, bool]:
+    """Record completeness once per request, before the store separates its classes into tallies."""
+    if compared is None:
+        return None, None, False, False
+    verdict, classes = compared.verdict, compared.classes
+    whole = (reason in (None, SAMPLED) and verdict in ("same", "differs")
+             and not any(cls.startswith(_NOT_COMPARED) or cls in _EXCUSES for cls in classes))
+    return verdict, json.dumps(classes) if classes else None, bool(forbidding(verdict, classes)), whole
+
+
 class Shadow:
     """The store of one vault's shadowed reads. Only the vault's door writes it."""
 
@@ -941,6 +1039,11 @@ class Shadow:
         with self._connection:
             for statement in _SCHEMA:
                 self._connection.execute(statement)
+            columns = {row[1] for row in self._connection.execute("PRAGMA table_info(reads)")}
+            for name, kind in (("judge", "INTEGER DEFAULT 0"), ("retry_of", "TEXT"), ("whole", "INTEGER DEFAULT 0"),
+                               ("first_verdict", "TEXT"), ("first_classes", "TEXT")):
+                if name not in columns:
+                    self._connection.execute(f"ALTER TABLE reads ADD COLUMN {name} {kind}")
         self._forget_old_requests()
 
     def _forget_old_requests(self) -> None:
@@ -968,47 +1071,56 @@ class Shadow:
     def close(self) -> None:
         self._connection.close()
 
-    def keep(self, reads: list[Read], tallies: list[Tally], instead_of: str | None = None) -> None:
-        """Keep ``reads``, and count ``tallies``. ``instead_of`` is the copy whose row goes: ``reads`` repeats it."""
+    def keep(self, reads: list[Read], tallies: list[Tally], *, retry_of: str | None = None,
+             decision: Compared | None = None) -> None:
+        """A retry supplies evidence for the original request. It earns no count, input or timing of its own."""
         now = time.time()
         rows = [(
-            now, __version__, read.command, read.copy, read.canary, read.reason,
-            None if read.compared is None else read.compared.verdict, read.moved,
-            read.compared is not None and any(forbidding(read.compared.verdict, read.compared.classes)),
-            json.dumps(read.compared.classes) if read.compared is not None and read.compared.classes else None,
+            now, __version__, read.command, read.copy, read.canary, read.reason, read.moved,
             read.request, read.input, read.worker_ms, read.door_ms,
-            None if read.timings is None else json.dumps(read.timings), _RULE,
+            None if read.timings is None else json.dumps(read.timings), _RULE, JUDGE, retry_of,
+            *_outcome(read.compared, read.reason),
         ) for read in reads]
         with self._lock, self._connection:
-            if instead_of is not None:
-                self._connection.execute("DELETE FROM reads WHERE copy = ?", (instead_of,))
+            if retry_of is not None and decision is not None:
+                # Only a full match against the original packet can complete an incomplete comparison.
+                # A fault on a new packet blocks the switch without giving the first packet comparison credit.
+                self._connection.execute(
+                    "UPDATE reads SET first_verdict = verdict, first_classes = classes,"
+                    " verdict = ?, classes = ?, blocks = ?, whole = ? AND (whole OR ?)"
+                    " WHERE copy = ? AND retry_of IS NULL AND judge = ? AND release = ? AND first_verdict IS NULL",
+                    (*_outcome(decision, None), decision.verdict == "same", retry_of, JUDGE, __version__))
             self._connection.executemany(
-                "INSERT INTO reads (at, release, command, copy, canary, reason, verdict, moved, blocks, classes,"
-                " request, input, worker_ms, door_ms, timings, cut) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                "INSERT INTO reads (at, release, command, copy, canary, reason, moved, request, input,"
+                " worker_ms, door_ms, timings, cut, judge, retry_of, verdict, classes, blocks, whole)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
             self._connection.executemany(
-                "INSERT INTO tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (release, command, canary, reason, verdict, class)"
-                " DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
-                [*((__version__, tally.command, tally.canary, tally.reason, "", "", now, tally.count) for tally in tallies),
-                 *self._too_old()])
+                "INSERT INTO judged_tallies VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
+                [*((JUDGE, __version__, tally.command, tally.canary, tally.reason, "", False, "", now, tally.count)
+                   for tally in tallies), *self._too_old()])
             self._summary = self._handed_back = None
 
     def _too_old(self) -> list[tuple[Any, ...]]:
-        """Delete the rows past the two limits, and give what is still counted of them."""
+        """Delete the rows past the two limits, keeping one count per original request under its own judge."""
         counted = []
         for blocks, limit in ((False, KEPT_ROWS), (True, KEPT_BLOCKING)):
             old = self._connection.execute(
-                "SELECT id, release, command, canary, reason, verdict, at, classes FROM reads WHERE blocks = ?"
-                " ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, limit)).fetchall()
-            for _, release, command, canary, reason, verdict, at, classes in old:
-                counted += [(release, command, canary, reason or "", verdict or "", cls, at, 1)
-                            for cls in ("", *json.loads(classes or "[]"))]
+                "SELECT id, judge, release, command, canary, reason, verdict, whole, at, classes, retry_of"
+                " FROM reads WHERE blocks = ? ORDER BY id DESC LIMIT -1 OFFSET ?", (blocks, limit)).fetchall()
+            for _, judge, release, command, canary, reason, verdict, whole, at, classes, retry in old:
+                if retry is None:
+                    counted += [(judge, release, command, canary, reason or "", verdict or "", whole, cls, at, 1)
+                                for cls in ("", *json.loads(classes or "[]"))]
             self._connection.executemany("DELETE FROM reads WHERE id = ?", [row[:1] for row in old])
         return counted
 
     def compared(self, copy: str) -> Compared | None:
         """What the row of this copy says, if there is one."""
         with self._lock:
-            row = self._connection.execute("SELECT verdict, classes FROM reads WHERE copy = ?", (copy,)).fetchone()
+            row = self._connection.execute(
+                "SELECT verdict, classes FROM reads WHERE copy = ? AND judge = ? AND release = ? AND retry_of IS NULL",
+                (copy, JUDGE, __version__)).fetchone()
         return None if row is None or row[0] is None else Compared(row[0], tuple(json.loads(row[1] or "[]")))
 
     def withdrawn(self) -> dict[str, dict[str, Any]]:
@@ -1056,7 +1168,8 @@ class Shadow:
         with self._lock:
             if self._summary is None:
                 commands = [name for (name,) in self._connection.execute(
-                    "SELECT command FROM reads UNION SELECT command FROM tallies ORDER BY command")]
+                    "SELECT command FROM reads WHERE judge = ? AND retry_of IS NULL"
+                    " UNION SELECT command FROM judged_tallies WHERE judge = ? ORDER BY command", (JUDGE, JUDGE))]
                 self._summary = {
                     command: {
                         **self._of("the owner", "command = ? AND NOT canary", command),
@@ -1095,68 +1208,79 @@ class Shadow:
                     for command, reason, count, timed, mean in self._connection.execute(
                         "SELECT command, reason, SUM(count), SUM(timed), SUM(ms) / SUM(timed) FROM ("
                         "SELECT command, reason, 1 AS count, worker_ms IS NOT NULL AS timed, worker_ms AS ms FROM reads"
-                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release"
-                        " UNION ALL SELECT command, reason, count, 0, NULL FROM tallies"
-                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release"
-                        ") GROUP BY command, reason", {"release": __version__})
-                    if reason not in (*read_door.OUTSIDE, SAMPLED))
+                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release AND judge = :judge AND retry_of IS NULL"
+                        " UNION ALL SELECT command, reason, count, 0, NULL FROM judged_tallies"
+                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release AND judge = :judge"
+                        ") GROUP BY command, reason", {"release": __version__, "judge": JUDGE})
+                    if reason not in (*read_door.OUTSIDE, SAMPLED) and not reason.startswith(read_door.MISSED_SAMPLE))
             return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
         def rows(what: str, more: str = "", table: str = "reads") -> list[tuple[Any, ...]]:
-            return self._connection.execute(f"SELECT {what} FROM {table} WHERE {chosen} {more}", values).fetchall()
+            original = "AND retry_of IS NULL" if table == "reads" else ""
+            return self._connection.execute(
+                f"SELECT {what} FROM {table} WHERE judge = ? {original} AND {chosen} {more}", (JUDGE, *values)).fetchall()
 
         ended: Counter[str] = Counter()
         verdicts: Counter[str] = Counter()
-        uncompared: Counter[str] = Counter()  # the reads that the engine answered and nobody could compare
+        uncompared: Counter[str] = Counter()
         classes: dict[str, Counter[str]] = defaultdict(Counter)
         parts: Counter[str] = Counter()  # what a judged recall held that its caller is told once
         counted_rows = (
-            (reason or "", verdict or "", cls, count)
-            for reason, verdict, found, count in rows("reason, verdict, classes, COUNT(*)", "GROUP BY reason, verdict, classes")
+            (reason or "", verdict or "", whole, cls, count)
+            for reason, verdict, whole, found, count in rows(
+                "reason, verdict, whole, classes, COUNT(*)", "GROUP BY reason, verdict, whole, classes")
             for cls in ("", *json.loads(found or "[]")))
-        for reason, verdict, cls, count in (*counted_rows, *rows("reason, verdict, class, count", table="tallies")):
+        older = rows("reason, verdict, whole, class, count", table="judged_tallies")
+        for reason, verdict, whole, cls, count in (*counted_rows, *older):
             if cls:
                 if cls.startswith(_NOT_COMPARED):
                     parts[cls.removeprefix(_NOT_COMPARED)] += count * (verdict in JUDGED)
                 else:
                     classes[verdict][cls] += count
                 continue
-            ended[reason] += count
+            ended[SAMPLED if reason.startswith(read_door.MISSED_SAMPLE) else reason] += count
+            if reason in read_door.OUTSIDE:
+                continue
+            if verdict == "same" and not whole:
+                verdict = "partial"
+            answer = not reason or reason == SAMPLED or reason.startswith(read_door.MISSED_SAMPLE)
+            # A cold title stands apart: Python's own table has proved the answer since.
+            if answer and not whole and verdict != read_door.COLD_TITLES:
+                uncompared[verdict or reason or "unknown"] += count
             if verdict:
                 verdicts[verdict] += count
-                if reason in ("", SAMPLED) and verdict not in JUDGED:
-                    uncompared[verdict] += count
         outside = {reason: ended.pop(reason) for reason in read_door.OUTSIDE if reason in ended}
         answered, sampled = ended.pop("", 0), ended.pop(SAMPLED, 0)
         reads = answered + sum(ended.values())
-        # A worker without its titles yet is no sign for the engine and none against it, so no share counts it.
-        cold, judged = verdicts[read_door.COLD_TITLES], verdicts["same"] + verdicts["differs"]
-        ((first, inputs),) = rows("MIN(at), COUNT(DISTINCT CASE WHEN verdict IN ('same', 'differs') THEN input END)")
-        ((counted,),) = rows("MIN(since)", table="tallies")
+        answers = answered + sampled
+        cold = verdicts[read_door.COLD_TITLES]
+        judged = answers - uncompared.total() - cold
+        told = verdicts["same"] + verdicts["differs"]  # a difference counts also where another part went unchecked
+        ((first, inputs),) = rows("MIN(at), COUNT(DISTINCT CASE WHEN whole THEN input END)")
+        ((counted,),) = rows("MIN(since)", table="judged_tallies")
         since = min((at for at in (first, counted) if at is not None), default=None)
         found = {cls for verdict in ("differs", ONLY_THE_DOOR) for cls in forbidding(verdict, classes[verdict])}
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
-        why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
+        why = ", ".join(f"{verdict} {count}" for verdict, count in sorted(uncompared.items(), key=lambda item: (-item[1], item[0])))
         # A page too many beside a change waits for a second read. Where none decided, nothing here forbids a switch, so
         # a person has to look at those reads first.
         undecided = sum(seen[reply_judge.GOVERNANCE] for verdict, seen in classes.items() if verdict not in JUDGED)
         more = []
-        if verdicts["same"] * 1000 < judged * EQUAL_IN_A_THOUSAND:
-            more.append(f"equal replies: {verdicts['same']} of {judged}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
+        if verdicts["same"] * 1000 < told * EQUAL_IN_A_THOUSAND:
+            more.append(f"equal replies: {verdicts['same']} of {told}, and a switch needs {EQUAL_IN_A_THOUSAND / 10}%")
         if judged < ENOUGH_READS:
             more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
         if inputs < ENOUGH_REQUESTS:
             more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
-        if uncompared.total() * 100 > (answered + sampled) * NOT_COMPARED_IN_A_HUNDRED:
-            more.append(f"too_many_not_compared: {uncompared.total()} of the {answered + sampled} reads that the engine answered"
-                        f" ({why})")
+        if uncompared.total() * 100 > answers * NOT_COMPARED_IN_A_HUNDRED:
+            more.append(f"too_many_not_compared: {uncompared.total()} of the {answers} answers of the engine ({why})")
         said = [*(f"{kind} differences" for kind in kinds),
                 *([f"classes of differences that nobody has explained: {len(others)}"] if others else []), *more]
         read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
         if sampled:
-            read.append(f"the worker also answered {sampled} of the reads that the door had served")
+            read.append(f"the door selected {sampled} served reads for comparison")
         # A sample holds only replies that the door served, so its reads would show the waits too short.
         # Copies share one place in the door. The caller of a page read or a records query never waits for that one.
         timed = rows("reason IS NULL, worker_ms, door_ms, timings",
@@ -1166,9 +1290,8 @@ class Shadow:
         return {
             "summary": (
                 f"{'; '.join(read)}; "
-                f"{verdicts['same']} of {judged} compared replies are the same"
-                + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
-                + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
+                f"{verdicts['same']} of {judged} full comparisons are equal"
+                f"; {uncompared.total()} of {answers} answers were not wholly compared" + (f" ({why})" if why else "")
                 + (f"; in {undecided} of them the engine may have sent what the caller may not see"
                    f" ({reply_judge.GOVERNANCE}), and no second read decided it: look at them before a switch"
                    if undecided else "")
@@ -1180,11 +1303,15 @@ class Shadow:
             # Of those handed back: how often the engine sent what only this door kept back. Each forbids a switch.
             ONLY_THE_DOOR: verdicts[ONLY_THE_DOOR],
             "not_an_owners_read": outside,
-            # The replies that the door served and that were read again for a comparison. ``reads`` leaves them out.
+            # Include every selected reply, even if it was lost before the worker could answer.
             "sampled": sampled,
             "compared": judged,
-            "same": _part(verdicts["same"], judged),
-            "differs": _part(verdicts["differs"], judged),
+            "judge": JUDGE,
+            # What the engine answered in shadow or as a sample.
+            "answers": answers,
+            "not_wholly_compared": _share(uncompared.total(), answers),
+            "same": _share(verdicts["same"], told),
+            "differs": _share(verdicts["differs"], told),
             read_door.COLD_TITLES: {"count": cold},
             "not_compared": {verdict: count for verdict, count in sorted(verdicts.items()) if verdict not in JUDGED},
             # In how many of the compared recalls nobody compared this part.
@@ -1265,6 +1392,11 @@ def forbidding(verdict: str, classes: Iterable[str]) -> list[str]:
         return []
     return [cls for cls in classes if cls not in _EXCUSES and not cls.startswith(_NOT_COMPARED)
             and reply_judge.blocks(cls)]
+
+
+def _share(count: int, population: int) -> dict[str, Any]:
+    """Rounding at four places can make a failing share look like a pass."""
+    return {"count": count, "share": count / population if population else None}
 
 
 def _part(count: int, whole: int) -> dict[str, Any]:

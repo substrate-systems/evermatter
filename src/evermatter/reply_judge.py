@@ -34,7 +34,7 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from .read_door import COMPUTED_SCORES, SCORE_PLACE
-from .reply_volatile import normalise
+from .reply_volatile import Window, align_warnings, normalise
 
 GOVERNANCE = "governance"
 TRUTH = "truth"
@@ -302,15 +302,18 @@ def blocks(cls: str) -> bool:
     return cls in BLOCKING or cls not in EXPLAINED
 
 
-def classify(python: dict[str, Any], engine: dict[str, Any], name: Callable[[Any], str] = str) -> list[Diff]:
+def classify(python: dict[str, Any], engine: dict[str, Any], name: Callable[[Any], str] = str, *,
+             observed: tuple[Window, Window] | None = None) -> list[Diff]:
     """The diffs between Python's case result and the engine's: the blocking classes first, then by class. ``name`` says
     how a class shows a key; only a class is safe to keep then, and never an example.
 
     ``python["released"]`` is the packet of a recall before the connector cut it to its caller's size. The engine names
     the pages of the whole packet, so those are judged against it. What the engine's own reply names is judged against
     the reply that Python's caller got."""
-    python_view = normalise({"reply": python["reply"], "intents": python["intents"]})
-    engine_view = normalise({"reply": engine["reply"], "intents": engine["intents"]})
+    windows = observed or (python.get("observed"), engine.get("observed"))
+    python_view, engine_view = (normalise({"reply": side["reply"], "intents": side["intents"]}, observed=window)
+                                for side, window in zip((python, engine), windows, strict=True))
+    align_warnings(python_view["reply"], engine_view["reply"], windows)
     paths = list(_compare(python_view, engine_view, "$", name))
     found = governance(python["reply"], engine["reply"], [])
     found += governance(

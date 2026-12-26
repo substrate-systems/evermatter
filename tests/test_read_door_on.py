@@ -898,7 +898,7 @@ def test_equal_replies_count_as_same_and_only_the_doors_own_read_is_recorded(on)
 
 
 @pytest.mark.parametrize(("commits", "engine", "counts", "asked"), [
-    (1, "right", {"same": 1}, 2),
+    (1, "right", {"store_moved": 1}, 2),
     (2, "right", {"store_moved": 1}, 2),
     (1, "wrong", {"differs": 1}, 2),
     (1, "shows a hidden page", {"differs": 1}, 2),
@@ -1348,7 +1348,7 @@ def test_a_notice_of_failed_saves_hides_no_fault_beside_an_earlier_map(on, recal
 
 
 @pytest.mark.parametrize(("engine", "worker", "later", "counts", "asked"), [
-    (LATER, (told(EARLIER), told(LATER)), told(LATER), {"same": 1, "differs": 0}, 2),
+    (LATER, (told(EARLIER), told(LATER)), told(LATER), {"notice_differed": 1, "same": 0, "differs": 0}, 2),
     (LATER, (told(EARLIER), told(LATER)), LATER, {"same": 0, "differs": 1}, 2),
     (LATER, (EARLIER, told(LATER)), told(LATER), {"worker_behind": 1, "same": 0, "differs": 0}, 1),
 ], ids=["in time the second time", "never told", "a save failed since"])
@@ -1508,7 +1508,7 @@ def test_a_page_too_many_that_nobody_decided_keeps_a_withdrawn_command_in_the_sh
     """Catches a command that comes back by itself although a read of this release may have shown what the caller may not
     see. It forbids no switch that a person makes, and here no person looks."""
     async def then(door):
-        monkeypatch.setattr(read_door_shadow, "NOT_COMPARED_IN_A_HUNDRED", 100)
+        monkeypatch.setattr(read_door_shadow, "EQUAL_IN_A_THOUSAND", 750)
         door.shadow.keep([read_door_shadow.Read(
             "read_memory", compared=read_door_shadow.Compared("store_moved", ("governance",)), moved=True)], [])
         for _ in range(3):
@@ -1721,7 +1721,11 @@ def test_the_sample_rests_with_the_shadow_when_memory_is_short_or_the_door_is_la
             assert on.door.status()["shadow"]["resting"]["reason"] == "memory"
             on.door._shadow_rests["read_memory"].until = 0.0
             assert await on.read() == "served"
-            assert (await on.compared())["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            counted = await on.compared()
+            assert counted["same"]["count"] == 1 and on.door._shadow_rests["read_memory"].reason is None
+            assert counted["sampled"] == counted["answers"] == 2
+            assert counted["not_wholly_compared"] == {"count": 1, "share": 0.5}
+            assert not counted["handed_back"] and not DOOR.shadow.handed_back()
 
             async def silent(*_):
                 await out_of_time()
@@ -1751,9 +1755,13 @@ def test_a_worker_that_does_not_answer_and_a_door_that_forgot_the_reply_end_the_
             assert await on.read() == "served"
             assert (await on.compared())["not_compared"] == {"worker_unfinished": 1}
             on.worker = lambda: mcp(REPLY)
-            monkeypatch.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+            with monkeypatch.context() as lost:
+                lost.setattr(DOOR, "held", lambda _copy: None)  # another door than the one that served it
+                assert await on.read() == "served"
+                assert (await on.compared())["sampled"] == 1
             assert await on.read() == "served"
-            assert (await on.compared())["sampled"] == 1
+            found = await on.compared()
+            assert found["sampled"] == found["answers"] == 3 and found["not_wholly_compared"]["count"] == 2
 
     asyncio.run(scenario())
-    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 1}
+    assert on.door.status()["samples"] == {"door_not_ready": 1, "kept": 2}

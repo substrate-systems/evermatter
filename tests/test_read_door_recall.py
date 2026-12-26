@@ -388,9 +388,12 @@ def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shado
     settle = lambda one: settled(one, moved=False, marked=True, again=False)  # noqa: E731
     shadow.keep([Read("activate_context", compared=settle(one), input=str(at)) for at, one in enumerate((found, wrong))], [])
     status = shadow.summary()["activate_context"]
-    assert status["same"]["count"] == 1 and status["parts_not_compared"] == {"episode_due": 2, "vocabulary_delta": 2}
+    assert status["same"]["count"] == 0 and status["parts_not_compared"] == {"episode_due": 2, "vocabulary_delta": 2}
+    assert status["not_wholly_compared"] == {"count": 2, "share": 1.0}
+    assert status["compared"] == status["distinct_inputs"] == 0 and "truth" in status["blocks_a_switch"]
     assert not [name for seen in status["classes"].values() for name in seen if "not_compared" in name]
-    assert not [reason for reason in status["blocks_a_switch"] if "not_compared:" in reason]
+    assert not any(reason.startswith("not_compared:") for reason in status["blocks_a_switch"])
+    assert any(reason.startswith("too_many_not_compared: 2 of the 2 answers") for reason in status["blocks_a_switch"])
 
 
 def test_a_cut_beside_a_part_that_is_told_once_says_nothing_of_the_engine():

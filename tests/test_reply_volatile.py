@@ -1,6 +1,8 @@
 """What the comparison of two replies does not count: the clock fields of a coverage, while they follow from a time that
 it does count."""
 
+from datetime import datetime
+
 import pytest
 
 from evermatter import reply_judge
@@ -16,9 +18,16 @@ def _without(name):
     return {key: value for key, value in LATER.items() if key != name}
 
 
+def window(stamp):
+    second = datetime.fromisoformat(stamp).timestamp()
+    return second, second + 0.9
+
+
 def differs(python, engine, place="coverage"):
     """Whether the judge counts a difference between two replies that hold these blocks."""
-    return bool(reply_judge.classify(*({"reply": {place: block, "rows": []}, "intents": {}} for block in (python, engine))))
+    times = (window(COVERAGE["computed_at"])[0], window(LATER["computed_at"])[1])
+    return bool(reply_judge.classify(*({"reply": {place: block, "rows": []}, "intents": {}, "observed": times}
+                                      for block in (python, engine))))
 
 
 @pytest.mark.parametrize(("ours", "theirs"), [
@@ -63,3 +72,63 @@ def test_the_same_names_at_any_other_place_are_compared():
     assert differs(COVERAGE, LATER, "schedule")
     nested = [{"coverage": block} for block in (COVERAGE, LATER)]
     assert differs(*nested, "source")
+
+
+def test_the_clock_has_to_be_that_of_its_own_read():
+    def view(coverage, when):
+        return {"reply": {"coverage": coverage}, "intents": {}, "observed": window(when["computed_at"])}
+
+    assert not reply_judge.classify(view(COVERAGE, COVERAGE), view(LATER, LATER))
+    assert reply_judge.classify(view(COVERAGE, COVERAGE), view(LATER, COVERAGE))
+    assert reply_judge.classify(view(COVERAGE, COVERAGE), view({"last_success": COVERAGE["last_success"]}, LATER))
+
+
+def test_a_clock_tick_in_a_summary_changes_only_the_minute_that_the_reader_put_there():
+    def view(stamp, due="10:20", place="records"):
+        entry = {"read_at": stamp, "summary": f"Due {due}, read at {stamp[11:16]} UTC."}
+        return {"reply": {place: {"entries": [entry]}}, "intents": {}, "observed": window(stamp)}
+
+    first, second = COVERAGE["computed_at"], LATER["computed_at"]
+    assert not reply_judge.classify(view(first), view(second))
+    assert reply_judge.classify(view(first), view(second, due="10:21"))
+    assert reply_judge.classify(view(first, place="rows"), view(second, place="rows"))
+
+
+@pytest.mark.parametrize("form", ["json", "csv", "markdown"])
+def test_a_rendered_stamp_can_move_but_no_stamp_in_a_row_can(form, monkeypatch):
+    from datetime import UTC
+
+    from evermatter import query_data, record_formats
+
+    def view(stamp, row="2020-01-01T00:00:00Z"):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.fromisoformat(stamp).astimezone(UTC)
+
+        monkeypatch.setattr(record_formats.dt, "datetime", Clock)
+        table = query_data.QueryDataResult("", "csv", 1, 1, 1, ["generated_at"], [{"generated_at": row}])
+        rendered = record_formats._render_query(table, "things", "version", {}, (), form)
+        return {"reply": {"rendered": rendered}, "intents": {}, "observed": window(stamp)}
+
+    first, second = COVERAGE["computed_at"], LATER["computed_at"]
+    assert not reply_judge.classify(view(first), view(second))
+    assert reply_judge.classify(view(first), view(second, row=second))
+    assert reply_judge.classify(view(first), {**view(second), "observed": window(first)})
+
+
+def test_a_disk_warning_keeps_its_cause_and_only_the_time_that_could_have_passed():
+    def warning(free, minutes, floor=1):
+        return {"reply": {"disk_warning": (
+            f"Evermatter's disk has {free} GiB free; saves stop at {floor} GiB. "
+            f"A queued save has waited {minutes} minutes.")}, "intents": {}}
+
+    before = warning(2, 40)
+    after = warning(3, 41)
+    times = ((100.0, 100.2), (101.0, 101.2))
+    assert not reply_judge.classify(before, after, observed=times)
+    assert reply_judge.classify(before, warning(2, 42), observed=times)
+    assert reply_judge.classify(before, warning(2, 41, floor=2), observed=times)
+    assert reply_judge.classify(before, {"reply": {"disk_warning": "A queued save has waited 41 minutes."},
+                                         "intents": {}}, observed=times)
+    assert before == warning(2, 40) and after == warning(3, 41)

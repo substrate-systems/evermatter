@@ -636,6 +636,25 @@ command, and no setting changes it. Switch a command on only when, in `if_on_ms`
 limit is under one second, and neither it nor the `p50` is above that of `worker`. Design D10 of
 `move-the-evermatter-core-to-rust` names what else to look at first, such as the memory of the door.
 
+Use `this_release` for one command and the current `judge`. Wait for the ingress to send any
+`not_yet_counted` losses with its next copy. A gap across a restart leaves that interval unproven.
+Keep the canary separate. `answers` counts what the engine answered in shadow and every selected sample. A read
+that it handed back is no answer, because Python answers its caller. The count says nothing about requests that
+bypassed the door or served replies outside the sample.
+
+Require at least 1,000 full comparisons of at least 100 different requests, with no blocking difference.
+Check `same.count * 1000 >= compared * 999`. The share beside it, `not_wholly_compared.share`, is of the
+`answers`. It includes lost samples, unproven titles and replies with even one unchecked part, and stays at or
+under one in ten. Look at its reasons before a switch: nobody knows whether those answers were right. A
+replay on a copy that nothing changes asks the same requests without them. A successful retry gives no extra
+match and leaves the original timing in place.
+
+When reading the store directly, select the same release, command and judge in both `reads` and
+`judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
+Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
+the old `tallies` table remain readable. They give a new judge no credit. Keep a rare command with Python
+until its own evidence meets the rule. A replay can supply missing cases only under D10's conditions.
+
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
    says so.
