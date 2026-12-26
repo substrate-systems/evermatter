@@ -752,8 +752,8 @@ def waiting_manifest_is_released(vault_root, path):
     """Whether the caller may read the manifest at `path` as the store has it now, though its file is not written yet.
 
     The release of a file compares it with what the store renders, so it refuses an older file to everybody. This is the
-    same decision without that comparison: the store's own for the manifest, behind the floors of a file with the text
-    that the store will write. None when nothing can decide it now.
+    same decision over the text that the store will write: the store's own for that view, with the fields that the caller
+    may not read and the scopes of the text, behind the floors of a file. None when nothing can decide it now.
     """
     from ..governance import egress
     from . import views
@@ -765,11 +765,16 @@ def waiting_manifest_is_released(vault_root, path):
     if found is None:
         return None
     operation = writer._operation
-    if operation.decision(operation.manifest_subject(found[0])).level < egress.RELEASE_FLOOR:
-        return False
     _version, text = views.render_view(writer.connection, views.store_identity(writer.connection),
                                        {"kind": "manifest", "collection_id": found[0]}, None)
-    return egress.content_permits(vault_root, path, operation.who, snapshot=text.encode("utf-8"))
+    written = text.encode("utf-8")
+    decision = operation.projection_decision(
+        path, content=written,
+        manifest_for=lambda cid: writer._collection_manifest(writer._collection_row(cid))[0],
+    )
+    if decision is None or decision.level < egress.RELEASE_FLOOR:
+        return False
+    return egress.content_permits(vault_root, path, operation.who, snapshot=written)
 
 
 def presentation_wikilinks(vault_root):
