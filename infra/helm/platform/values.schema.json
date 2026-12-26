@@ -321,6 +321,10 @@
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}
         },
         "storeBackupChecks": {"type": "boolean"},
+        "storeCreationImages": {
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"}
+        },
         "storeMigrationCellIds": {
           "type": "array", "maxItems": 1024, "uniqueItems": true,
           "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}

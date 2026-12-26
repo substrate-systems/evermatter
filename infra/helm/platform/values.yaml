@@ -214,6 +214,9 @@ cellctl:
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check.
   storeBackupChecks: false
+  # A nonempty list enables store creation for new cells. Include only qualified, digest-pinned images.
+  # A paused rollout needs a qualified last-good image or the new cell waits.
+  storeCreationImages: []
   # After repair, map a listed cell ID to its current vault_store.retry_after from readiness.
   # Remove the entry after the attempt. It cannot grant another retry.
   storeMigrationRetryAfter: {}

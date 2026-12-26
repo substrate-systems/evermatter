@@ -453,3 +453,74 @@ async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
     config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
     answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
     assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
+
+
+def fresh() -> CellRow:
+    return CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                   rollout_priority=1, desired_state="running", desired_image=None, generation=1)
+
+
+def creation(row, rollout, observed, previous=None, images=(IMAGE_B,)):
+    record = reconcile._creation_record(row, observed, previous or {}, images)
+    decision = decide(row, rollout, observed, now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG)
+    return reconcile._creation_decision(decision, record, observed, images), {"store_creation": record}
+
+
+@pytest.mark.parametrize("pinned", [None, IMAGE_A])
+def test_store_creation_waits_for_a_capable_image_even_while_paused(pinned) -> None:
+    row = dataclasses.replace(fresh(), desired_image=pinned)
+    stopped, record = creation(row, RolloutRow(paused=True, last_good_image=IMAGE_A), ClusterObservation())
+    assert not stopped.apply_manifests and stopped.row_updates["last_error_code"] == "STORE_CREATION_IMAGE_REQUIRED"
+    first, _ = creation(fresh(), RolloutRow(paused=True, last_good_image=IMAGE_B), ClusterObservation(), record)
+    assert first.image == IMAGE_B and first.replicas == 0 and not first.store_create
+
+
+def test_store_creation_survives_restart_and_consumes_only_the_original_claim() -> None:
+    row = fresh()
+    rollout = RolloutRow()
+    first, journal = creation(row, rollout, ClusterObservation())
+    assert first.replicas == 0 and not first.store_create
+    claim = ClusterObservation(namespace_exists=True, namespace_cell_label=CELL, pvc_exists=True, pvc_uid="first",
+                               statefulset_exists=True, statefulset_image=IMAGE_B, statefulset_replicas=0)
+    start, persisted = creation(row, rollout, claim, json.loads(json.dumps(journal)))
+    assert start.store_create and start.replicas == 1
+    assert creation(row, rollout, claim, persisted)[0].store_create
+    for uid in (None, "replacement"):
+        blocked, _ = creation(row, rollout, dataclasses.replace(claim, pvc_uid=uid), persisted)
+        assert not blocked.apply_manifests and blocked.row_updates["last_error_code"] == "STORE_CREATION_CLAIM_CHANGED"
+    complete, consumed = creation(row, rollout, dataclasses.replace(claim, pod_init_completed=True), persisted)
+    assert not complete.store_create
+    assert not creation(row, rollout, claim, consumed)[0].store_create
+
+
+def test_store_creation_never_recruits_an_old_cell_or_a_restore() -> None:
+    row = fresh()
+    plain, empty = creation(row, RolloutRow(), ClusterObservation(), images=())
+    assert plain.replicas == 1 and not plain.store_create and empty["store_creation"] is None
+    for history in (dict(observed_image=IMAGE_A), dict(last_backup_snapshot=POINT), dict(volume_id="old"),
+                    dict(hold_kind="restore"), dict(observed_storage_pvc_uid="old")):
+        old = dataclasses.replace(row, **history)
+        assert reconcile._creation_record(old, ClusterObservation(), {}, (IMAGE_B,)) is None
+    assert reconcile._creation_record(row, ClusterObservation(pvc_exists=True), {}, (IMAGE_B,)) is None
+    with pytest.raises(ValueError, match="immutable"):
+        dataclasses.replace(_cluster_config(), store_creation_images=("registry.example/cell:latest",))
+
+
+def test_store_creation_key_is_only_for_init_and_consumption_keeps_the_template() -> None:
+    spec = _spec(image=IMAGE_B, store_create=True, store_create_ref=True)
+    first = render_cell_manifests(spec)
+    later = render_cell_manifests(dataclasses.replace(spec, store_create=False))
+    assert secret_data(first)["store-create"] == "1"
+    assert "store-create" not in secret_data(later)
+    template = statefulset(first)["spec"]["template"]
+    assert template == statefulset(later)["spec"]["template"]
+    pod = template["spec"]
+    for container in pod["initContainers"] + pod["containers"]:
+        refs = [e for e in container.get("env", []) if e["name"].endswith("_CLOUD_STORE_CREATE")]
+        if container["name"] == INIT_CONTAINER_NAME:
+            assert refs == [{"name": spec.env_name("EXOMEM_CLOUD_STORE_CREATE"), "valueFrom": {
+                "secretKeyRef": {"key": "store-create", "name": spec.secret_name, "optional": True}}}]
+        else:
+            assert not refs
+    with pytest.raises(ValueError, match="first start"):
+        render_cell_manifests(dataclasses.replace(spec, hold_kind="upgrade"))

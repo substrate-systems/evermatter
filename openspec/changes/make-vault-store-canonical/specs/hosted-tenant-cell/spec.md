@@ -26,7 +26,22 @@ Every cell process that writes the vault store SHALL run an embedded writer-leas
 - **WHEN** the backup Job reads a store-mode cell's volume
 - **THEN** it opens the store read-only and starts no coordinator, and no child process that does not write the store inherits the coordinator settings
 
-### Requirement: cell-init changes store mode only on a key rendered inside an admitted upgrade hold
+### Requirement: The controller authorizes first creation on a new claim
+
+With store creation enabled, cellctl SHALL record first provisioning durably before applying a claim and bind that record to the claim UID before starting a pod. Only cell-init SHALL receive the optional `store-create` Secret key as `EVERMATTER_CLOUD_STORE_CREATE=1` during that first initialization. A completed init, service history, a restore or a replacement volume SHALL NOT authorize creation. With no configured creation images, existing installations retain their startup behaviour.
+
+#### Scenario: An interrupted first start resumes on the same claim
+
+- **WHEN** the controller restarts before first initialization completes
+- **THEN** it can issue the signal again for that recorded claim alone
+- **AND** observing completed initialization removes the key without changing the pod template
+
+#### Scenario: The rollout is paused
+
+- **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
+- **THEN** the cell waits without starting that image
+
+### Requirement: cell-init changes an existing vault's store mode only on a key rendered inside an admitted upgrade hold
 
 cell-init SHALL migrate a vault to store mode, or roll it back to file mode, only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, keep that restore point for 14 days, and render the key to cell-init's container alone. A hold exit SHALL drop the key from the rendered Secret. A restore or a relocation SHALL leave the vault in the mode that the restored data holds.
 

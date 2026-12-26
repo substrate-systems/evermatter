@@ -82,6 +82,8 @@ def read_record(vault_root: Path) -> dict:
     path = record_path(vault_root)
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeError:
+        raise RecordUnreadable("not UTF-8") from None
     except FileNotFoundError:
         return {"v": RECORD_VERSION, "consumed": [], "attempts": [], "last": None}
     except OSError as error:
@@ -95,7 +97,7 @@ def read_record(vault_root: Path) -> dict:
             or not (record.get("last") is None or isinstance(record.get("last"), str))):
         raise RecordUnreadable("unknown shape")
     attempts, consumed = record["attempts"], record["consumed"]
-    if (any(not isinstance(i, str) or not _SNAPSHOT_ID.fullmatch(i) for i in consumed)
+    if ("last" not in record or any(not isinstance(i, str) or not _SNAPSHOT_ID.fullmatch(i) for i in consumed)
             or len(attempts) != min(len(consumed), _ATTEMPTS_KEPT)
             or any(not isinstance(item, dict) or item.get("id") != ident
                    or item.get("action") not in _ACTIONS or not isinstance(item.get("outcome"), str)

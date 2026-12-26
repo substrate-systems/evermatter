@@ -408,6 +408,9 @@ def build_cluster_config() -> ClusterConfig:
     faces_raw = json.loads(os.environ.get("CELLCTL_FACES_HOSTED_CELL_IDS", "[]"))
     if not isinstance(faces_raw, list):
         raise ValueError("face search cell IDs must be a JSON array of cell IDs")
+    creation_images = json.loads(os.environ.get("CELLCTL_STORE_CREATION_IMAGES", "[]"))
+    if not isinstance(creation_images, list):
+        raise ValueError("store creation images must be a list")
     store_migration_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_CELL_IDS", "[]"))
     store_rollback_raw = json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_ROLLBACK_CELL_IDS", "[]"))
     if not isinstance(store_migration_raw, list) or not isinstance(store_rollback_raw, list):
@@ -485,6 +488,7 @@ def build_cluster_config() -> ClusterConfig:
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},
         faces_hosted_cell_ids=tuple(faces_raw),
         store_backup_checks=os.environ.get("CELLCTL_STORE_BACKUP_CHECKS") == "true",
+        store_creation_images=tuple(creation_images),
         store_migration_retry_after=json.loads(os.environ.get("CELLCTL_STORE_MIGRATION_RETRY_AFTER", "{}")),
         store_migration_cell_ids=tuple(store_migration_raw),
         store_migration_fleet_default=store_migration_default,
