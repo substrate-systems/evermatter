@@ -383,6 +383,34 @@ def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_cop
     assert len(originals) == 1 and originals[0].read_bytes() == data
 
 
+@pytest.mark.parametrize("kind", ["session", None])
+@pytest.mark.parametrize("transport", ["resumable", "multipart"])
+def test_an_upload_receipt_says_when_the_file_has_no_kind(vault, monkeypatch, transport, kind) -> None:
+    """An upload with no agent was filed without a kind, and its receipt did not say so."""
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch)
+    data = b"An original that nobody described."
+    bearer = {"Authorization": "Bearer " + upload_tokens.mint("sekret", scope=upload_tokens.upload_scope("source"))}
+    values = {"filename": "material.bin", "sha256": hashlib.sha256(data).hexdigest(), "title": "An original",
+              **({"source_kind": kind} if kind else {})}
+    if transport == "multipart":
+        response = client.request("POST", "/upload", headers=bearer, files={"file": (values["filename"], data)}, data=values)
+        assert response.status_code == 201, response.text
+        receipt = response.json()
+    else:
+        created = client.request("POST", "/upload/sessions", headers={
+            **TUS, **bearer, "Upload-Length": str(len(data)),
+            "Upload-Metadata": ",".join(f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in values.items()),
+        })
+        assert created.status_code == 201, created.text
+        location, secret = created.headers["location"], created.headers["exomem-upload-secret"]
+        assert _patch(client, location, secret, 0, data).status_code == 204
+        receipt = _settled(client, location, secret)["receipt"]
+
+    assert ("kind_missing" in receipt) == (kind is None)
+
+
 @pytest.mark.parametrize("transport", ["resumable", "multipart"])
 def test_source_upload_receipts_do_not_disclose_corpus_advisories(vault, monkeypatch, transport) -> None:
     """A private near-duplicate advisory must not escape through either byte transport."""

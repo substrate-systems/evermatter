@@ -118,6 +118,9 @@ _PAGE_FIELDS = frozenset(
         "page.domain",
     }
 )
+# The frontmatter names of `page.source_kind`: the stored key and the input name of a save.
+# nosemgrep: ep-word-set -- the two frontmatter names of one filter field, not a customer vocabulary
+_SOURCE_KIND_POINTERS = frozenset({("source_type",), ("source_kind",)})
 _UNIT_FIELDS = frozenset(
     {
         "unit.category",
@@ -2040,6 +2043,11 @@ def _parse_predicate(
     return Predicate(field=field, operators=tuple(sorted(parsed, key=lambda item: item[0])))
 
 
+def indexed_page_fields() -> tuple[str, ...]:
+    """The page fields that a filter can name, for the refusal of any other one."""
+    return tuple(sorted(_PAGE_FIELDS))
+
+
 def _parse_field(name: str, path: str) -> FieldReference:
     if name in _PAGE_FIELDS:
         return FieldReference(name=name, namespace="page", path=path)
@@ -2047,13 +2055,11 @@ def _parse_field(name: str, path: str) -> FieldReference:
         return FieldReference(name=name, namespace="unit", path=path)
     prefix = "page.frontmatter:"
     if name.startswith(prefix):
-        pointer = name[len(prefix) :]
-        return FieldReference(
-            name=name,
-            namespace="page",
-            path=path,
-            pointer=_decode_pointer(pointer, path=path),
-        )
+        pointer = _decode_pointer(name[len(prefix) :], path=path)
+        if pointer in _SOURCE_KIND_POINTERS:
+            # The stored key and the filter field are one field, so the key's own name reaches the index too.
+            return FieldReference(name="page.source_kind", namespace="page", path=path)
+        return FieldReference(name=name, namespace="page", path=path, pointer=pointer)
     raise _error(
         "INVALID_FILTER_FIELD",
         path,

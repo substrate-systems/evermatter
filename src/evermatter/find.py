@@ -6287,8 +6287,8 @@ def _unsupported_filter_field_error(fields: tuple[str, ...]) -> structured_filte
         f"no maintained index can evaluate {named}",
         expected="a filter field resolvable from the maintained catalogues",
         remediation=(
-            "Filter on an indexed field, or run the query offline where the "
-            "exact source-walk fallback is available."
+            f"Filter on one of {', '.join(structured_filters.indexed_page_fields())}, or leave this filter out "
+            "and add its value to the query."
         ),
     )
 

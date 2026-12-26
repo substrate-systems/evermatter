@@ -586,7 +586,7 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
 
     `inspection` is the staged file's (`table_calls.file_inspection`), from which the receipt names a data file's tables.
     """
-    from . import source_coverage, table_calls
+    from . import add, source_coverage, source_taxonomy, table_calls
 
     # These fields are the closed upload protocol; corpus advisories require governed command release.
     receipt = {key: result[key] for key in ("path", "ref", "artifact_path", "hash", "hash_algorithm", "size")
@@ -596,6 +596,10 @@ def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = Non
         tables := table_calls.save_reply(vault_root, source_ref=artifact, inspection=inspection)
     ) is not None:
         receipt["tables"] = tables
+    # An upload with no agent files an unnamed kind as `unclassified`, so its receipt says so: nothing else would.
+    folder = result["path"].partition("Sources/")[2].partition("/")[0]
+    if folder in add.unclassified_folders(source_taxonomy.load_taxonomy(vault_root)):
+        receipt["kind_missing"] = "The file is stored without a kind. Ask your assistant to set what it is."
     return receipt
 
 
