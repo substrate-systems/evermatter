@@ -716,8 +716,9 @@ def _start_decoding(
     """Run one decode under the policy: `(segments, info, decoding path, decoding reason)`.
 
     The path is batched windows on CUDA and one window after another on CPU. A job that ran a media
-    child out of GPU memory decodes `unbatched` (reason `out-of-memory`); this process never falls back
-    after a failed allocation, since its device context is suspect. When the batched tokens fail the
+    child out of GPU memory decodes `unbatched` (reason `out-of-memory`); this decode never falls back by
+    itself after a failed allocation, since its device context is suspect: a fresh child takes the job over, or
+    `retried_unbatched` where the caller has none. When the batched tokens fail the
     check that reading on needs, the decode runs again sequentially (reason `token-check`), because the
     plain batched pipeline would drop the rest of each open window.
 
@@ -833,10 +834,15 @@ class _ReadLine:
     start: float
     end: float
     language: str
+    #: The word timings where the decode gave them: a split at a speaker change then needs no second decode.
+    words: list | None = None
 
 
 def _read_in(language: str, segments: Iterable[TranscriptionSegment]) -> Iterator[_ReadLine]:
-    return (_ReadLine(segment.text, segment.start, segment.end, language) for segment in segments)
+    return (
+        _ReadLine(segment.text, segment.start, segment.end, language, getattr(segment, "words", None))
+        for segment in segments
+    )
 
 
 def _decode_in_set(

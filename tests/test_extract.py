@@ -2051,6 +2051,22 @@ def test_a_split_line_is_read_again_in_its_own_language(recording, monkeypatch: 
     assert [word.split("@")[0] for word in result.text.split() if "@" in word] == ["et", "en", "en", "et"]
 
 
+def test_a_split_line_of_a_declared_set_keeps_its_word_timings(recording, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decode that gives word timings needs no second decode to split a line, in a declared set too."""
+    read, _batched, _vad = recording
+    monkeypatch.setattr(extract, "_run_diarization", lambda _path: [(0.0, 5.0, "SPEAKER_00"), (5.0, 10.0, "SPEAKER_01")])
+    line = _FakeSeg("tere hello", 0.0, 10.0)
+    line.words = [SimpleNamespace(word=" tere", start=1.0, end=2.0), SimpleNamespace(word=" hello", start=7.0, end=8.0)]
+    model = _SetModel({0: {"et": 0.9, "en": 0.05}})
+    monkeypatch.setattr(model, "transcribe", lambda audio, **options: model.calls.append((audio, options)) or (
+        iter([line]), SimpleNamespace(language="et", language_probability=0.7, duration=60.0, duration_after_vad=10.0)))
+
+    result = read(model, [(0.0, 10.0)], language="et,en", diarize=True)
+
+    assert result.text == "[Speaker A]: tere\n[Speaker B]: hello"
+    assert len(model.calls) == 1
+
+
 def test_a_line_whose_language_is_unknown_stays_whole(recording, monkeypatch: pytest.MonkeyPatch) -> None:
     """In the bare multilingual mode the recording's main language says nothing about one line."""
     read, _batched, _vad = recording
