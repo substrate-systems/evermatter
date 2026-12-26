@@ -303,7 +303,7 @@ Three cells hold pages, a record collection and a plan on an image whose store c
 - Cell A, the canary, moves inside its own update.
 - Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs.
 
-After every step the mode reads each page, record and plan item the cell ever acknowledged, then saves one more of each. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
+The mode names one cell at a time, as an operator does. After every step it reads each page, record and plan item the cell ever acknowledged, then saves one more of each. `holds` in the report lists every hold of every cell; an attempt that no proof asked for fails the run.
 
 The mode does not measure a large vault. `store-mode-measure` does that.
 

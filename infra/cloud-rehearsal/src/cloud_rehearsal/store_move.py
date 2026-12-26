@@ -14,7 +14,8 @@ release. A is the canary. The cells keep the P3 storage domain, so each hold tak
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
   goes back to files with everything it saved in the store, and moves once more on the image it runs.
 
-A watch records every hold of every cell, so an attempt that nobody asked for fails the run. The harness sets the
+The proofs name one cell at a time, as an operator does: a named cell that failed or is not settled yet holds back the
+others. A watch records every hold of every cell, so an attempt that nobody asked for fails the run. The harness sets the
 chart values as cellctl's environment, because that is all they render, and holds the windows by hand.
 """
 
@@ -416,7 +417,7 @@ class StoreMove:
     # 15
     async def the_canary_moves_inside_its_update(self, record: StepRecord) -> None:
         ctx = self.ctx
-        await self.name_cells(named=(ctx.a, ctx.b, ctx.c))
+        await self.name_cells(named=(ctx.a,))
         await ctx.deploy_release(ctx.images.cell_v2, RELEASE_V2)
         await self.one_hold(record, ctx.a, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate")
         await self.expect(record, ctx.a, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
@@ -428,6 +429,7 @@ class StoreMove:
         update. A hold on the old image would fail and would need the operator."""
 
         ctx, c = self.ctx, self.ctx.c
+        await self.name_cells(named=(c,))
         await self.open_window(c, record)
         await self.one_hold(record, c, 0, image=ctx.images.cell_v2, keeps_image=False, action="migrate")
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
@@ -437,6 +439,7 @@ class StoreMove:
     # 17
     async def an_update_alone_does_not_repeat_a_failed_move(self, record: StepRecord) -> None:
         ctx, b = self.ctx, self.ctx.b
+        await self.name_cells(named=(b,))
         await self.open_window(b, record)
         await self.one_hold(record, b, 1, image=ctx.images.cell_v2, keeps_image=False, action=None)
         await self.expect(record, b, mode="file", outcome="CELL_STORE_NOT_RELEASED", stage="after the update")
@@ -447,7 +450,7 @@ class StoreMove:
         ctx, b = self.ctx, self.ctx.b
         twin = (await self.run_in(b, MAKE_TWIN)).strip()
         try:
-            await self.name_cells(named=(ctx.a, b, ctx.c), retry={b.cell_id: self.retry_after})
+            await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
             await self.open_window(b, record)
             await self.one_hold(record, b, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
             await self.close_windows()
@@ -471,12 +474,11 @@ class StoreMove:
     # 19
     async def the_operator_permits_another_attempt(self, record: StepRecord) -> None:
         ctx, b = self.ctx, self.ctx.b
-        await self.name_cells(named=(ctx.a, b, ctx.c), retry={b.cell_id: self.retry_after})
+        await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
         await self.open_window(b, record)
         await self.one_hold(record, b, 3, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, b, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.close_windows()
-        await self.name_cells(named=(ctx.a, b, ctx.c))
 
     # 20
     async def a_moved_cell_survives_a_restart_and_backs_up(self, record: StepRecord) -> None:
@@ -499,7 +501,7 @@ class StoreMove:
     # 21
     async def the_way_back_keeps_every_later_save(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
-        await self.name_cells(named=(ctx.a, ctx.b), back=(c,))
+        await self.name_cells(back=(c,))
         await self.open_window(c, record)
         await self.one_hold(record, c, 1, image=ctx.images.cell_v2, keeps_image=True, action="rollback")
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="after the way back")
@@ -508,7 +510,7 @@ class StoreMove:
     # 22
     async def the_same_cell_moves_again(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
-        await self.name_cells(named=(ctx.a, ctx.b, c))
+        await self.name_cells(named=(c,))
         await self.open_window(c, record)
         await self.one_hold(record, c, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the second move")
@@ -519,6 +521,7 @@ class StoreMove:
         # Every window is open and every cell is named: a cell that is in the store must start nothing.
         for tenant in ctx.tenants:
             await self.touch(tenant)
+        await self.name_cells(named=ctx.tenants)
         await set_windows(ctx, list(ctx.tenants), dt.datetime.now(dt.UTC).hour)
 
         async def records() -> dict[str, str] | None:
