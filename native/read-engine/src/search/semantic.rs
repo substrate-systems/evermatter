@@ -92,11 +92,9 @@ impl Meaning<'_> {
     pub fn lane(&self, near: &[Row], most: usize, read: usize, depth: usize, control: &Control) -> Result<Lane, Reason> {
         let (front, back) = near.split_at(read);
         let front = matrix::exact(self.sidecar, self.query, front.to_vec(), control)?;
-        let copies = matrix::copies(self.sidecar, &front, control)?;
-        let copied = |at| copies.contains(&at);
         Ok(match back {
-            [] => Lane::new(&front, copied, most, depth),
-            _ => Lane::rough(&front, back, copied, most),
+            [] => Lane::new(&front, most, depth),
+            _ => Lane::rough(&front, back, most),
         })
     }
 
@@ -142,8 +140,8 @@ impl Meaning<'_> {
                 continue;
             }
             let alike = &rows[..rows.partition_point(|row| best.score - row.score <= NEAR)];
-            // Copies of one recording stand by path, as in `ties`.
-            if above <= blur || (alike.iter().any(|row| row.path != best.path) && !self.copies(alike, reader)?) {
+            // Two recordings that score alike can stand in either order, copies of one text too.
+            if above <= blur || alike.iter().any(|row| row.path != best.path) {
                 return Err(Reason::VectorLane);
             }
             if picks.iter().all(|pick| *pick.path != *best.path) {
@@ -153,18 +151,10 @@ impl Meaning<'_> {
         }
         picks.sort_by(|one, other| other.best.score.total_cmp(&one.best.score).then_with(|| one.path.cmp(&other.path)));
         // Which of two alike comes first is not known.
-        for pair in picks.windows(2) {
-            if pair[0].best.score - pair[1].best.score <= NEAR
-                && !self.copies(&[pair[0].best.clone(), pair[1].best.clone()], reader)?
-            {
-                return Err(Reason::VectorLane);
-            }
+        if picks.windows(2).any(|pair| pair[0].best.score - pair[1].best.score <= NEAR) {
+            return Err(Reason::VectorLane);
         }
         Ok(picks)
-    }
-
-    fn copies(&self, rows: &[Row], reader: &Reader) -> Result<bool, Reason> {
-        Ok(matrix::copies(self.sidecar, rows, reader.control)?.len() + 1 == rows.len())
     }
 }
 

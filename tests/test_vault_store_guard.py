@@ -6,6 +6,7 @@ OpenSpec join-page-visibility-in-the-store, D9 and task 2.5. The registered read
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 
@@ -91,6 +92,49 @@ def test_one_read_lends_its_reader_again_and_the_reader_sees_the_latest_commit(t
             first.execute("SELECT 1")  # the read closed it as it ended
     finally:
         store_writer.close()
+
+
+@pytest.mark.parametrize("lend", [connection.head_reader, connection.ownership_reader])
+def test_budgeted_proofs_reuse_only_idle_readers_and_see_new_commits(tmp_path, lend):
+    path = tmp_path / "collections.sqlite"
+    with connection.open_writer(path, lease_check=lambda: True) as handle:
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as first:
+            first.execute("BEGIN")
+            before = first.execute("SELECT count(key) FROM store_meta").fetchone()[0]
+        handle.connection.execute("INSERT INTO store_meta(key, value) VALUES ('later_commit', '1')")
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as second:
+            assert second is first
+            assert second.execute("SELECT count(key) FROM store_meta").fetchone()[0] == before + 1
+            if lend is connection.head_reader:
+                with pytest.raises(sqlite3.DatabaseError):
+                    second.execute("SELECT path FROM store_pages")
+            else:
+                governed_views.bind(second, object())
+        with request_budget.checking(_Checkpoint()), connection.read_readers(handle.readers), lend(path) as last:
+            if lend is connection.ownership_reader:
+                assert last is not second
+                assert governed_views.bound(last) is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        last.execute("SELECT 1")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows refuses to replace an open store file")
+@pytest.mark.parametrize("lend", [connection.head_reader, connection.ownership_reader, connection.store_reader])
+def test_a_budgeted_reader_follows_a_replaced_store_file(tmp_path, lend):
+    path = tmp_path / "collections.sqlite"
+    donor = tmp_path / "replacement.sqlite"
+    connection.open_writer(path, lease_check=lambda: True).close()
+    with connection.open_writer(donor, lease_check=lambda: True) as replacement:
+        replacement.connection.execute("INSERT INTO store_meta(key, value) VALUES ('replacement', 'yes')")
+    with closing(connection.ReaderPool(path)) as pool, request_budget.checking(_Checkpoint()):
+        with connection.read_readers(pool), lend(path) as first:
+            pass
+        with connection.read_readers(pool), lend(path) as warm:
+            assert warm is first
+        donor.replace(path)
+        with connection.read_readers(pool), lend(path) as fresh:
+            assert fresh is not warm
+            assert fresh.execute("SELECT value FROM store_meta WHERE key='replacement'").fetchone()[0] == "yes"
 
 
 def test_a_reader_left_with_a_governed_view_bound_is_not_lent_again(empty_store):

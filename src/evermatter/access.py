@@ -284,6 +284,24 @@ def unbounded_policy_state(vault_root: Path) -> _PolicyState:
         _BOUND_ACCESS_POLICY.reset(token)
 
 
+@contextmanager
+def held_policy(vault_root: Path) -> Iterator[Callable[[], bool]]:
+    """Read the Access state once for a build that asks for the tier of every page.
+
+    The yielded function says, at the end of the build, whether the file moved meanwhile: the build then judged by
+    rules that no longer hold and starts again. It compares the stat that each read of the rules compares, so it
+    sees every change that a read for each page would see. A file that cannot be opened is not held: each page asks
+    again, because no stat says when it opens.
+    """
+    before = policy_file_stamp(vault_root)
+    state = _policy_state(vault_root)
+    if state[2] or str(access_config_path(vault_root)) in _UNOPENED:
+        yield lambda: False
+        return
+    with bind_bounded_policy(vault_root, state):
+        yield lambda: policy_file_stamp(vault_root) != before
+
+
 def policy_file_stamp(vault_root: Path) -> _PolicySignature | str:
     """The stat of `_access.yaml`, following links, for a recheck at fixed cost. Absence and a failed stat
     are values of their own."""
@@ -585,7 +603,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     is told to the owner (`unread_rules`).
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return bound[1]
     path = access_config_path(vault_root)
     key = str(path)
@@ -753,7 +771,7 @@ def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], boo
     each call reads.
     """
     bound = _BOUND_ACCESS_POLICY.get()
-    if bound is not None and Path(vault_root) == bound[0]:
+    if bound is not None and (vault_root is bound[0] or Path(vault_root) == bound[0]):
         return indexable_filter(vault_root)
     return state_paths.request_memo(
         "access-exclusion", (str(vault_root),), lambda: indexable_filter(vault_root),

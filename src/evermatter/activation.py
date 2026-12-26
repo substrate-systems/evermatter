@@ -6,6 +6,7 @@ relationships, score knowledge quality, or write to the vault.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -294,21 +295,37 @@ def structurally_placed(
 
     A shared parse may cache this; the type predicate stays per caller.
     """
+    return placed_tier(vault_root, page) in tiers
+
+
+def placed_tier(vault_root: Path, page: Any) -> str | None:
+    """The access tier of a page that a graph may hold by its place, name and tags, or None for any other page."""
     if not is_managed_governed_path(vault_root, page.path):
-        return False
-    if page.path.name.casefold() in {"index.md", "log.md"}:
-        return False
-    if access.access_tier(vault_root, page.rel_path) not in tiers:
-        return False
-    stem = page.path.stem.lower()
-    if any(stem.endswith(suffix) for suffix in BREADTH_SLUG_SUFFIXES):
-        return False
+        return None
+    return _tier_by_name_and_tags(vault_root, page, page.path.name, page.path.stem)
+
+
+def placed_tier_at(vault_root: Path, page: Any) -> str | None:
+    """`placed_tier` for a page whose `rel_path` is its vault-relative path, which a stored page needs no file path for."""
+    from . import find_corpus
+
+    if not find_corpus.stores_page(vault_root, page.rel_path) and not is_managed_governed_path(vault_root, page.path):
+        return None
+    name = page.rel_path.rpartition("/")[2]
+    return _tier_by_name_and_tags(vault_root, page, name, posixpath.splitext(name)[0])
+
+
+def _tier_by_name_and_tags(vault_root: Path, page: Any, name: str, stem: str) -> str | None:
+    if name.casefold() in {"index.md", "log.md"}:
+        return None
+    if stem.lower().endswith(BREADTH_SLUG_SUFFIXES):
+        return None
     normalized_tags = {
         str(tag).strip().casefold().lstrip("#") for tag in page.tags
     }
     if BREADTH_TAGS & normalized_tags:
-        return False
-    return True
+        return None
+    return access.access_tier(vault_root, page.rel_path)
 
 
 def _measure_page(

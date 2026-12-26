@@ -351,6 +351,8 @@ class Silence:
 
     def without(self, paths: Iterable[str]) -> frozenset[str]:
         """`paths` less every covered one."""
+        if not self:
+            return frozenset(paths)
         return frozenset(path for path in paths if not self.covers(path))
 
     def refill(
