@@ -5,11 +5,13 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import time
 import uuid
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
+from typing import Any
 
 from .. import context_refs, record_source_custody, records, source_custody, writer_lease
 from . import (
@@ -524,8 +526,9 @@ def _observe_dependencies(root, selected, candidate):
 def _record_configuration(writer):
     """Keep one set of file inputs only from direct preparation to the same writer's commit.
 
-    The mutation boundary excludes competing store writers. Host changes and hand edits still
-    have to pass the transaction's last check. Never carry the pins over a checkout or acquisition.
+    The mutation boundary excludes competing store writers, and a preparation before it is dropped when
+    the store moved meanwhile (`_prepare_ahead`). Host changes and hand edits still have to pass the
+    transaction's last check. Never carry the pins over a checkout or acquisition.
     """
     from .. import access, state_paths
     from ..governance import connector_boundary, lifecycle, policy
@@ -580,48 +583,129 @@ def _record_configuration(writer):
         yield recheck
 
 
+#: How long a preparation made before the boundary may wait for it. Then the save prepares again under the boundary.
+_AHEAD_SECONDS = 1.0
+
+
+@dataclass
+class _Preparation:
+    recheck: Any
+    authorization: ExitStack
+    prepared: Any
+    plan: Any
+    replay: Any
+
+
+@contextmanager
+def _preparation(writer, name, collection, arguments):
+    """Prepare one record save; its file inputs and its authorization stay held until the commit or the end of the block."""
+    with _record_configuration(writer) as recheck, ExitStack() as authorization:
+        authorization.enter_context(writer._authorization())
+        yield _Preparation(recheck, authorization, *_prepare_record(writer, name, collection, arguments))
+
+
+def _prepare_ahead(root, original, name, collection, arguments, context, ahead):
+    """Prepare a save before it takes the vault boundary, so that others wait only for its commit; None when it cannot.
+
+    What it read is proven again before anything is saved. Under the boundary, where no other writer can move them,
+    `current` compares the store and the count of the vault's mutations. In the transaction, `recheck` compares every
+    file input, as for any save. Without a class policy there is no such recheck, so that save prepares under the
+    boundary.
+    """
+    from . import preview
+
+    phase = preview.source_metadata_phase(root)
+    if phase is None:
+        return None
+    writer = phase.writer()._value
+    if writer.handle is not original.handle or writer._operation is not None or writer.connection.in_transaction:
+        return None
+    for key, value in context.items():
+        setattr(writer, key, value)
+    generation, began = writer_lease.read_commit_generation(root), time.monotonic()
+    if generation is None:
+        return None
+    stamp = writer.handle.release_cache._stamp()
+
+    def current(now):
+        return (now is writer and time.monotonic() - began <= _AHEAD_SECONDS
+                and writer_lease.read_commit_generation(root) == generation
+                and writer.handle.release_cache._stamp() == stamp)
+
+    try:
+        ready = ahead.enter_context(_preparation(writer, name, collection, arguments))
+    except Exception:  # noqa: BLE001 - the preparation under the boundary decides again and gives the save's refusal
+        return None
+    if ready.recheck is None or ready.replay is not None:
+        ahead.close()
+        return None
+    return ready, current
+
+
+@contextmanager
+def _entered(guard):
+    """Take the boundary on live configuration, and never on the inputs that the preparation holds."""
+    from .. import state_paths
+    from ..governance import policy
+
+    with ExitStack() as boundary:
+        with (state_paths.outside_resolution_scope(), state_paths.pinned_lookups({}),
+              policy.outside_request_policy_snapshot()):
+            boundary.enter_context(guard)
+        yield
+
+
 def _write_record(original, method, collection, arguments):
     name = method.__name__
     from . import preview
 
     root, manager = original.root, writer_lease.active_manager()
     coordinator = manager._mutation_coordinator_for(root)
-    guard = (nullcontext() if coordinator.current_thread_holds_boundary() and not coordinator.current_thread_borrows_boundary()
+    holds = coordinator.current_thread_holds_boundary()
+    guard = (nullcontext() if holds and not coordinator.current_thread_borrows_boundary()
              else manager.mutation_guard(root, operation=name, reuse_operation_grant=True))
     context = {"_facade_profile": original._facade_profile,
                "_view_edit": None if original._view_edit is None else dict(original._view_edit)}
-    with guard:
-        phase = preview.source_metadata_phase(root)
-        if phase is not None and phase.writer()._value.handle is not original.handle:
-            raise connection.CollectionStoreError("COLLECTION_STORE_INPUT_CHANGED", "record entry uses another store handle")
-        adapter = nullcontext() if phase is not None else preview.preview_store(root, original.handle)
-        with adapter, ExitStack() as lifetime:
+    with ExitStack() as ahead:
+        early = None if holds else _prepare_ahead(root, original, name, collection, arguments, context, ahead)
+        with guard if early is None else _entered(guard), ExitStack() as held:
+            held.callback(ahead.close)  # The boundary ends on live configuration too.
             phase = preview.source_metadata_phase(root)
-            writer = phase.writer()._value
-            for key, value in context.items():
-                setattr(writer, key, value)
-            with _record_configuration(writer) as recheck, ExitStack() as authorization:
-                authorization.enter_context(writer._authorization())
-                prepared, plan, replay = _prepare_record(writer, name, collection, arguments)
-                if replay is not None:
-                    if recheck is not None:
-                        recheck()
-                    return replay
-                if (prepared.error is None and not plan.references and not arguments["sources"]
-                        and prepared.adoption is None and not prepared.guards
-                        and arguments == prepared.arguments and not record_inputs.requires_acquisition(prepared)):
-                    # No acquisition or checkout departure intervenes; the leaf owns the same operation's final checks.
-                    prepared.recheck_in_leaf = True
-                    writer._record_authorization = authorization, recheck
-                    try:
-                        return _publish(root, method, collection, arguments, plan, prepared)
-                    finally:
-                        writer._record_authorization = None
-            record_inputs.acquire(root, prepared, lifetime=lifetime)
-            current = phase.writer()._value
-            for key, value in context.items():
-                setattr(current, key, value)
-            return _commit_record(root, method, collection, arguments, prepared, plan)
+            if phase is not None and phase.writer()._value.handle is not original.handle:
+                raise connection.CollectionStoreError(
+                    "COLLECTION_STORE_INPUT_CHANGED", "record entry uses another store handle")
+            adapter = nullcontext() if phase is not None else preview.preview_store(root, original.handle)
+            with adapter, ExitStack() as lifetime:
+                phase = preview.source_metadata_phase(root)
+                writer = phase.writer()._value
+                if early is not None and not early[1](writer):
+                    ahead.close()
+                    early = None
+                for key, value in context.items():
+                    setattr(writer, key, value)
+                with (nullcontext(early[0]) if early is not None
+                      else _preparation(writer, name, collection, arguments)) as ready:
+                    prepared, plan = ready.prepared, ready.plan
+                    if ready.replay is not None:
+                        if ready.recheck is not None:
+                            ready.recheck()
+                        return ready.replay
+                    if (prepared.error is None and not plan.references and not arguments["sources"]
+                            and prepared.adoption is None and not prepared.guards
+                            and arguments == prepared.arguments and not record_inputs.requires_acquisition(prepared)):
+                        # No acquisition or checkout departure intervenes; the leaf owns the same operation's final checks.
+                        prepared.recheck_in_leaf = True
+                        writer._record_authorization = ready.authorization, ready.recheck
+                        try:
+                            return _publish(root, method, collection, arguments, plan, prepared)
+                        finally:
+                            writer._record_authorization = None
+                ahead.close()
+                record_inputs.acquire(root, prepared, lifetime=lifetime)
+                current = phase.writer()._value
+                for key, value in context.items():
+                    setattr(current, key, value)
+                return _commit_record(root, method, collection, arguments, prepared, plan)
 
 
 def _prepare_record(writer, name, collection, arguments):

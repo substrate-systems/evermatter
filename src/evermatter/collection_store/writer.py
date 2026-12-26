@@ -275,7 +275,8 @@ class CollectionWriter:
         if not self._operation.withholds_unproven_classes:
             self._operation.require_collection(cid, refresh=True)
             return
-        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        with self.handle.release_cache.lineage_step():
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
         try:
             self._operation.require_collection(cid, refresh=True)
         except governance.RowsUnproven:
@@ -1364,7 +1365,8 @@ class CollectionWriter:
         if txn["manifest_version_before"] != txn["manifest_version_after"]:
             from ..vault_store import sensitivity_lineage
 
-            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
+            with self.handle.release_cache.lineage_step():
+                sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],
