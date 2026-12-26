@@ -887,16 +887,21 @@ def _crowded_skills() -> dict:
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
 @pytest.mark.parametrize("changed", [False, True], ids=["same-policy", "changed-policy"])
+@pytest.mark.parametrize("extra", [0, 80], ids=["described", "described-and-name-only"])
 def test_the_bounded_skill_catalogue_and_delivered_policy_stay_held(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, changed: bool,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, changed: bool, extra: int,
 ) -> None:
     monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
     policy = prominence.capture_policy("silent", "advisory")
-    packet = _packet(capture_policy=policy, skills=_crowded_skills())
+    skills = _crowded_skills()
+    if extra:
+        skills["names"] = {"skill": [f"directory-skill-{at:03d}" for at in range(extra)]}
+    last_name = "directory-skill-079" if extra else "skill-039"
+    packet = _packet(capture_policy=policy, skills=skills)
     bodies = _serve(monkeypatch, packet)
 
     first = _prompt(monkeypatch, capsys)
-    assert policy["rules"] in first and "skill-039" in first
+    assert policy["rules"] in first and last_name in first
     assert "- skills, by name:" in first and "Omit `continuity`" in first
 
     packet.update(map={**MAP, "unchanged": True}, stance={"state": "unchanged"}, skills={"state": "unchanged"})
@@ -916,10 +921,72 @@ def test_the_bounded_skill_catalogue_and_delivered_policy_stay_held(
     assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
     assert [body.get("continuity") for body in bodies] == [None, "token-1", "token-2" if changed else "token-1"]
 
-    packet.update(_packet(capture_policy=updated if changed else policy, skills=_crowded_skills()))
+    packet.update(_packet(capture_policy=updated if changed else policy, skills=skills))
     compacted = _session_start(monkeypatch, capsys, source="compact")
     assert "continuity" not in bodies[-1]
-    assert "skill-000" in compacted and packet["capture_policy"]["say"] in compacted
+    assert last_name in compacted and packet["capture_policy"]["say"] in compacted
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("only_collections", [False, True], ids=["mixed", "collections-only"])
+def test_complete_compact_collection_names_have_a_distinct_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, only_collections: bool,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    skills = _crowded_skills()
+    for item in skills["items"] if only_collections else skills["items"][-1:]:
+        item.update(kind="collection", name=f"Dépôt {item['name'][-3:]}")
+    skills["names"] = {"collection": ["Réserve côtière"]}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    collections = next(line for line in context.splitlines() if line.startswith("- collections, by name:"))
+    assert "Dépôt 039" in collections and "Réserve côtière" in collections
+    skill_lines = [line for line in context.splitlines() if line.startswith("- skills, by name:")]
+    if only_collections:
+        assert not skill_lines
+    else:
+        assert "skill-038" in skill_lines[0] and "Dépôt" not in skill_lines[0] and "Réserve" not in skill_lines[0]
+    _prompt(monkeypatch, capsys)
+    assert bodies[-1]["continuity"] == "token-1"
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_truncated_preview_does_not_attest_missing_skill_names(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 7600)
+    skills = _crowded_skills()
+    long_names = [f"instrument-maintenance-at-the-warehouse-station-{at:03d}" for at in range(80)]
+    skills["names"] = {"skill": long_names}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    catalogue = next(line for line in context.splitlines() if line.startswith("- skills, by name:"))
+    assert "; and " in catalogue and " more." in catalogue
+    assert long_names[-1] not in context and "Omit `continuity`" in context
+    _prompt(monkeypatch, capsys)
+    assert "continuity" not in bodies[-1]
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_non_ascii_names_are_attested_only_when_the_clients_unit_fits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    skills = _crowded_skills()
+    names = ["倉庫" * 10 + f" {at:03d}" for at in range(80)]
+    skills["names"] = {"collection": names}
+    packet = _packet(capture_policy=prominence.capture_policy("silent", "advisory"), skills=skills)
+    bodies = _serve(monkeypatch, packet)
+
+    context = _prompt(monkeypatch, capsys)
+    assert (names[-1] in context) == (client == "claude")
+    _prompt(monkeypatch, capsys)
+    assert bodies[-1].get("continuity") == ("token-1" if client == "claude" else None)
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])

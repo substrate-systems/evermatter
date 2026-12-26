@@ -4193,31 +4193,41 @@ def _skill_names_line(block: dict) -> str:
     return f"- {advice} {text}"
 
 
-#: The most that the skills' names take from a session context that is over the client's limit.
+#: The room reserved for a skills preview when the complete compact catalogue cannot fit.
 _SKILLS_NAMES_FLOOR = 600
 
 
-def _skill_names_only(block: object) -> str:
-    """The skills of a listing by name alone, for a context with no room for their lines; `""` when it lists none.
+def _skill_names_only(block: object, *, complete: bool = False) -> str:
+    """A bounded skills preview, or every served skill and collection name when `complete` is set.
 
-    Collections stay out: there are many, and recall finds one by its subject.
+    The preview stays small so it can sit beside other session context. Only a complete compact catalogue can
+    stand in for the full listing when recording what the session holds.
     """
     if not isinstance(block, dict) or block.get("state") not in ("ready", "behind"):
         return ""
-    named = block.get("names")
-    listed = [item.get("name") for item in block.get("items") or () if isinstance(item, dict) and item.get("kind") != "collection"]
-    names = [" ".join(str(name).split()) for name in (*listed, *((named.get("skill") or ()) if isinstance(named, dict) else ())) if name]
-    kept, used = [], 0
-    for name in names:
-        used += _client_size(name) + 2
-        if used > _SKILLS_NAMES_FLOOR:
-            break
-        kept.append(name)
-    if not kept:
+    named = block.get("names") or {}
+    items = block.get("items") or ()
+    lines = []
+    for kind, label in (_SKILLS_NAMES_GROUPS if complete else _SKILLS_NAMES_GROUPS[:1]):
+        listed = [
+            item.get("name") for item in items if isinstance(item, dict)
+            and ("collection" if item.get("kind") == "collection" else "skill") == kind
+        ]
+        extra = named.get(kind) if isinstance(named, dict) else None
+        names = [" ".join(str(name).split()) for name in (*listed, *(extra if isinstance(extra, list) else ())) if name]
+        kept, used = [], 0
+        for name in names:
+            used += _client_size(name) + 2
+            if not complete and used > _SKILLS_NAMES_FLOOR:
+                break
+            kept.append(name)
+        if kept:
+            rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
+            lines.append(f"- {label}, by name: {'; '.join(kept)}{rest}.")
+    if not lines:
         return ""
-    rest = f"; and {len(names) - len(kept)} more" if len(kept) < len(names) else ""
     advice = " ".join(str(block.get("advice") or "").split()) or _SKILLS_FALLBACK_ADVICE
-    return f"{_SKILLS_FRAME}{advice}\n- skills, by name: {'; '.join(kept)}{rest}. A name works in place of a ref."
+    return "\n".join([_SKILLS_FRAME + advice, *lines]) + " A name works in place of a ref."
 
 
 def _format_skills_block(block: object) -> str:
@@ -4684,8 +4694,7 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            skills_floor = _skill_names_only(packet.get("skills"))
-            parts["skills"] = skills_floor
+            parts["skills"] = _skill_names_only(packet.get("skills"))
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4698,9 +4707,12 @@ def _format_session_context(
                     parts[name] = _without_lone_move(parts[name])
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
+            catalogue_names = _skill_names_only(packet.get("skills"), complete=True)
+            if catalogue_names and _client_size(catalogue_names) + 1 <= budget - shown(without="skills"):
+                # The preview can already omit names. Only the complete compact catalogue can attest the listing.
+                parts["skills"] = catalogue_names
+                skills_floor_shown = True
             if parts["skills"]:
-                # The names, like the map ref, are a usable floor when the recovery line is shown with them.
-                skills_floor_shown = parts["skills"] == skills_floor
                 # The descriptions come back as far as they fit, below the names.
                 items = "\n".join(_skill_lines(packet["skills"].get("items")))
                 parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
