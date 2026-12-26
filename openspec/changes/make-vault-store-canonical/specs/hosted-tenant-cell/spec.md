@@ -94,6 +94,12 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **WHEN** cell-init is killed during a migration and the cell starts again
 - **THEN** the cell serves in one mode, readiness reports `CELL_STORE_INTERRUPTED`, and nothing migrates a second time under that id
 
+#### Scenario: A killed conversion leaves a cell that still backs up
+
+- **WHEN** a migration, or the clean-up that follows it, is killed before the store commit and the cell starts again
+- **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
+- **AND** a retry that the operator names can record its restore point and migrate
+
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
 On a Cloud cell, the readiness answer SHALL carry a `vault_store` block. Its `mode` SHALL come from the store: `file`, `store` or `unknown`. Its `last_outcome` SHALL be the last outcome in the volume's cell-init record: a `CELL_STORE_*` code, or the code of the refusal that stopped the attempt. It SHALL be null when this volume's record holds no attempt, and `unknown` when the record cannot be read. cellctl SHALL treat any other mode, or an outcome that is not code-shaped, as unknown.
