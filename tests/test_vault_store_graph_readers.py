@@ -4241,6 +4241,99 @@ def test_graph_context_serves_current_stored_links_from_both_ends(served, writer
     assert not any(edge["source_path"] == SIGNAL and edge["relation_type"] == "contradicts" for edge in stale["edges"])
 
 
+def test_a_stored_link_shows_in_the_graph_only_between_fully_released_pages(served, writer, tmp_path):  # noqa: F811
+    """Catches a graph that shows a stored link of a line on a page that its reader may read an excerpt of only, which
+    the page read keeps back."""
+    from test_vault_store_relationships import (
+        SIGNAL,
+        _claim_with_stored_links,
+        reply_bytes,
+        rows,
+        store_without_extra_pages,
+    )
+
+    from evermatter.vault_store import relationships
+
+    restrict_external(served, 'tags: ["secret"]')
+    rule = policy_module.governance_root(served) / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text().replace("ceiling: 0", f"ceiling: {egress.LEVEL_EXCERPT}"))
+    _claim_with_stored_links(served, writer, 1)
+    pier = "Knowledge Base/Notes/Observations/Pier 00.md"
+    excerpt = "Knowledge Base/Notes/Observations/Bounded chart.md"
+    write.commit(writer, put(
+        excerpt, b"---\ntype: insight\ntags: [secret]\n---\n\n# Chart\n\n- [rule] Use the chart. ^chart\n- [rule] Fold it. ^fold\n",
+    ))
+    control = store_without_extra_pages(served, tmp_path / "without-links")
+    [(lamp,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link the chart.", relationship_change=relationships.Change(
+            actor="owner",
+            identities=(
+                relationships.UnitIdentity("chart", excerpt, "chart"), relationships.UnitIdentity("fold", excerpt, "fold"),
+            ),
+            added=(
+                relationships.Relationship("to-the-line", lamp, "supports", "chart"),
+                relationships.Relationship("from-the-line", "fold", "supports", target_page_path=pier),
+            ),
+        ),
+    ))
+
+    def stored_links(reply):
+        return {edge["metadata"]["stored_relationship"] for edge in reply["edges"]
+                if (edge.get("metadata") or {}).get("stored_relationship")}
+
+    with library_scope():
+        assert {"to-the-line", "from-the-line"} <= (
+            stored_links(commands.op_graph_context(served, path=SIGNAL))
+            | stored_links(commands.op_graph_context(served, path=pier))
+        )
+    with request_scope(EXTERNAL):
+        assert egress.release_level_for(served, excerpt, record=False) == egress.LEVEL_EXCERPT
+        assert "stored_links" not in commands.op_read_memory(served, path=excerpt)
+        for options in ({}, {"max_edges": 1}):
+            for path in (SIGNAL, pier, excerpt):
+                assert reply_bytes(commands.op_graph_context(served, path=path, **options)) == reply_bytes(
+                    commands.op_graph_context(control, path=path, **options)), (path, options)
+
+
+def test_an_edited_target_page_takes_its_stored_link_out_of_the_graph_at_once(served, writer, monkeypatch):  # noqa: F811
+    """Catches an edge to a line that the target page no longer has, while that page still waits for its derivation."""
+    from test_vault_store_relationships import SIGNAL, _claim_with_stored_links, rows, stored_body
+
+    from evermatter.vault_store import relationships
+
+    _claim_with_stored_links(served, writer, 1)
+    pier = "Knowledge Base/Notes/Observations/Pier 00.md"
+    chart = "Knowledge Base/Notes/Observations/Chart.md"
+    [(lamp,)] = rows(served, "SELECT id FROM store_unit_ids WHERE parent_path=? AND anchor=?", SIGNAL, "lamp")
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record a chart.",
+        puts=(write.PagePut(
+            chart, b"---\ntype: insight\nexomem_id: 5b0c8d3e-6d0a-4a52-9f0e-2f1c7a94d011\n---\n\n"
+                   b"# Chart\n\n- [rule] Use the chart. ^chart\n\nThe chart marks the pier.\n",
+        ),),
+        relationship_change=relationships.Change(
+            actor="owner", identities=(relationships.UnitIdentity("chart", chart, "chart"),),
+            added=(relationships.Relationship("to-the-line", lamp, "supports", "chart"),),
+        ),
+    ))
+
+    def targets(path):
+        return {edge["metadata"]["bound_target_path"] for edge in commands.op_graph_context(served, path=path)["edges"]
+                if (edge.get("metadata") or {}).get("stored_relationship")}
+
+    with library_scope():
+        assert targets(SIGNAL) == {chart, pier}
+        with monkeypatch.context() as parked:
+            parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+            write.commit(writer, put(chart, stored_body(served, chart).replace(b"- [rule] Use the chart. ^chart\n", b"")))
+            # A link to a page as a whole does not hang on a line of it.
+            write.commit(writer, put(pier, stored_body(served, pier) + b"\nThe pier is dry.\n"))
+            # Parked for these reads too, because the store derives the page as soon as it can.
+            assert targets(SIGNAL) == {pier}
+            assert targets(chart) == set()
+
+
 def test_rederiving_written_links_keeps_visible_stored_links(served, writer, tmp_path):  # noqa: F811
     from dataclasses import asdict
 

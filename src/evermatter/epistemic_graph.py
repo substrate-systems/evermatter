@@ -18211,6 +18211,27 @@ class GraphView:
         self._evidence: dict[str, dict[str, dict[str, Any]]] = {}
         self._node_paths: dict[str, str | None] = {}
         self._family_target_proofs: dict[tuple[str, str], vault_module.WikilinkMatches] = {}
+        self._full: dict[str, bool] = {}
+
+    def _released_in_full(self, paths: Iterable[str]) -> bool:
+        """Whether this view's reader gets these pages whole, as a page read needs it to list a stored link of a line.
+
+        `keep` alone also admits a page of which the reader gets no more than an excerpt.
+        """
+        if self.keep is None:
+            return True
+        from .governance import egress
+        from .governance.principal import declared_purpose_scope
+
+        paths = tuple(paths)
+        if unknown := [path for path in paths if path not in self._full]:
+            with declared_purpose_scope(getattr(self.keep, "purpose", None)):
+                full = (
+                    egress.full_release_among(self.vault_root, unknown)
+                    if egress.caller_restricted(self.vault_root) else unknown
+                )
+            self._full.update((path, path in full) for path in unknown)
+        return all(self._full[path] for path in paths)
 
     def _require_current_parser(self) -> None:
         """Only answers can serve through a pass. Exact views check at construction."""
@@ -18778,6 +18799,12 @@ class GraphView:
             if parent is None:
                 return None
             if metadata.get("stored_relationship"):
+                # The page read's rule: a page that has the line at either end is released in full.
+                lines = [str(row["source_path"])]
+                if metadata.get("target_fragment"):
+                    lines.append(str(metadata["bound_target_path"]))
+                if not self._released_in_full(lines):
+                    return None
                 target = self.parent(str(metadata["bound_target_path"]))
                 target_ref = metadata["bound_target_parent"]
                 if (target is None or context_refs.stored(parent.structure.parent_ref)
@@ -18786,6 +18813,7 @@ class GraphView:
                             and context_refs.stored(target.structure.parent_ref)
                             != context_refs.stored(target_ref))):
                     return None
+                # A page that waits for its derivation has no addresses, so a line that an edit removed is gone at once.
                 fragment = metadata.get("target_fragment")
                 if fragment and target.structure.resolve_fragment(fragment).index is None:
                     return None
