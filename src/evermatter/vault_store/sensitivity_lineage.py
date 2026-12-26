@@ -1671,7 +1671,7 @@ def _has_assessments(conn: sqlite3.Connection) -> bool:
 
 
 #: The items of Records rows and of their history companions; every other changed item moves the pages stamp.
-_ROW_ITEM = f"substr(key, 1, {len(ROW_KEY)}) = '{ROW_KEY}' OR substr(key, 1, {len(HISTORY_KEY)}) = '{HISTORY_KEY}'"
+_ROW_ITEM = " OR ".join(f"i.key >= '{kind}' AND i.key < '{kind[:-1]}0'" for kind in (ROW_KEY, HISTORY_KEY))
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
@@ -1683,17 +1683,18 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     if batch.named is not None:
         tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, batch.named))
     if batch.changed:
+        # The changed ids drive each statement here, one lookup for each: a class of a hub changes thousands at once.
         changed = json.dumps(sorted(batch.changed))
         tx.execute(
-            "UPDATE sensitivity_items SET generation = generation + 1 "
-            "WHERE item_id IN (SELECT value FROM json_each(?))",
+            "UPDATE sensitivity_items SET generation = generation + 1 FROM json_each(?) j WHERE item_id = j.value",
             (changed,),
         )
         if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scope_set_queue'").fetchone():
             # A page whose classes moved needs a new scope-set row before a kept set can answer it.
             tx.execute(
-                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM sensitivity_items i "
-                "JOIN store_pages p ON p.path = i.key WHERE i.item_id IN (SELECT value FROM json_each(?))",
+                "INSERT OR IGNORE INTO scope_set_queue(path) SELECT i.key FROM json_each(?) j "
+                "CROSS JOIN sensitivity_items i ON i.item_id = j.value "
+                "WHERE EXISTS (SELECT 1 FROM store_pages p WHERE p.path = i.key)",
                 (changed,),
             )
     # Every item whose classes moved moves its stamp, one that this batch derived too: a registry pass or a dependent
@@ -1701,8 +1702,8 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     stamps = set()
     if batch.changed:
         others, found = tx.execute(
-            f"SELECT MAX(NOT ({_ROW_ITEM})), json_group_array(key) FILTER (WHERE {_ROW_ITEM}) FROM sensitivity_items "
-            "WHERE item_id IN (SELECT value FROM json_each(?))", (changed,),
+            f"SELECT MAX(NOT ({_ROW_ITEM})), json_group_array(i.key) FILTER (WHERE {_ROW_ITEM}) FROM json_each(?) j "
+            "CROSS JOIN sensitivity_items i ON i.item_id = j.value", (changed,),
         ).fetchone()
         if others:
             stamps.add(PAGES_STAMP)
