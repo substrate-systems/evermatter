@@ -403,6 +403,26 @@ class StoreSnapshot:
             if len(rows) < KEYS_PER_QUERY:
                 return
 
+    def folders(self, dir_rel: str) -> tuple[str, ...]:
+        """The names of the folders directly in a folder that hold a page or a binary, in name order.
+
+        The query passes the pages beside them, so a folder of many pages gives no row for each of them.
+        """
+        prefix = f"{dir_rel}/" if dir_rel else ""
+        first = "SELECT path FROM {} WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') ORDER BY path LIMIT 1"
+        pages, binaries = (first.format(table) for table in (self._trusted("store_pages"), "store_binaries"))
+        found, lower = [], prefix
+        while True:
+            request_budget.checkpoint()
+            (path,) = self.connection.execute(
+                f"SELECT min(path) FROM (SELECT * FROM ({pages}) UNION ALL SELECT * FROM ({binaries}))",
+                (lower, prefix + AFTER, len(prefix) + 1),
+            ).fetchone()
+            if path is None:
+                return tuple(found)
+            found.append(path[len(prefix):].partition("/")[0])
+            lower = f"{prefix}{found[-1]}0"  # "0" is the code point after "/", as in `children`
+
     def _keyed(self) -> bool:
         """Whether the store has the case-key table: a store that no release with it has opened has none."""
         if "path_keyed" not in self.memo:
@@ -877,15 +897,16 @@ def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
         return bool(derivation.pending_paths(view.connection, list(paths)))
 
 
-def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+def request_held_back_file(vault_root: Path, file_name: str, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
-    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    left behind (``request_held_back``), so that page's rows may not show it yet. With ``seen``, only a page that it
+    admits counts."""
     from . import derivation
 
     scope = _REQUEST.get()
     if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
         return False
-    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name, seen)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -1305,6 +1326,58 @@ def _stamped_triple(count: int, revision: int, rows: str | None) -> tuple[int, i
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
+def recorded_revision(key: str) -> int | None:
+    """The store revision that a recorded freshness key names (`_stamped_triple`). None for a key of a vault in files."""
+    revision = key.partition("'store:")[2].partition(":")[0]
+    return int(revision) if revision.isdecimal() else None
+
+
+#: One entry of the store's change log as a text. The read engine makes the same one (`recall/trail.rs`).
+_LOG_ENTRY = "seq || ' ' || at || ' ' || operation || ' ' || COALESCE(sha256, '') || ' ' || COALESCE(path, '')"
+
+
+def log_entry_at(vault_root: Path, key: str | None) -> str:
+    """The newest entry of the change log at the revision that a freshness key names; "" for a vault in files.
+
+    A revision is a count. A store that was put back from a copy counts on from that copy, so one number can name two
+    states. The entry tells them apart: a build records it beside its key, and a store that went another way has
+    another entry there.
+    """
+    revision = recorded_revision(key or "")
+    if revision is None:
+        return ""
+    try:
+        with snapshot(vault_root) as view:
+            row = view.connection.execute(
+                f"SELECT {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1", (revision,)
+            ).fetchone()
+    except (connection.CollectionStoreError, sqlite3.Error):
+        return ""  # the rows are served to a reader that compares pages, and to none that trusts the log alone
+    return row[0] if row is not None else ""
+
+
+def pages_changed_after(vault_root: Path, key: str, entry: str | None = None) -> frozenset[str] | None:
+    """The pages that commits changed since the state that a freshness key names, both paths of a move.
+
+    `entry` is the log's entry that a build recorded beside its key (`log_entry_at`); None is for a key that this
+    request read itself. None when the log cannot name the pages, or when the store went another way since. A build
+    can land while a request reads its own snapshot. The log is then read from the older of the two states on, as it
+    is now.
+    """
+    revision = recorded_revision(key)
+    if revision is None:
+        return None
+    newest = f"SELECT seq, {_LOG_ENTRY} FROM store_audit WHERE revision <= ? ORDER BY seq DESC LIMIT 1"
+    with snapshot(vault_root) as asked, snapshot(vault_root, join_request=False) as now:
+        found = now.connection.execute(newest, (revision,)).fetchone()
+        if found is None or revision > now.revision or entry not in (None, found[1]):
+            return None
+        if asked.revision < revision:
+            found = now.connection.execute(newest, (asked.revision,)).fetchone()
+        named = None if found is None else now.pages_changed_since(found[0])
+    return None if named is None else named[1]
+
+
 #: The page rows of each scope, counted through the scope's own index (``pages_kb``,
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _FREQUENCY_REVISION = "SELECT value FROM meta WHERE key = 'frequency_revision'"
@@ -1482,7 +1555,7 @@ def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
 @contextmanager
 def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> Iterator[None]:
     """Bind page and link reads to the store request's already pinned transaction."""
-    from . import derivation
+    from . import derivation, foreign_commits
 
     root = Path(vault_root)
     if not reader.in_transaction or path.resolve() != connection.store_path(root).resolve():
@@ -1490,6 +1563,7 @@ def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> It
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
         raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
+    foreign_commits.notice(root, reader, row[1])
     view = StoreSnapshot(revision=row[1], connection=reader)
     held_back = derivation.holds_back(reader, view.revision)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
@@ -1624,6 +1698,8 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
     Under a mutation guard, ``join_request=False`` reads commits made after request preflight.
     ``holder`` names a reader outside any request (a fixed label) for the WAL bound, as ``request_snapshot`` does.
     """
+    from . import foreign_commits
+
     root = Path(vault_root)
     scope = _REQUEST.get() if join_request else None
     if scope is not None and scope.thread == threading.get_ident() and scope.root == root:
@@ -1649,6 +1725,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
                     "VAULT_STORE_SNAPSHOT_CHANGED",
                     "the worker read a different store revision; retry the request",
                 )
+            foreign_commits.notice(root, reader, row[1])
             view = StoreSnapshot(revision=row[1], connection=reader)
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for

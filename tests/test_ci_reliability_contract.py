@@ -918,6 +918,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "tests/test_other.py",
         "native/crate/src/lib.rs",
         "benchmarks/read_conformance/cli.py",
+        "benchmarks/write_conformance/cases.py",
         "src/runtime.py",
         "docs/guide.md",
     ):
@@ -945,10 +946,26 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
 
 @pytest.mark.parametrize(
     ("path", "native"),
-    [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"), ("src/runtime.py", "false")],
+    [("native/crate/src/lib.rs", "true"), ("benchmarks/read_conformance/cli.py", "true"),
+     ("benchmarks/write_conformance/cases.py", "true"), ("src/runtime.py", "false")],
 )
 def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp_path: Path, path: str, native: str) -> None:
     assert _guard_scope_decision(tmp_path, path)["native"] == native
+
+
+def test_the_saves_of_the_engine_are_compared_wherever_the_engine_is_built() -> None:
+    """Catches a comparison that waits for an engine which nobody built, and a built engine whose saves nobody compares."""
+    jobs = _workflow()["jobs"]
+    saves = jobs["engine-saves"]
+    (given,) = [step for step in jobs["build"]["steps"] if "upload-artifact" in step.get("uses", "")]
+    (taken,) = [step for step in saves["steps"] if "download-artifact" in step.get("uses", "")]
+    assert set(saves["needs"]) == {"scope", "build"} and saves["if"] == f"${{{{ {given['if']} }}}}"
+    assert taken["with"]["name"] == given["with"]["name"]
+    # Each part has a step, and each file that a step names is there: a pull request without the engine runs none of them.
+    steps = [(step.get("if", ""), step.get("run", "")) for step in saves["steps"]]
+    assert all(any(f"'{part}'" in condition for condition, _ in steps) for part in saves["strategy"]["matrix"]["part"])
+    files = {file for _, run in steps for file in re.findall(r"native/\w+\.py", run)}
+    assert files and [file for file in sorted(files) if not (ROOT / file).is_file()] == []
 
 
 def _package_modules(node: ast.ImportFrom, name: str) -> Path:

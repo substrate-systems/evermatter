@@ -275,6 +275,14 @@ def configuration(root: Path) -> dict[str, Any] | None:
     return requirement["vocabulary"]
 
 
+def is_every_page_public(root: Path) -> bool:
+    """Whether each page reads the public registries, because no scope has registries of its own."""
+    try:
+        return configuration(root) is None
+    except AssignmentRequired:
+        return True  # `page_scope` places every page of such a vault in the public vocabulary
+
+
 def verify_legacy_assignment(root: Path, document: dict[str, Any]) -> None:
     """Require the host to assign existing definitions and history before arming."""
     from .. import registry_history

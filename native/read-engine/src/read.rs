@@ -57,7 +57,7 @@ const RAW_ROLES: [&str; 2] = ["source", "evidence"];
 const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guidance"];
 
 /// `page_ids.HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more (`_ID_PATTERN`).
-const HEAD_CHARS: usize = 7;
+pub const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 
 /// The file and the type of a collection's manifest (`structured_collections.MANIFEST_FILENAME`).
@@ -219,6 +219,17 @@ struct ScanSkip {
     prefixes: Vec<String>,
 }
 
+impl ScanSkip {
+    /// Whether the scan skips a page for the name of a folder on its way. A backslash ends a name too, as in
+    /// `vault.in_excluded_scan_dir`.
+    fn skips(&self, path: &str) -> bool {
+        let is_skipped = |part: &str| {
+            self.names.iter().any(|name| name == part) || self.prefixes.iter().any(|start| part.starts_with(start))
+        };
+        path.split(['/', '\\']).any(is_skipped)
+    }
+}
+
 /// What the caller named, by the first rule of `page_names.resolve_page` that can take it.
 #[derive(Debug, PartialEq, Eq)]
 enum Name {
@@ -267,6 +278,8 @@ pub(crate) struct Sources {
     readings: Readings,
     /// `ocr_facts._OCR_TEXT_PREFIX`: what follows it says whether a picture has text.
     ocr_text: String,
+    /// The hosts of the links whose captions and comments a save reads (`link_providers`, the route `media-text`).
+    video_hosts: Vec<String>,
 }
 
 /// The block of a kept picture's readings, and what a read says when it leaves the block out (`media_readings`).
@@ -309,9 +322,10 @@ impl Sources {
         if offset.is_some() && body.lines().filter(timed).count() > 1 {
             return Err(Reason::PageUnported);
         }
-        let Some((_, rest)) = body.split_once(self.extracted.as_str()) else {
+        let Some(heading) = fold::heading_at(body, &self.extracted) else {
             return Ok(None);
         };
+        let rest = &body[heading + self.extracted.len()..];
         if rest.chars().count() <= self.window {
             return Ok(None);
         }
@@ -365,7 +379,7 @@ impl Sources {
         if !(counted || held("ocr_confidence") || held("media_type")) {
             return Ok(None);
         }
-        let head = page.body.split_once(self.extracted.as_str()).map_or(page.body.as_str(), |(head, _)| head);
+        let head = &page.body[..fold::heading_at(&page.body, &self.extracted).unwrap_or(page.body.len())];
         let Readings { open, close, note } = &self.readings;
         let start = if head.starts_with(open) { Some(0) } else { head.find(&format!("\n{open}")).map(|at| at + 1) };
         let Some(start) = start else {
@@ -381,6 +395,16 @@ impl Sources {
         let rest = &page.body[from + at + close.len()..];
         let body = format!("{}{}", &page.body[..start], rest.strip_prefix('\n').unwrap_or(rest));
         Ok(Some(Cut { body, fields: vec![("readings_note".to_owned(), J::str(note))] }))
+    }
+
+    /// Whether a read may say what is saved of a video beside its Source (`commands._with_video_parts`). The host
+    /// anywhere in the address is enough: Python then decides whether the link names a video.
+    fn may_be_video(&self, frontmatter: &Y) -> bool {
+        let (Some(Y::Str(kind)), Some(Y::Str(url))) = (frontmatter.get("type"), frontmatter.get("url")) else {
+            return false;
+        };
+        let url: String = url.chars().filter(|c| !c.is_control()).flat_map(char::to_lowercase).collect();
+        kind == "source" && self.video_hosts.iter().any(|host| url.contains(host.as_str()))
     }
 
     /// `ocr_text_available`, which Python adds for a picture whose text was read when the reader says if it found any.
@@ -411,7 +435,7 @@ impl State {
         self.store.parser_version
     }
 
-    fn loose_rule(&self) -> loose::Rule<'_> {
+    pub(crate) fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
             managed: self.vault.managed_prefix.trim_end_matches('/'),
@@ -481,6 +505,58 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         _ => None,
     };
     Ok(Admitted { state, name, page, part, loose, deadline })
+}
+
+/// The vault's configuration, for a list of pages that no surface decides: the decisions of `admit` that name no page.
+pub(crate) fn settled(request: &Request) -> Result<State, Reason> {
+    let state = request.state.get("read").cloned().and_then(|value| serde_json::from_value(value).ok());
+    let state: State = state.ok_or(Reason::BadFrame)?;
+    admit_vault(&state.vault)?;
+    if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {
+        return Err(Reason::RegistrySkew);
+    }
+    governance_inert(&state.vault)?;
+    Ok(state)
+}
+
+/// Who holds an id: how many pages, and the first of them by path as it is stored.
+pub(crate) struct Held {
+    pub holders: usize,
+    pub page: Option<StoredPage>,
+}
+
+pub(crate) struct StoredPage {
+    pub path: String,
+    pub body: Vec<u8>,
+    pub revision: i64,
+}
+
+/// The holders of each id in the window's snapshot (`memory_refs.paths_for_ids_read_only`, then `get_page`). A page that
+/// a read by its path would refuse is refused here too.
+pub(crate) fn held(window: &mut Window, state: &State, ids: &[String]) -> Result<Vec<Held>, Reason> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let control = window.control();
+    custody_known(window, state, &control)?;
+    let reader = Reader { conn: window.read(Path::new(STORE_FILE))?, control: &control, state };
+    reader.parser_current()?;
+    reader.backlog_readable()?;
+    let stored = |path: String| {
+        if !served_path(&path, state) || reader.superseded(&path)? || !reader.stored_frontmatter_lacks(&path, &state.refuse_keys)? {
+            return Err(Reason::PageUnported);
+        }
+        no_symlinks(state, &path)?;
+        let row = "SELECT body, revision FROM store_pages WHERE path = ?";
+        let row = reader.conn.query_row(row, [&path], |row| Ok((row.get(0)?, row.get(1)?)));
+        let (body, revision) = row.map_err(reader.fail(Reason::PageUnported))?;
+        Ok(StoredPage { path, body, revision })
+    };
+    let one = |id: &String| {
+        let (owners, _) = reader.owners(id)?;
+        Ok(Held { holders: owners.len(), page: owners.into_iter().next().map(stored).transpose()? })
+    };
+    ids.iter().map(one).collect()
 }
 
 /// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
@@ -678,7 +754,7 @@ fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
 }
 
 /// `str(uuid.UUID(value))` == value (memory_refs.py:119): lower-case hex in the 8-4-4-4-12 form.
-pub(crate) fn canonical_uuid(value: &str) -> bool {
+pub fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -687,7 +763,7 @@ pub(crate) fn canonical_uuid(value: &str) -> bool {
 }
 
 /// `page_ids.is_page_id`.
-fn is_short_id(value: &str) -> bool {
+pub fn is_short_id(value: &str) -> bool {
     let base32 = |c: char| c.is_ascii_lowercase() || ('2'..='7').contains(&c);
     value.len() == HEAD_CHARS + 1 + VERSION_CHARS
         && value.char_indices().all(|(at, c)| {
@@ -1019,7 +1095,7 @@ fn uuid_bytes(id: &str) -> Vec<u8> {
 }
 
 /// `page_ids.id_head` (page_ids.py:46).
-fn id_head(id: Option<&str>, path: &str) -> String {
+pub fn id_head(id: Option<&str>, path: &str) -> String {
     match id {
         Some(id) => base32(&uuid_bytes(id)[..5], HEAD_CHARS),
         None => base32(&sha256::digest(path.as_bytes())[..5], HEAD_CHARS),
@@ -1037,13 +1113,17 @@ pub(crate) fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> Strin
 
 /// `page_ids.part_id`: the short id of a part, of its lasting identity and its present version.
 pub(crate) fn part_id(identity: &str, version: &str) -> String {
-    let head = base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS);
-    format!("{head}.{}", base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+    format!("{}.{}", part_head(identity), base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+}
+
+/// `page_ids.part_head`: the half of the id that lasts.
+pub(crate) fn part_head(identity: &str) -> String {
+    base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS)
 }
 
 /// The first 8 hex digits an id with this head starts with, and the first string after them
 /// (`page_names._owners_for_head`, page_names.py:297, and `memory_refs.store_owners_by_prefix`).
-fn head_range(head: &str) -> (String, String) {
+pub fn head_range(head: &str) -> (String, String) {
     let mut value = 0u64;
     for c in format!("{head}a").chars() {
         let digit = match c {
@@ -1235,8 +1315,14 @@ impl Reader<'_> {
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
-    /// port cannot parse refuses, since Python would count whatever it holds.
+    /// port cannot parse refuses, since Python would count whatever it holds. A page that the reference scan
+    /// skips holds none, whatever its bytes say (`memory_refs.is_scanned_page`).
     fn claimed(&self, path: &str) -> Result<Option<String>, Reason> {
+        // The scan also skips two kinds of scratch folder that the frame does not name; the store holds no page there.
+        let page = path.starts_with(&self.state.vault.managed_prefix) && crate::derive::inputs::is_markdown(path);
+        if !page || self.state.scan_skip.skips(path) {
+            return Ok(None);
+        }
         match self.page(path)? {
             None => Ok(None),
             Some(page) => match identity(&page.frontmatter, &self.state.names.identity_keys)? {
@@ -1571,7 +1657,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let state = &admitted.state;
     let control = window.control();
     custody_known(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader {
         conn,
@@ -1654,6 +1740,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
+    if !header_only && state.sources.may_be_video(&page.frontmatter) {
+        return Err(Reason::PageUnported);
+    }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
@@ -2189,7 +2278,7 @@ mod tests {
                         "extracted": "## Extracted text", "window": 5, "passage": 3,
                         "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
                         "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
-                        "ocr_text": "ocr-v1:"},
+                        "ocr_text": "ocr-v1:", "video_hosts": ["films.example"]},
             "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
                        "links": 20, "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
             "registry": {"note_types": ""},
@@ -2198,6 +2287,18 @@ mod tests {
             "scan_skip": {"names": ["_trash"], "prefixes": [".exomem-batch-"]},
         }))
         .unwrap()
+    }
+
+    /// Catches a waiting copy whose id counts although Python leaves it out.
+    #[test]
+    fn the_scan_skips_a_folder_that_a_backslash_ends() {
+        let skip = state().scan_skip;
+        for path in ["a/_trash/b.md", "a\\_trash\\b.md", "a\\_trash/b.md", "a\\.exomem-batch-1\\b.md"] {
+            assert!(skip.skips(path), "{path}");
+        }
+        for path in ["a/trash/b.md", "a/x_trash/b.md", "a\\b.md", "a/_trash.md"] {
+            assert!(!skip.skips(path), "{path}");
+        }
     }
 
     #[test]
@@ -2326,6 +2427,9 @@ mod tests {
             "evermatter://memory/181AED12-961A-4507-A291-5121428BC89E",
             "evermatter://memory/181aed12-961a-4507-a291-5121428bc89e#unit-1",
             "exomem://memory/181aed12-961a-4507-a291-5121428bc89e",
+            // Catches a skill's file named by its address and looked up as a path: Python reads the address.
+            "skill://harbour-lists/references/tides.md",
+            "skill://harbour-lists",
         ] {
             assert_eq!(name_of(refused, &state), Err(Reason::NameUnresolved), "{refused}");
         }
@@ -2414,6 +2518,21 @@ mod tests {
         }
     }
 
+    /// A reply without what is saved of the video: an agent then fetches the comments that are already there.
+    #[test]
+    fn a_source_of_a_video_host_is_left_to_python() {
+        let sources = state().sources;
+        let asked = |header: &str| sources.may_be_video(&yaml::parse(header, Mode::Frontmatter).unwrap());
+        for header in ["type: source\nurl: https://films.example/a", "type: source\nurl: https://M.Films.Example/a?b=1"] {
+            assert!(asked(header), "{header}");
+        }
+        for header in
+            ["type: source\nurl: https://quay.example/a", "type: source", "type: insight\nurl: https://films.example/a"]
+        {
+            assert!(!asked(header), "{header}");
+        }
+    }
+
     #[test]
     fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
@@ -2421,6 +2540,7 @@ mod tests {
             sources.window_at(&format!("Note\n\n## Extracted text{rest}"), None).map(|cut| cut.map(|cut| cut.body))
         };
         assert_eq!(sources.window_at("A long text without the heading\n", None), Ok(None));
+        assert_eq!(sources.window_at("A title with ## Extracted text in it\n", None), Ok(None));
         for (rest, shown) in [
             // Five characters fit, whatever their bytes and what follows the text on the page.
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),

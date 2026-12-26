@@ -599,6 +599,16 @@ def test_a_rebuild_that_answers_the_loss_ends_after_one_build(builds):
     assert len(builds.by) == 1 and not projection.lost and not projection.rebuilding
 
 
+def test_a_loss_is_cleared_only_with_the_payload_that_has_the_update(builds):
+    """Catches a reader that finds no loss and still the old payload, and takes it for the store's newest state."""
+    projection, new = builds.projection, {"new": True}
+    projection.published = projection.current = {"old": True}
+    projection._mark_lost()
+    builds.begun.get(timeout=60)
+    projection._publish_build(new, None, projection.lost_count, 0)
+    assert not projection.lost and projection.published is new
+
+
 @pytest.mark.parametrize("request_of", ["a lost update", "a refused repair"])
 def test_a_request_after_the_running_build_took_its_points_gets_a_build_of_the_same_thread(
         builds, monkeypatch, request_of):
