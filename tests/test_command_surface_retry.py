@@ -636,7 +636,7 @@ def test_bound_validate_only_edit_bypasses_live_mutation_boundary(
         assert validate_only is operation["validate_only"]
         return {"validate_only": operation["validate_only"]}
 
-    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", path_roles=())
+    command = SimpleNamespace(name="edit_memory", leaf=leaf, read_only=False, executor="cell", routes=(), path_roles=())
     manager = writer_lease.LeaseManager(
         writer_lease.LeaseConfig(state_dir=tmp_path / "state"),
         mutation_timeout_seconds=0.05,
@@ -2213,7 +2213,7 @@ def test_store_filter_refusal_after_a_write_leaf_reports_an_unknown_outcome(
         written.write_text("done", encoding="utf-8")
         return {"value": value}
 
-    command = SimpleNamespace(name="probe_write", leaf=leaf, read_only=read_only, executor="cell")
+    command = SimpleNamespace(name="probe_write", leaf=leaf, read_only=read_only, executor="cell", routes=())
     manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "state"))
     monkeypatch.setattr(writer_lease, "get_manager", lambda: manager)
     monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:test")

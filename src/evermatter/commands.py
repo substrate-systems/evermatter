@@ -4607,20 +4607,24 @@ def op_audit(
     refusal = egress_module.owner_only_aggregate(vault_root)
     if refusal is not None:
         return refusal
-    eligible = categories is None and current_principal() is not None
-    prior = review_pass.request_audit_counts(vault_root) if eligible else None
+    vault = audit_counts.vault_binding(vault_root) if categories is None and current_principal() is not None else None
+    prior = review_pass.request_audit_counts(vault_root, vault) if vault is not None else None
     if detail == "counts":
-        progress = prior or {"status": "unavailable", **audit_counts.History().as_dict()}
+        progress = prior or audit_counts.unavailable()
         outcome = {
             "queued": "The default audit is queued.",
             "running": "The default audit is running.",
-            "unavailable": "This process has no audit worker.",
+            "unavailable": "This process has no audit worker." if vault is not None
+            else "Dated default audit counts are unavailable.",
             "failed": "The last default audit attempt failed.",
             "abandoned": "The last default audit attempt stopped.",
             "partial": "The last default audit measured some checks.",
             "completed": "The last default audit measured every check.",
         }[progress["status"]]
-        return {"outcome": outcome, "detail": detail, "audit_counts": progress}
+        result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
+        if vault is not None and progress["latest_attempt"] is not None:
+            return audit_counts.BoundResult(result, vault)
+        return result
 
     started = dt.datetime.now(dt.UTC)
     report = audit_module.audit(
@@ -4643,10 +4647,12 @@ def op_audit(
         if prior is not None:
             result["audit_counts"] = prior
             result["next_step"] = "Use detail='counts' to check progress and see dated results."
-    elif eligible:
-        measurement = audit_counts.Measurement.from_report(started, report)
+            if vault is not None and prior["latest_attempt"] is not None:
+                return audit_counts.BoundResult(result, vault)
+    elif vault is not None:
+        measurement = audit_counts.Measurement.from_report(vault, started, report)
         if measurement is not None:
-            return audit_counts.ForegroundResult(result, measurement)
+            return audit_counts.BoundResult(result, vault, measurement)
     return result
 
 

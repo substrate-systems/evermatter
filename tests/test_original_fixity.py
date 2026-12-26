@@ -25,6 +25,7 @@ from evermatter import (
     adopt,
     archive_members,
     attention,
+    commands,
     foreground_priority,
     lexstore,
     local_import,
@@ -87,6 +88,47 @@ def _findings(vault: Path) -> list:
     findings, coverage = original_fixity.attention_findings(vault)
     assert coverage is None
     return findings
+
+
+def test_audit_reports_unknown_fixity_count_when_the_next_pass_stops(vault, monkeypatch):
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    assert commands.op_audit(vault, categories=["original_fixity"])["meta"]["coverage"]["checks"] == {
+        "original_fixity": {"status": "complete", "count": 0},
+    }
+    original.unlink()
+    stop = threading.Event()
+
+    def cancel_before_inspection(*args, **kwargs):
+        stop.set()
+        foreground_priority.check_cancelled()
+
+    with monkeypatch.context() as patched:
+        patched.setattr(original_fixity, "_stat", cancel_before_inspection)
+        with pytest.raises(foreground_priority.BulkCancelled), foreground_priority.bulk(stop=stop):
+            original_fixity.run_pass(vault)
+
+    assert original_fixity.status(vault)["coverage"] == "partial"
+    report = commands.op_audit(vault, categories=["original_fixity"])
+    assert report["meta"]["coverage"]["checks"] == {"original_fixity": {"status": "partial", "count": None}}
+    assert report["presentation"]["actionable_count"] is None
+    assert original_fixity.run_pass(vault).outcomes == {"missing": 1}
+    assert commands.op_audit(vault, categories=["original_fixity"])["meta"]["coverage"]["checks"] == {
+        "original_fixity": {"status": "complete", "count": 1},
+    }
+
+
+def test_audit_reports_unknown_fixity_count_when_a_pass_cannot_inspect_an_original(vault):
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    original.unlink()
+    original.mkdir()
+    assert original_fixity.run_pass(vault).unreadable == 1
+
+    report = commands.op_audit(vault, categories=["original_fixity"])
+    assert report["meta"]["coverage"]["checks"] == {"original_fixity": {"status": "partial", "count": None}}
 
 
 def test_a_pass_restores_a_damaged_original_from_a_matching_copy_and_keeps_the_changed_bytes_in_trash(

@@ -568,6 +568,7 @@ class PassResult:
     outcomes: dict[str, int] = field(default_factory=dict)  # rows that reached each state this pass
     unreadable: int = 0
     rescheduled: int = 0
+    restores_waiting: int = 0  # of `rescheduled`: the pass settled the original as missing, and only its restore waits
 
 
 def budget_for(sizes: Iterable[int], *, interval: float, cycle: float) -> int:
@@ -632,7 +633,8 @@ def run_pass(vault: Path, *, budget: int | None = None, rate: float | None = Non
             f"SELECT COUNT(*) FROM originals WHERE state IN ({_marks(UNRESOLVED)})", UNRESOLVED).fetchone()[0]
         _drop_unneeded_kept_copies(vault, connection)
         _set_meta(connection, credit=carried, pass_at=time.time(), unresolved=unresolved,
-                  unreadable=result.unreadable, rescheduled=result.rescheduled)
+                  unreadable=result.unreadable, rescheduled=result.rescheduled,
+                  undecided=result.unreadable + result.rescheduled - result.restores_waiting)
     return result
 
 
@@ -738,12 +740,14 @@ def _restore_from_kept(vault: Path, row: Row, offered: Identity, reading: str, p
         staged = _stage(vault, row, copy, pace, offered=offered)
     except _Changed:
         result.rescheduled += 1  # A newer offer replaced the copy since the pass began.
+        result.restores_waiting += 1
         return False
     if isinstance(staged, str):
         if staged in _KEPT_FAULTS:
             _refuse(vault, row, staged, offered)
         else:
             result.rescheduled += 1  # No fault of the copy: the next pass tries it again.
+            result.restores_waiting += 1
             # The code is for the operator's runbook to read; it is no refusal, so the next pass tries again. A copy
             # that has gone leaves no entry: a stale code would send the operator to the volume, not to a new offer.
             route = [step for step in row.route if step.get("source") != KEPT_COPY]
@@ -764,6 +768,7 @@ def _restore_from_kept(vault: Path, row: Row, offered: Identity, reading: str, p
         code = getattr(error, "code", None) or type(error).__name__
         log.warning("original fixity: a restore failed: %s", code)
         result.rescheduled += 1
+        result.restores_waiting += 1
         _record(vault, row, state=MISSING, identity=row.identity, route=[
             *(step for step in row.route if step.get("source") != KEPT_COPY), {**copy, "code": str(code)}])
         return False
@@ -1680,6 +1685,13 @@ def _no_answer(meta: dict[str, Any]) -> dict[str, object] | None:
     return None
 
 
+def _pass_partial(meta: dict[str, Any]) -> bool:
+    # An interrupted pass or an original that it could not decide leaves some row states unverified. A record of an
+    # earlier release has no `undecided`, so its rescheduled originals count as undecided until the next pass.
+    undecided = meta.get("undecided", (meta.get("unreadable") or 0) + (meta.get("rescheduled") or 0))
+    return meta.get("pass_started_at", 0) > meta["pass_at"] or bool(undecided)
+
+
 def readiness(vault: Path | None) -> dict[str, object]:
     """The content-free readiness block: the count of unresolved originals, `unknown`, or `off`.
 
@@ -1707,9 +1719,8 @@ def readiness(vault: Path | None) -> dict[str, object]:
 def status(vault: Path | None) -> dict[str, object]:
     """The `originals` block of `evermatter status`: counts by state, or `unknown` before the first pass.
 
-    A pass that started and has not finished marks the counts partial; a stale last pass reads `unknown`
-    with its time. The last pass's unreadable and rescheduled originals are shown beside the counts,
-    because neither reaches a state. An unknown count is never zero.
+    An unfinished pass or a pass that left an original undecided marks the counts partial.
+    A stale last pass reads `unknown` with its time. An unknown count is never zero.
     """
     if disabled():
         return {"state": SIGNAL_OFF}
@@ -1729,7 +1740,7 @@ def status(vault: Path | None) -> dict[str, object]:
         return unknown
     return {
         "state": SIGNAL_MEASURED,
-        "coverage": "partial" if meta.get("pass_started_at", 0) > meta["pass_at"] else "complete",
+        "coverage": "partial" if _pass_partial(meta) else "complete",
         "counts": {state: counts.get(state, 0) for state in _STATES},
         "last_pass_at": _when(meta["pass_at"]),
         "last_pass_unreadable": meta.get("unreadable"),
@@ -1771,7 +1782,8 @@ def _fix(state: str) -> str:
 def attention_findings(vault: Path) -> tuple[list[Any], str | None]:
     """One finding for each restored, missing or damaged original; read-only.
 
-    Returns the findings and None when the last pass and walk are current. Coverage is "unknown" when
+    Returns the findings and None when the last pass and walk give complete coverage. An unfinished pass
+    or a pass that left an original undecided gives "partial". Coverage is "unknown" when
     fixity is off, before the first pass and walk finish, when either is stale, or when the table cannot
     be read; the findings recorded so far still come back.
     """
@@ -1785,12 +1797,17 @@ def attention_findings(vault: Path) -> tuple[list[Any], str | None]:
         if connection is None:
             return [], "unknown"
         with closing(connection):
+            connection.execute("BEGIN")  # The coverage and findings must describe the same table snapshot.
             meta = _meta(connection)
             rows = [Row.of(values) for values in connection.execute(
                 f"SELECT {_ROW_COLUMNS} FROM originals WHERE state IN ({_marks(REPORTED)}) ORDER BY path", REPORTED)]
     except (sqlite3.Error, OSError, ValueError):
         return [], "unknown"
-    coverage = "unknown" if _no_answer(meta) is not None else None
+    coverage = None
+    if _no_answer(meta) is not None or meta.get("walk_error"):
+        coverage = "unknown"
+    elif _pass_partial(meta):
+        coverage = "partial"
     # An outside path names the owner's own filesystem; another audience receives only the kind of copy.
     restricted = bool(rows) and egress.caller_restricted(Path(vault))
 

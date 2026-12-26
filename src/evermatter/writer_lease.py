@@ -12810,6 +12810,7 @@ def invoke_command(
         transport_release = current_records_release()
         queued_access = None
         foreground_audit = None
+        retained_audit_vault = None
 
         @contextmanager
         def admit_disclosure():
@@ -12894,8 +12895,9 @@ def invoke_command(
                 with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
-                if isinstance(result, audit_counts.ForegroundResult):
+                if isinstance(result, audit_counts.BoundResult):
                     foreground_audit = result.measurement
+                    retained_audit_vault = result.vault
                 # A save's preview reads its earlier standing choices in this request's snapshot.
                 candidates = supersession_candidates.read_preview(command.name, injected[0])
                 if detached:
@@ -12945,6 +12947,12 @@ def invoke_command(
                         retained_report.require_complete_projection(result)
                 if snapshot_release is None:
                     finish_ownership(checkpoint)
+                    if retained_audit_vault is not None and "audit_counts" in result:
+                        with request_budget.checking(audit_checkpoint):
+                            if retained_audit_vault != audit_counts.vault_binding(injected[0]):
+                                result["audit_counts"] = audit_counts.unavailable()
+                                if result.get("detail") == "counts":
+                                    result["outcome"] = "Dated default audit counts are unavailable."
                 else:
                     if title_check is not None and result.get("diagnostics", {}).get("code") == "QUERY_RELEASE_CHANGED":
                         raise store_governance._StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")

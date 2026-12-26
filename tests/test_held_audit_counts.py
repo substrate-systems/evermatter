@@ -5,12 +5,16 @@ import datetime as dt
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import pytest
 from fastmcp.exceptions import ToolError
 
-from evermatter import audit, audit_counts, commands, foreground_priority, private_state, review_pass, server, state_paths
+from evermatter import (
+    audit, audit_counts, commands, foreground_priority, private_state, review_pass, server, serving_vault, state_paths,
+)
+from evermatter.collection_store import connection
 from evermatter.governance import egress, principal, raw_protection
 from evermatter.server_runtime import LocalRuntimeActivation
 
@@ -215,3 +219,51 @@ def test_stopped_worker_cannot_publish_staged_audit_counts(vault, serving_audit,
     assert not thread.is_alive()
     assert _read_counts(call) == {"status": "unavailable", "latest_attempt": None, "last_complete": None}
     assert not (state_paths.vault_state_dir(vault) / audit_counts.FILENAME).exists()
+
+
+def test_counts_from_a_replaced_store_are_not_released(vault, serving_audit, tmp_path, monkeypatch):
+    call, thread = serving_audit
+    store = connection.store_path(vault)
+    with connection.open_writer(store, lease_check=lambda: True):
+        pass
+    old_id = serving_vault.vault_id(vault)
+    assert old_id is not None
+    replacement = tmp_path / "replacement.sqlite"
+    with connection.open_writer(replacement, lease_check=lambda: True):
+        pass
+    monkeypatch.setattr(audit, "audit", lambda *args, **kwargs: audit.AuditReport([], {}, {"coverage": {
+        "complete": True,
+        "checks": dict.fromkeys(audit.ALL_CATEGORIES, {"status": "complete", "count": 7}),
+    }}))
+
+    assert _wait_for_counts(call, "completed")["last_complete"]["counts"]["broken_wikilink"] == 7
+    review_pass.stop(worker=thread)
+    replacement.replace(store)
+    assert _read_counts(call) == {"status": "unavailable", "last_complete": None, "latest_attempt": None}
+
+
+def test_audit_poll_and_foreground_handoff_finish_while_counts_rename_waits(serving_audit, monkeypatch):
+    call, _ = serving_audit
+    rename = review_pass.os.replace
+    publishing, finish = threading.Event(), threading.Event()
+
+    def wait_on_counts(source, destination, *args, **kwargs):
+        if str(destination).endswith(audit_counts.FILENAME):
+            publishing.set()
+            assert finish.wait(8)
+        return rename(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(review_pass.os, "replace", wait_on_counts)
+    monkeypatch.setattr(audit, "audit", lambda *args, **kwargs: audit.AuditReport([], {}, {"coverage": {
+        "complete": True,
+        "checks": dict.fromkeys(audit.ALL_CATEGORIES, {"status": "complete", "count": 0}),
+    }}))
+
+    _read_counts(call)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            assert publishing.wait(5)
+            assert pool.submit(_read_counts, call).result(timeout=2)["status"] == "running"
+            assert pool.submit(call).result(timeout=2)["presentation"]["actionable_count"] == 0
+        finally:
+            finish.set()

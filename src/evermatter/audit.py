@@ -677,7 +677,15 @@ def audit(
     release = _AUDIT_RELEASE_DEFAULT
     # An explicit entity-recurrence sweep reads only the pages that changed since the last one.
     from_store = selected == {"entity_recurrence"}
+    collect_counts = collect_counts or budget is not None
     corpus_complete = True
+    corpus_unreadable = False
+
+    def unreadable_corpus() -> None:
+        nonlocal corpus_unreadable
+        corpus_unreadable = True
+
+    corpus_options = {"on_unreadable": unreadable_corpus} if collect_counts else {}
     pages = []
     try:
         request_budget.checkpoint()
@@ -686,11 +694,13 @@ def audit(
         if selected == {CUSTODY_SOURCE}:
             # Only a custody-marked Source can produce this finding, so its
             # frontmatter mark selects the corpus before admission runs.
-            pages = _parse_all(kb, vault_root, select=_custody_marked_selector(vault_root))
+            pages = _parse_all(
+                kb, vault_root, select=_custody_marked_selector(vault_root), **corpus_options
+            )
         elif selected == {"source_pointer_drift"}:
-            pages = _parse_all(kb, vault_root, append_only=True)
+            pages = _parse_all(kb, vault_root, append_only=True, **corpus_options)
         elif not from_store and not selected <= projection_checks:
-            pages = _parse_all(kb, vault_root, keep=release)
+            pages = _parse_all(kb, vault_root, keep=release, **corpus_options)
         request_budget.checkpoint()
     except request_budget.ReadBudgetExhausted:
         corpus_complete = False
@@ -704,11 +714,10 @@ def audit(
     completed: list[str] = []
     check_statuses: dict[str, str] = {}
     exact_counts: dict[str, int] = {}
-    collect_counts = collect_counts or budget is not None
     measured_coverage: dict[str, str] | None = {} if collect_counts else None
 
     @contextmanager
-    def stage(names):
+    def stage(names, *, uses_pages=False):
         names = sorted(({names} if isinstance(names, str) else names) & selected)
         if not names:
             yield False
@@ -753,13 +762,16 @@ def audit(
                 coverage = metadata.get("coverage", {}).get(name, producer_status)
                 if isinstance(coverage, Mapping):
                     coverage = coverage.get("status")
+                if collect_counts and coverage == "complete" and uses_pages and corpus_unreadable:
+                    coverage = "unknown"
+                    metadata.setdefault("coverage", {})[name] = coverage
                 # The producer coverage protocol proves a full check only with "complete".
                 check_statuses[name] = coverage or "unknown"
                 if coverage == "complete":
                     completed.append(name)
 
     role_families = selected & {"artifact_role_promotion", "transient_state_review"}
-    with stage(role_families) as run:
+    with stage(role_families, uses_pages=True) as run:
         if run:
             from . import artifact_role_state
             from .governance import egress
@@ -778,10 +790,10 @@ def audit(
                 log.debug("artifact role audit unavailable", exc_info=True)
                 metadata.setdefault("coverage", {}).update(dict.fromkeys(role_families, "unknown"))
     link_categories = selected & {"broken_wikilink", "forward_reference"}
-    with stage(link_categories) as run:
+    with stage(link_categories, uses_pages=True) as run:
         if run:
             findings.extend(_check_wikilinks(vault_root, pages, link_categories))
-    with stage('orphan_entity') as run:
+    with stage('orphan_entity', uses_pages=True) as run:
         if run:
             from . import epistemic_graph
 
@@ -802,7 +814,7 @@ def audit(
     # Source names are admitted and parsed on demand, through the same rule.
     named_page = _named_page_lookup(kb, vault_root, pages) if selected == {CUSTODY_SOURCE} else None
     backlog_families = selected & {"unprocessed_source", CUSTODY_SOURCE}
-    with stage(backlog_families) as run:
+    with stage(backlog_families, uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_unprocessed_sources(
@@ -811,29 +823,29 @@ def audit(
                     lookup=named_page,
                 )
             )
-    with stage(review_state_module.EPISODE_BACKLOG) as run:
+    with stage(review_state_module.EPISODE_BACKLOG, uses_pages=True) as run:
         if run:
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
-    with stage('unresolved_source_citation') as run:
+    with stage('unresolved_source_citation', uses_pages=True) as run:
         if run:
             findings.extend(_check_unresolved_source_citations(vault_root, pages))
     with stage('index_drift') as run:
         if run:
-            findings.extend(_check_index_drift(vault_root))
-    with stage('tag_inconsistency') as run:
+            findings.extend(_check_index_drift(vault_root, coverage=measured_coverage))
+    with stage('tag_inconsistency', uses_pages=True) as run:
         if run:
             replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
             findings.extend(_check_tag_inconsistency(page for page in pages if not replaced.covers_page(page)))
-    with stage('frontmatter_compliance') as run:
+    with stage('frontmatter_compliance', uses_pages=True) as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
-    with stage('entity_type_unregistered') as run:
+    with stage('entity_type_unregistered', uses_pages=True) as run:
         if run:
             findings.extend(_check_unregistered_entity_types(vault_root, pages))
-    with stage(RELATIONSHIP_ROLE_UNMAPPED) as run:
+    with stage(RELATIONSHIP_ROLE_UNMAPPED, uses_pages=True) as run:
         if run:
             findings.extend(_check_unmapped_relationship_roles(vault_root, pages))
-    with stage('unregistered_project_key') as run:
+    with stage('unregistered_project_key', uses_pages=True) as run:
         if run:
             findings.extend(_check_unregistered_project_keys(vault_root, pages))
     with stage('project_binding') as run:
@@ -851,22 +863,22 @@ def audit(
     with stage('relevance_pairs_pending') as run:
         if run:
             findings.extend(_check_relevance_pairs_pending(coverage=measured_coverage))
-    with stage('stale_review') as run:
+    with stage('stale_review', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_stale_review(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('unfinished_experiments') as run:
+    with stage('unfinished_experiments', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_unfinished_experiments(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('prediction_window') as run:
+    with stage('prediction_window', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_prediction_window(vault_root, pages, today=today, status_basis=status_basis)
             )
-    with stage('question_aging') as run:
+    with stage('question_aging', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_question_aging(vault_root, pages, today=today, status_basis=status_basis)
@@ -891,7 +903,7 @@ def audit(
                 # The worklist and the review pass read coverage, not this family's metadata: a collection the
                 # check could not evaluate may hold findings, so the family reads unknown, never clean.
                 metadata.setdefault("coverage", {})["recurring_outcomes"] = "unknown"
-    with stage('unreflected_observations') as run:
+    with stage('unreflected_observations', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_unreflected_observations(
@@ -905,12 +917,12 @@ def audit(
             )
             if collect_counts and backfill_cursors:
                 metadata.setdefault("coverage", {})["unreflected_observations"] = "partial"
-    with stage('supersession_integrity') as run:
+    with stage('supersession_integrity', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_supersession_integrity(vault_root, pages, resolver=backlog_resolver)
             )
-    with stage('corpus_contradictions') as run:
+    with stage('corpus_contradictions', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_corpus_contradictions(
@@ -918,37 +930,39 @@ def audit(
                     enrich_sensing=enrich_sensing, coverage=measured_coverage,
                 )
             )
-    with stage('entity_facet_unaddressed') as run:
+    with stage('entity_facet_unaddressed', uses_pages=True) as run:
         if run:
-            findings.extend(_check_entity_facets(vault_root, pages))
-    with stage('note_cohesion') as run:
+            findings.extend(_check_entity_facets(vault_root, pages, coverage=measured_coverage))
+    with stage('note_cohesion', uses_pages=True) as run:
         if run:
-            findings.extend(_check_note_cohesion(vault_root, pages))
-    with stage('ownership_review') as run:
+            findings.extend(_check_note_cohesion(vault_root, pages, coverage=measured_coverage))
+    with stage('ownership_review', uses_pages=True) as run:
         if run:
             findings.extend(_check_ownership_review(vault_root, pages))
-    with stage('name_drift') as run:
+    with stage('name_drift', uses_pages=True) as run:
         if run:
             findings.extend(_check_name_drift(vault_root, pages))
-    with stage(OWNER_RELATION_MISSING) as run:
+    with stage(OWNER_RELATION_MISSING, uses_pages=True) as run:
         if run:
             relation_findings, relation_coverage = _check_owner_relation_missing(vault_root, pages)
             findings.extend(relation_findings)
             metadata.setdefault("coverage", {})[OWNER_RELATION_MISSING] = relation_coverage
-    with stage('entity_recurrence') as run:
+    with stage('entity_recurrence', uses_pages=not from_store) as run:
         if run:
             findings.extend(
-                _check_entity_recurrence_from_store(vault_root, kb, status_basis=status_basis)
+                _check_entity_recurrence_from_store(
+                    vault_root, kb, status_basis=status_basis, coverage=measured_coverage
+                )
                 if from_store
                 else _check_entity_recurrence(vault_root, pages, status_basis=status_basis)
             )
-    with stage('collection_candidate') as run:
+    with stage('collection_candidate', uses_pages=True) as run:
         if run:
             findings.extend(_check_collection_candidate(vault_root, pages, status_basis=status_basis))
     with stage('relation_registry') as run:
         if run:
             findings.extend(_check_relation_registry(vault_root))
-    with stage('relation_debt') as run:
+    with stage('relation_debt', uses_pages=True) as run:
         if run:
             findings.extend(_check_relation_debt(vault_root, pages, status_basis=status_basis))
     with stage(RELATIONSHIP_ORPHAN) as run:
@@ -961,10 +975,10 @@ def audit(
             review_findings, coverage = relation_census.generic_share_review(vault_root)
             findings.extend(review_findings)
             metadata.setdefault("coverage", {})[RELATION_GENERIC_SHARE_CATEGORY] = coverage
-    with stage('missing_sources') as run:
+    with stage('missing_sources', uses_pages=True) as run:
         if run:
             findings.extend(_check_missing_sources(vault_root, pages, status_basis=status_basis))
-    with stage('derivation_double_counting') as run:
+    with stage('derivation_double_counting', uses_pages=True) as run:
         if run:
             findings.extend(
                 _check_derivation_double_counting(
@@ -980,7 +994,7 @@ def audit(
             findings.extend(_check_bridge_review(vault_root, today=today))
     with stage('duplicated_sidecar') as run:
         if run:
-            findings.extend(_check_duplicated_sidecars(vault_root))
+            findings.extend(_check_duplicated_sidecars(vault_root, coverage=measured_coverage))
     with stage('semantic_recall_isolation') as run:
         if run:
             findings.extend(_check_semantic_recall_isolation(vault_root, coverage=measured_coverage))
@@ -1047,10 +1061,10 @@ def audit(
             findings.extend(fixity_findings)
             if fixity_coverage is not None:
                 metadata.setdefault("coverage", {})["original_fixity"] = fixity_coverage
-    with stage('source_pointer_drift') as run:
+    with stage('source_pointer_drift', uses_pages=True) as run:
         if run:
             findings.extend(_check_source_pointers(vault_root, pages))
-    with stage('source_identity_conflict') as run:
+    with stage('source_identity_conflict', uses_pages=True) as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
     with stage(SOURCE_CORRECTION_UNANSWERED) as run:
@@ -1660,7 +1674,9 @@ def _check_owner_identity(vault_root: Path) -> tuple[list[AuditFinding], str]:
 
 
 @call_spans.timed("audit.duplicated_sidecars")
-def _check_duplicated_sidecars(vault_root: Path) -> list[AuditFinding]:
+def _check_duplicated_sidecars(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     """Report media sidecars carrying nested copies of themselves.
 
     Sidecars are chunked and embedded whole, so an N-times duplicated document
@@ -1676,6 +1692,8 @@ def _check_duplicated_sidecars(vault_root: Path) -> list[AuditFinding]:
         try:
             content, _guard = vault_module.read_guarded_text(vault_root, sidecar)
         except (OSError, UnicodeError, vault_module.PathGuardError):
+            if coverage is not None:
+                coverage["duplicated_sidecar"] = "unknown"
             continue
         damage = sidecar_repair.analyze(content, sidecar)
         if damage is None:
@@ -2996,6 +3014,7 @@ def _parse_all(
     keep: Any = _AUDIT_RELEASE_DEFAULT,
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
+    on_unreadable: Callable[[], None] | None = None,
 ) -> audit_pages.HeldPages:
     """Parse the admitted Markdown pages in the knowledge base.
 
@@ -3013,10 +3032,15 @@ def _parse_all(
     from . import find_corpus, semantic_contract
 
     pages = audit_pages.HeldPages()
+
+    def walk_pages(**walk):
+        on_error = None if on_unreadable is None else lambda _error: on_unreadable()
+        return find_module._walk_md(kb, on_error=on_error, **walk)
+
     # A page's text that the resident semantic corpus already holds is not held again.
     resident = semantic_contract.resident_pages(vault_root)
     corpus = find_corpus.corpus_pages(
-        vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
+        vault_root, "kb", walk_pages,
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
         keep=lambda rel, content: (select is None or select(rel, content))
         and (not append_only or in_append_only_tree(rel) is not None)
@@ -3024,6 +3048,7 @@ def _parse_all(
         and (admitted is None or admitted(rel)),
         # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
         replaced=source_corrections.READS_REPLACED_PAGES,
+        on_unreadable=on_unreadable,
     )
     # One unit per page. A bulk pass holds no snapshot of the store here (`find_corpus.corpus_sources`).
     for page in foreground_priority.yielding_in_bulk(corpus):
@@ -4167,13 +4192,19 @@ def _parse_fm_date(value) -> dt.date | None:
 
 
 @call_spans.timed("audit.index_drift")
-def _check_index_drift(vault_root: Path) -> list[AuditFinding]:
+def _check_index_drift(
+    vault_root: Path, *, coverage: dict[str, str] | None = None,
+) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     kb = kb_root(vault_root)
     top_index = kb / "index.md"
     try:
         text, _guard = vault_module.read_guarded_text(vault_root, top_index)
+    except FileNotFoundError:
+        return findings  # With no index, nothing declares a count to check.
     except (OSError, UnicodeDecodeError, vault_module.PathGuardError):
+        if coverage is not None:
+            coverage["index_drift"] = "unknown"
         return findings
     declared: dict[str, int] = {}
     for m in _COUNTS_ROW_PATTERN.finditer(text):
@@ -7810,6 +7841,7 @@ def entity_facet_claims(body: str, document: Any) -> list[semantic_units.ClaimTa
 def _check_entity_facets(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Entity pages whose facet bullets carry claims nothing can address.
 
@@ -7830,7 +7862,11 @@ def _check_entity_facets(
                 vault_root, page.rel_path
             )
         except (OSError, ValueError):
+            if coverage is not None:
+                coverage["entity_facet_unaddressed"] = "unknown"
             continue
+        if coverage is not None and state.definitions_unavailable:
+            coverage["entity_facet_unaddressed"] = "unknown"
         for target in entity_facet_claims(page.body, state.document):
             item = target.item
             findings.append(
@@ -7856,6 +7892,7 @@ def _check_entity_facets(
 def _check_note_cohesion(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *, coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """Ask about each compiled page that has reached a size step.
 
@@ -7887,7 +7924,11 @@ def _check_note_cohesion(
             state = semantic_index.selected_parent_index_state(vault_root, page.rel_path)
         except (OSError, ValueError):
             # Unreadable or unparseable here means unjudgeable, not oversized.
+            if coverage is not None:
+                coverage["note_cohesion"] = "unknown"
             continue
+        if coverage is not None and state.definitions_unavailable:
+            coverage["note_cohesion"] = "unknown"
         found = note_cohesion.finding(
             vault_root,
             page.rel_path,
@@ -9160,6 +9201,7 @@ def _check_entity_recurrence_from_store(
     kb: Path,
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
+    coverage: dict[str, str] | None = None,
 ) -> list[AuditFinding]:
     """`_check_entity_recurrence` over persisted evidence of the pages this audience may see.
 
@@ -9168,6 +9210,11 @@ def _check_entity_recurrence_from_store(
     store itself is bad; a busy store belongs to another worker.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+
+    def unreadable() -> None:
+        if coverage is not None:
+            coverage["entity_recurrence"] = "unknown"
+
     try:
         candidates = entity_evidence_module.sweep(
             vault_root,
@@ -9175,13 +9222,14 @@ def _check_entity_recurrence_from_store(
             status_basis=status_basis,
             make_resolver=_entity_recurrence_resolver(vault_root),
             attachment_probe=_entity_recurrence_attachment_probe(vault_root),
+            on_unreadable=unreadable if coverage is not None else None,
         )
     except entity_evidence_module.StoreFault as fault:
         log.debug("entity evidence store unusable; running the full sweep", exc_info=True)
         if fault.reset:
             entity_evidence_module.reset(vault_root)
         return _entity_recurrence_findings(
-            vault_root, _parse_all(kb, vault_root), status_basis=status_basis
+            vault_root, _parse_all(kb, vault_root, on_unreadable=unreadable), status_basis=status_basis
         )
     return [_entity_recurrence_finding(candidate) for candidate in candidates]
 

@@ -483,6 +483,29 @@ def test_unavailable_requested_category_is_not_a_completed_check(vault, monkeypa
     assert local.metadata == {"coverage": {"collection_view_corrections": "unknown"}}
 
 
+def test_unreadable_index_leaves_its_count_unknown_and_preserves_a_measured_zero(vault):
+    index = vault / "Knowledge Base" / "index.md"
+    index.write_bytes(b"\xff")
+
+    report = commands.op_audit(vault, categories=["index_drift", "duplicated_sidecar"])
+
+    assert report["meta"]["coverage"]["checks"] == {
+        "duplicated_sidecar": {"status": "complete", "count": 0},
+        "index_drift": {"status": "unknown", "count": None},
+    }
+    assert report["presentation"]["actionable_count"] is None
+
+
+def test_unreadable_media_sidecar_leaves_its_count_unknown(vault):
+    sidecar = vault / "Knowledge Base" / "Evidence" / "recording.wav.md"
+    sidecar.parent.mkdir(exist_ok=True)
+    sidecar.write_bytes(b"\xff")
+
+    report = commands.op_audit(vault, categories=["duplicated_sidecar"])
+
+    assert report["meta"]["coverage"]["checks"] == {"duplicated_sidecar": {"status": "unknown", "count": None}}
+
+
 def test_capped_producer_does_not_hide_an_independently_complete_category(vault, monkeypatch):
     from evermatter import artifact_role_state
 

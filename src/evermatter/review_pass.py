@@ -52,7 +52,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
-    audit_counts, call_spans, foreground_activity, foreground_priority, freshness, private_state, state_paths,
+    audit_counts, call_spans, foreground_activity, foreground_priority, freshness, private_state, request_budget,
+    state_paths,
 )
 
 if TYPE_CHECKING:
@@ -177,6 +178,8 @@ class _Last(NamedTuple):
 
 
 _LOCK = threading.Lock()
+# Only the worker and stop arbitrate a completed publication. Request locks protect memory only.
+_COUNTS_PUBLICATION = threading.Lock()
 _HELD: dict[tuple, _Pass] = {}
 _LAST: dict[tuple, _Last] = {}
 _WORKERS: dict[str, _Worker] = {}
@@ -257,12 +260,12 @@ def status(vault_root: Path) -> Status:
     return found
 
 
-def request_audit_counts(vault_root: Path) -> dict:
+def request_audit_counts(vault_root: Path, vault: str) -> dict:
     """Read counts after the audit command's owner admission and request a pass when due."""
-    history = audit_counts.read(vault_root)
+    history = audit_counts.read(vault_root, vault)
     latest = history.latest_attempt
     key = (_canonical(vault_root), _AUDIT_COUNTS)
-    with _LOCK:
+    with request_budget.locked(_LOCK):
         worker = _WORKERS.get(key[0])
         last = _LAST.get(key)
         if worker is None or not worker.serving():
@@ -282,8 +285,9 @@ def request_audit_counts(vault_root: Path) -> dict:
 
 def offer_audit_counts(vault_root: Path, measurement: audit_counts.Measurement) -> None:
     """Give the worker a complete, released foreground measurement with no file I/O."""
+    canonical = _canonical(vault_root)
     with _LOCK:
-        worker = _WORKERS.get(_canonical(vault_root))
+        worker = _WORKERS.get(canonical)
         if worker is None or not worker.serving():
             return
         pending = worker.pending_counts
@@ -500,12 +504,12 @@ def start(vault_root: Path) -> threading.Thread | None:
 
 def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> None:
     """Stop the refresh worker that runs `worker`, or every one; a pass in flight is abandoned."""
-    with _LOCK:
+    with _COUNTS_PUBLICATION, _LOCK:
         stopping = [
-            item for item in list(_WORKERS.values()) if worker is None or item.thread is worker
+            (canonical, item) for canonical, item in _WORKERS.items()
+            if worker is None or item.thread is worker
         ]
-        for item in stopping:
-            canonical = _canonical(item.vault_root)
+        for canonical, item in stopping:
             _WORKERS.pop(canonical, None)
             for part in (AUDIT, ACTIVATION):
                 _HELD.pop((canonical, part), None)
@@ -514,7 +518,7 @@ def stop(timeout: float = 2.0, *, worker: threading.Thread | None = None) -> Non
             item.wake.set()
             if item.cancel is not None:
                 item.cancel.set()
-    for item in stopping:
+    for _, item in stopping:
         if item.thread is not None and item.thread is not threading.current_thread():
             item.thread.join(timeout=timeout)
 
@@ -535,7 +539,7 @@ def _run(worker: _Worker) -> None:
                 return
             key = (canonical, part)
             if part == _AUDIT_COUNTS:
-                _publish_offered_counts(worker, key)
+                _publish_offered_counts(worker)
             if _due(worker, key):
                 _refresh(worker, key)
 
@@ -553,7 +557,7 @@ def _due(worker: _Worker, key: tuple) -> bool:
             if key not in worker.requested or (last is not None and time.monotonic() < _next_attempt(last)):
                 return False
         # A pass or foreground offer can have finished since a request asked.
-        if _counts_current(audit_counts.read(worker.vault_root)):
+        if _counts_current(audit_counts.read(worker.vault_root, audit_counts.vault_binding(worker.vault_root))):
             with _LOCK:
                 worker.requested.discard(key)
             return False
@@ -587,22 +591,23 @@ def _next_attempt(last: _Last) -> float:
 
 
 def _publish_counts(
-    worker: _Worker, key: tuple, measurement: audit_counts.Measurement,
+    worker: _Worker, measurement: audit_counts.Measurement,
     *, cancel: threading.Event | None = None, deadline: float | None = None,
 ) -> bool:
-    history = audit_counts.read(worker.vault_root)
+    vault = measurement.vault
+    if vault != audit_counts.vault_binding(worker.vault_root):
+        return False
+    history = audit_counts.read(worker.vault_root, vault)
     updated = history.with_measurement(measurement)
     if updated == history:
         return True
     directory = state_paths.ensure_vault_state_dir(worker.vault_root)
     with private_state.stage_record(
-        directory, audit_counts.STEM, audit_counts.record(worker.vault_root, updated),
+        directory, audit_counts.STEM, audit_counts.record(vault, updated),
         temp_suffix=".tmp", durable=True,
     ) as staged:
-        # A stopped worker may finish computing or staging after a new worker takes over.
-        # Serialize just the rename with stop, leaving reads and foreground offers free during sync.
-        with _LOCK:
-            if (_WORKERS.get(key[0]) is not worker or worker.stop.is_set()
+        with _COUNTS_PUBLICATION:
+            if (worker.stop.is_set() or vault != audit_counts.vault_binding(worker.vault_root)
                     or (cancel is not None and cancel.is_set())
                     or (deadline is not None and time.monotonic() >= deadline)):
                 return False
@@ -610,13 +615,13 @@ def _publish_counts(
     return True
 
 
-def _publish_offered_counts(worker: _Worker, key: tuple) -> None:
+def _publish_offered_counts(worker: _Worker) -> None:
     with _LOCK:
         measurement = worker.pending_counts
         worker.pending_counts = None
     if measurement is not None:
         try:
-            _publish_counts(worker, key, measurement)
+            _publish_counts(worker, measurement)
         except (OSError, ValueError):
             log.warning("could not retain foreground audit counts", exc_info=True)
 
@@ -627,6 +632,9 @@ def _compute_counts(vault_root: Path) -> audit_counts.Measurement | None:
 
     if egress.owner_only_aggregate(vault_root) is not None:
         return None
+    vault = audit_counts.vault_binding(vault_root)
+    if vault is None:
+        return None
     started = dt.datetime.now(dt.UTC)
     report = audit.audit(
         vault_root, today=started.date(), now=started, source_context=False,
@@ -636,7 +644,7 @@ def _compute_counts(vault_root: Path) -> audit_counts.Measurement | None:
     with policy.outside_request_policy_snapshot(), state_paths.outside_resolution_scope():
         if egress.owner_only_aggregate(vault_root) is not None:
             return None
-    return audit_counts.Measurement.from_report(started, report)
+    return audit_counts.Measurement.from_report(vault, started, report)
 
 
 def _refresh(worker: _Worker, key: tuple) -> None:
@@ -670,14 +678,16 @@ def _refresh(worker: _Worker, key: tuple) -> None:
             foreground_priority.yield_in_bulk()
             if key[1] == _AUDIT_COUNTS:
                 # The foreground request that held this yield may have finished the whole audit.
-                _publish_offered_counts(worker, key)
-                retained_counts = _counts_current(audit_counts.read(worker.vault_root))
+                _publish_offered_counts(worker)
+                retained_counts = _counts_current(
+                    audit_counts.read(worker.vault_root, audit_counts.vault_binding(worker.vault_root)),
+                )
                 if not retained_counts:
                     deadline = time.monotonic() + limit
                     timer.start()
                     measurement = _compute_counts(worker.vault_root)
                     if measurement is not None:
-                        retained_counts = _publish_counts(worker, key, measurement, cancel=cancel, deadline=deadline)
+                        retained_counts = _publish_counts(worker, measurement, cancel=cancel, deadline=deadline)
             else:
                 generation = _generation(worker.vault_root)
                 # The worker's own caller must be the caller that a pass is held for.

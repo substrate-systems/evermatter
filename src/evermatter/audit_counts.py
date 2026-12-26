@@ -9,18 +9,19 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import state_paths
+from . import request_budget, serving_vault, state_paths
 from .audit import ALL_CATEGORIES, AuditReport
 
 STEM = "audit-counts"
 FILENAME = f"{STEM}.json"
-_VERSION = 1
+_VERSION = 2
 # Two records with at most one integer per implemented check fit comfortably here.
 _MAX_BYTES = 16_384
 
 
 @dataclass(frozen=True)
 class Measurement:
+    vault: str
     started_at: dt.datetime
     finished_at: dt.datetime
     counts: dict[str, int | None]
@@ -37,7 +38,7 @@ class Measurement:
         }
 
     @classmethod
-    def from_report(cls, started_at: dt.datetime, report: AuditReport) -> Measurement | None:
+    def from_report(cls, vault: str, started_at: dt.datetime, report: AuditReport) -> Measurement | None:
         checks = (report.metadata or {}).get("coverage", {}).get("checks", {})
         if checks.keys() != set(ALL_CATEGORIES):
             return None
@@ -45,7 +46,7 @@ class Measurement:
         finished_at = dt.datetime.now(dt.UTC)
         if finished_at < started_at or all(count is None for count in counts.values()):
             return None
-        return cls(started_at, finished_at, counts)
+        return cls(vault, started_at, finished_at, counts)
 
 
 @dataclass(frozen=True)
@@ -68,15 +69,50 @@ class History:
         }
 
 
-class ForegroundResult(dict):
-    """A public report with a counts-only handoff for the final release boundary."""
+class BoundResult(dict):
+    """An audit result with private evidence for the final release boundary."""
 
-    def __init__(self, value: dict, measurement: Measurement):
+    def __init__(self, value: dict, vault: str, measurement: Measurement | None = None):
         super().__init__(value)
+        self.vault = vault
         self.measurement = measurement
 
 
-def _parse_measurement(value: object, now: dt.datetime) -> Measurement | None:
+def unavailable() -> dict:
+    return {"status": "unavailable", **History().as_dict()}
+
+
+def vault_binding(vault_root: Path) -> str | None:
+    """Identify the vault at this path without walking it or waiting for the store."""
+    from .collection_store import connection
+
+    request_budget.checkpoint()
+    try:
+        root = vault_root.stat()
+        if not stat.S_ISDIR(root.st_mode) or not root.st_ino:
+            return None
+        key = f"{state_paths.vault_state_key(vault_root)}:{root.st_dev}:{root.st_ino}"
+        path = connection.store_path(vault_root)
+        try:
+            store = path.lstat()
+        except FileNotFoundError:
+            # A files-only vault has no UUID. Replacing its root entries also invalidates the history.
+            return f"{key}:files:{root.st_mtime_ns}:{root.st_ctime_ns}"
+        if not stat.S_ISREG(store.st_mode) or not store.st_ino:
+            return None
+        store_id = serving_vault.valid_vault_id(serving_vault.read_store_id(vault_root, busy_timeout_ms=0))
+        request_budget.checkpoint()
+        current = path.lstat()
+        current_root = vault_root.stat()
+        if (store_id is None or (store.st_dev, store.st_ino) != (current.st_dev, current.st_ino)
+                or (root.st_dev, root.st_ino) != (current_root.st_dev, current_root.st_ino)):
+            return None
+        return f"{key}:store:{store_id}"
+    except (OSError, ValueError):
+        return None
+
+
+def _parse_measurement(value: object, vault: str, now: dt.datetime) -> Measurement | None:
     if value is None:
         return None
     # nosemgrep: ep-word-set -- The measurement format declares these exact fields.
@@ -91,11 +127,13 @@ def _parse_measurement(value: object, now: dt.datetime) -> Measurement | None:
             or all(count is None for count in counts.values())
             or any(count is not None and (type(count) is not int or count < 0) for count in counts.values())):
         raise ValueError("invalid audit measurement counts")
-    return Measurement(started, finished, counts)
+    return Measurement(vault, started, finished, counts)
 
 
-def read(vault_root: Path) -> History:
+def read(vault_root: Path, vault: str | None) -> History:
     """Read a small regular file without creating state or waiting on the refresh."""
+    if vault is None:
+        return History()
     try:
         path = state_paths.vault_state_dir(vault_root) / FILENAME
         if path.is_symlink():
@@ -112,11 +150,11 @@ def read(vault_root: Path) -> History:
         if (not isinstance(payload, dict)
                 or payload.keys() != {"version", "vault", "latest_attempt", "last_complete"}  # nosemgrep: ep-word-set -- Versioned state fields.
                 or type(payload["version"]) is not int or payload["version"] != _VERSION
-                or payload["vault"] != state_paths.vault_state_key(vault_root)):
+                or payload["vault"] != vault):
             return History()
         now = dt.datetime.now(dt.UTC)
-        latest = _parse_measurement(payload["latest_attempt"], now)
-        complete = _parse_measurement(payload["last_complete"], now)
+        latest = _parse_measurement(payload["latest_attempt"], vault, now)
+        complete = _parse_measurement(payload["last_complete"], vault, now)
         if complete is not None and (not complete.complete or latest is None
                                     or complete.started_at > latest.started_at):
             return History()
@@ -127,5 +165,5 @@ def read(vault_root: Path) -> History:
         return History()
 
 
-def record(vault_root: Path, history: History) -> dict:
-    return {"version": _VERSION, "vault": state_paths.vault_state_key(vault_root), **history.as_dict()}
+def record(vault: str, history: History) -> dict:
+    return {"version": _VERSION, "vault": vault, **history.as_dict()}
