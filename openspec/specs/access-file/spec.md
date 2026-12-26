@@ -47,6 +47,29 @@ A file that exists and cannot be opened, a link whose target is gone included, S
 - **WHEN** the file cannot be opened and there are no earlier rules
 - **THEN** every page is excluded, and the owner's refusals say why
 
+### Requirement: A tool adds to the access file and a person opens a folder
+Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. It SHALL refuse a new text that has a fault, or that no longer excludes or protects all that the rules in force exclude and protect. It SHALL refuse to move or delete the file and to put anything else in its place or where its link leads. The refusal SHALL say that a person opens a folder by hand or on the command line, and SHALL quote no entry. The command line SHALL keep every operation on the file.
+
+#### Scenario: A tool closes one more folder
+- **WHEN** the owner's assistant saves the file with every entry that it has and a new one under `excluded:`
+- **THEN** the file changes, and both folders are excluded
+
+#### Scenario: A tool saves the file without an entry
+- **WHEN** a call saves a text that leaves out an entry, names only a folder inside it, or moves it from `excluded:` to `readonly:`
+- **THEN** the call is refused, and the file keeps its bytes
+
+#### Scenario: A tool names the folder around an entry
+- **WHEN** the file has `excluded: [Notes/Diary]` and a call saves `excluded: [Notes]`
+- **THEN** the file changes, because `Notes/Diary` stays excluded
+
+#### Scenario: A tool moves the file away
+- **WHEN** a call moves, deletes or restores the file, or deletes the folder that holds the file that `_access.yaml` links to
+- **THEN** the call is refused, and the file stays where it is
+
+#### Scenario: A person opens a folder
+- **WHEN** a person takes an entry out by hand or on the command line
+- **THEN** the folder is open from the next call
+
 ### Requirement: The owner hears that the access file has a fault
 While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, a media reply excepted, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL report the same text as a failure that stops no upgrade or restart. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
 

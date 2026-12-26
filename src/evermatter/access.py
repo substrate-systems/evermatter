@@ -786,8 +786,65 @@ def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
     return access_tier(vault_root, rel_path) == TIER_EXCLUDED
 
 
+#: How a folder that `_access.yaml` closes opens again, for the answer to a tool that would open it.
+PERSON_OPENS = "To open a folder, a person edits the file by hand or on the command line."
+
+
+def rules_refusal(vault_root: Path, rel_path: str, text: str | None) -> str | None:
+    """Why this caller may not change the access rules in this way, else None. Every writing door asks here.
+
+    A tool may add an entry to `_access.yaml`. It never takes one out and never weakens one, because the owner alone
+    opens a folder: by hand or on the command line. So the new text must close and protect all that the rules in force
+    do now. `text` is the whole new text at `rel_path`. It is None when a door moves, deletes or fills that place, which
+    no tool does to the access file. The answer quotes no entry. A path that holds no access rules gets None.
+    """
+    from . import layout  # It imports modules that import this one, as `principal` does.
+    from .governance import principal
+
+    if principal.effective_principal().surface in {"cli", "library"}:  # nosemgrep: ep-word-membership -- closed local ingress surfaces, not a vocabulary
+        return None
+    root = Path(vault_root)
+    if not holds_access_rules(root, rel_path) and not (text is None and _holds_linked_rules(root, rel_path)):
+        return None
+    # A path through the file would put a folder in its place, whatever the text.
+    if text is None or holds_access_rules(root, posixpath.dirname(rel_path.replace("\\", "/"))):
+        return (f"a tool can add a folder to `{ACCESS_FILENAME}`, but it cannot move or delete the file, or put something "
+                f"else in its place. {PERSON_OPENS}")
+    after = read_config(text.encode("utf-8"))
+    if after.fault is not None:
+        return (f"the new text of `{ACCESS_FILENAME}` has a fault: {after.fault}. Correct it, and keep every entry that "
+                f"the file has now. {PERSON_OPENS}")
+    _fingerprint, now, fail_closed = _policy_state(root)
+    closed = layout.read_selectors(tuple(after.tiers["excluded"]))
+    held = closed + layout.read_selectors(tuple(after.tiers["readonly"]))
+    if fail_closed or any(
+        entry and not any(_under(folder, entry) for folder in kept)
+        for tier, kept in (("excluded", closed), ("readonly", held))
+        for entry in layout.read_selectors(tuple(now[tier]))
+    ):
+        return (f"the new text of `{ACCESS_FILENAME}` no longer closes or protects a folder that the file covers now. "
+                f"Keep every entry in its list and add the new one. {PERSON_OPENS}")
+    return None
+
+
+def _holds_linked_rules(root: Path, folder: str) -> bool:
+    """Whether the access file is a link into `folder`, so that the folder takes the rules along."""
+    rules = access_config_path(root)
+    try:
+        return rules.is_symlink() and rules.resolve().is_relative_to((root / folder).resolve())
+    except (OSError, RuntimeError, ValueError):  # The link leads to itself or to another drive.
+        return False
+
+
 def writable_reason_among(vault_root: Path, rel_paths: Iterable[str]) -> str | None:
-    """The first refusal that `writable_reason` gives for one of the paths, from one read of the policy."""
+    """The first refusal for one of the paths that a door moves, deletes or fills, from one read of the policy.
+
+    It is a refusal that `writable_reason` gives, or that `rules_refusal` gives for the place of the access file.
+    """
+    rel_paths = tuple(rel_paths)
+    for rel_path in rel_paths:
+        if (refusal := rules_refusal(vault_root, rel_path, None)) is not None:
+            return refusal
     _fingerprint, cfg, fail_closed = _policy_state(vault_root)
     if not fail_closed and not cfg["excluded"] and not cfg["readonly"]:
         return None

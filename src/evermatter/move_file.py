@@ -234,6 +234,8 @@ def _admit_destination(vault_root: Path, rel: str) -> None:
         connector_boundary.require_create(vault_root, rel)
     except ValueError:
         raise MoveFileError("WRITE_REFUSED", "target is unavailable") from None
+    if (protected := access.rules_refusal(vault_root, rel, None)) is not None:
+        raise MoveFileError("READONLY_PROTECTED", protected)
 
 
 def _admit_publication(vault_root: Path, rel: str, content: bytes | None) -> None:
@@ -1376,7 +1378,8 @@ def _move_file_local(
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
     # Before every answer about what the destination holds.
-    if (protected := access.writable_reason_among(vault_root, (old_rel, new_rel))) is not None:
+    protected = access.writable_reason_among(vault_root, (old_rel,)) or access.writable_reason(vault_root, new_rel)
+    if protected is not None:
         raise MoveFileError("READONLY_PROTECTED", protected)
     destination = PurePosixPath(new_rel)
     if new_rel != old_rel and reserved_paths.kept_as_written(destination.name):
