@@ -946,44 +946,51 @@ def _describing_scopes(
 
     The set of a page is its whole membership, with what it inherits from a video or a container.
     """
-    page = _open_describing_page(root, rel_path, companion)
-    found = () if page is None else (evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven),)
+    found = tuple(evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven)
+                  for page in describing_pages(root, rel_path, companion))
     if (video := companions.scene_video(rel_path)) is None:
         return found
     # A picture of a scene shows its video. The place of the video, its page and its classes say what restricts it: its
     # bytes, which can be many gigabytes, are not read for that, so the labels on the page count without a proof.
     _require_open_parent(video)
-    shown = _open_describing_page(root, video, None)
+    shown = describing_pages(root, video)
     try:
-        labels = companions.recorded_labels(b"" if shown is None else _page_bytes(root, shown))
+        labels = [companions.recorded_labels(_page_bytes(root, page)) for page in shown] or [companions.recorded_labels(b"")]
     except companions.CompanionClassificationError as error:
         if any(_needs_frontmatter(scope) for scope in policy.scopes.values()):
             raise MembershipUnresolved(error.reason) from error
-        labels = companions.recorded_labels(b"")
-    own = evaluate_path_only(root, video, policy, proposed_companion=labels, unproven=unproven).require_classified()
+        labels = [companions.recorded_labels(b"")]
+    own = frozenset().union(*(
+        evaluate_path_only(root, video, policy, proposed_companion=label, unproven=unproven).require_classified()
+        for label in labels))
     if policy.class_scope_ids:
         classes = _file_class_scopes(root, video, policy, unproven)
         if classes is None:
             raise ClassesUnproven("the classes of the video are not proven")
         own |= classes
-    if shown is not None:
-        found += (evaluate_snapshot(shown, policy, content_hash=shown.snapshot_hash, unproven=unproven),)
-    return (*found, own)
+    return (*found, *(evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven)
+                      for page in shown), own)
 
 
-def _open_describing_page(root: Path, rel_path: str, companion: companions.BoundCompanion | None) -> ParsedPage | None:
-    """The page that describes an original, or None. A page that is proven to only share its name describes nothing."""
-    if companion is not None:
-        path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
-    else:
-        path = _describing_page(root, rel_path)
-    if path is None or path == rel_path:
-        return None
-    page = _read_parent_path(root, path)
-    if companion is None and _is_ordinary_note(root, page):
-        return None
-    _require_open_parent(path)
-    return page
+def describing_pages(
+    root: Path, rel_path: str, companion: companions.BoundCompanion | None = None,
+) -> tuple[ParsedPage, ...]:
+    """The pages that describe an original. A page that is proven to only share its name describes nothing.
+
+    Every place where a page of the original may be counts, so a page that names no original is found too. Raises
+    `MembershipUnresolved` when one of them cannot be read.
+    """
+    bound = [] if companion is None else [proof.path for proof in companion.identities if proof.role == "companion"]
+    found = []
+    for path in dict.fromkeys((*bound, *_describing_paths(root, rel_path, proven=companion is not None))):
+        if path == rel_path:
+            continue
+        page = _read_parent_path(root, path)
+        if path not in bound and _is_ordinary_note(root, page):
+            continue
+        _require_open_parent(path)
+        found.append(page)
+    return tuple(found)
 
 
 def _is_ordinary_note(root: Path, page: ParsedPage) -> bool:
@@ -1015,24 +1022,47 @@ def _page_bytes(root: Path, page: ParsedPage) -> bytes:
     return data
 
 
-def _describing_page(root: Path, rel_path: str) -> str | None:
-    """The page beside an original whose own scopes needed no descriptor, or None without one.
+def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, ...]:
+    """Where a page that may describe an original is now. `proven` says that the caller has already read the original.
 
     A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
     """
     if reserved_paths.classify_logical(rel_path).disposition is reserved_paths.PathDisposition.RESERVED:
-        return None
+        return ()
     try:
-        page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
-        reserved_paths.inspect_generic_path(root, page)
+        if not proven:
+            originals.original_state(root, rel_path)  # Refuses a path that can name no file of the vault.
+        found = tuple(path for path in originals.companion_paths(rel_path) if _page_is_there(root, path))
     except reserved_paths.ReservedPathLeafError as error:
-        # The store serves a file that has no page, so the disk is asked about a folder only after this answer.
-        if error.code == "MISSING" or _is_directory(root, rel_path):
-            return None
+        if _is_folder(root, rel_path):
+            return ()
         raise MembershipUnresolved("the page of the original is unavailable") from error
     except ValueError as error:
         raise MembershipUnresolved("the original has no place in the vault") from error
-    return None if _is_directory(root, rel_path) else page
+    # The store serves a file that has no page, so the disk is asked about a folder only when there is one.
+    return () if found and _is_folder(root, rel_path) else found
+
+
+def _is_folder(root: Path, rel_path: str) -> bool:
+    """Whether `rel_path` is a folder. A page that the store serves is none, whatever the disk has at its place."""
+    from ..vault_store import read
+
+    return not (read.serves(root, rel_path) and read.page_exists(root, rel_path)) and _is_directory(root, rel_path)
+
+
+def _page_is_there(root: Path, path: str) -> bool:
+    """Whether a page is at `path`. The store holds a page before its file is on the disk."""
+    from ..vault_store import read
+
+    if read.serves(root, path) and read.page_exists(root, path):
+        return True
+    try:
+        reserved_paths.inspect_generic_path(root, path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "MISSING":
+            return False
+        raise
+    return True
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:

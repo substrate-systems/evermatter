@@ -10532,21 +10532,19 @@ def _release_level_for_path_only_snapshot(
 def _page_beside_permits(
     vault_root: Path, rel_path: str, who: RequestPrincipal, *, minimum_level: int, purpose: str | None,
 ) -> bool:
-    """Whether the page that describes a stored Markdown original lets this caller have its complete bytes.
+    """Whether each page that describes a stored Markdown original lets this caller have its complete bytes.
 
     By path, such a file is decided as the page that it also is. A held copy is decided as an original, with its page.
     """
     if not _is_markdown_path(rel_path) or not caller_restricted(vault_root, principal=who):
         return True
     try:
-        found = originals.bound_companion(vault_root, rel_path)
-    except (*vault.FRONTMATTER_PARSE_ERRORS, OSError, reserved_paths.ReservedPathLeafError):
+        pages = membership_module.describing_pages(vault_root, rel_path)
+    except membership_module.MembershipUnresolved:
         return False
-    if found is None or found[0] == rel_path:
-        return True
-    level = release_level_for(
-        vault_root, found[0], principal=who, purpose=purpose, record=False, require_unstripped=True)
-    return level is not None and level >= minimum_level
+    levels = (release_level_for(vault_root, page.rel_path, principal=who, purpose=purpose, record=False,
+                                require_unstripped=True) for page in pages)
+    return all(level is not None and level >= minimum_level for level in levels)
 
 
 def _binary_boundary(
@@ -14208,7 +14206,8 @@ def original_download_filter(
             level = release_level_for(
                 vault_root, original, principal=who, purpose=purpose, record=False, require_unstripped=True,
             )
-            verdict = decided[original] = level is not None and level >= LEVEL_FULL
+            verdict = decided[original] = level is not None and level >= LEVEL_FULL and _page_beside_permits(
+                vault_root, original, who, minimum_level=LEVEL_FULL, purpose=purpose)
         return verdict
 
     return allowed
@@ -14253,7 +14252,8 @@ def release_download_filter(
                 if snapshot is None or content_permits(vault_root, path, who, snapshot=snapshot)
                 else None
             )
-            verdict = decided[key] = level is not None and level >= LEVEL_FULL
+            verdict = decided[key] = level is not None and level >= LEVEL_FULL and _page_beside_permits(
+                vault_root, path, who, minimum_level=LEVEL_FULL, purpose=purpose)
         return verdict
 
     return allowed
