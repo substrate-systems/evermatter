@@ -12,8 +12,9 @@ Windows service — none of the remote/mobile machinery in the main
 [README](README.md). Everything stays on your machine; the only thing that ever
 leaves is the query Claude sends to Anthropic to answer you.
 
-**Works on macOS, Linux, and Windows.** The commands below use a macOS/Linux
-shell; the few Windows (PowerShell) differences are called out inline.
+**Works on Linux and Windows.** Evermatter does not run on a Mac yet: every command
+that needs your notes refuses there. The commands below use a Linux shell; the few
+Windows (PowerShell) differences are called out inline.
 
 If you're comfortable in Claude Code, this is ~20–30 minutes.
 
@@ -202,8 +203,8 @@ and [docs/knowledge-packs.md](docs/knowledge-packs.md) for the pack schema.
 
 ## What you need
 
-- **Python 3.11+** — check with `python3 --version`. On macOS, `brew install
-  python` if you don't have it (or use the [python.org](https://www.python.org/downloads/) installer).
+- **Python 3.11+** — check with `python3 --version`. If you don't have it, use your
+  distribution's package or the [python.org](https://www.python.org/downloads/) installer.
 - **uv** — the documented install path uses the repo lockfile. Install from
   <https://docs.astral.sh/uv/> if `uv --version` fails.
 - **Claude Code** (you already have this)
@@ -226,10 +227,9 @@ uv sync                         # lean: keyword/BM25 search, no heavy deps
 > **Lean by default.** `uv sync` is the light path — search runs on
 > keyword/BM25, no torch, works everywhere. For hybrid semantic search (better
 > recall on natural-language queries), install the extra: `uv sync --extra
-> embeddings` — a ~1-2 GB torch download. It's **GPU-accelerated on both NVIDIA
-> (CUDA) and Apple Silicon (Metal/MPS)**, auto-detected; CPU-only boxes work too,
-> just slower. Start lean; upgrade anytime by installing the extra and unsetting
-> `EVERMATTER_DISABLE_EMBEDDINGS`. **On a Mac, see "Apple Silicon" in step 4 below.**
+> embeddings` — a ~1-2 GB torch download. It's **GPU-accelerated on NVIDIA (CUDA)**,
+> auto-detected; CPU-only boxes work too, just slower. Start lean; upgrade anytime by installing the extra and unsetting
+> `EVERMATTER_DISABLE_EMBEDDINGS`.
 
 If you already manage Python environments yourself, `pip install -e .` still
 works as a fallback; the `uv` path is preferred because it honors `uv.lock` and
@@ -285,32 +285,10 @@ export EVERMATTER_VAULT_PATH="/path/to/your/Obsidian"   # the vault root, not th
 - **Hybrid** — install the extra (`uv sync --extra embeddings`) and leave
   `EVERMATTER_DISABLE_EMBEDDINGS` unset. Adds local vector embeddings + graph on top
   of BM25 — best recall on natural-language queries. GPU-accelerated on NVIDIA
-  (CUDA) or Apple Silicon (Metal/MPS), auto-detected; CPU works but embeds
-  slowly. The vector index builds as you write (each note is embedded on save);
+  (CUDA), auto-detected; CPU works but embeds slowly. The vector index builds as you write (each note is embedded on save);
   to backfill an existing vault, run `kb reconcile` after installing the extra.
   Quick check that semantic is live: ask for something using words that *don't*
   appear in the note — if it still surfaces, embeddings are on.
-
-**Apple Silicon (Mac) — full GPU acceleration.** On an M-series Mac Evermatter uses
-the **Metal GPU automatically** — no config. bge/CLIP embeddings run on MPS (in
-fp16), and audio/video transcription runs on Metal via `mlx-whisper` once you add
-its extra:
-
-```bash
-uv sync --extra embeddings --extra media --extra media-mlx
-```
-
-`select_device()` picks MPS and `get_transcriber()` picks MLX on Apple Silicon on
-their own. Confirm the accelerated stack is live:
-
-```bash
-uv run python scripts/verify-mlx.py     # expect: GATE: PASS
-uv run evermatter doctor --profile media    # torch.device: mps, asr.backend: mlx-whisper
-```
-
-Optional knobs: `EVERMATTER_MPS_FP16=0` keeps embeddings in fp32; `EVERMATTER_TORCH_DEVICE=cpu`
-forces CPU (e.g. to avoid thermal throttling on a fanless Air during a big backfill);
-`EVERMATTER_MLX_WHISPER_MODEL=mlx-community/whisper-large-v3-turbo` picks a lighter ASR model.
 
 Preflight the selected path before wiring Claude:
 
@@ -687,7 +665,7 @@ publicly-reachable, authenticated endpoint:
 3. **A GitHub OAuth app** (client id + secret) wired into the OAuthProxy —
    claude.ai connectors require OAuth; static tokens aren't accepted.
 4. **Lock it to your GitHub login** (the single-user verifier), then run it as a
-   background service with `--transport streamable-http`. On macOS or Linux run
+   background service with `--transport streamable-http`. On Linux run
    `bash scripts/install-service.sh --release`; on Windows run
    `pwsh -File scripts/install-service.ps1 -Release`. These default to the
    resource-bounded standard multimodal profile,

@@ -49,7 +49,7 @@ Add `--keep` to leave that copy on disk afterward and open it in Obsidian.
 
 ## Install in one line
 
-**Mac / Linux** — paste into Terminal:
+**Linux** — paste into a terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/install.sh | sh
@@ -61,7 +61,9 @@ curl -fsSL https://raw.githubusercontent.com/substrate-systems/evermatter/main/s
 irm https://raw.githubusercontent.com/substrate-systems/evermatter/main/scripts/install.ps1 | iex
 ```
 
-Either one installs `uv`, installs Evermatter, and walks you through `evermatter setup`,
+**Mac:** Evermatter does not run on a Mac yet. The installer says so and changes nothing.
+
+On Linux and Windows the line installs `uv`, installs Evermatter, and walks you through `evermatter setup`,
 which wires up **every agent client on the machine** — Claude Code and Codex both
 get the MCP server, all ten skills, and the capture/retrieve hooks.
 
@@ -433,7 +435,7 @@ idle; opt into GPU residency with `EVERMATTER_MODE=performance` when you want it
 The image also runs as an always-on remote server via `docker compose` with a
 tunnel sidecar — see [docs/docker.md](docs/docker.md). Windows users with a live
 vault should usually prefer the native install (WSL2 bind mounts miss live
-file-watch events). macOS cannot serve a vault today: Evermatter's held-filesystem
+file-watch events). A Mac cannot serve a vault today: Evermatter's held-filesystem
 substrate, which every governed write acquires a reserved-path root through, has
 a Linux backend and a Windows backend and no darwin implementation, so `evermatter`
 refuses there and `evermatter doctor` says why.
@@ -628,8 +630,7 @@ winget install --id UB-Mannheim.TesseractOCR -e
 
 GPU acceleration is useful but not required. Steady-state torch models default to
 CPU in `normal` and `quiet`; `performance` is the explicit opt-in for capable
-NVIDIA CUDA or Apple Silicon MPS/Metal paths. See
-[docs/deployment.md](docs/deployment.md) for CUDA, Blackwell, Apple Silicon,
+NVIDIA CUDA paths. See [docs/deployment.md](docs/deployment.md) for CUDA, Blackwell,
 diarization, and remote-service details.
 
 ## Configuration

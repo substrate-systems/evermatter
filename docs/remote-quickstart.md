@@ -28,7 +28,7 @@ internal hostname doesn't work). Pick one:
 | Profile | Best for | Setup |
 | --- | --- | --- |
 | **Cloudflare Tunnel** (recommended) | You own a domain | Scripted: [`scripts/setup-cloudflared.ps1`](../scripts/setup-cloudflared.ps1) + [`deploy/cloudflared/RUNBOOK.md`](../deploy/cloudflared/RUNBOOK.md) |
-| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on macOS/Linux |
+| **ngrok** | No domain | Every account gets one free static dev domain. Scripted on Windows: [`scripts/setup-ngrok.ps1`](../scripts/setup-ngrok.ps1); two commands on Linux |
 | **SSH reverse tunnel** | Fallback — bring your own VPS | One `ssh -R` command against a VPS you already control |
 
 > **Why not Tailscale Funnel?** It used to be the default no-domain
@@ -146,7 +146,7 @@ evermatter doctor --profile remote
 
 For always-on service install (auto-start on boot), pick your OS — see
 [deployment.md § 6](deployment.md#6-install-as-a-service-auto-start-on-boot)
-for the full commands. The blessed paths are macOS/Linux
+for the full commands. The blessed paths are Linux
 (`bash scripts/install-service.sh --release`) and Windows
 (`pwsh -File scripts/install-service.ps1 -Release`). Each path defaults to the
 standard multimodal profile and
@@ -195,8 +195,8 @@ or install it as an auto-starting Windows service:
 pwsh -File scripts/setup-ngrok.ps1 -Domain <you>.ngrok-free.dev
 ```
 
-macOS/Linux: `brew install ngrok`, then the same foreground command above —
-no script needed for two commands.
+Linux: install `ngrok` from its own package source, then run the same foreground
+command above. Two commands need no script.
 
 **SSH reverse tunnel** — bring your own VPS with a TLS-terminating reverse
 proxy already pointed at `127.0.0.1:8765` (Caddy's automatic HTTPS is the
