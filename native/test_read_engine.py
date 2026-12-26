@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import json
 import os
 import shutil
 import signal
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -30,7 +32,7 @@ from evermatter import (
     runtime_state,
     service_manager,
 )
-from evermatter.collection_store import connection, views
+from evermatter.collection_store import connection, schema, views
 
 pytestmark = [
     pytest.mark.timeout(240),
@@ -210,6 +212,19 @@ def test_a_mismatched_store_epoch_or_file_is_refused_without_reading(engine, sto
     assert read_engine_client.probe(socket_path)["counters"]["not_served"] == {"identity_mismatch": 3}
 
 
+def test_a_store_of_a_newer_release_is_not_read(engine, store):
+    """Catches an engine that reads a store whose form it does not know, and leaves out what the newer release added."""
+    _, socket_path = engine
+    path, pin = store
+    client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    client.reopen_store(1)
+    for number, reason in ((schema.SCHEMA_VERSION + 1, "store_schema"), (schema.SCHEMA_VERSION, UNREAD)):
+        with closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("UPDATE store_meta SET value = ? WHERE key = 'schema_version'", (str(number),))
+        reply = ask(client, pin())
+        assert (reply.status, reply.reason) == ("not_served", reason), number
+
+
 def test_a_request_that_the_engine_cannot_read_leaves_the_engine_to_the_others(engine, store):
     """Catches one call with a number past the largest float that sends every call of the next second to Python."""
     _, socket_path = engine
@@ -342,7 +357,7 @@ def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(
     monkeypatch.setattr(
         read_engine_client,
         "_send",
-        lambda sock, frame: (send(sock, frame), sent.append((threading.current_thread(), frame["op"]))),
+        lambda sock, body: (send(sock, body), sent.append((threading.current_thread(), json.loads(body)["op"]))),
     )
 
     async def scenario():

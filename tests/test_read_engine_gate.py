@@ -254,7 +254,7 @@ def test_the_door_asks_no_engine_of_another_release(tmp_path, monkeypatch, relea
                 except read_engine_client.EngineFailure:
                     return
                 asked.append(frame["op"])
-                read_engine_client._send(connection, {**reply, "id": frame["id"]})
+                read_engine_client._send(connection, read_engine_client._encoded({**reply, "id": frame["id"]}))
 
     monkeypatch.setenv(read_engine_client.SOCKET_ENV, str(path))
     monkeypatch.setattr(read_engine_client, "_client", None)
