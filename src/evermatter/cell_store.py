@@ -14,12 +14,14 @@ and acts on no key. Readiness reports the vault's mode, read from the store, and
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import shutil
 import tempfile
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -55,6 +57,8 @@ ALREADY_FILE = "CELL_STORE_ALREADY_FILE"
 FAILED = "CELL_STORE_FAILED"
 #: The readiness value when the mode or the record cannot be read. A closed protocol value; no attempt reads null.
 UNKNOWN = "unknown"
+#: The attempt's and the readiness block's count of collections that a successful move left in files.
+COLLECTIONS_IN_FILES = "collections_in_files"
 
 
 class RecordUnreadable(Exception):
@@ -65,13 +69,17 @@ class RecordUnreadable(Exception):
 class Key:
     action: str
     id: str
+    retry_after: str | None = None
 
 
 def parse_key(raw: str) -> Key | None:
-    action, _, ident = raw.strip().partition(":")
+    action, _, suffix = raw.strip().partition(":")
+    retry_after, _, ident = suffix.rpartition(":")
+    if ":" in suffix and not re.fullmatch(r"[a-f0-9]{64}", retry_after):
+        return None
     if action not in _ACTIONS or not _SNAPSHOT_ID.fullmatch(ident):
         return None
-    return Key(action, ident)
+    return Key(action, ident, retry_after or None)
 
 
 def record_path(vault_root: Path) -> Path:
@@ -83,6 +91,8 @@ def read_record(vault_root: Path) -> dict:
     path = record_path(vault_root)
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeError:
+        raise RecordUnreadable("not UTF-8") from None
     except FileNotFoundError:
         return {"v": RECORD_VERSION, "consumed": [], "attempts": [], "last": None}
     except OSError as error:
@@ -95,7 +105,25 @@ def read_record(vault_root: Path) -> dict:
             or not isinstance(record.get("consumed"), list) or not isinstance(record.get("attempts"), list)
             or not (record.get("last") is None or isinstance(record.get("last"), str))):
         raise RecordUnreadable("unknown shape")
+    attempts, consumed = record["attempts"], record["consumed"]
+    if ("last" not in record or any(not isinstance(i, str) or not _SNAPSHOT_ID.fullmatch(i) for i in consumed)
+            or len(attempts) != min(len(consumed), _ATTEMPTS_KEPT)
+            or any(not isinstance(item, dict) or item.get("id") != ident
+                   or item.get("action") not in _ACTIONS or not isinstance(item.get("outcome"), str)
+                   or not item["outcome"] for item, ident in zip(attempts, consumed[-_ATTEMPTS_KEPT:], strict=True))
+            or record["last"] != KEY_INVALID and record["last"] != (attempts[-1]["outcome"] if attempts else None)):
+        raise RecordUnreadable("inconsistent attempt record")
     return record
+
+
+def _retry_after(record: dict, vault_root: Path) -> str | None:
+    """The reference that a new attempt must name, or None when a listed cell may simply start one."""
+    # Expose an attempt reference to the operator without publishing the restic snapshot id on readiness.
+    if not record["attempts"]:
+        return None
+    if record["last"] in (MIGRATED, ROLLED_BACK, ALREADY_STORE, ALREADY_FILE) and not _undone(record, vault_root):
+        return None
+    return hashlib.sha256(("cell-store-retry:" + record["attempts"][-1]["id"]).encode("ascii")).hexdigest()
 
 
 def _write_record(vault_root: Path, record: dict) -> None:
@@ -125,12 +153,25 @@ def _attempt(record: dict, key: Key, outcome: str) -> None:
     record["last"] = outcome
 
 
+def _undone(record: dict, vault_root: Path) -> bool:
+    """Whether a restore put back the mode that the last successful attempt left: the cell moved, did not become
+    ready in time and was restored. That attempt failed, whatever its own code says."""
+    from .vault_store import mode
+
+    try:
+        active = mode.store_mode_active(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable mode proves no undo; readiness reports it as unknown
+        return False
+    return (record["last"] == MIGRATED and not active) or (record["last"] == ROLLED_BACK and active)
+
+
 def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     """Settle an interrupted attempt, then act on ``key`` once per id; returns the last outcome code.
 
     Every refusal keeps the vault in the mode it had and is the attempt's outcome code. None means no key
     was ever acted on.
     """
+    _finish_interrupted(vault_root, host_root)
     try:
         record = read_record(vault_root)
     except RecordUnreadable:
@@ -145,20 +186,36 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         return record["last"]
     parsed = parse_key(key)
     if parsed is None:
+        if _retry_after(record, vault_root):
+            return record["last"]
         if record["last"] != KEY_INVALID:
             record["last"] = KEY_INVALID
             _write_record(vault_root, record)
         return KEY_INVALID
-    if parsed.id in record["consumed"]:
+    if parsed.id in record["consumed"] or parsed.retry_after != _retry_after(record, vault_root):
         return record["last"]
     record["consumed"] = [*record["consumed"], parsed.id]
     _attempt(record, parsed, STARTED)
     _write_record(vault_root, record)  # the id is consumed before anything acts
     outcome = _act(vault_root, host_root, parsed)
     record["attempts"][-1] = {**record["attempts"][-1], "outcome": outcome}
+    if outcome == MIGRATED:
+        record["attempts"][-1][COLLECTIONS_IN_FILES] = _collections_in_files(vault_root)
     record["last"] = outcome
     _write_record(vault_root, record)
     return outcome
+
+
+def _collections_in_files(vault_root: Path) -> int | None:
+    """How many collections the move left in files, or None when that cannot be read. The pages move even when
+    one collection's import refuses, and then every collection stays in files."""
+    from .collection_store import preflight
+
+    try:
+        rows, pending, _ = preflight.candidates(vault_root)
+    except Exception:  # noqa: BLE001 - the vault has moved; an unreadable count is reported as unknown
+        return None
+    return len(pending) + sum(row["status"] == "blocked" for row in rows)
 
 
 def _act(vault_root: Path, host_root: Path, key: Key) -> str:
@@ -249,9 +306,10 @@ def space_shortfall(vault_root: Path) -> str | None:
     return SPACE_SHORT if free_bytes(vault_root) < required_bytes(vault_root) else None
 
 
-def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
+def readiness_block(vault_root: Path | None) -> dict[str, str | int | None]:
     """The readiness answer's ``vault_store`` block, as cellctl's ``cell_readiness`` reads it: ``mode``, read
-    from the store, and ``last_outcome``, cell-init's last code, null before any attempt."""
+    from the store, and ``last_outcome``, cell-init's last code, null before any attempt. For the operator,
+    ``collections_in_files`` says how many collections the last move left in files; it is absent when none."""
     from .vault_store import mode
 
     if vault_root is None:
@@ -261,13 +319,69 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     except Exception:  # noqa: BLE001 - an unreadable mode is reported, never guessed
         current = UNKNOWN
     try:
-        last = read_record(vault_root)["last"] or None
+        record = read_record(vault_root)
     except RecordUnreadable:
-        last = UNKNOWN
-    return {"mode": current, "last_outcome": last}
+        return {"mode": current, "last_outcome": UNKNOWN}
+    block = {"mode": current, "last_outcome": record["last"]}
+    if current == mode.STORE_MODE and record["last"] == MIGRATED:
+        left = record["attempts"][-1].get(COLLECTIONS_IN_FILES, 0)
+        if left != 0:
+            block[COLLECTIONS_IN_FILES] = left if isinstance(left, int) and left > 0 else UNKNOWN
+    if retry := _retry_after(record, vault_root):
+        block["retry_after"] = retry
+    return block
 
 
-def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
+def _unfinished(vault_root: Path) -> str | None:
+    """What a mode change that died left behind in a file-mode vault: its records, or the vault's marker."""
+    from .collection_store import connection
+    from .vault_store import marker, mode
+
+    current = mode.state(vault_root)
+    if current == mode.STORE_MODE:
+        return None
+    if current != mode.FILE_MODE:
+        return current
+    published = marker.read_replica(vault_root)
+    if published.state != marker.STORE:
+        return None
+    here = marker.order(marker.read_store_meta(connection.store_path(vault_root)) or {})
+    # This store decided file after the published claim: only the hand-back that publishes it is owed.
+    return "unpublished" if not here.bit and here.n > published.order.n else None
+
+
+def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
+    """Return a vault whose mode change died between its records to plain file mode.
+
+    The leftover store id fails the backup check, and without a backup no restore point can admit a retry.
+    A failure here keeps the cell serving its files, as it did before, and the next start tries again.
+    """
+    left = _unfinished(vault_root)
+    if left is None:
+        return
+    try:
+        from . import cell_lease, cloud_cell
+        from .collection_store import admission
+        from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+        from .vault_store import rollback
+
+        principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
+                                     issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
+        with request_scope(principal):
+            cell_lease.embed("init", vault_root, operator=True)
+            if left == "unpublished":
+                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
+                return
+            # The store holds no page here, so the route clears the records and writes no export. It keeps the
+            # collections, whose only current rows may already live in this store.
+            rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
+                                 why="cell-init clears an interrupted mode change", rebuild=False)
+    except Exception as error:  # noqa: BLE001 - the vault serves from its files in either case
+        log.warning("cell-init could not clear an interrupted mode change (%s)",
+                    getattr(error, "code", type(error).__name__))
+
+
+def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | int | None]:
     """cell-init's store step, as the cell's owner: act on the key, then open the vault's store when it has one.
 
     A volume with a store opens it under cell-init's own coordinator, which holds the operator
@@ -342,19 +456,38 @@ def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
 def _finish_pending_create(vault_root: Path) -> None:
     """Finish a create that an ended process left, so that the key's move does not refuse over it.
 
-    Any failure is left to the move and to the opening after it, which name it.
+    An interrupted move leaves a pending entry too, which the move itself finishes. Any failure is left to the move
+    and to the opening after it, which name it.
     """
     from . import cell_lease
     from .collection_store import authority, connection
 
     try:
-        with closing(connection.open_head_reader(connection.store_path(vault_root))) as reader:
-            if authority.pending_create(reader) is None:
+        store = connection.store_path(vault_root)
+        if not store.exists():
+            return
+        with closing(connection.open_head_reader(store)) as reader:
+            if not authority.routine_create(authority.pending_create(reader)):
                 return
         cell_lease.embed("init", vault_root, operator=True)
         _open_store(vault_root, "cell-init", operator=True)
     except Exception as error:  # noqa: BLE001 - see above
         _log_store_event(logging.WARNING, "cell_store_create_unfinished", error)
+
+
+def _lease_outlasts_a_holder() -> bool:
+    """Whether the writer lease ends later than any live process can have set it.
+
+    A holder renews for one TTL at a time. Only a clock that ran ahead and was set back leaves a later end, and a
+    process that waited for it would refuse every page save until then."""
+    from . import writer_lease
+
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+        ends = writer_lease.LeaseCoordinatorClient(config).status().expires_at
+        return ends is not None and ends > time.time() + config.ttl_seconds
+    except Exception:  # noqa: BLE001 - an unreadable lease proves nothing, so the store's own answer stands
+        return False
 
 
 def _log_store_event(level: int, event: str, error: Exception) -> str:
@@ -369,7 +502,8 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
 
     The pages are in files. So whatever is wrong with the store, its marker, its lease database or the volume, this
     logs it and leaves the process without a coordinator: pages are read and saved, and the store's collections
-    stay refused. A store that another process of the cell holds is not broken, so its coordinator stays.
+    stay refused. A store that another process of the cell holds is not broken, so its coordinator stays, unless its
+    lease ends later than a live holder's can.
     """
     from . import cell_lease
 
@@ -378,7 +512,7 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
             cell_lease.embed(role, vault_root, operator=operator)
             _open_store(vault_root, f"cell-{role}", operator=operator)
     except Exception as error:  # noqa: BLE001 - a file-mode cell serves its pages whatever its store does
-        if getattr(error, "code", None) in STORE_HELD:
+        if getattr(error, "code", None) in STORE_HELD and not _lease_outlasts_a_holder():
             _log_store_event(logging.WARNING, "cell_store_held", error)
             return
         _log_store_event(logging.ERROR, "cell_store_not_opened", error)

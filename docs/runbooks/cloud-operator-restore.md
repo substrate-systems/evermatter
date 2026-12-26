@@ -45,7 +45,16 @@ The helper keeps hash lists in its private run directory. Only break-glass crede
 
 ## What a restore covers
 
-A snapshot holds what cellctl's backup Job covers: `BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`, which are `/data/vault` and `/data/host`. The in-place restore rewrites exactly those paths, as cellctl's own restore Job does. So the derived state, custody and runtime caches in `/data/host` come back as the snapshot captured them, in step with the vault. Writes after the snapshot are not in it.
+Restore `/data/vault` and `/data/host` together from the same snapshot. Both the operator script and cellctl replace these two paths.
+In store mode the host directory holds the pages, revision history and collection rows in `collections.sqlite`.
+It also holds the matching writer coordinator in `writer-leases.sqlite`. Keep their write-ahead logs with them.
+The vault's collection replica lacks the page history, and the Markdown files can lag behind a save.
+
+Tell the owner when the snapshot was taken before restoring it. They will see the earlier version of any page they edited afterwards.
+A new page or row saved after that point will be absent.
+
+The backup excludes temporary catalogue builds, pending repair copies of originals and the face index.
+Names survive in the people store. Face processing stays off until the owner opts in again and a scan rebuilds the index.
 
 The prior contents of both paths stay in `/data/.restore-prior-<run ID>` on the cell's volume. A backup never includes that directory.
 
@@ -64,6 +73,49 @@ If the upgraded cell misses its readiness deadline, cellctl restores in this ord
 4. **`RESTORE_FAILED`.** With neither restore point left, cellctl records `RESTORE_FAILED`, pauses the rollout and keeps the cell stopped at zero replicas until the owner looks.
 
 A `forward-only-held` cell (upgrade phase `exomem.io/upgrade-phase: forward-only-held`) keeps the attempt's VolumeSnapshot and clone until the rollout resumes; clearing the pause releases them before the next attempt asks for its clone. After a successful clone restore, cellctl deletes the clone and the VolumeSnapshot while the restore hold still owns them.
+
+### Repair a restore that reports `RESTORE_STORE_INCOMPLETE`
+
+The restore Job found that the restore point lacks the cell's store, or a part of it. cellctl keeps the cell at zero
+replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell that carries a hold, so do these steps:
+
+1. Choose another snapshot of the cell, with a drill that passes: `infra/scripts/cloud_restore.sh drill "$CELL_ID" "$SNAPSHOT"`.
+   A snapshot from before the failed attempt loses the saves made after it. Tell the owner which time it holds.
+2. On the K3s server, as root and from a checkout of the reviewed release, set `CELL_ID` and `SNAPSHOT`, then run the
+   first block. It pauses cellctl and starts the restore Job. Expect `condition met`. If the Job fails, do not run the
+   second block: the cell stays stopped. Resume cellctl with `kubectl -n exomem-cloud scale deployment cellctl --replicas=1`.
+3. Run the second block in the same shell. It marks the hold's own restore point as restored, which means that the volume is good, and
+   resumes cellctl. cellctl then starts the cell on its earlier image, ends the hold and clears the code.
+4. Expect the cell Ready. Recall one note through its connector, then make one governed write and read it back.
+5. Remove the mark: `kubectl -n "$NS" annotate statefulset cell exomem.io/restored-snapshot-`.
+6. Find why the restore point was incomplete before you resume the rollout or permit another store attempt.
+
+```bash
+: "${CELL_ID:?the cell ID}" "${SNAPSHOT:?the ID of the good snapshot}"
+export ADMIN_KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+TOOLS=$(mktemp -d /dev/shm/cell-repair.XXXXXX)
+printf '#!/bin/sh\nexec k3s kubectl "$@"\n' > "$TOOLS/kubectl" && chmod 700 "$TOOLS/kubectl"
+export PATH="$TOOLS:$PATH"
+kubectl() { command kubectl --kubeconfig "$ADMIN_KUBECONFIG" "$@"; }
+# A cell has exactly one namespace, under the old or the new name.
+NS=$(kubectl get namespace -l "exomem.io/cloud-cell=$CELL_ID" -o name | sed -n 's|^namespace/\(e[xv][om]-cell-.*\)$|\1|p')
+echo "$NS"   # expect one name; otherwise stop here
+kubectl -n exomem-cloud scale deployment cellctl --replicas=0
+kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
+kubectl -n "$NS" get pods   # expect no pod in phase Running
+JOB=$(python3 -I infra/scripts/cloud_restore_manifests.py in-place --kubeconfig "$ADMIN_KUBECONFIG" \
+    --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --field-manager cloud-operator-restore)
+kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=60m
+```
+
+```bash
+: "${NS:?the namespace from the first block}"
+point() { kubectl -n "$NS" get statefulset cell -o "jsonpath={.metadata.annotations.exomem\.io/$1}"; }
+POINT=$(point pre-upgrade-snapshot)
+[ -n "$POINT" ] || POINT=$(point pre-upgrade-volume-snapshot)
+[ -n "$POINT" ] && kubectl -n "$NS" annotate --overwrite statefulset cell "exomem.io/restored-snapshot=$POINT" \
+  && kubectl -n exomem-cloud scale deployment cellctl --replicas=1
+```
 
 ## How the script runs
 
