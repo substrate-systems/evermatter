@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from . import capture_dates
+from . import capture_dates, media_open
 
 log = logging.getLogger(__name__)
 
@@ -195,17 +195,18 @@ def coordinate(field: str, value: object) -> float | None:
     return float(value)
 
 
-def available(media_type: str, original: Path | str) -> bool:
+def available(media_type: str, original: Path | str, *, stored: Path | None = None) -> bool:
     """Whether this host has the library that decodes `original`, a file of kind `media_type`.
 
     `read` answers "states nothing" for a decoder that is missing as it does for a file with no
     metadata, which suits an extraction that goes on. A backfill asks first, so that it never reads
     a missing decoder as a library of photos that state nothing. A camera raw needs `rawpy` as well.
+    `stored` is where the bytes are, when they are not under the original's own name.
     """
     from . import image_codecs
     from .media_types import RAW_EXTS
 
-    if media_type == "image" and image_codecs.withheld_decoder(Path(original).suffix) is not None:
+    if media_type == "image" and image_codecs.withheld_decoder(stored or Path(original), Path(original).suffix):
         return False
     needed = ["av"] if media_type == "video" else ["PIL"]
     if media_type == "image" and Path(original).suffix.lower() in RAW_EXTS:
@@ -484,9 +485,8 @@ def _utf8_first(value: object) -> object:
 
 
 def _read_video(path: Path) -> CaptureFacts:
-    import av
 
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         metadata = dict(container.metadata)
         stream = next((s for s in container.streams if s.type == "video"), None)
         width = height = None

@@ -200,10 +200,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
+# The media link description in `save_source` (ingest-media-links) adds to that: the merged wire is 43,304 bytes
+# and save_source 3,012. Round both up to the next 10 bytes.
 # The read door names `saves.on_day` for "what did you keep today?" and "did you save X last week?" on 2026-12-25
 # (show-what-was-kept), because no opening rule of the connector does, 136 B. Round the total and the inspect_memory
 # ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_400
+TOTAL_BUDGET = 43_440
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -256,7 +258,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "save_evidence": 2720,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 2970,
+    "save_source": 3020,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

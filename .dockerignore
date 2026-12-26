@@ -12,7 +12,7 @@
 !uv.lock
 !README.md
 !LICENSE
-# The Cloud image's media build gate (stage `cloud`) bind-mounts these two.
+# The image build checks (stages `ml`, `cuda` and `cloud`) bind-mount the samples and scripts below.
 !tests/
 tests/*
 !tests/fixtures/
@@ -23,6 +23,7 @@ tests/fixtures/*
 !tests/fixtures/clip/**
 !scripts/
 scripts/*
+!scripts/check-heif-codec.py
 !scripts/check-media-samples.py
 !scripts/check-speech-cache.py
 # The cellctl image copies the key custodian package from this context

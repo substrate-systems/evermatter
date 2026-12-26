@@ -47,12 +47,13 @@ _BASIC_AUTH_RE = re.compile(r"(?i)(authorization\s*:\s*basic\s+)\S+")
 #: The `uuid4().hex` name `stage()` gives each release directory. A format
 #: check: only an entry this module could have created is ever removed.
 _RELEASE_NAME_RE = re.compile(r"[0-9a-f]{32}")
+#: `link` is the yt-dlp extra that the `media-text` route runs in its child process (`link_resolver_child`).
 PROFILES = {
     "lean": "",
     "onnx": "embeddings-onnx",
     "hybrid": "embeddings",
-    "standard": "embeddings,media",
-    "media": "embeddings,media,vision,diarization,ocr-second-reader",
+    "standard": "embeddings,media,link",
+    "media": "embeddings,media,vision,diarization,ocr-second-reader,link",
 }
 
 

@@ -430,8 +430,37 @@ def test_a_pass_that_fails_after_a_stopped_one_never_hides_the_stop(
 
 
 @posix
+@pytest.mark.parametrize("error", [errno.EAGAIN, errno.ENOENT], ids=["no process", "no program"])
+@pytest.mark.parametrize("at", ["osd", _SHORT], ids=["detection", "later pass"])
+def test_a_program_that_cannot_start_after_a_stopped_pass_never_hides_the_stop(
+    install: Install, image: Path, monkeypatch: pytest.MonkeyPatch, at: str, error: int
+) -> None:
+    monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 20)
+    install.passes(f"{_ALL} hangs")
+    whole = ocr_process.run
+
+    def run(command, *args, **kwargs):
+        if at in command or at == "osd" and command[-1] == "0":
+            raise OSError(error, "the program cannot start")
+        return whole(command, *args, **kwargs)
+
+    monkeypatch.setattr(ocr_process, "run", run)
+    if at == "osd":
+        # Without a script the first listed model reads the picture, as after any detection without an answer.
+        reading = ocr_models.read_image(install.command, image)
+        assert (reading.text, reading.models, reading.incomplete) == ("harbour lantern", "eng", "limit")
+        install.passes(f"{_ALL} hangs", "eng hangs")
+    with pytest.raises(ocr_models.OcrStopped):
+        ocr_models.read_image(install.command, image)
+
+    # Nothing was stopped before the error on the short way, so it ends the reading as it always did.
+    with pytest.raises(ocr_models.OcrUnavailable if error == errno.ENOENT else OSError):
+        ocr_models.read_image(install.command, image, start=ocr_models.ReadingStart(ocr_facts.LIMIT))
+
+
+@posix
 def test_working_files_that_cannot_be_removed_never_hide_the_stop(
-    install: Install, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    install: Install, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     pytest.importorskip("PIL.Image")
     monkeypatch.setattr(ocr_process, "_IDLE_LOOKS", 20)
@@ -450,6 +479,31 @@ def test_working_files_that_cannot_be_removed_never_hide_the_stop(
             extract.extract_text(picture)
 
     assert len(kept) == 2
+    # Each folder can hold a copy of the picture, so the log says once for each that it stayed, and names no picture.
+    said = [record.getMessage() for record in caplog.records if "could not be removed" in record.getMessage()]
+    assert len(said) == 2 and all(folder in " ".join(said) for folder in kept)
+    assert picture.stem not in caplog.text
+
+
+@posix
+def test_the_working_folder_of_a_scanned_page_that_cannot_be_removed_is_logged(
+    install: Install, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    pytest.importorskip("PIL.Image")
+    from PIL import Image
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(extract, "_render_pdf_page", lambda _page: Image.new("RGB", (8, 8)))
+    monkeypatch.setattr(extract, "_ocr_png", lambda *_args, **_kwargs: ocr_models.OcrReading("harbour lantern", ()))
+
+    def held(path, **_options) -> None:
+        raise OSError(errno.EBUSY, "a program holds it", path)
+
+    with monkeypatch.context() as files:
+        files.setattr(os, "rmdir", held)
+        assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == ("harbour lantern", False)
+
+    assert caplog.text.count("could not be removed") == 1
 
 
 @posix

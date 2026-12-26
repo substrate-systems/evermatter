@@ -55,6 +55,17 @@ class AuthorizationContextUnverified(AuthorizationContextUnavailable):
     """
 
 
+class AuthorizationCallerUnknown(AuthorizationContextUnavailable):
+    """The request names no caller that the service knows, so sending it again cannot help."""
+
+    def __init__(self) -> None:
+        RuntimeError.__init__(
+            self,
+            "authorization session is unavailable: the request names no caller that this service knows. Connect "
+            "with the service's own key, EVERMATTER_REST_API_KEY, as the bearer token, or sign in again.",
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class WireOrigin:
     """Recheck an authenticated request on the transport's own event loop."""
@@ -339,7 +350,9 @@ def validate_credential_registry(
 
 def _without_session(principal: RequestPrincipal) -> RequestPrincipal:
     issuer_family = principal.issuer_family
-    if not principal.resolved or not isinstance(issuer_family, str) or not issuer_family:
+    if not principal.resolved:
+        raise AuthorizationCallerUnknown
+    if not isinstance(issuer_family, str) or not issuer_family:
         raise AuthorizationContextUnavailable
     return principal.with_verified_authorization_session(
         None,

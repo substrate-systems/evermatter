@@ -38,14 +38,28 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore")
 warnings.filterwarnings("ignore")
 
 
-def _decode(path: str):
-    """Decode any audio/video to a ``(1, N)`` float32 16 kHz mono torch tensor via faster-whisper's
-    PyAV path — the SAME decoder the main ASR uses, so turns share the whisper timebase."""
-    import torch
-    from faster_whisper.audio import decode_audio
+def _by_path(name: str):
+    """A module of the package by its path: standard library only, and no package import."""
+    path = Path(__file__).resolve().parents[2] / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"_exomem_{name}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
-    samples = decode_audio(path, sampling_rate=16000)
-    return torch.as_tensor(samples, dtype=torch.float32).unsqueeze(0)
+
+def _decode(path: str):
+    """Decode any audio/video to a ``(1, N)`` float32 16 kHz mono torch tensor, with the shared reader
+    and the resampler settings of the main ASR (``onnx_asr_runtime``), so turns share its timebase."""
+    import av
+    import numpy as np
+    import torch
+
+    resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+    with _by_path("media_open").open_media(path) as container:
+        pieces = [piece.to_ndarray()[0] for frame in container.decode(audio=0) for piece in resampler.resample(frame)]
+        pieces += [piece.to_ndarray()[0] for piece in resampler.resample(None)]
+    samples = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
+    return torch.as_tensor(samples, dtype=torch.float32)[None]
 
 
 def _device() -> str:
@@ -76,15 +90,6 @@ def _device() -> str:
     return "cpu"
 
 
-def _model_cache():
-    """The package's `model_cache` by its path: standard library only, and no package import."""
-    path = Path(__file__).resolve().parents[2] / "model_cache.py"
-    spec = importlib.util.spec_from_file_location("_exomem_model_cache", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _load_pipeline():
     """Load the pretrained pyannote diarization pipeline (model + HF token from env)."""
     model = (
@@ -92,7 +97,7 @@ def _load_pipeline():
         or os.environ.get("KB_MCP_DIARIZE_MODEL")
         or "pyannote/speaker-diarization-3.1"
     )
-    model_cache = _model_cache()
+    model_cache = _by_path("model_cache")
     model = model_cache.resolved_name(model)
     # The pipeline names further hub models, so it loads where no entry has such a name.
     # The hub client reads its cache settings at import, which therefore comes after this.

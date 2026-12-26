@@ -32,10 +32,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import av
 import yt_dlp
 from fastmcp import Client
-from yt_dlp import webvtt
 from yt_dlp.cookies import SUPPORTED_BROWSERS
 from yt_dlp.extractor import gen_extractor_classes
-from yt_dlp.utils import DownloadCancelled, clean_html
+from yt_dlp.utils import DownloadCancelled
 
 from . import (
     agent_refusal,
@@ -44,29 +43,31 @@ from . import (
     client_config,
     document_forms,
     duplicates,
-    guards,
     held_uploads,
     link_discussion,
     link_providers,
-    link_record,
+    link_resolver,
+    media_open,
     preserve,
     private_json,
     query_data,
-    semantic_segments,
     serving_vault,
     upload_sessions,
 )
+from .link_resolver import _FIXES, RESOLVE_TIMEOUT_SECONDS, LinkSaveError
 from .state_paths import state_store_root
 
-RESOLVE_TIMEOUT_SECONDS = 60
+
+def _transcript(subtitle_path: Path | None) -> tuple[str | None, str | None]:
+    """The timed lines of a WebVTT track, or why there are none."""
+    return link_resolver.transcript_from_file(subtitle_path, max_chars=client_artifacts.MAX_TRANSCRIPTION_CHARS)
+
+
 #: A download below this rate, after the grace period, is aborted like the service's own pull rule.
 MIN_BYTES_PER_SECOND = 256 * 1024
 GRACE_SECONDS = 30
 #: An estimate from bitrate times duration is rounded up by this factor before it is compared with the cap.
 SIZE_MARGIN = 1.2
-_MAX_FOLLOWED_RESULTS = 3
-#: yt-dlp's WebVTT parser reports cue times on the 90 kHz MPEG clock.
-_CUE_CLOCK_HZ = 90_000
 #: A resumable upload session expires this long after its last accepted part, so a saved ticket older than this is
 #: not tried; a fresh one replaces it.
 _TICKET_MAX_AGE_SECONDS = upload_sessions.TTL_SECONDS
@@ -75,41 +76,6 @@ _HOLD_MARGIN_SECONDS = 120
 #: The file in a link's cache folder that says a browser login fetched its bytes.
 _LOGIN_MARKER = "fetched-with-login"
 
-_FIXES = {
-    "LINK_INVALID": "give one http or https link",
-    "BROWSER_UNSUPPORTED": "pass --browser with one of "
-    + ", ".join(sorted(SUPPORTED_BROWSERS))
-    + ", optionally followed by :PROFILE",
-    "COOKIES_UNREADABLE": "the browser's cookie store is locked, encrypted or missing; close the browser, or name another with --browser",
-    "RESOLVE_TIMEOUT": f"the provider did not answer within {RESOLVE_TIMEOUT_SECONDS} seconds; run the command again",
-    "RESOLVE_FAILED": "the provider's page could not be read; check the link, and add --browser NAME when the post needs your login",
-    "OTHER_PROVIDER": "the link leads to another provider's player, which this command does not follow; save that provider's own link",
-    "PLAYLIST_REFUSED": "the link is a playlist or collection; give the link of one post",
-    "NO_MEDIA": "the post holds no media this command can download",
-    "NO_SINGLE_FILE_FORMAT": "the post offers no single-file format, and this command cannot merge separate video and audio",
-    "TOO_LARGE": "the file is over the service's upload limit; save a smaller copy with --file, or on your own server raise EVERMATTER_UPLOAD_SESSION_MAX_BYTES",
-    "DOWNLOAD_TOO_SLOW": "the download stayed under 256 KiB/s; run the command again to resume it",
-    "DOWNLOAD_FAILED": "the download failed; run the command again to resume it",
-    "UPLOAD_FAILED": "the file did not reach the service; run the command again to resume the upload",
-    "SERVICE_UNREACHABLE": "the service could not be reached; check --service and run the command again",
-    "SIGN_IN_FAILED": "sign-in to the service did not finish; run the command again and approve it in the browser",
-    "FILE_UNREADABLE": "--file names no regular file that you can read; check the path",
-    "INFO_UNREADABLE": "--info is not a JSON object that this command can read; give the metadata file that your downloader wrote",
-    "LINK_FILE_MISMATCH": "the metadata file does not belong to this link; pass the metadata file that your downloader wrote for this link, or give the post's full address as the link (a short share link names no item id)",
-    "LINK_RECORD_INVALID": "the metadata holds a value that the link record refuses; correct that value in the metadata file (the record's provider_id is its `id`), or run the command without --info",
-    "KIND_REQUIRED": "this link names no source kind; pass --kind with the kind that fits the file, such as a slug from your vault's source kinds",
-    "OPTION_INVALID": "check the options of the command",
-}
-
-
-class LinkSaveError(Exception):
-    """A closed outcome: `code` names the failure and the message names what to change."""
-
-    def __init__(self, code: str, message: str | None = None) -> None:
-        super().__init__(message or _FIXES[code])
-        self.code = code
-        self.message = message or _FIXES[code]
-
 
 class _Abort(DownloadCancelled):
     """Raised inside a progress hook to stop a download with a closed code."""
@@ -117,15 +83,6 @@ class _Abort(DownloadCancelled):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
-
-
-class _Silent:
-    """yt-dlp's logger, with nothing kept: its messages can hold signed addresses and cookie paths."""
-
-    def debug(self, _message: str) -> None: ...
-    def info(self, _message: str) -> None: ...
-    def warning(self, _message: str) -> None: ...
-    def error(self, _message: str) -> None: ...
 
 
 @dataclass(slots=True)
@@ -174,56 +131,6 @@ def _browser_option(browser: str | None) -> tuple[str, str | None, None, None] |
 
 
 # --- Resolve ----------------------------------------------------------------------------------------
-
-
-def _new_downloader(options: dict[str, Any], cookies: tuple | None) -> yt_dlp.YoutubeDL:
-    params = {
-        "logger": _Silent(),
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "cachedir": False,
-        "updatetime": False,
-        "ignoreerrors": False,
-        **options,
-    }
-    if cookies is not None:
-        params["cookiesfrombrowser"] = cookies
-    ydl = yt_dlp.YoutubeDL(params)
-    if cookies is not None:
-        try:
-            # yt-dlp reads the browser's cookie store lazily, on the first request; read it now so a missing,
-            # locked or encrypted store is reported as such, not as an unreadable page.
-            ydl.cookiejar  # noqa: B018
-        except Exception as error:  # noqa: BLE001 - each browser's store fails with its own error types
-            raise LinkSaveError("COOKIES_UNREADABLE") from error
-    return ydl
-
-
-def _resolve(url: str, extractor_key: str, cookies: tuple | None) -> dict[str, Any]:
-    """The unprocessed result of the link's own extractor. A result from any other extractor is refused."""
-    ydl = _new_downloader({}, cookies)
-    info = ydl.extract_info(url, download=False, process=False)
-    overlay: dict[str, Any] = {}
-    for _ in range(_MAX_FOLLOWED_RESULTS):
-        kind = info.get("_type", "video")
-        if kind in ("playlist", "multi_video") or info.get("entries") is not None:
-            raise LinkSaveError("PLAYLIST_REFUSED")
-        if kind not in ("url", "url_transparent"):
-            return {**info, **overlay} if overlay else info
-        if info.get("ie_key") != extractor_key:
-            raise LinkSaveError("OTHER_PROVIDER")
-        if kind == "url_transparent":
-            overlay = {
-                **overlay,
-                **{
-                    k: v
-                    for k, v in info.items()
-                    if v is not None and k not in ("_type", "url", "ie_key")
-                },
-            }
-        info = ydl.extract_info(info["url"], download=False, process=False, ie_key=extractor_key)
-    raise LinkSaveError("OTHER_PROVIDER")
 
 
 def _run_with_timeout(work: Callable[[], Any], seconds: int) -> Any:
@@ -341,7 +248,7 @@ def _download(
             else {}
         ),
     }
-    ydl = _new_downloader(options, cookies)
+    ydl = link_resolver.new_downloader(options, cookies)
     try:
         result = ydl.process_ie_result(copy.deepcopy(raw), download=True)
     except _Abort as stopped:
@@ -368,7 +275,7 @@ def _is_transport_stream(path: Path) -> bool:
 
 def _remux_to_mp4(source: Path, target: Path) -> None:
     """Copy every audio and video stream into MP4 without re-encoding."""
-    with av.open(str(source)) as incoming, av.open(str(target), "w", format="mp4") as outgoing:
+    with media_open.open_media(source) as incoming, av.open(str(target), "w", format="mp4") as outgoing:
         mapping = {}
         for stream in incoming.streams:
             if stream.type in ("video", "audio"):
@@ -400,70 +307,6 @@ def _mime(suffix: str) -> str:
     import mimetypes
 
     return mimetypes.types_map.get(suffix.lower(), "application/octet-stream")
-
-
-def _transcript(subtitle_path: Path | None) -> tuple[str | None, str | None]:
-    """The timed lines of a WebVTT track, or why there are none."""
-    if subtitle_path is None or not subtitle_path.is_file():
-        return None, "the post has no publisher captions in WebVTT"
-    cues = [
-        b
-        for b in webvtt.parse_fragment(subtitle_path.read_bytes())
-        if isinstance(b, webvtt.CueBlock)
-    ]
-    lines = semantic_segments.render_timed_lines(semantic_segments.without_held_lines([
-        (cue.start / _CUE_CLOCK_HZ, cue.end / _CUE_CLOCK_HZ, " ".join(clean_html(cue.text).split()), None)
-        for cue in cues
-    ]))
-    if not lines:
-        return None, "the caption track holds no text"
-    if len(lines) > client_artifacts.MAX_TRANSCRIPTION_CHARS:
-        return (
-            None,
-            f"the captions are over {client_artifacts.MAX_TRANSCRIPTION_CHARS:,} characters",
-        )
-    return lines, None
-
-
-def _line(value: object) -> str | None:
-    """One short printable line, or None: the service refuses anything else in a single-line key."""
-    if not isinstance(value, str):
-        return None
-    text = "".join(c if c.isprintable() else " " for c in value)
-    return " ".join(text.split())[:512] or None
-
-
-def _link_record(
-    raw: dict[str, Any], key: str, provider_id: str, page_url: str, notes: list[str]
-) -> dict[str, str]:
-    published = None
-    if isinstance(raw.get("upload_date"), str) and len(raw["upload_date"]) == 8:
-        with contextlib.suppress(ValueError):
-            published = dt.datetime.strptime(raw["upload_date"], "%Y%m%d").date().isoformat()
-    if published is None and isinstance(raw.get("timestamp"), int | float):
-        try:
-            published = dt.datetime.fromtimestamp(raw["timestamp"], dt.UTC).date().isoformat()
-        except (
-            ValueError,
-            OverflowError,
-            OSError,
-        ):  # a hostile or garbage time (nan, 1e30) is no date
-            notes.append("the post's publish time is not a valid date and was left out")
-    record = {
-        "provider": key,
-        "provider_id": provider_id,
-        "url": page_url,
-        "published": published,
-        "uploader": _line(raw.get("uploader") or raw.get("channel")),
-        "title": _line(raw.get("title")),
-    }
-    description = raw.get("description")
-    if isinstance(description, str) and description.strip():
-        if len(description.encode("utf-8")) <= guards.MAX_TEXT_CONTENT_BYTES:
-            record["description"] = description
-        else:
-            notes.append("the post description is over the service's text limit and was left out")
-    return link_record.validate({k: v for k, v in record.items() if v})
 
 
 # --- The run ------------------------------------------------------------------------------------------------
@@ -509,7 +352,7 @@ class _Refused(LinkSaveError):
         reason = reason.removesuffix(serving_vault.FAILED_WRITE_RULE).strip()
         reason = reason.removesuffix(agent_refusal.NOTHING_SAVED).strip()
         # The reply comes from whichever service the command reached, so it prints as one line with no terminal control.
-        self.reason = (_line(reason[:400]) or "").rstrip(".") or "it gave no reason"
+        self.reason = (link_resolver.line(reason[:400]) or "").rstrip(".") or "it gave no reason"
         found = detail.get("primary")
         if isinstance(found, dict):
             # A read-only vault names the one that takes writes; the person can point the command there. The service's
@@ -550,7 +393,7 @@ def _unconfirmed(what: str, stored: dict[str, Any]) -> LinkSaveError:
 
 def _title_for(url: str) -> str:
     parts = urlsplit(url)
-    return _line(f"Link {parts.hostname}{parts.path}".rstrip("/")) or "Saved link"
+    return link_resolver.line(f"Link {parts.hostname}{parts.path}".rstrip("/")) or "Saved link"
 
 
 async def run(
@@ -636,7 +479,7 @@ async def _save_original(
         ):
             try:
                 raw = await asyncio.to_thread(
-                    _run_with_timeout, lambda: _resolve(link, key, cookies), RESOLVE_TIMEOUT_SECONDS
+                    _run_with_timeout, lambda: link_resolver.resolve(link, key, cookies), RESOLVE_TIMEOUT_SECONDS
                 )
             except LinkSaveError:
                 raise
@@ -665,7 +508,7 @@ async def _save_original(
                 "source_kind": link_providers.source_kind(key),
                 # Any run that fetched these cached bytes with a login protects the Source that keeps them.
                 "used_login": (directory / _LOGIN_MARKER).exists(),
-                "record": _link_record(
+                "record": link_resolver.link_record(
                     raw, key, provider_id or str(raw.get("id")), canonical, notes
                 ),
                 "sha256": sha256,
@@ -1206,7 +1049,7 @@ def _file_link_record(metadata: dict[str, Any] | None, tie: _FileTie, notes: lis
     if tie.provider_id is None or tie.key is None:
         return None
     try:
-        return _link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
+        return link_resolver.link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
     except ValueError as error:
         detail = str(error).removeprefix("INVALID_LINK_RECORD: ")
         # The metadata's other values are cleaned to what the record takes, so only the id or the address can be
@@ -1254,7 +1097,7 @@ async def _save_local_file(
         if protect:
             options["raw_protection"] = True
         arguments: dict[str, Any] = {
-            "title": _line((metadata or {}).get("title")) or _line(path.stem) or _title_for(tie.address),
+            "title": link_resolver.line((metadata or {}).get("title")) or link_resolver.line(path.stem) or _title_for(tie.address),
             "source_kind": kind,
             "files": [handle["file"]],
             "detail": "full",

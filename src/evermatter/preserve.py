@@ -412,6 +412,11 @@ def _sidecar_path(artifact: Path, *, protected: bool) -> Path:
     return artifact.with_name(_sidecar_name(artifact.name, protected=protected))
 
 
+def sidecar_page(artifact: Path, *, protected: bool) -> Path:
+    """The page that `preserve` writes beside `artifact`, for a caller that looks for the page of a file it filed."""
+    return _sidecar_path(artifact, protected=protected)
+
+
 def _taken_companion_reason(
     vault_root: Path, folder: Path, filename: str, companion: Path, protected: bool,
 ) -> str:
@@ -2032,9 +2037,22 @@ def extracted_text(content: str, *, lowered: bool = False) -> str:
     return "" if bounds is None else content[bounds[0] : bounds[1]]
 
 
+def extracted_heading_at(content: str, *, lowered: bool = False) -> int:
+    """Where the `## Extracted text` line starts in `content`, or -1; `lowered` matches a lower-cased copy.
+
+    Only a heading that opens a line counts. A title or an uploader's name is a site's own words, and the frontmatter
+    and the link block hold them before this section, so a match in mid-line would write the text into those.
+    """
+    heading = _EXTRACTED_HEADING.lower() if lowered else _EXTRACTED_HEADING
+    if content.startswith(heading):
+        return 0
+    at = content.find("\n" + heading)
+    return at if at == -1 else at + 1
+
+
 def extracted_text_bounds(content: str, *, lowered: bool = False) -> tuple[int, int] | None:
     """Where `extracted_text` stands in `content`, which holds LF line endings; None when it has no such section."""
-    heading = content.find(_EXTRACTED_HEADING.lower() if lowered else _EXTRACTED_HEADING)
+    heading = extracted_heading_at(content, lowered=lowered)
     if heading == -1:
         return None
     start = heading + len(_EXTRACTED_HEADING)
@@ -2055,7 +2073,7 @@ def machine_text_span(content: str) -> tuple[int, int]:
     nothing proves who owns what follows, so the span is the whole content.
     `content` holds LF line endings, as `parse_frontmatter` of a read page leaves it.
     """
-    heading = content.find(_EXTRACTED_HEADING)
+    heading = extracted_heading_at(content)
     if heading == -1:
         return 0, 0
     start = heading + len(_EXTRACTED_HEADING)
@@ -2073,7 +2091,7 @@ def map_extracted_text(content: str, rewrite: Callable[[str], str]) -> str:
     """
     newline = document_newline(content)
     text = with_newline(content, "\n")
-    heading = text.find(_EXTRACTED_HEADING)
+    heading = extracted_heading_at(text)
     if heading == -1:
         return content
     start = heading + len(_EXTRACTED_HEADING)
@@ -2108,7 +2126,7 @@ def render_sidecar_renamed(
 def low_confidence_text(content: str) -> str:
     """The words under `## Low-confidence OCR`, or an empty string when the sidecar has none."""
     content = with_newline(content, "\n")
-    heading = content.find(_EXTRACTED_HEADING)
+    heading = extracted_heading_at(content)
     if heading == -1:
         return ""
     start = heading + len(_EXTRACTED_HEADING)
@@ -2130,7 +2148,7 @@ def without_low_confidence_ocr(content: str) -> str:
     if SIDECAR_LOW_CONFIDENCE_SENTINEL not in content:
         return content
     text = with_newline(content, "\n")
-    heading = text.find(_EXTRACTED_HEADING)
+    heading = extracted_heading_at(text)
     if heading == -1:
         return content
     start = heading + len(_EXTRACTED_HEADING)
@@ -2143,7 +2161,7 @@ def without_low_confidence_ocr(content: str) -> str:
 
 def _has_ambiguous_legacy_preserved_notes(content: str) -> bool:
     """Whether a nonempty legacy notes block lacks an ownership boundary."""
-    heading = content.find(_EXTRACTED_HEADING)
+    heading = extracted_heading_at(content)
     if heading == -1:
         return False
     start = heading + len(_EXTRACTED_HEADING)
@@ -3121,7 +3139,7 @@ def _set_extracted_text(content: str, text: str, low_confidence: str = "") -> st
     block = f"{_EXTRACTED_HEADING}\n\n{text}\n"
     if low_confidence:
         block += "\n" + low_confidence_block(low_confidence)
-    idx = content.find(_EXTRACTED_HEADING)
+    idx = extracted_heading_at(content)
     if idx == -1:
         return content.rstrip("\n") + "\n\n" + block
     start = idx + len(_EXTRACTED_HEADING)

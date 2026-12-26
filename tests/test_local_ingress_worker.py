@@ -305,22 +305,25 @@ async def test_a_bound_remote_owner_binding_never_relabels_a_local_token(
 
 @pytest.mark.anyio
 async def test_a_no_auth_managed_worker_resolves_the_same_owner_local(
-    loopback_worker: _Harness,
+    loopback_worker: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", "test-only-key")
     token, _ = await _issue_local(loopback_worker)
     async with _doors(loopback_worker) as doors:
         local = _seen(await _post_mcp(doors.local, token))
         missing = await _post_mcp(doors.local, None, 2)
-        # Unstamped, the loopback worker is exactly today's open local server:
-        # the same token is just a bearer there, never the local owner.
-        unchanged = _seen(await _post_mcp(doors.public, token, 3))
+        # Unstamped, the loopback worker is the local server without sign-in: only the service's
+        # own key names a caller there, and never the local owner.
+        refused = (await _post_mcp(doors.public, token, 3)).json()["result"]
+        keyed = _seen(await _post_mcp(doors.public, "test-only-key", 4))
 
     assert local["principal_kind"] == "owner-local"
     assert local["issuer_family"] == "mcp-local"
     assert missing.status_code == 401
-    assert unchanged["principal_kind"] == "principal"
-    assert unchanged["local_owner"] is False
-    assert unchanged["grant_client"] is None
+    assert refused["isError"] is True, refused
+    assert keyed["principal_kind"] == "principal"
+    assert keyed["local_owner"] is False
+    assert keyed["grant_client"] is None
 
 
 def test_claims_copied_from_a_local_token_are_not_the_local_owner(

@@ -191,6 +191,8 @@ def _scan_picture(vault_root: Path, clip_index: Any, page: str) -> bool:
 
     binary = vault_root / page
     is_video = extract.media_type_for(binary) == "video"
+    if not is_video and media_processing.picture_waits(vault_root, binary):
+        return False  # not recorded as scanned, so the backfill of a start with a newer decoder takes it
     times = clip_index.frame_timestamps(page) if is_video else None
     try:
         before = media_processing.held_path(vault_root, binary).stat()
