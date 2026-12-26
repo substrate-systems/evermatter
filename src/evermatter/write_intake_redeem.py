@@ -87,7 +87,7 @@ class Running:
     effect: WriteEffect | None = None
     #: The files that a call which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
     already_stored: int | None = None
-    #: Whether the reply names input that the vault does not hold (`mutation_terminal.input_not_recorded`).
+    #: Whether the reply names input that the vault does not hold (`mutation_terminal.left_input_out`).
     left_out: bool = False
     #: The bytes of the files that the merged call stored or found stored (`write_intake_pins.stored_contents`).
     stored: frozenset[str] = frozenset()
@@ -778,13 +778,18 @@ def _resent_step(title: Any, *, partly: bool) -> str:
 
 
 def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any] | None:
-    """The failure of a save that landed without all of its input, else None: rows or files it did not apply, or a
-    text or field of a file that was there already (`mutation_terminal.input_not_recorded`)."""
-    from . import write_intake
-    from .mutation_terminal import input_not_recorded, not_recorded_step
+    """The failure of a save that landed without all of its input, else None: rows or files it did not apply, a text
+    or field of a file that was there already, or a relation of a new page (`mutation_terminal.left_input_out`)."""
+    from . import relation_barrier, write_intake
+    from .mutation_terminal import input_not_recorded, not_recorded_step, relations_not_saved
 
     if (unapplied := write_intake._incomplete_save(arguments, result)) is not None:  # noqa: SLF001 - the drainer's own
         return unapplied
+    if edges := relations_not_saved(result):
+        step = result.get("next_action") or "Read the page, and add each relation that it lacks."
+        return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+                "message": relation_barrier.left_out_outcome(edges, preview=False),
+                "remediation": f"{step} {_closing_step()}"}
     if not (names := input_not_recorded(result)):
         return None
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,

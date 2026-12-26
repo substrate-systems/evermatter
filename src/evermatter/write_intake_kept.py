@@ -1318,7 +1318,8 @@ def _written_key(vault_root: Path, attempt: Attempt,
                 proof = write_intake_relation.recorded(vault_root, leaf, dead_claim=attempt.claim_key is not None)
                 return write_intake_target.key(vault_root, custody, leaf, proof), proof, None
             target = (write_intake_target.key(vault_root, custody, leaf, for_resend=True)
-                      or write_intake_target.first_row_key(custody, leaf))
+                      or write_intake_target.first_row_key(custody, leaf)
+                      or write_intake_target.named_row_key(custody, leaf))
             resolved = guard = None
             if custody.binding is not None:
                 try:
@@ -1358,7 +1359,7 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     a read-only vault, and a call that is no covered save. `settling` reads a committed save's identity to
     settle the rows it answers: a replay runs under the login that sent it, so its commit settles like an inline one.
     """
-    from . import serving_vault, write_intake, write_intake_access
+    from . import held_uploads, serving_vault, write_intake, write_intake_access
     from .commands import save_custody
     from .governance import principal as principal_module
     from .governance.egress import is_vault_root
@@ -1372,10 +1373,6 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
     principal = write_intake.principal_record(principal_module.current_principal())
     if principal is None or not write_intake_access.scopes(principal):
         return None
-    if isinstance(leaf.get("upload"), Mapping):
-        # A save's `upload={path}` only issues a send ticket and the save runs when the file arrives, so a refused
-        # call has no input to redeem. imports.file's `upload` is a token string and stays a covered input.
-        return None
     custody = save_custody(command, leaf)
     if custody is None:
         return None
@@ -1383,6 +1380,12 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any], *, settling:
         form, stored, tool = _stored_call(command, leaf)
     except ValueError:
         # An edit the surface cannot read is no save to keep: the leaf refuses it with its own error.
+        return None
+    if isinstance(leaf.get("upload"), Mapping) and not any(
+            (leaf.get(name) or stored.get(name)) for name in ("content", "text", "files", *held_uploads.UPLOAD_EXCLUDED_FIELDS)):
+        # A save's `upload={path}` only issues a send ticket and the save runs when the file arrives, so a refused
+        # call has no input to redeem. One that also holds a text or files is refused for both, and they are kept.
+        # imports.file's `upload` is a token string and stays a covered input.
         return None
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
@@ -1647,16 +1650,17 @@ def forget_later_save(conn: sqlite3.Connection, seq: int) -> None:
 
 
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
-                  result: Mapping[str, Any] | None = None, *, already_stored: int | None = None) -> str | None:
+                  result: Mapping[str, Any] | None = None, *, already_stored: int | None = None,
+                  landed_at: float | None = None, receipt: str | None = None) -> str | None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
 
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
     since the save it would redeem has landed. A queued failure of the same call closes the same way, whichever login
-    of the registration sent it, when the caller may read stored details. Other `kept` or `not_landed` rows of the
-    same scope and target are superseded. They keep their arguments and stay redeemable, and leave the agent's open
-    saves. A queued save of the same scope and target that failed with nothing committed is marked `later_save_at`:
-    it stays failed and listed, and its entry names the later save. Each lookup is an indexed seek, and only a hit
-    takes the write. A miss leaves the row open for the owner.
+    of the registration sent it, when the caller may read stored details. Another `kept` or `not_landed` row of the
+    same scope and target is superseded when this save holds each of its values (`_stands_for`). It keeps its arguments
+    and stays redeemable, and leaves the agent's open saves. A queued save of the same scope and target that failed
+    with nothing committed is marked `later_save_at`: it stays failed and listed, and its entry names the later save.
+    Each lookup is an indexed seek, and only a hit takes the write. A miss leaves the row open for the owner.
 
     An unknown save of the same call closes the same way, and an unknown save of any scope whose target this save
     wrote becomes read-first. Returns the title for the second-copy sentence ("" names the target) when a closed
@@ -1664,10 +1668,14 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
 
     `already_stored`: the save wrote nothing, because the vault held that many files of it already. When these are all
     its files, it settles the rows of the same call and the rows whose files are among them, and no other.
+
+    `landed_at` is when the save landed, or `receipt` names the queued save that knows it. A row that was refused
+    later is about another save, so it stays. An unknown outcome of the same call is answered whenever it was kept:
+    the landing itself can have lost its reply.
     """
     context: dict[str, Any] = {}
     try:
-        return _settle_resend(Path(vault_root), command, leaf, result, context, already_stored)
+        return _settle_resend(Path(vault_root), command, leaf, result, context, already_stored, landed_at, receipt)
     except Exception:  # noqa: BLE001 - settling never changes the save that committed
         command_name = getattr(command, "name", str(command))
         intake_ids = ",".join(context.get("intake_ids", ())) or "unknown"
@@ -1677,9 +1685,9 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
 
 
 def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: str, scope: str,
-                    registration: tuple[str, str] | None) -> list[tuple[str, str, bool]]:
+                    registration: tuple[str, str] | None, landed_at: float) -> list[tuple[str, str, bool]]:
     """The queued failures of the registration whose own call is `leaf`, as (id, scope of the login that sent it,
-    whether its effect is unknown).
+    whether its effect is unknown). One that was refused after `landed_at` is about another save.
 
     A call is its command with its arguments: matching the arguments' digest alone would let a resend under one
     command close another command's failure that carried the same arguments. The command filters inside the
@@ -1700,16 +1708,16 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
             f"{write_intake_access.unresolved_effect_sql()} AS unresolved FROM intake "
             f"INDEXED BY {_FAILED_CALL_INDEX} WHERE resend_digest = ? AND command = ? "
             # A literal state, not a parameter: SQLite uses a partial index only for its own predicate.
-            f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL) "
+            f"AND state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
+            f"AND (updated_at <= ? OR {write_intake_access.unresolved_effect_sql()})) "
             "WHERE scope >= ? AND scope < ? LIMIT ?",
-            (digest(leaf), command, low, high, _SUPERSEDE_LIMIT),
+            (digest(leaf), command, landed_at, low, high, _SUPERSEDE_LIMIT),
         )
     ]
 
 
 def _replaced(conn: sqlite3.Connection, vault_root: Path, index: str, same_target: str, values: tuple[Any, ...],
-              own_call: tuple[str, str], custody: Any, leaf: Mapping[str, Any],
-              wrote: bool) -> tuple[list[str], list[str]]:
+              own_call: tuple[str, str], leaf: Mapping[str, Any], wrote: bool) -> tuple[list[str], list[str]]:
     """The ids of the open kept rows of its target that the landed save `leaf` replaces, and of those that it saves.
 
     A row of the same call is replaced. Any other row is replaced by `_stands_for`. A row that holds files is saved
@@ -1732,13 +1740,12 @@ def _replaced(conn: sqlite3.Connection, vault_root: Path, index: str, same_targe
             replaced.append(row["id"])
             continue
         holds_files = bool(write_intake_pins.pinned_ids(row["file_states"]))
-        if (wrote or holds_files) and _stands_for(conn, vault_root, row, custody, leaf):
+        if (wrote or holds_files) and _stands_for(conn, vault_root, row, leaf):
             (saved if holds_files else replaced).append(row["id"])
     return replaced, saved
 
 
-def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, custody: Any,
-                leaf: Mapping[str, Any]) -> bool:
+def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, leaf: Mapping[str, Any]) -> bool:
     """Whether a landed save of the row's command and target leaves the row nothing to save.
 
     One rule decides for every command, tool and file route: the landed save holds everything that the row would have
@@ -1761,12 +1768,14 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, cu
     kept_custody = None if command is None or kept_leaf is None else commands.save_custody(command, kept_leaf)
     if kept_custody is None:
         return False
-    beside: list[tuple[str, Any]] = []
     if tool in TOOLS:
         # The landed call holds the tool's own translation, which spells the links and the reviewed decision another way.
         reached, translated = _translated(TOOLS[tool], arguments)
         kept_leaf = translated if translated is not None and reached == row["command"] else kept_leaf
         beside = _left_out(TOOLS[tool], arguments, kept_leaf)
+        if beside.keys() & kept_leaf.keys():
+            return False  # it gave one name two values, and no save holds both
+        kept_leaf = {**kept_leaf, **beside}
     if files:
         landed = write_intake_pins.stored_contents()
         if not write_intake_pins.all_bytes(files) <= write_intake_pins.all_bytes(landed):
@@ -1775,37 +1784,22 @@ def _stands_for(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, cu
         kept_leaf = write_intake_pins.by_contents(kept_leaf, files, declared)
         leaf = write_intake_pins.with_no_more_files(
             write_intake_pins.by_contents(leaf, landed, declared), kept_leaf, declared)
-    params = {param.name for param in command.params}
-    beside.extend((name, value) for name, value in kept_leaf.items() if name not in params)
-    kept_leaf = {name: value for name, value in kept_leaf.items() if name in params}
     refused = (write_intake_refused.of_code(row["error_code"]) if row["refused_arguments"] is None
                else frozenset(json.loads(row["refused_arguments"])))
-    return (write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf, refused)
-            and write_intake_carried.holds_beside(leaf, beside, kept_custody, _field_names()))
+    return write_intake_carried.carries(kept_custody, leaf, kept_leaf, refused)
 
 
-def _left_out(surface: Any, arguments: Mapping[str, Any], leaf: Mapping[str, Any]) -> list[tuple[str, Any]]:
+def _left_out(surface: Any, arguments: Mapping[str, Any], leaf: Mapping[str, Any]) -> dict[str, Any]:
     """The values of a kept typed call that its grouped call `leaf` lost: fields that its action does not take, names
     that the tool does not have, and names in its bag that a field of the tool or the server sets."""
     left = {name: value for name, value in arguments.items() if name not in surface.model.model_fields}
     if surface.reads is not None:
         reading = surface.reads(arguments)
-        return list({**left, **(reading[2] if reading is not None else {})}.items())
+        return {**left, **(reading[2] if reading is not None else {})}
     route = surface.selected_route(arguments)
     bag = arguments.get(route.bag) if route is not None and route.bag else None
-    unread = (*left.items(), *(bag.items() if isinstance(bag, Mapping) else ()))
-    return [(name, value) for name, value in unread if name not in leaf or leaf[name] != value]
-
-
-def _field_names() -> frozenset[str]:
-    """Every name that a typed tool, a grouped command or an edit of a page has for a value."""
-    from . import commands
-    from .edit_operations import OPERATION_MODELS
-    from .public_tools import TOOLS
-
-    models = (*(tool.model for tool in TOOLS.values()), *OPERATION_MODELS.values())
-    return frozenset(name for model in models for name in model.model_fields).union(
-        param.name for command in commands.product_commands_for("mcp") for param in command.params)
+    unread = {**(bag if isinstance(bag, Mapping) else {}), **left}
+    return {name: value for name, value in unread.items() if name not in leaf or leaf[name] != value}
 
 
 #: A kept row whose call takes a claim when it is sent again, also one that a later save replaced. A row that holds
@@ -1950,9 +1944,19 @@ def _close_as_landed(conn: sqlite3.Connection, intake_id: str, where: str,
     return write_intake_pins.drop(conn, intake_id) if changed else None
 
 
+def _finished_at(vault_root: Path, receipt: str, deadline: float) -> float:
+    """When the queued save that `receipt` names landed; 0.0 where nothing says it, so no row counts as older."""
+    from . import write_intake
+
+    with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
+        row = conn.execute("SELECT finished_at FROM intake WHERE id = ?", (receipt.removeprefix(write_intake.REF_PREFIX),)).fetchone()
+    return row["finished_at"] or 0.0 if row is not None else 0.0
+
+
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                    result: Mapping[str, Any] | None, context: dict[str, Any] | None = None,
-                   already_stored: int | None = None) -> str | None:
+                   already_stored: int | None = None, landed_at: float | None = None,
+                   receipt: str | None = None) -> str | None:
     from . import write_intake, write_intake_access, write_intake_pins, write_intake_target
     from .commands import save_custody
     from .governance import principal as principal_module
@@ -1969,21 +1973,25 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             leaf, write_intake_pins.parameters(command.name, "leaf", None))):
         return None  # the reply does not account for every file that the call sent
     argument_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
+    deadline = time.monotonic() + WRITE_BOUND_SECONDS
+    if landed_at is None:
+        landed_at = _finished_at(vault_root, receipt, deadline) if receipt is not None else time.time()
     # The open kept rows of the same call: a definite refusal, or a save whose outcome is unknown (decision 6).
     where = ("scope = ? AND command = ? AND argument_digest = ? AND state IN (?, ?) AND superseded_at IS NULL "
-             f"AND kept_custody = 1 AND (state = '{KEPT}' OR error_code IS '{OUTCOME_UNKNOWN}')")
-    values = (captured.scope, captured.command, argument_digest, KEPT, write_intake.FAILED)
+             f"AND kept_custody = 1 AND (state = '{KEPT}' AND updated_at <= ? OR error_code IS '{OUTCOME_UNKNOWN}')")
+    values = (captured.scope, captured.command, argument_digest, KEPT, write_intake.FAILED, landed_at)
     custody = save_custody(command, leaf)
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
     open_target = ("state IN (?, ?) AND scope = ? AND superseded_at IS NULL AND kept_custody = 1 "
-                   f"AND {_resendable_target_sql()} = 1")
-    open_values = (KEPT, write_intake.FAILED, captured.scope)
+                   f"AND {_resendable_target_sql()} = 1 AND updated_at <= ?")
+    open_values = (KEPT, write_intake.FAILED, captured.scope, landed_at)
     own_call = (captured.command, argument_digest)
-    first_row = None if custody is None else write_intake_target.first_row_key(custody, leaf)
+    keys = [target] if custody is None else [target, write_intake_target.first_row_key(custody, leaf),
+                                             write_intake_target.named_row_key(custody, leaf)]
     # The lookups of the open kept rows with this save's target: each its index, its condition and its values.
     lookups = [("intake_kept_target", f"target_collection = ? AND target_item = ? AND {open_target}",
                 (*found_key, *open_values))
-               for found_key in (target, first_row) if found_key is not None and found_key[1] is not None]
+               for found_key in keys if found_key is not None and found_key[1] is not None]
     if custody is not None and custody.names_a_page and isinstance((page := (result or {}).get("path")), str):
         # A page answers to its title, its path and an id of each of its versions, so a save that names one or a
         # statement of one is found by the page's path too.
@@ -1991,15 +1999,14 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                         "json_extract(resolved_target, '$[0]') = ? AND command = ? AND argument_digest IS NOT NULL "
                         f"AND {open_target}", (page, captured.command, *open_values)))
     answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
-                f"AND {_answerable_failure_sql()}")
-    answered_values = (*(target or ("", "")), captured.scope)
+                f"AND updated_at <= ? AND {_answerable_failure_sql()}")
+    answered_values = (*(target or ("", "")), captured.scope, landed_at)
     # The unknown saves of every scope whose target this save wrote: each becomes read-first from now (decision 3).
     # The seeks lead with the target columns, so leaving the scope out keeps them seeks.
     unresolved = write_intake_access.unresolved_effect_sql()
     kept_unknown = ("target_collection = ? AND target_item = ? AND state = 'failed' AND superseded_at IS NULL "
                     f"AND kept_custody = 1 AND {unresolved}")
     queued_unknown = f"target_collection = ? AND target_item = ? AND state = 'failed' AND kept_custody = 0 AND {unresolved}"
-    deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             found = conn.execute(f"SELECT id, {unresolved} AS unresolved FROM intake INDEXED BY intake_kept_attempt "
@@ -2015,7 +2022,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             # Decided here, so the write transaction reads no stored call. A row that is kept after this read stays open.
             replacing, saved = [], []
             for lookup in lookups:
-                replaced, whole = _replaced(conn, vault_root, *lookup, own_call, custody, leaf, wrote)
+                replaced, whole = _replaced(conn, vault_root, *lookup, own_call, leaf, wrote)
                 saved += whole
                 if replaced:
                     replacing.append((*lookup, replaced))
@@ -2028,7 +2035,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                     (*found_values, captured.command))} - closing)
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
-                                     write_intake_access.registration_range(captured.scope))
+                                     write_intake_access.registration_range(captured.scope), landed_at)
             try:
                 answering = wrote and keyed and conn.execute(
                     f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {answered} LIMIT 1",

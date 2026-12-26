@@ -1,7 +1,7 @@
 """The arguments that a refusal was about, recorded with the kept row of the refused call.
 
-A later save closes the row when it sets every argument that the refused call set to the same value, and only an
-argument that the refusal was about may hold another value (`write_intake_carried`). So each refusal says here what it
+A later save closes the row when it gives every value of the refused call again, and only one that the refusal was
+about may be another value (`write_intake_carried`). So each refusal says here what it
 was about. Nothing is read from its message: an error names its arguments itself, or its code does where the code is
 raised for one argument alone. A refusal that names nothing leaves nothing free to differ.
 """

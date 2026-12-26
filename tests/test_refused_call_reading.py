@@ -11,9 +11,8 @@ from typing import Any, get_args
 
 import pytest
 
-from evermatter import commands, public_tools, write_intake_carried
+from evermatter import commands, public_tools
 from evermatter.cli_ops import OpError
-from evermatter.operation_entries import singleton_custody
 from evermatter.public_surface import _CONTEXT, public_surface
 from evermatter.public_tools import TOOLS
 
@@ -133,25 +132,3 @@ def test_a_preview_and_a_call_that_names_no_save_keep_nothing(tool: str, call: d
     error = _refused(tool, call)
 
     assert error is not None and getattr(error, "kept_leaf", None) is None
-
-
-_CUSTODY = singleton_custody("edit_memory", {})
-_LANDED = {"path": "Ladder", "why": "it changed", "operation": {
-    "kind": "replace_string", "old_string": "dry", "new_string": "The shed is damp.\nThe gate is pine.", "tags": ["done", "wet"]}}
-
-
-@pytest.mark.parametrize(("name", "value", "stands"), [
-    ("tags", ["done"], True), ("tags", ["done", "red"], False), ("tags", [], True), ("heading", "Risks", False),
-    ("replace_all", True, False), ("replace_all", False, True), ("as_of", 0, False),
-    # Only a word under a name that Evermatter does not have says nothing.
-    ("colour", "green", True), ("options", {"colour": "green"}, True), ("options", {"heading": "Risks"}, False),
-    # A text is found wherever it stands, and one that stands nowhere was not saved.
-    ("takeaway", "The gate is pine.", True), ("takeaway", "The gate is oak.", False), ("options", {"notes": ["The gate is oak."]}, False),
-    # The version that a call checked is no value that it saves.
-    ("expected_hash", "abc", True),
-])
-def test_a_value_that_the_command_has_no_argument_for_stands_in_the_later_save(name: str, value: Any, stands: bool) -> None:
-    """Defect: a value under a name that the command does not take was dropped, and the row that held it closed."""
-    known = frozenset({"tags", "heading", "replace_all", "as_of", "expected_hash", "options"})
-
-    assert write_intake_carried.holds_beside(_LANDED, [(name, value)], _CUSTODY, known) is stands

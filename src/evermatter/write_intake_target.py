@@ -118,6 +118,18 @@ def first_row_key(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -
     return f"{FIRST_ROW}{vault.title_key(title)}", _text(sorted([str(name), item[str(name)]] for name in set(map(str, names))))
 
 
+def named_row_key(custody: operation_entries.Custody, leaf: Mapping[str, Any]) -> Key | None:
+    """The key of an add by the name that it gives its collection, and its whole item.
+
+    An add that is refused because no such collection exists has no other key. The same item, added by the same name
+    with `new_collection` or once the collection exists, finds it by this one.
+    """
+    name, item = leaf.get("collection"), leaf.get("item")
+    if custody.effect != "append" or not isinstance(name, str) or not name or not isinstance(item, Mapping):
+        return None
+    return f"{FIRST_ROW}{name}", _text([item, *custody.target_values(leaf)[1:]])
+
+
 def _text(value: Any) -> str | None:
     if value is None:
         return None

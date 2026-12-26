@@ -32,6 +32,7 @@ from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
+    mutation_terminal,
     write_intake,
     write_intake_redeem,
     write_intake_sweep,
@@ -201,6 +202,93 @@ def test_a_save_refused_again_after_an_identical_one_landed_stays_open(
     assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
     assert _redeem(vault, ref)["redeemed"]["state"] == write_intake.APPLIED
     assert _times_written(vault) == 2
+
+
+def _refused_since(vault: Path) -> None:
+    """The kept row is refused once more, after the landing that is about to settle."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET updated_at = updated_at + 3600 WHERE kept_custody = 1")
+
+
+@pytest.mark.parametrize("more", [{}, {"context": "Counted at noon."}], ids=["same-call", "another-call"])
+def test_a_landing_settles_no_refusal_that_came_after_it(vault: Path, managers, more: dict[str, str]) -> None:
+    """Defect: a save that landed, and settled only after the same content had been refused once more, closed the later
+    refusal too. The sweep has always left it open."""
+    _writer, holder = managers
+    ref = _refused(vault, holder)
+    name, sent = SAVES["observation"]
+    command = _command(name)
+
+    def refused_while_it_settles(*args, **kwargs):
+        landed = command.leaf(*args, **kwargs)
+        _refused_since(vault)
+        return landed
+
+    _send(replace(command, leaf=refused_while_it_settles), vault, {**sent, **more})
+
+    row = _row(vault)
+    assert (row["state"], row["superseded_at"], row["arguments"] is not None) == (kept.KEPT, None, True)
+    assert _redeem(vault, ref)["redeemed"]["state"] == write_intake.APPLIED
+    assert _times_written(vault) == 2
+
+
+def test_a_queued_save_settles_no_refusal_that_came_after_it_landed(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A repeated call that gets the receipt of a queued save reports a landing in the past."""
+    _writer, holder = managers
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "1")
+    name, sent = SAVES["observation"]
+    with _Hold(holder, vault):
+        queued = _send(_command(name), vault, sent)["queued_write"]["ref"]
+    _wait_for_state(vault, queued, write_intake.APPLIED)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    _refused(vault, holder, scope="principal:session-b")
+    _refused_since(vault)
+
+    again = _send(_command(name), vault, sent)
+
+    assert again["queued_write"]["ref"] == queued, again
+    assert (_row(vault)["state"], _row(vault)["superseded_at"]) == (kept.KEPT, None)
+
+
+def _person(name: str, **extra: Any) -> dict[str, Any]:
+    return {"operation": "create-entity", "entity_type": "person", "name": name, "summary": f"{name} keeps the harbour.",
+            **extra}
+
+
+@pytest.mark.parametrize("again", [True, False], ids=["sent-again", "redeemed"])
+def test_a_save_that_lands_without_one_of_its_relations_keeps_its_input(vault: Path, managers, again: bool) -> None:
+    """Defect: a new page was saved without a plain link to another person, its reply said so, and the kept row of the
+    same call lost the only copy of that link."""
+    writer, holder = managers
+    connect = _command("connect_memory")
+    _send(connect, vault, _person("Ben Quay"))
+    (ben,) = vault.glob("Knowledge Base/Entities/**/ben-quay.md")
+    sent = _person("Cy Dock", connections=[f"[[{ben.relative_to(vault).with_suffix('').as_posix()}]]"])
+    with _Hold(holder, vault), pytest.raises(OpError) as refused:
+        _send(connect, vault, sent)
+    ref, before = refused.value.kept["ref"], _row(vault)["arguments"]
+    assert "ben-quay" in before
+
+    if again:
+        assert "ben-quay" in str(mutation_terminal.relations_not_saved(_send(connect, vault, sent)))
+    else:
+        reply = _redeem(vault, ref)
+        assert reply["redeemed"]["state"] == write_intake.FAILED, reply
+        error = write_intake.read(vault, ref)["queued_write"]["error"]
+        assert (error["code"], error["committed"]) == ("SAVE_INCOMPLETE", True), error
+        assert "Ben Quay" in error["message"], error
+    assert write_intake_sweep.sweep(vault, writer) == 0
+
+    row = _row(vault)
+    assert (row["state"], row["superseded_at"]) == (kept.KEPT if again else write_intake.FAILED, None)
+    assert row["arguments"] == before
+    if again:
+        with pytest.raises(OpError) as stays:
+            _redeem(vault, ref)
+        assert stays.value.code == "KEPT_SAVE_NEEDS_OWNER"
+    assert len(list(vault.glob("Knowledge Base/Entities/**/cy-dock*.md"))) == 1
 
 
 @pytest.mark.parametrize("then", ["sweep", "redeem"])

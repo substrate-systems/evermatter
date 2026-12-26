@@ -87,6 +87,7 @@ from .mutation_terminal import (
     input_not_recorded,
     is_canonical_terminal,
     is_reused_capture,
+    left_input_out,
     needs_review_terminal,
     project_terminal,
     replayed_terminal,
@@ -356,6 +357,8 @@ class _ResendCommit:
     complete: bool = False
     #: The files that a save which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
     already_stored: int | None = None
+    #: When the save landed. A row that was refused after it is about another save.
+    landed_at: float | None = None
     #: The claim that this call took, or would have taken (`_claim_name`), once the dispatcher has derived it.
     claim: str | None = None
     #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
@@ -5240,7 +5243,7 @@ class IdempotencyStore:
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
         or a commit whose result was lost, "partial" after a save that left parts unapplied or part of its input
-        unrecorded (`input_not_recorded`), "uncommitted" after a known no-write, and "unknown" otherwise. The evidence
+        out (`left_input_out`), "uncommitted" after a known no-write, and "unknown" otherwise. The evidence
         is the stored public reply for "applied" and "partial", the stored refusal for a refused "uncommitted", else
         `None`. An open claim whose owner is gone first takes the retry path's transition (`_abandon_if_dead`). A
         foreground read supplies a timeout and leaves that recovery to the sweep so a reply needs no idempotency
@@ -5310,7 +5313,7 @@ class IdempotencyStore:
                     return "applied", None
             else:
                 effect = _write_effect(stored)
-                if effect is WriteEffect.COMPLETE and not input_not_recorded(stored):
+                if effect is WriteEffect.COMPLETE and not left_input_out(stored):
                     return "applied", project_terminal(stored)
                 if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
                     return "partial", project_terminal(stored)
@@ -9686,10 +9689,16 @@ class LeaseManager:
         # projection.
         effect = _write_effect(stored_result)
         already_stored = files_already_stored(stored_result) if effect is WriteEffect.NO_WRITE else None
-        left_out = bool(input_not_recorded(stored_result))
+        left_out = left_input_out(stored_result)
         if resend_commit is not None:
             # A kept save closes only with its whole input: a text that the reply does not account for stays with it.
             resend_commit.complete = effect is WriteEffect.COMPLETE and not left_out
+            if isinstance(stored_result, Mapping) and stored_result.get("replayed") is True:
+                # The save landed when its claim says so. Without that time, only the sweep settles its rows.
+                standing = self.idempotency.landed([resend_commit.claim]) if resend_commit.claim else {}
+                resend_commit.landed_at = standing[resend_commit.claim][0] if resend_commit.claim in standing else 0.0
+            else:
+                resend_commit.landed_at = time.time()
             resend_commit.already_stored = already_stored
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
@@ -11640,7 +11649,7 @@ def _busy_write_intake(
                 and queued.get("status") == write_intake.COMMITTED
                 and result.get("committed", True) is True
                 and unapplied_projection(result.get("unapplied")) is None
-                and not input_not_recorded(result)
+                and not left_input_out(result)
             )
             if committed and not says_what_it_left_out(result):
                 # A save that never answers from an earlier copy left nothing out.
@@ -11649,7 +11658,9 @@ def _busy_write_intake(
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
                                                      result if isinstance(result, Mapping) else None,
-                                                     already_stored=None if committed else proof.already_stored)
+                                                     already_stored=None if committed else proof.already_stored,
+                                                     landed_at=proof.landed_at,
+                                                     receipt=queued.get("ref") if isinstance(queued, Mapping) else None)
             if proof.second_copy is None:
                 proof.second_copy = closed
         if committed and proof.second_copy is not None and isinstance(result, Mapping):

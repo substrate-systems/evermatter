@@ -1,9 +1,10 @@
 """A refused save leaves the save notice only when a later save holds everything that it would have saved.
 
-OpenSpec keep-every-write-attempt, decision 15. One rule decides for every tool: the later save sets each argument that
-the refused one sets to the same value. Only an argument that the refusal was about may hold a correction of its value,
-and a place in a page never. `test_write_intake_one_rule` tries that rule on every argument of every command. The cases
-here go through the typed tools, because each tool spells its arguments, its refusals and its target in its own way.
+OpenSpec keep-every-write-attempt, decision 15. One rule decides for every tool: the later save gives each value of the
+refused one under the same name, as an equal JSON value. Only the one value that the refusal was about may be another
+one, and a place in a page never. Nothing recognises a rewording. `test_write_intake_one_rule` tries that rule on every
+argument of every command. The cases here go through the typed tools, because each tool spells its arguments, its
+refusals and its target in its own way.
 """
 
 from __future__ import annotations
@@ -35,8 +36,8 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 
-#: An option that no tool has, so the call is refused for nothing that it would have saved.
-_UNKNOWN = {"options": {"colour": "green"}}
+#: A reply that no tool gives, so the call is refused for nothing that it would have saved.
+_REFUSED = {"detail": "no such detail"}
 _ALONE = {"unlinked_reason": "a page of its own"}
 #: A page with two places for every kind of edit.
 _PLACES = """# Ladder
@@ -111,11 +112,11 @@ def test_a_refused_create_is_replaced_by_its_own_text_and_not_by_its_title(clien
         return {"title": title, "content": text, "why": "keep it", "source_kind": "receipt"}
 
     roof, gate = note("Roof", "The roof leaks."), note("Gate", "The gate is oak.")
-    assert client.lists("INVALID_ARGUMENT", "create_note", {**roof, "kind": "no such kind"}, note("Roof", "It is slate."))
-    assert not client.lists("INVALID_ARGUMENT", "create_note", {**gate, "kind": "no such kind"}, gate)
+    assert client.lists("INVALID_ARGUMENT", "create_note", {**roof, **_REFUSED}, note("Roof", "It is slate."))
+    assert not client.lists("INVALID_ARGUMENT", "create_note", {**gate, **_REFUSED}, gate)
     ferry, kiosk = source("Ferry", "Paid 12 at the pier."), source("Kiosk", "Paid 40 at the kiosk.")
-    assert client.lists("INVALID_ARGUMENT", "save_source", {**ferry, **_UNKNOWN}, source("Ferry", "Paid 9 on board."))
-    assert not client.lists("INVALID_ARGUMENT", "save_source", {**kiosk, **_UNKNOWN}, kiosk)
+    assert client.lists("INVALID_ARGUMENT", "save_source", {**ferry, **_REFUSED}, source("Ferry", "Paid 9 on board."))
+    assert not client.lists("INVALID_ARGUMENT", "save_source", {**kiosk, **_REFUSED}, kiosk)
 
 
 def test_a_text_that_was_refused_is_replaced_by_its_repair_and_not_by_another_text(client: _Client) -> None:
@@ -141,53 +142,58 @@ _FIRST = "- [fact] The {} is new."
 _LINKED = f"- supports [[{_OTHER}]]"
 
 
+def _statements(title: str, fact: str, link: str, *more: str, first: str = _FIRST) -> dict:
+    """A note in which a second statement and a second relation stand, so a refusal is about the one that a case names."""
+    return {"title": title, "content": "\n\n".join((
+        f"# {title}", "## Observations", f"{first}\n{fact}".replace("{}", title.lower()),
+        "## Relations", "\n".join(dict.fromkeys((_LINKED, link))), *more))}
+
+
+@pytest.mark.parametrize(("code", "fact", "link", "corrected_fact", "corrected_link"), [
+    ("MALFORMED_RELATION", "- [fact] The {} is oak.", f"- supports {_HUB}",
+     "- [fact] The {} is oak.", f"- supports [[{_HUB}]]"),
+    ("MISSING_SEMANTIC_UNIT", "The {} is oak.", _LINKED, "- [fact] The {} is oak.", _LINKED),
+], ids=["link", "missing-unit"])
+def test_a_text_with_its_missing_markup_added_closes_and_a_changed_line_does_not(
+    client: _Client, code: str, fact: str, link: str, corrected_fact: str, corrected_link: str,
+) -> None:
+    """The refusals of a text are about its markup, so an agent sends the same lines with a bullet, a label or link
+    brackets added. A line that says something else is another line, wherever it stands."""
+    first = _FIRST.removeprefix("- [fact] ") if code == "MISSING_SEMANTIC_UNIT" else _FIRST
+    assert not client.lists(code, "create_note", _statements("Gate", fact, link, first=first),
+                            _statements("Gate", corrected_fact, corrected_link))
+    refused = _statements("Shed", fact, link, f"Oda likes [[{_OTHER}]]", first=first)
+    assert client.lists(code, "create_note", refused, _statements(
+        "Shed", corrected_fact.replace("oak", "elm"), corrected_link, f"Oda likes [[{_OTHER}]]"))
+    refused = _statements("Barn", fact, link, f"Oda likes [[{_OTHER}]]", first=first)
+    assert client.lists(code, "create_note", refused, _statements(
+        "Barn", corrected_fact, corrected_link, f"Oda hates [[{_OTHER}]]"))
+
+
 @pytest.mark.parametrize(("code", "fact", "link", "corrected_fact", "corrected_link"), [
     ("PLAIN_LINK_REFUSED", "- [fact] The {} is oak.", f"- links_to [[{_HUB}]]",
      "- [fact] The {} is oak.", f"- supports [[{_HUB}]]"),
-    ("MALFORMED_RELATION", "- [fact] The {} is oak.", f"- supports {_HUB}",
-     "- [fact] The {} is oak.", f"- supports [[{_HUB}]]"),
     ("INVALID_COMPACT_CATEGORY", "- [config/rule] The {} is oak.", _LINKED, "- [fact] The {} is oak.", _LINKED),
-    ("MISSING_SEMANTIC_UNIT", "The {} is oak.", _LINKED, "- [fact] The {} is oak.", _LINKED),
-], ids=["relation-name", "link", "label", "missing-unit"])
-def test_a_text_with_its_refused_markup_corrected_closes_and_a_reworded_line_does_not(
+], ids=["relation-name", "label"])
+def test_a_text_that_gives_a_line_another_name_or_label_leaves_the_refused_one_listed(
     client: _Client, code: str, fact: str, link: str, corrected_fact: str, corrected_link: str,
 ) -> None:
-    """The refusals of a text are about its markup, so an agent sends the same lines in another markup."""
-    def note(title: str, fact: str, link: str) -> dict:
-        # A second statement and a second relation stand, so the refusal is about the one that the case names.
-        first = "The {} is new." if code == "MISSING_SEMANTIC_UNIT" and fact.startswith("The") else _FIRST
-        return {"title": title, "content": "\n\n".join((
-            f"# {title}", "## Observations", f"{first}\n{fact}".replace("{}", title.lower()),
-            "## Relations", "\n".join(dict.fromkeys((_LINKED, link)))))}
-
-    refused, corrected = (fact, link), (corrected_fact, corrected_link)
-    assert not client.lists(code, "create_note", note("Gate", *refused), note("Gate", *corrected))
-    reworded = corrected_fact.replace("oak", "elm")
-    assert client.lists(code, "create_note", note("Shed", *refused), note("Shed", reworded, corrected_link))
-    if link == corrected_link:
-        # The refusal was about the label or the missing unit, so the link has to say what it said.
-        barn = note("Barn", *corrected)
-        renamed = {**barn, "content": barn["content"].replace("- supports", "- refines")}
-        assert client.lists(code, "create_note", note("Barn", *refused), renamed)
-    else:
-        # The refusal was about the name of a relation, and a word inside a sentence is none.
-        said = note("Barn", *refused), note("Barn", *corrected)
-        likes, hates = ({**call, "content": f"{call['content']}\n\nOda {word} [[{_OTHER}]]"}
-                        for call, word in zip(said, ("likes", "hates"), strict=True))
-        assert client.lists(code, "create_note", likes, hates)
+    """Nothing tells a corrected name from one that says something else, so the row stays for its redeem or a dismissal."""
+    assert client.lists(code, "create_note", _statements("Gate", fact, link),
+                        _statements("Gate", corrected_fact, corrected_link))
 
 
 def test_a_text_too_long_to_compare_closes_only_with_an_equal_one(client: _Client, monkeypatch) -> None:
     """The save that lands waits for the comparison, so its size is bounded. In doubt the row stays."""
     def note(title: str, label: str, **more) -> dict:
-        return {"title": title, "content": f"# {title}\n\n## Observations\n\n- [{label}] The {title} is oak.\n",
+        return {"title": title, "content": f"# {title}\n\n## Observations\n\n{label}The {title} is oak.\n",
                 **_ALONE, **more}
 
-    code = "MISSING_SEMANTIC_UNIT"
-    assert not client.lists(code, "create_note", note("Gate", "config/rule"), note("Gate", "fact"))
+    code, label = "MISSING_SEMANTIC_UNIT", "- [fact] "
+    assert not client.lists(code, "create_note", note("Gate", ""), note("Gate", label))
     monkeypatch.setattr(write_intake_carried, "LONGEST_COMPARED", 20)
-    assert client.lists(code, "create_note", note("Shed", "config/rule"), note("Shed", "fact"))
-    assert not client.lists("INVALID_ARGUMENT", "create_note", note("Barn", "fact", kind="no such kind"), note("Barn", "fact"))
+    assert client.lists(code, "create_note", note("Shed", ""), note("Shed", label))
+    assert not client.lists("INVALID_ARGUMENT", "create_note", note("Barn", label, **_REFUSED), note("Barn", label))
 
 
 @pytest.mark.parametrize("line", ["a" * 50_000, f"a{' ' * 50_000}b", "- *a " * 10_000, "[[a" * 16_000, "a_" * 25_000],
@@ -197,8 +203,75 @@ def test_a_long_line_is_compared_in_one_pass(line: str) -> None:
     kept, landed = ({"title": "Gate", "content": text} for text in (line, f"{line}x"))
     custody = commands.save_custody(_command("remember"), kept)
     started = time.process_time()
-    assert not write_intake_carried.carries(custody, landed, custody, kept, frozenset({"content", "relations"}))
+    assert not write_intake_carried.carries(custody, landed, kept, frozenset({"content", "relations"}))
     assert time.process_time() - started < 2
+
+
+_BOUGHT = {"note": "Ladder", "category": "event", "text": "The ladder was bought.", **_ALONE}
+_EDIT = {"note": "Ladder", "why": "March", **_ALONE}
+_CLAIM = {**_EDIT, "action": "assess_observation", "verdict": "confirmed", "kind": "claim"}
+_DAMP = {**_EDIT, "action": "replace_text", "old_text": "dry", "new_text": "damp"}
+_STARTS = {**_TOOLS, "new_collection": {"natural_key": ["tool", "bought"]}}
+_FILED = {"note": "Ladder", "text": "The ladder is lent.", **_ALONE}
+
+
+def _text(*lines: str) -> dict:
+    return {"title": "Launch", "content": "\n".join(("# Launch", "", *lines)), **_ALONE}
+
+
+def _row(**values) -> dict:
+    return {**_STARTS, "item": {**_LATHE, **values}}
+
+
+@pytest.mark.parametrize(("code", "tool", "refused", "landed"), [
+    ("INVALID_SEMANTIC_AS_OF", "add_observation", {**_BOUGHT, "as_of": "March 2026"},
+     {**_BOUGHT, "text": "It is false that the ladder was bought in March 2026."}),
+    ("INVALID_SEMANTIC_AS_OF", "add_observation", {**_BOUGHT, "as_of": "March 2026"},
+     {**_BOUGHT, "text": "The ladder was bought in March 2026."}),
+    ("SUPERSEDE_TARGET_NOT_FOUND", "edit_note", {**_CLAIM, "span": "gate"}, {**_CLAIM, "unit": "gate"}),
+    ("INVALID_ARGUMENT", "edit_note", {**_DAMP, "heading": "March"}, _DAMP),
+    ("UNIT_UNKNOWN", "add_record", _row(mass={"value": 2, "unit": "Mg"}), _row(mass_mg=2)),
+    ("UNIT_UNKNOWN", "add_record", _row(price={"value": 900, "unit": "GBP"}), _row(price_gbp=900)),
+    ("INVALID_ARGUMENT", "add_record", {**_row(sealed=True), **_REFUSED}, _row(sealed=1)),
+    ("MALFORMED_RELATION", "create_note",
+     _text("## Observations", "", f"- [fact] It is not [[{_HUB}]].", "", "## Relations", "", _LINKED, f"- supports {_HUB}"),
+     _text("## Observations", "", f"- [fact] It is only [[{_HUB}]].", "", "## Relations", "", _LINKED, f"- supports [[{_HUB}]]")),
+    ("MISSING_SEMANTIC_UNIT", "create_note", _text("[owner=Sol, 8 kg] Seal the tank.", "Open the valve."),
+     _text("## Observations", "", "- [fact] Seal the tank.", "- [fact] Open the valve.")),
+    ("MISSING_SEMANTIC_UNIT", "create_note", _text("Seal the tank.", "Open the valve."),
+     _text("## Observations", "", "- [fact] Open the valve.", "- [fact] Seal the tank.")),
+    ("INVALID_SEMANTIC_CATEGORY", "add_observation", {**_FILED, "category": ["decision", "", "fact"]},
+     {**_FILED, "category": ["fact", "option"]}),
+    ("INVALID_SEMANTIC_CATEGORY", "add_observation", {**_FILED, "category": ["decision", "", "fact"]},
+     {**_FILED, "category": ["decision", "fact"]}),
+], ids=["date-in-a-denial", "date-in-the-text", "span-as-unit", "heading-as-reason", "unit-in-a-name", "unit-in-the-same-name",
+        "true-as-one", "negation-lost", "owner-and-amount-lost", "order-changed", "another-category", "fewer-categories"])
+def test_a_save_that_says_a_refused_value_in_another_way_leaves_the_refused_one_listed(
+    client: _Client, code: str, tool: str, refused: dict, landed: dict,
+) -> None:
+    """Defect: a value counted as saved where the later save said it in other words, under another name, in another
+    order or as another type, and in each of these pairs a part of its meaning was gone."""
+    if refused.get("note") == "Ladder":
+        client.land("create_note", {"title": "Ladder", "content": _PLACES, **_ALONE})
+
+    assert client.lists(code, tool, refused, landed)
+
+
+def test_an_add_refused_for_a_missing_collection_closes_when_its_item_lands_under_that_name(client: _Client) -> None:
+    """Defect: an add that named a collection which did not exist yet had no target, so it stayed listed after the
+    agent started the collection with the same item."""
+    code, add = "INVALID_COLLECTION_PATH", {"item": _LATHE, "why": "it was bought"}
+    started, existing, elsewhere = (
+        client.refuse(code, "add_record", {**add, "collection": name})["kept"]["ref"]
+        for name in ("Farm tools", "Workshop tools", "Garden tools"))
+    starts = {"new_collection": {"natural_key": ["tool", "bought"]}}
+
+    client.land("add_record", {**add, **starts, "collection": "Workshop tools", "item": {**_LATHE, "tool": "Saw"}})
+    assert _open(client.vault, existing)
+    client.land("add_record", {**add, "collection": "Workshop tools", "body": "Bought at a fair."})
+    client.land("add_record", {**add, **starts, "collection": "Farm tools"})
+
+    assert [_open(client.vault, ref) for ref in (existing, started, elsewhere)] == [False, False, True]
 
 
 def test_the_same_change_in_another_place_leaves_the_refused_one_listed(client: _Client) -> None:
@@ -288,17 +361,15 @@ _SURE = {"action": "assess_observation", "verdict": "confirmed", "kind": "claim"
 _BACKED = {"action": "link_observation", "kind": "claim", "links": [{"relation": "supports", "page": _OTHER}]}
 
 
-@pytest.mark.parametrize(("code", "refused", "leaves_open", "closes"), [
-    # The refusal named what the call lacked, and the later call adds it.
-    ("MISSING_ARGUMENT", {"action": "replace_text", "new_text": "damp"}, {**_WET, "new_text": "wet"}, _WET),
-    ("INVALID_ARGUMENT", _BIRCH, {**_BIRCH, "text": "The ladder is ash.", "span": "The ladder is oak."}, {**_BIRCH, "unit": "oak"}),
-    ("INVALID_ARGUMENT", _SURE, {**_SURE, "verdict": "refuted", "unit": "oak"}, {**_SURE, "span": "The ladder is oak."}),
-    ("INVALID_ARGUMENT", _BACKED, {**_BACKED, "links": [{"relation": "contradicts", "page": _OTHER}], "unit": "oak"}, {**_BACKED, "unit": "oak"}),
-    ("MISSING_ARGUMENT", {"action": "fill_row", "take": "Good."}, {"action": "fill_row", "row": "Storm", "take": "Bad."},
-     {"action": "fill_row", "row": "Tide", "take": "Good."}),
+@pytest.mark.parametrize(("code", "refused", "later", "place"), [
+    # The refusal named the place that the call lacked.
+    ("MISSING_ARGUMENT", {"action": "replace_text", "new_text": "damp"}, _WET, {"old_text": "dry"}),
+    ("INVALID_ARGUMENT", _BIRCH, {**_BIRCH, "unit": "oak"}, {"unit": "oak"}),
+    ("INVALID_ARGUMENT", _SURE, {**_SURE, "unit": "oak"}, {"unit": "oak"}),
+    ("INVALID_ARGUMENT", _BACKED, {**_BACKED, "unit": "oak"}, {"unit": "oak"}),
+    ("MISSING_ARGUMENT", {"action": "fill_row", "take": "Good."}, {"action": "fill_row", "row": "Tide", "take": "Good."}, {"row": "Tide"}),
     # A pair beside a list is one more edit.
-    ("INVALID_ARGUMENT", {**_WET, **_LOCKED, "edits": [{"old_text": "dry", "new_text": "damp"}]}, _WET,
-     {"action": "replace_text", "edits": [{"old_text": "dry", "new_text": "damp"}, _LOCKED]}),
+    ("INVALID_ARGUMENT", {**_WET, **_LOCKED, "edits": [{"old_text": "dry", "new_text": "damp"}]}, _WET, None),
     # A value that no single edit takes beside the others leaves its save listed.
     ("INVALID_ARGUMENT", {**_WET, "tags": ["done"]}, _WET, None),
     ("INVALID_ARGUMENT", {"action": "set_tags", "tags": ["done"], "heading": "March"}, {"action": "set_tags", "tags": ["done"]}, None),
@@ -307,21 +378,26 @@ _BACKED = {"action": "link_observation", "kind": "claim", "links": [{"relation":
 ], ids=["half-a-pair", "supersede", "assess", "link", "row", "list-and-pair", "tags-beside-text", "heading-beside-tags",
         "two-fields", "two-claims"])
 def test_an_edit_that_its_action_refuses_is_kept_whole(
-    client: _Client, code: str, refused: dict, leaves_open: dict, closes: dict | None,
+    client: _Client, code: str, refused: dict, later: dict, place: dict | None,
 ) -> None:
-    """Defect: an edit that the tool refused for its action's own fields was not kept at all."""
-    # One page for each later edit, because both write the same place.
-    for title, later, listed in (("Ladder", leaves_open, True), ("Steps", closes, False)):
-        if later is None:
-            continue
+    """Defect: an edit that the tool refused for its action's own fields was not kept at all. A later edit chose its
+    place itself, so it may be another one, and only the redeem with the missing place closes the row."""
+    refs = {}
+    for title in ("Ladder", "Steps"):
         client.land("create_note", {"title": title, "content": _PLACES, **_ALONE})
         edit = {"note": title, "why": "checked today", **_ALONE}
+        kept = client.refuse(code, "edit_note", {**edit, **refused})["kept"]
+        assert client.sent(kept["ref"]) == {**edit, **refused}
+        refs[title] = kept["ref"]
 
-        ref = client.refuse(code, "edit_note", {**edit, **refused})["kept"]["ref"]
-
-        assert client.sent(ref) == {**edit, **refused}
-        client.land("edit_note", {**edit, **later})
-        assert _open(client.vault, ref) is listed, title
+    client.land("edit_note", {"note": "Ladder", "why": "checked today", **_ALONE, **later})
+    assert _open(client.vault, refs["Ladder"])
+    if place is None:
+        return
+    assert kept["redeem"]["arguments"]["arguments"]["overrides"] == dict.fromkeys(place, write_intake_kept.PLACE_SLOT)
+    saved = client.land("manage_memory", _redeem(refs["Steps"], place))
+    assert saved["redeemed"] == {"ref": refs["Steps"], "state": "applied"}
+    assert not _open(client.vault, refs["Steps"])
 
 
 def test_a_new_body_for_a_page_named_by_its_title_is_kept_and_lands_by_its_redeem(client: _Client) -> None:
@@ -366,17 +442,17 @@ def test_links_that_a_corrected_edit_leaves_out_keep_the_refused_one_listed(clie
     edit = {"note": "Ladder", "why": "checked today", "action": "edit_observation", "observation": statement, "text": "The roof is old.", **_ALONE}
     linked = {**edit, "links": [{"relation": "supports", "page": _OTHER}]}
 
-    assert client.lists("INVALID_ARGUMENT", "edit_note", {**linked, **_UNKNOWN}, edit)
+    assert client.lists("INVALID_ARGUMENT", "edit_note", {**linked, **_REFUSED}, edit)
 
 
-@pytest.mark.parametrize(("lost", "still_open"), [
-    ({"heading_text": "The rent is 640."}, True), ({"colour": "green"}, False), ({"tags": ["done"]}, True),
+@pytest.mark.parametrize("lost", [
+    {"heading_text": "The rent is 640."}, {"colour": "green"}, {"tags": ["done"]},
 ], ids=["text", "word", "field-of-another-tool"])
-def test_a_value_under_a_name_that_the_tool_does_not_have(client: _Client, lost: dict, still_open: bool) -> None:
-    """Defect: the later save closed the row, although a text that its call held under a wrong name stood nowhere."""
+def test_a_value_under_a_name_that_the_tool_does_not_have_keeps_its_save_listed(client: _Client, lost: dict) -> None:
+    """Defect: the later save closed the row, although what its call held under a wrong name stood nowhere."""
     recap = {"subject": "The house", "summary": "The house is old.", "decided": ["Paint it in spring."]}
 
-    assert client.lists("INVALID_ARGUMENT", "save_episode", {**recap, **lost}, recap) is still_open
+    assert client.lists("INVALID_ARGUMENT", "save_episode", {**recap, **lost}, recap)
 
 
 def test_evidence_without_a_name_is_kept_and_lands_by_its_redeem(client: _Client) -> None:
@@ -483,8 +559,8 @@ def test_a_row_keeps_the_date_that_its_refused_edit_stated(service, monkeypatch)
         return {**row, "record": now["id"], "changes": {"count": count}, "effective_at": day, **more}
 
     first, second = "2026-03-02", "2026-03-05"
-    assert client.lists("INVALID_ARGUMENT", "edit_record", counted(4, first, **_UNKNOWN), counted(4, second))
-    assert not client.lists("INVALID_ARGUMENT", "edit_record", counted(5, first, **_UNKNOWN), counted(5, first))
+    assert client.lists("INVALID_ARGUMENT", "edit_record", counted(4, first, **_REFUSED), counted(4, second))
+    assert not client.lists("INVALID_ARGUMENT", "edit_record", counted(5, first, **_REFUSED), counted(5, first))
     assert not client.lists("EFFECTIVE_AT_INVALID", "edit_record", counted(6, "in March"), counted(6, second))
     service.stop(deadline=time.monotonic() + 60)  # the default time to publish the rows is short on a busy machine
 
@@ -500,24 +576,12 @@ def test_what_a_row_edit_says_beside_its_fields_is_equal_unless_it_was_refused(b
     another = {**call, name: {"seller": "Shops"} if name == "references" else "another"}
 
     def carried(landed: dict, *refused: str) -> bool:
-        return write_intake_carried.carries(custody, landed, custody, kept, frozenset(refused))
+        return write_intake_carried.carries(custody, landed, kept, frozenset(refused))
 
     # The collection stores why a row changed, so another reason is another value too.
     assert carried(kept) and not any(map(carried, (call, another, {**kept, "why": "it was sold"})))
     assert carried(another, "references.seller" if name == "references" else name)
     assert not carried(call, name)
-
-
-def test_a_statement_that_says_its_refused_date_in_its_text_replaces_the_refused_one(client: _Client) -> None:
-    """Defect: the refusal of a month advised to put it in the text, and the save that did so left the row listed."""
-    _page(client.mcp)
-    code = "INVALID_SEMANTIC_AS_OF"
-    said = {"note": "Ladder", "category": "event", **_ALONE}
-    bought = {**said, "text": "The ladder was bought.", "as_of": "March 2026"}
-    assert client.lists(code, "add_observation", bought, {**said, "text": "The ladder was bought."})
-    assert not client.lists(code, "add_observation", bought, {**said, "text": "The ladder was bought in March 2026."})
-    lent = {**said, "text": "The ladder was lent.", "as_of": "May 2026"}
-    assert client.lists(code, "add_observation", lent, {**said, "text": "The gate was painted in May 2026."})
 
 
 @pytest.mark.parametrize("action", ["edit", "remove", "supersede", "assess"])
@@ -551,22 +615,10 @@ def test_a_label_beside_the_refused_one_stays_equal(client: _Client) -> None:
     rungs = {"note": "Ladder", "text": "Use oak for the rungs.", **_ALONE}
     refused = {**rungs, "category": "decision", "kind": "no such kind"}
     code = "UNSUPPORTED_SEMANTIC_KIND"
-    assert client.lists(code, "add_observation", refused, {**rungs, "category": "option"})
-    assert not client.lists(code, "add_observation", refused, {**rungs, "category": "decision"})
-
-
-@pytest.mark.parametrize(("field", "value", "listed"), [
-    ("price_gbp", 900, False), ("price_limit_gbp", 900, True), ("price_gbp_limit", 900, True),
-    ("price_in_gbp", 900, True), ("price_gbp", {"value": 900, "unit": "kg"}, True),
-], ids=["same", "limit", "limit-after", "word-between", "another-unit"])
-def test_a_measured_value_lands_as_a_number_in_a_field_that_adds_only_its_unit(
-    client: _Client, field: str, value, listed: bool,
-) -> None:
-    """Defect: a limit in the refused unit closed a refused price, because its field's name held the unit too. So did
-    the same number in another unit."""
-    add = {**_TOOLS, "new_collection": {"natural_key": ["tool", "bought"]}}
-    assert client.lists("UNIT_UNKNOWN", "add_record", {**add, "item": {**_LATHE, "price": {"value": 900, "unit": "GBP"}}},
-                        {**add, "item": {**_LATHE, field: value}}) is listed
+    assert client.lists(code, "add_observation", refused, {**rungs, "category": "option", "kind": "decision"})
+    # A value that the later save leaves out is not corrected.
+    assert client.lists(code, "add_observation", refused, {**rungs, "category": "decision"})
+    assert not client.lists(code, "add_observation", refused, {**rungs, "category": "decision", "kind": "decision"})
 
 
 @pytest.mark.parametrize(("code", "refused", "landed", "listed"), [

@@ -3,7 +3,8 @@
 OpenSpec keep-every-write-attempt, decision 15. The commands, their operations and their arguments come from the registry
 (`operation_entries`), so a new covered command fails here until it has an example call, and so does a new argument. For
 each operation one refused call is kept in a real intake store. Then a call lands that differs from it in one argument:
-the value is another one, is left out, or is cut. Where the refusal was about that argument, only a correction closes.
+the value is another one, is left out, or is cut. Where the refusal was about that argument, only a correction closes:
+another value in the same place, or the same text with markup added.
 `pytest -rP` prints the table of each operation.
 """
 
@@ -56,6 +57,8 @@ NOT_STORED = {
 NO_SAVE = {"validate_only", "upload"}
 #: Where an edit changes its page. A corrected place closes its row by a redeem and by nothing else.
 PLACES = {"old_string", "heading", "section_position", "row_key", "unit", "unit_ref", "span"}
+#: The parts of an argument that hold a sentence. It keeps its words, as each argument in sentences does.
+SAID = {"reason", "text"}
 #: The arguments that select the operation, compared in a test of their own.
 SELECTORS = {"action", "operation", "operation.kind"}
 
@@ -379,9 +382,11 @@ def _cases(call: Mapping[str, Any]) -> Iterator[Case]:
         yield Case(argument, "left out", _with(call, argument, without=True), frozenset(refused))
 
 
-def _requires(operation: Any, name: str) -> bool:
-    """Whether a page edit of this kind is refused without the value of `name`."""
-    return isinstance(operation, Mapping) and OPERATION_MODELS[operation["kind"]].model_fields[name].is_required()
+def _changed_part(name: str, value: Any) -> str:
+    """The name of the part of a value that `_another` changes."""
+    if isinstance(value, list):
+        return _changed_part(name, value[-1])
+    return _changed_part(*list(value.items())[-1]) if isinstance(value, dict) else name
 
 
 def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, Any], *, refused: bool) -> bool:
@@ -393,17 +398,15 @@ def _closes(custody: operation_entries.Custody, case: Case, call: Mapping[str, A
     if path in custody.target:
         # The id of a relation suggestion stands for its reference, which the committed save names.
         return False
-    if case.change == "left out" and path[0] == "operation" and _requires(call["operation"], name):
-        return False  # an edit without it is refused, so it is no later save
     if path in {*(guard.path for guard in custody.guard), *custody.pins}:
         return True  # a version that the call checked is no value that it saves
     if custody.binding == "relation_review" and name == "item_id":
         return True  # another name of the same suggestion, which the committed save names by its reference
     if not refused or name in PLACES or name in (custody.deletes, "edits", "field") or isinstance(value, bool):
         return False
-    if case.change == "left out":
-        return name == "kind"  # a statement without a kind is a plain observation, as the refusal advises
-    return case.change == ("marked" if isinstance(value, Text) else "changed")
+    if isinstance(value, Text) or _changed_part(name, value) in SAID:
+        return case.change == "marked"
+    return case.change == "changed"
 
 
 class _Kept:
@@ -478,10 +481,10 @@ def test_a_kept_save_is_closed_only_by_a_save_that_holds_each_of_its_values(
 
 @pytest.mark.usefixtures("patient")
 @pytest.mark.parametrize("command", sorted({name for name, _operation, _taken in OPERATIONS if _selector(name)}))
-def test_another_operation_on_the_same_target_closes_a_kept_save_only_where_it_writes_the_same_fields(
+def test_another_operation_on_the_same_target_never_closes_a_kept_save(
     vault: Path, command: str,
 ) -> None:
-    """The kept call lands under every other operation of its command. An add and an edit of a row both set its fields."""
+    """The kept call lands under every other operation of its command. Another kind of save is another save."""
     takes = {name: {*taken, _selector(command)} for each, name, taken in OPERATIONS if each == command}
     wrong = []
     for name in takes:
@@ -489,9 +492,6 @@ def test_another_operation_on_the_same_target_closes_a_kept_save_only_where_it_w
         kept = _Kept(vault, command, call)
         for other in takes:
             landed = {each: value for each, value in {**call, _selector(command): other}.items() if each in takes[other]}
-            custody = commands.save_custody(kept.command, landed)
-            same = other == name or {name, other} == {"add", "insert"} or (
-                kept.custody.profile is not None and kept.custody.values is not None and custody.values == kept.custody.values)
-            if kept.is_closed_by(landed) != same:
-                wrong.append((name, other, not same))
+            if kept.is_closed_by(landed) != (other == name):
+                wrong.append((name, other))
     assert not wrong

@@ -488,6 +488,25 @@ def test_a_refused_save_with_upload_keeps_no_row(vault: Path, monkeypatch) -> No
     assert _kept_rows(vault) == []
 
 
+@pytest.mark.parametrize(("tool", "sent"), [
+    ("save_source", {"title": "Board pack", "source_kind": "app-note", "content": "The board meets in the hall."}),
+    ("save_evidence", {"scope": "Hall", "category": "minutes", "name": "board.md", "text": "The board meets in the hall."}),
+    ("save_evidence", {"scope": "Hall", "category": "minutes", "options": {
+        "transcriptions": [{"file_id": "board", "text": "The board meets in the hall."}]}}),
+], ids=["source-text", "evidence-text", "transcription"])
+def test_a_refused_save_with_a_text_beside_its_upload_is_kept_whole(
+    vault: Path, monkeypatch, tool: str, sent: dict,
+) -> None:
+    """Defect: a call that sent a text and an upload was refused for both, and no row kept the text."""
+    call = {**sent, "upload": {"path": "/data/board.pdf"}}
+
+    error = _mcp_call(_mcp(monkeypatch), tool, call)["error"]
+
+    assert error["code"] == "INVALID_ARGUMENT" and error["kept"]["ref"], error
+    (row,) = _kept_rows(vault)
+    assert (row["tool"], row["arguments"]) == (tool, call)
+
+
 def test_an_absorbed_retry_a_queued_save_and_a_refused_replay_keep_no_row(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
