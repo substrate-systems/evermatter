@@ -776,3 +776,15 @@ def test_what_was_put_aside_comes_back_in_a_list_that_outgrew_one_call(work, mon
     # No row was read, so the added field is set aside, not removed.
     assert after["item_schema"]["fields"] == {**fields, "note": {"type": "string", "retired": True}}
     assert work.refused(steps=[{"step": "retitle", "title": "Garden"}])["code"] == "RESTRUCTURE_TOO_MANY_ROWS"
+
+
+def test_a_list_of_plain_values_is_added_and_undone_with_its_declaration_and_a_list_of_links_is_not(work):
+    labels = {"type": "array", "items": {"type": "string"}}
+    added = work.restructure(steps=[{"step": "add_field", "field": "labels", **labels}])
+    assert work.manifest()["item_schema"]["fields"]["labels"] == labels
+
+    work.restructure(undo=added["shape"]["id"])
+
+    assert "labels" not in work.manifest()["item_schema"]["fields"]
+    refused = work.refused(steps=[{"step": "add_field", "field": "pages", "type": "array", "items": {"type": "link"}}])
+    assert refused["code"] == "RESTRUCTURE_STEP_REFUSED"

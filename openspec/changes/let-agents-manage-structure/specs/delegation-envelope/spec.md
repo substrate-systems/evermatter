@@ -25,5 +25,9 @@ A restructure outside the automatic bounds SHALL remain an action of the `restru
 Permanent deletion of a collection, a row or a value SHALL remain `restructure_execution` at every prominence, with every server-side confirmation it has today, and SHALL never be automatic. Retirement SHALL be the automatic alternative to deletion.
 
 #### Scenario: An obsolete list is retired, never deleted
-- **WHEN** `proactive_capture` is `silent` and the agent judges that a list is obsolete
+- **WHEN** `proactive_capture` is `silent` and the agent judges that a list it made on its own is obsolete
 - **THEN** the agent may retire it, every row stays recoverable, and nothing is deleted without the user's confirmation
+
+#### Scenario: A list the user made is not put away without a question
+- **WHEN** `proactive_capture` is `silent` and the agent judges that a list the user made or approved is obsolete
+- **THEN** retiring it is `restructure_execution`, and the agent asks one plain question first

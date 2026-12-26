@@ -4376,6 +4376,9 @@ class CollectionWriter:
         )
         planned = resolved.planned
         restructure.require_one_call(planned)
+        if resolved.undoes is not None:
+            for change in planned.others:
+                restructure.refuse_passed_on(self.shape_history(change.collection_id), resolved.undoes)
         if planned.moves and current.derived:
             raise derived_rows.refused("restructure")
         try:
@@ -4509,13 +4512,20 @@ class CollectionWriter:
 
         It takes the revision's transition id. What the user decided about the called collection before this call goes
         with its rows, under the names that the call's steps gave the fields. An undo's entry undoes the one that the
-        undone move wrote here, so neither counts as churn of this collection.
+        undone move wrote here, so neither counts as churn of this collection; an undo of that undo brings the rows
+        back, and with them what the first entry carried.
         """
         cid, home = change.collection_id, entry["collection_id"]
         undoes, user_made, decided = None, False, []
         if entry["undoes"] is not None:
-            undoes = next((held["id"] for held in self.shape_history(cid)
-                           if (taken := restructure.taken_from(held)) is not None and taken["entry"] == entry["undoes"]), None)
+            history = self.shape_history(cid)
+            held = next((held for held in history if (taken := restructure.taken_from(held)) is not None
+                         and taken["entry"] == entry["undoes"]), None)
+            undoes = held["id"] if held is not None else None
+            first = next((item for item in history if held is not None and item["id"] == held["undoes"]), None)
+            if first is not None:
+                carried = restructure.taken_from(first)
+                user_made, decided = carried["user_made"], carried["decided"]
         else:
             history = [held for held in self.shape_history(home) if held["id"] != entry["id"]]
             schema = restructure.ManifestEdit(planned.starts[home]).document["item_schema"]

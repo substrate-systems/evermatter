@@ -10,6 +10,7 @@ import re
 import uuid
 
 import pytest
+import yaml
 from test_automatic_collection import call as store_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
 from test_collection_store_summary import summary_text
@@ -210,6 +211,57 @@ def test_a_field_in_use_does_not_merge_with_one_set_aside(store, work, shape, as
 
     assert refused["code"] == "RESTRUCTURE_STEP_REFUSED" and refused["field"] == "count"
     assert state(store, work, target) == before
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_list_that_merged_onward_holds_the_first_undo_even_after_a_restore(store, work, shape, restored):
+    second = other(store, shape)
+    third_id = str(uuid.uuid4())
+    text = summary_text() if shape == "summary" else manifest_text()
+    store.create_collection(manifest_path().replace("Work", "Quotes"), text.replace(CID, third_id).replace(
+        "title: Work\n", "title: Quotes\n"), why=WHY, scaffold=False)
+    before = state(store, work, second)
+    first = work.restructure(steps=[{"step": "merge_into", "target": TARGET}])["shape"]
+    onward = second.restructure(steps=[{"step": "merge_into", "target": third_id}])["shape"]
+    if restored:
+        second.restructure(steps=[{"step": "restore"}])
+    held = state(store, work, second)
+
+    refused = work.refused(undo=first["id"])
+
+    assert refused["code"] == "RESTRUCTURE_UNDO_REFUSED"
+    assert state(store, work, second) == held
+    if restored:
+        assert refused["later"] == onward["id"]
+        second.restructure(steps=[{"step": "retire"}])
+    second.restructure(undo=onward["id"])
+    work.restructure(undo=first["id"])
+    assert state(store, work, second) == before
+
+
+@pytest.mark.parametrize("route", ["merge", "revise"])
+def test_an_undo_is_refused_when_a_name_came_back_by_a_route_that_names_no_field(store, work, shape, route):
+    first = work.restructure(steps=[{"step": "rename_field", "field": "count", "to": "cost"}])["shape"]
+    work.restructure(steps=[{"step": "rename_field", "field": "cost", "to": "unit_cost"}])
+    if route == "merge":
+        target = other(store, shape, rows=(("c", 5),))
+        target.restructure(steps=[{"step": "rename_field", "field": "count", "to": "cost"}])
+        target.restructure(steps=[{"step": "merge_into", "target": CID}])
+    else:
+        guards = store.inspect_collection(CID)["lifecycle_guards"]
+        front = yaml.safe_load(work.read_manifest_text().split("---\n")[1])
+        front["item_schema"]["fields"]["cost"] = {"type": "integer"}
+        store.revise_collection(
+            CID, manifest_text="---\n" + yaml.safe_dump(front, sort_keys=False) + "---\n" + work.read_manifest_text().split("---\n", 2)[2],
+            expected_manifest_hash=guards["expected_manifest_hash"],
+            expected_container_hash=guards["expected_container_hash"], why=WHY)
+    before = state(store, work)
+    assert "cost" in work.manifest()["item_schema"]["fields"]
+
+    refused = work.refused(undo=first["id"])
+
+    assert refused["code"] == "RESTRUCTURE_UNDO_REFUSED" and refused["field"] == "cost"
+    assert state(store, work) == before
 
 
 def split_off(work) -> str:

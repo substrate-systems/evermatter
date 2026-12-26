@@ -44,8 +44,9 @@ STEP_PARAMETERS: Mapping[str, tuple[str, ...]] = {
 }
 # What `add_field` takes beside a type, each optional: the rest of a manifest field's declaration, with its keys and its
 # meaning. A `unit` is a measurement-units key, `references` names the collection that the values point to (with `key`
-# for a target of several key fields), and `enum` lists the values that an enum field allows.
-_DECLARED_WITH_TYPE = ("unit", "references", "enum")
+# for a target of several key fields), `enum` lists the values that an enum field allows, and `items` declares what a
+# list of plain values holds, such as a row's sensitivity labels.
+_DECLARED_WITH_TYPE = ("unit", "references", "enum", "items")
 # Only an inverse uses these kinds. Undoing an addition drops the field, or retires it where anything still holds it.
 # `unmerge` undoes a merge and `rejoin` a split; `resplit` undoes a rejoin. `folded` lists each source row that folded
 # into an existing target row as [source key, target key, fields it filled], and `added` the fields the target gained.
@@ -310,8 +311,11 @@ def _held(rows: Mapping[str, Mapping[str, Any]], field: str) -> list[str]:
 def _add_field(edit, rows, index, step, titles):
     field, kind = _name(step["field"], "field"), step["type"]
     _refuse_core(edit, index, step, field)
-    if kind not in _ADDED_TYPES:
-        raise _refused(index, step, f"a field is added with one of {', '.join(_ADDED_TYPES)}", type=kind)
+    items = step.get("items")
+    plain = items.get("type") if kind == "array" and isinstance(items, Mapping) else kind
+    if plain not in _ADDED_TYPES:
+        raise _refused(
+            index, step, f"a field is added with one of {', '.join(_ADDED_TYPES)}, or as an array of one of them", type=kind)
     if field in _fields(edit):
         raise _refused(index, step, f"the collection already has a field {field!r}", field=field)
     # nosemgrep: ep-word-membership -- the two parameters of the closed step kind that are not the declaration itself.
@@ -1197,12 +1201,37 @@ def _refuse_reused_names(
                 held[step["to"]] = held.pop(step["field"], None)
             elif step["step"] == "add_field":
                 held[step["field"]] = None
-    if reused := sorted(name for name in named if held.get(name, name) != name):
+    if reused := sorted(name for name in named if held.get(name) != name):
         raise refuse(
             "RESTRUCTURE_UNDO_REFUSED",
-            f"{reused[0]!r} names another field since a later change, so this undo would change the wrong one",
+            f"a later change took the name {reused[0]!r} away from the field this undo means, so it could change the wrong one",
             undo=target["id"], field=reused[0], remediation="undo the later change first, then this one",
         )
+
+
+def undone_since(history: Sequence[Mapping[str, Any]]) -> set[str]:
+    """The ids of the entries that another entry of `history` undid."""
+    return {item["undoes"] for item in history if item["undoes"] is not None}
+
+
+def refuse_passed_on(history: Sequence[Mapping[str, Any]], undoes: str) -> None:
+    """Refuse to undo the move `undoes` once the other list, whose newest-first `history` this is, merged its rows onward.
+
+    A later `restore` puts that list back in use and leaves the copies where the second merge put them, so the list's
+    lifecycle does not show it. Only the undo of the second merge takes the copies back.
+    """
+    undone = undone_since(history)
+    for item in history:
+        if (taken := taken_from(item)) is not None and taken["entry"] == undoes:
+            return
+        if item["id"] not in undone and item["origin"] != "declined" and any(
+                step["step"] == "merge_into" for step in item["steps"]):
+            raise refuse(
+                "RESTRUCTURE_UNDO_REFUSED",
+                "the list that took these rows was itself merged into another one since, which still holds them",
+                undo=undoes, later=item["id"],
+                remediation="undo that later merge first, then this one; if the list was restored since, retire it before that",
+            )
 
 
 def require_one_call(planned: Plan) -> None:

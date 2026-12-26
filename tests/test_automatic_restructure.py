@@ -214,6 +214,32 @@ def test_what_the_user_decided_travels_with_the_rows_of_an_automatic_merge(store
     assert field["decision"] == history(target)[0]["id"]
 
 
+def test_the_agent_undoes_its_own_move_though_the_user_had_decided_a_field(store):
+    work = make_store_work(store)
+    work.restructure(steps=[{"step": "add_field", "field": "price", "type": "number"}])
+    target = other(store, "view-per-row")
+    for steps in ([{"step": "merge_into", "target": TARGET}],
+                  [{"step": "split_out", "where": {"field": "title", "op": "eq", "value": "b"}, "title": "Later"}]):
+        before = work.rows(), target.rows()
+        moved = work.restructure(steps=steps, automatic=True)["shape"]
+
+        assert work.restructure(undo=moved["id"], automatic=True)["shape"]["undoes"] == moved["id"]
+        assert (work.rows(), target.rows()) == before
+
+
+def test_a_merge_done_again_carries_the_users_decision_again(store):
+    work = make_store_work(store)
+    work.restructure(steps=[{"step": "add_field", "field": "price", "type": "number"}])
+    target = other(store, "view-per-row")
+    merged = work.restructure(steps=[{"step": "merge_into", "target": TARGET}], automatic=True)["shape"]
+    undone = work.restructure(undo=merged["id"])["shape"]
+    work.restructure(undo=undone["id"])
+
+    refused = target.refused(steps=[{"step": "rename_field", "field": "price", "to": "cost"}], automatic=True)
+
+    assert refused["bound"] == "decision" and refused["decision"] == history(target)[0]["id"]
+
+
 def test_an_automatic_merge_into_a_list_the_user_designed_is_refused(store):
     work = make_store_work(store)
     store.create_collection(manifest_path().replace("Work", "Estimates"), manifest_text().replace(CID, TARGET).replace(

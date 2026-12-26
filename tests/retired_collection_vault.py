@@ -120,7 +120,9 @@ def _marks_rows(reply: Mapping[str, Any]) -> bool:
 
 
 def _counts_it(reply: Mapping[str, Any]) -> bool:
-    return _offers_the_successor_alone("collections")(reply) and reply["retired_collections"] == 1
+    # The successor's own history says which list its rows came from, so it alone may name the retired one.
+    offered = [{name: value for name, value in item.items() if name != "shape_history"} for item in reply["collections"]]
+    return _offers_the_successor_alone("collections")({"collections": offered}) and reply["retired_collections"] == 1
 
 
 def _marks_match(reply: Mapping[str, Any]) -> bool:

@@ -765,7 +765,9 @@ def require_restructure_bounds(
         _refuse_restructure("decision", f"this would {hidden} that the user made or approved")
     reached = [change for change in planned.others if not change.created]
     for change in reached:
-        theirs = histories(change.collection_id)
+        # What the undone move itself carried over goes back with its rows, so it does not hold the undo.
+        theirs = [entry for entry in histories(change.collection_id)
+                  if undoes is None or (restructure.taken_from(entry) or {}).get("entry") != undoes]
         # The steps name the called list. On the other one they add rows and fields, take back the fields that an
         # earlier move added, or retire it when a split is undone.
         effect = [{"step": "retire"}] if _retired_by(planned, change) else [

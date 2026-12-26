@@ -8,7 +8,7 @@
 - **THEN** every row holds its value under the new name after the rename, and every row holds it under the old name after the undo
 
 ### Requirement: An added field keeps its whole declaration
-`add_field` SHALL take a scalar type and, as a manifest declares them, a `unit`, a `references` target with its key mapping, or an enum's values. The step, its inverse, `retire_field` and `restore_field` SHALL each keep that whole declaration, and the server SHALL check it as it checks a revised manifest. A composite reference SHALL be added after the fields that it maps, and a mapped field SHALL NOT be retired while the reference is in use.
+`add_field` SHALL take a scalar type, or an array of one with its `items`, and, as a manifest declares them, a `unit`, a `references` target with its key mapping, or an enum's values. The step, its inverse, `retire_field` and `restore_field` SHALL each keep that whole declaration, and the server SHALL check it as it checks a revised manifest. A composite reference SHALL be added after the fields that it maps, and a mapped field SHALL NOT be retired while the reference is in use.
 
 #### Scenario: A measured field comes back with its unit
 - **WHEN** an agent adds a number field with a unit, undoes that entry and then undoes the undo
@@ -95,18 +95,22 @@ On a store that an ownership marker enrols, `split_out` SHALL make its new colle
 - **THEN** the store holds one new collection with every selected row once, and both history chains verify from genesis
 
 ### Requirement: A restructure records its inverse and undoes without loss
-The restructure SHALL record the inverse steps, each moved row's origin, and both prior versions of each folded row. An undo SHALL lose no value, including values written since the restructure, and SHALL record its own history entry. An undo that later rows make lossy SHALL refuse naming those rows and change nothing. An undo that names a field SHALL refuse when a later change gave that name to another field.
+The restructure SHALL record the inverse steps, each moved row's origin, and both prior versions of each folded row. An undo SHALL lose no value, including values written since the restructure, and SHALL record its own history entry. An undo that later rows make lossy SHALL refuse naming those rows and change nothing. An undo that names a field SHALL refuse when a later change took that name from the field or gave it to another one. An undo of a merge or a split SHALL refuse while a later merge of the other list still holds its rows, whether or not that list was restored since.
 
 #### Scenario: An undo that later rows make lossy is refused
 - **WHEN** rows written after a rekey collide under the old key and an agent calls `undo` on that rekey
 - **THEN** the server refuses naming the colliding rows, and the collection keeps its current shape and every row
 
+#### Scenario: A restored list does not hide a later merge
+- **WHEN** a list merges into a second one, the second merges into a third, the second is restored, and an agent undoes the first merge
+- **THEN** the server refuses naming the later merge, and no row changes
+
 #### Scenario: An undo does not change a field that took the name
-- **WHEN** a restructure renames "price" to "cost", a later one renames "cost" to "unit_cost", another adds a new "cost", and an agent undoes the first
+- **WHEN** a restructure renames "price" to "cost", a later one renames "cost" to "unit_cost", a new field takes the name "cost" by any route, and an agent undoes the first
 - **THEN** the server refuses naming "cost", and no field changes
 
 ### Requirement: A restructure commits within one bounded call
-The leaf SHALL reuse the store's manifest versions and transactions on a store vault, and the collection's audit chain on a file-only vault. One call SHALL write and retract at most 256 rows together, a moved row counting twice, and reach a collection of at most 4,000 current rows, so that its transaction stays inside the hold budget. The size of the collection SHALL NOT bound a call whose every step adds a field or brings a field or a collection back, nor an undo that rewrites and moves no row; past 4,000 rows such an undo SHALL set an added field aside instead of removing it. Every other undo has the same two limits, so a list that grew past them since keeps its shape. A larger restructure SHALL refuse `RESTRUCTURE_TOO_MANY_ROWS`, naming the row count and a way forward, and change nothing.
+The leaf SHALL reuse the store's manifest versions and transactions on a store vault, and the collection's audit chain on a file-only vault. One call SHALL write and retract at most 256 rows together, a moved row counting twice, and reach a collection of at most 4,000 current rows, so that its transaction stays inside the hold budget. A call that the size does not bound can hold the store longer than that budget on a list past 4,000 rows, since a putting-aside must stay reversible. The size of the collection SHALL NOT bound a call whose every step adds a field or brings a field or a collection back, nor an undo that rewrites and moves no row; past 4,000 rows such an undo SHALL set an added field aside instead of removing it. Every other undo has the same two limits, so a list that grew past them since keeps its shape. A larger restructure SHALL refuse `RESTRUCTURE_TOO_MANY_ROWS`, naming the row count and a way forward, and change nothing.
 
 #### Scenario: A restructure larger than one call is refused
 - **WHEN** a restructure would rewrite 600 rows of a store collection
@@ -189,9 +193,9 @@ The inventory SHALL always report the number of retired collections and SHALL li
 `restructure` SHALL accept `automatic: true` for a change the agent starts on its own; without it, a restructure SHALL behave as a requested action. With it, the server SHALL refuse `AUTOMATIC_RESTRUCTURE_REFUSED`, naming the failed bound and changing nothing, unless this requirement and the size and rate bounds below hold:
 - the effective `proactive_capture` disposition is `silent`;
 - no step changes a decision whose recorded origin is `user_choice` or `user_design`, in the called collection or in another one that the steps reach;
-- no step puts away or retitles a collection that the user made or approved, or sets one of its fields aside, unless the agent added that field on its own. A collection whose creation no record places SHALL count as the user's.
+- no step puts away or retitles a collection that the user made or approved, or sets one of its fields aside, unless the agent added that field on its own. A collection whose creation no record places SHALL count as the user's. The retirement that ends a merge, and the one that ends the undo of a split, belong to that step and are not such a step.
 
-A collection whose first shape is `user_design` SHALL take no automatic step but an addition, and no automatic merge into it. A list that takes in rows by a merge or a split SHALL protect what the user decided about their first list.
+A collection whose first shape is `user_design` SHALL take no automatic step but an addition, and no automatic merge into it. A list that takes in rows by a merge or a split SHALL protect what the user decided about their first list, and SHALL protect it again after an undo of the undo. That protection SHALL NOT hold the undo of the move that brought it.
 
 #### Scenario: Silent capture applies a bounded restructure
 - **WHEN** `proactive_capture` is `silent` and an agent rekeys a collection with `automatic: true`, and every bound holds
@@ -206,7 +210,7 @@ A collection whose first shape is `user_design` SHALL take no automatic step but
 - **THEN** the server refuses `AUTOMATIC_RESTRUCTURE_REFUSED` naming the decision, and the same rename without the flag after the user confirms commits
 
 #### Scenario: An automatic step does not put away a list the user approved
-- **WHEN** an agent retires, with `automatic: true`, a collection whose creation the user approved, or one that is older than the shape history
+- **WHEN** an agent retires, with `automatic: true`, a collection whose creation the user approved, or one whose creation no record places
 - **THEN** the server refuses `AUTOMATIC_RESTRUCTURE_REFUSED`, and an automatic rekey of the same collection commits
 
 #### Scenario: A user's decision travels with the rows
