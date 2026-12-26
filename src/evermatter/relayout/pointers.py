@@ -154,7 +154,7 @@ def plan_pointers(
         for locator, value in fact.relation_paths:
             after, before = recorded.get(fact.path, {}).get(locator, (None, None))
             new = _relation_path(value, moved, source, target, before if after == value else None)
-            if new is None:
+            if new is None or new == value:
                 result.unchanged += 1
             else:
                 result.edits.append(PointerEdit(fact.path, ".".join(map(str, locator)), value, new, locator=locator))
