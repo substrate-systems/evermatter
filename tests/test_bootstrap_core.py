@@ -509,7 +509,7 @@ def test_the_vault_derived_blocks_are_bounded_in_the_core(monkeypatch, surface):
     core = _bootstrap(monkeypatch, "maximal", surface, populated=True)
     # The live vocabulary is a section: the core names it and lists no type, so a
     # vault's registries cannot grow the core.
-    assert core["capture_semantics"]["vocabulary"] == "section=vocabulary"
+    assert core["capture_semantics"]["vocabulary"] == "section=vocabulary, also for birthdays and ages"
     assert "entity_types" not in core["capture_semantics"]
     # The section lists a bounded number of them and counts the rest.
     section = _bootstrap(monkeypatch, "maximal", surface, populated=True, section="vocabulary")

@@ -221,13 +221,17 @@ def _validated_facets(
     """Check `facets` against the type's declarations; wikilinks stay raw.
 
     Returns `(name, value_kind, values, multi)`. A life date uses the page field's
-    format even if the vault already declared a facet with that name.
+    format even if the vault already declared a facet with that name, unless that facet takes several values.
     """
     if facets is None:
         return []
     if not isinstance(facets, dict) or any(not isinstance(key, str) for key in facets):
         raise _facet_error("facets must be an object of declared facet names")
     declared = {facet.name: facet for facet in registry.facets_for(definition.id)}
+    date_fields = {
+        name: bound for name, bound in date_fields.items()
+        if name not in declared or declared[name].cardinality == "single"
+    }
     undeclared = sorted(set(facets) - set(declared) - set(date_fields))
     if undeclared:
         raise LinkError(
@@ -1009,6 +1013,7 @@ def check_entity_page(
         raise LinkError(invalid.code, invalid.missing, invalid.reason)
     facets = {facet.name for facet in registry.facets_for(definition.id)}
     dates = set(page_fields.life_date_fields(vault_root).values()) if facets else set()
+    dates -= {facet.name for facet in registry.facets_for(definition.id) if facet.cardinality == "multi"}
     _validated_facets(
         registry, definition,
         {key: frontmatter[key] for key in facets - dates if key in frontmatter},

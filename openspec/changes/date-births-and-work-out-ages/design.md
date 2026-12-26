@@ -46,7 +46,8 @@ it writes the line, because an impossible day such as `2011-02-30` fails there f
 A vault may declare a facet named `birth_date` or `death_date` today. It stays valid, and its value is read as the
 shipped field. `facets` takes the two names on every type, declared or not, because `create-entity` has no other argument
 for them, and it checks them by D1 and D3 instead of the facet's own kind. A type that declares such a facet takes life
-dates whatever its `life_span`. The audit names the facet as no longer needed, unless its type has `life_span: false`, where the
+dates whatever its `life_span`. A facet declared with several values keeps its own rules and gives no age, because one
+birth cannot be read from a list. The audit names the facet as no longer needed, unless its type has `life_span: false`, where the
 facet is what allows the dates. That is no registry finding, because any registry finding blocks a save of the whole registry.
 
 ### D5. The age is worked out on each read

@@ -7714,19 +7714,15 @@ def _check_redundant_life_date_facets(vault_root: Path) -> list[AuditFinding]:
     findings = []
     for type_id, facets in types.facets.items():
         for facet in facets:
-            if facet.name not in fields:
+            # A facet of several values is no life date, and with `life_span: false` the facet is what allows one.
+            if facet.name not in fields or facet.cardinality == "multi" or not types.has_life_span(type_id):
                 continue
-            fix = (
-                f"Remove {facet.name!r} from the facets for {type_id!r}."
-                if types.has_life_span(type_id)
-                else f"Keep the declaration if {type_id!r} still needs life dates with life_span: false."
-            )
             findings.append(AuditFinding(
                 category="frontmatter_compliance",
                 severity="warn",
                 path=entity_types_module.extension_registry_path(vault_root).relative_to(vault_root).as_posix(),
                 detail=f"The {facet.name!r} facet on {type_id!r} is no longer needed to define the field.",
-                proposed_fix=fix,
+                proposed_fix=f"Remove {facet.name!r} from the facets for {type_id!r}.",
             ))
     return findings
 

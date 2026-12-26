@@ -3911,12 +3911,15 @@ def _released_life_dates(
         return {"life_date_warning": str(error)}
     except RegistryError:
         return {"life_date_warning": "The page's entity type registry is unavailable. Recheck its registry binding."}
+    if not dates:
+        return {}
     out: _LifeDateRead = {"life_dates": {fields[bound]: value.display for bound, value in dates.items()}}
     birth = dates.get(page_fields.LIFE_DATE_START)
-    # An age needs the original values of both dates. In particular a withheld death cannot count as living.
+    # An age needs every life date that the page holds. A death that is withheld, retired in the registry or
+    # held as a list cannot count as living.
     if birth is not None and all(
-        (field in original) == (field in released) and original.get(field) == released.get(field)
-        for field in fields.values()
+        field in out["life_dates"] and original[field] == released.get(field)
+        for field in page_fields.SHIPPED_LIFE_DATE_FIELDS.intersection(original)
     ):
         age = life_dates.age(birth, dates.get(page_fields.LIFE_DATE_END), today)
         if age is not None:
@@ -6013,8 +6016,9 @@ def op_link(
             different identity; the fingerprint comes from the preparation
             or refusal for this exact name.
         facets: Values for facets the registry declares for this type: a
-            string for a single facet, a list for a multi one. Undeclared
-            names are refused.
+            string for a single facet, a list for a multi one. A type with a
+            life span also takes the life dates. Other undeclared names are
+            refused.
         aliases: Other names the entity answers to, in any script, written to
             its `aliases`. Give the native-script spelling of a name written
             in another script (a Japanese name for an English-titled page) so

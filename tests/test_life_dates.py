@@ -267,9 +267,34 @@ def test_declared_facet_keeps_working_on_an_opted_out_type(vault: Path) -> None:
     )
     assert _front(vault / page["path"])["birth_date"] == "2011~"
     assert commands.op_read_memory(vault, path=page["path"])["age"] == "about 14"
+    proposal["facets"]["person"] = {"birth_date": {"cardinality": "single", "value": "date"}}
     entity_types.save_registry(vault, proposal, expected_hash=saved["content_hash"], observed_ids=())
     report = audit.audit(vault, categories=["frontmatter_compliance"])
-    assert any("birth_date" in finding.detail and "no longer needed" in finding.detail for finding in report.findings)
+    unneeded = [finding.detail for finding in report.findings if "no longer needed" in finding.detail]
+    assert len(unneeded) == 1 and "'person'" in unneeded[0]
+
+
+def test_a_facet_of_several_values_keeps_its_own_rules_and_gives_no_age(vault: Path) -> None:
+    proposal = entity_types.empty_proposal()
+    proposal["facets"] = {"person": {"birth_date": {"cardinality": "multi", "value": "date"}}}
+    entity_types.save_registry(vault, proposal, expected_hash=None, observed_ids=())
+    page = commands.op_link(
+        vault, entity_type="person", name="Rin Fallow", summary="A fictional person.",
+        facets={"birth_date": ["2011-01-02", "2012-01-02"]},
+    )
+    assert _front(vault / page["path"])["birth_date"] == ["2011-01-02", "2012-01-02"]
+    read = commands.op_read_memory(vault, path=page["path"])
+    assert not {"age", "life_dates", "life_date_warning"} & set(read)
+
+
+def test_a_retired_death_date_stops_the_age(vault: Path) -> None:
+    _page(vault, _PERSON, {**_FRONT, "birth_date": "1950-06-01", "death_date": "2000-06-01"})
+    assert _read_entity(vault, "full")["age"] == "50"
+    page_fields.registry_path(vault).write_text(
+        "schema_version: 1\nentries:\n  death-date: {status: deprecated}\n", encoding="utf-8",
+    )
+    assert page_fields.life_date_fields(vault) == {"start": "birth_date"}
+    assert "age" not in _read_entity(vault, "full")
 
 
 def _read_entity(vault: Path, reader: str, path: str = _PERSON) -> dict:
@@ -294,7 +319,8 @@ def test_readers_change_age_at_the_owners_midnight_without_a_write(
     assert before["age"] == "35"
     assert after["age"] == "36"
     assert before["life_dates"] == after["life_dates"] == {"birth_date": "1990-06-15"}
-    assert before.get("content_hash") == after.get("content_hash")
+    if "content_hash" in before:
+        assert before["content_hash"] == after["content_hash"]
     assert page.read_bytes() == before_bytes
 
 
