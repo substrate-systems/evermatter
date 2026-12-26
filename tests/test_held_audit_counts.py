@@ -12,7 +12,15 @@ import pytest
 from fastmcp.exceptions import ToolError
 
 from evermatter import (
-    audit, audit_counts, commands, foreground_priority, private_state, review_pass, server, serving_vault, state_paths,
+    audit,
+    audit_counts,
+    commands,
+    foreground_priority,
+    private_state,
+    review_pass,
+    server,
+    serving_vault,
+    state_paths,
 )
 from evermatter.collection_store import connection
 from evermatter.governance import egress, principal, raw_protection

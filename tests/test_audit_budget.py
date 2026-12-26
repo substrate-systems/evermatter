@@ -191,7 +191,12 @@ def test_expired_owner_abandons_its_corpus_flight_for_a_healthy_waiter(vault, mo
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import (
+        freshness,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()
@@ -242,7 +247,12 @@ def test_expired_waiter_leaves_a_foreign_corpus_owner_running(vault, monkeypatch
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from evermatter import freshness, relation_registry, semantic_contract, semantic_language_registry
+    from evermatter import (
+        freshness,
+        relation_registry,
+        semantic_contract,
+        semantic_language_registry,
+    )
 
     semantic_contract.reset_corpus_context_cache()
     freshness.clear()

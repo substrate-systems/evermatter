@@ -91,13 +91,14 @@ def vault_binding(vault_root: Path) -> str | None:
         root = vault_root.stat()
         if not stat.S_ISDIR(root.st_mode) or not root.st_ino:
             return None
-        key = f"{state_paths.vault_state_key(vault_root)}:{root.st_dev}:{root.st_ino}"
+        # The device number is left out: a filesystem can get another one at each boot, and the counts outlive a boot.
+        key = state_paths.vault_state_key(vault_root)
         path = connection.store_path(vault_root)
         try:
             store = path.lstat()
         except FileNotFoundError:
             # A files-only vault has no UUID. Replacing its root entries also invalidates the history.
-            return f"{key}:files:{root.st_mtime_ns}:{root.st_ctime_ns}"
+            return f"{key}:files:{root.st_ino}:{root.st_mtime_ns}:{root.st_ctime_ns}"
         if not stat.S_ISREG(store.st_mode) or not store.st_ino:
             return None
         store_id = serving_vault.valid_vault_id(serving_vault.read_store_id(vault_root, busy_timeout_ms=0))
