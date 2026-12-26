@@ -204,7 +204,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-TOTAL_BUDGET = 43_460
+# The door operation `voice_prints.answer`, the owner's not-now, ignore or forget answer about a recurring unknown voice,
+# added 22 B to the write door's enum (name-voices-and-terms-in-recordings). Round the total and the manage_memory
+# ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_480
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -239,6 +242,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
     # (add-connected-sources): 3,108 B.
     # Its description names a skill's files (skill-lifecycle): 3,148 B.
+    # `voice_prints.answer` joined it (name-voices-and-terms-in-recordings): 3,170 B.
     "manage_memory": 3170,
     "memory_settings": 1080,
     "query_plan_items": 1050,
