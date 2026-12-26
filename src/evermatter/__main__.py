@@ -54,13 +54,14 @@ STARTED = time.monotonic()
 
 import argparse  # noqa: E402
 import asyncio  # noqa: E402
+import contextlib  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import sys  # noqa: E402
-from collections.abc import Callable  # noqa: E402
+from collections.abc import Callable, Iterator  # noqa: E402
 from dataclasses import replace  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -5933,6 +5934,30 @@ def _normalize_cli_edit(cmd, raw: dict, cli_ops) -> dict:  # noqa: ANN001
     )
 
 
+#: The control characters, which a terminal obeys instead of showing them, except the tab and the end of a line.
+_TERMINAL_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class _PlainStream:
+    """A text stream that writes a space for each control character."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        return self._stream.write(_TERMINAL_CONTROL.sub(" ", text))
+
+    def __getattr__(self, name: str):
+        return getattr(self._stream, name)
+
+
+@contextlib.contextmanager
+def _plain_output() -> Iterator[None]:
+    """What a command prints here for a person to read is plain text, whatever a saved title or path holds."""
+    with contextlib.redirect_stdout(_PlainStream(sys.stdout)), contextlib.redirect_stderr(_PlainStream(sys.stderr)):
+        yield
+
+
 def _print_adopt_human(result: dict) -> None:
     summary = result.get("summary") or {}
     totals = summary.get("totals") or {}
@@ -5992,6 +6017,7 @@ def _print_adopt_human(result: dict) -> None:
             print(f"  Ref: {plan.get('proposal_ref')}")
 
 
+@_plain_output()
 def _print_human(result, *, op: str | None = None) -> None:
     specialized_op = op in {"adopt", "adopt_vault", "review_memory", "triage_memory"}
     if specialized_op and isinstance(result, dict):
@@ -6214,7 +6240,8 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
             if "--json" in argv:
                 print(json.dumps(cli_ops.envelope(False, error=err), default=str))
             else:
-                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                with _plain_output():
+                    print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             return 1
 
     parser = _CLIParser(prog="kb", description="Query and write the local vault.")
@@ -6321,12 +6348,13 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
                 reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(root, caller=principal))
             print(json.dumps(reply, default=str))
         else:
-            print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
-            # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
-            if fate := cli_ops.person_fate(err):
-                print(fate, file=sys.stderr)
-            if err.get("remediation"):
-                print(err["remediation"], file=sys.stderr)
+            with _plain_output():
+                print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
+                # Where a refused save's input is kept, and its reference; without it a person cannot find the save.
+                if fate := cli_ops.person_fate(err):
+                    print(fate, file=sys.stderr)
+                if err.get("remediation"):
+                    print(err["remediation"], file=sys.stderr)
         return 1
     finally:
         from . import writer_lease

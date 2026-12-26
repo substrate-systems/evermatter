@@ -10,6 +10,7 @@ import importlib
 import json
 import logging
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -648,6 +649,56 @@ def test_adopt_human_renderer_reads_the_leaf_of_a_reply_that_acknowledges_derive
 
     assert "Mode: copy" in out
     assert "Scan: 2 files, 2 markdown, 1 folders" in out
+
+
+#: A window title for the terminal, a colour, one byte that starts such a code, and a return to the line's start.
+_CODED = "Plan\x1b]0;other\x07 \x1b[31mred \x9b2J \x7f\rend"
+_SHOWN = "Plan ]0;other   [31mred  2J   end"
+
+
+@pytest.mark.parametrize(
+    ("result", "op"),
+    [
+        ([{"path": f"{_CODED}.md", "title": _CODED}], None),
+        ({"path": _CODED, "text": "a\tb"}, None),
+        ({"hits": [{"path": "a.md", "title": _CODED}], "referents": {"resolved": [{"title": _CODED}]}}, None),
+        ({"user_summary": "Found 1.", "hits": [{"path": "a.md", "title": _CODED}], "notice": _CODED}, None),
+        ({"items": [{"path": _CODED, "title": _CODED, "key": _CODED, "state": _CODED}]}, "review_memory"),
+    ],
+)
+def test_a_command_prints_plain_text_for_a_person(result, op, capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human(result, op=op)
+    out = capsys.readouterr().out
+
+    assert "end" in out
+    assert [char for char in out if char != "\n" and unicodedata.category(char) == "Cc"] == []
+
+
+def test_plain_text_keeps_every_other_character(capsys) -> None:
+    from evermatter.__main__ import _print_human
+
+    _print_human([{"path": "Notes/Über.md", "title": f"{_CODED}\t東京 \N{PARTY POPPER}"}])
+
+    assert capsys.readouterr().out == f"Notes/Über.md  {_SHOWN}\t東京 \N{PARTY POPPER}\n"
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_refusal_is_plain_text_for_a_person_and_whole_in_json(as_json, monkeypatch, vault: Path, capsys) -> None:
+    from evermatter import cli_ops, product_invoke
+
+    def refuse(*_args, **_kwargs):
+        raise cli_ops.OpError("EXAMPLE", _CODED, _CODED)
+
+    monkeypatch.setattr(product_invoke, "invoke_prepared", refuse)
+    code, out, err = _run(["ask_memory", "progressive", *(["--json"] if as_json else [])], capsys)
+
+    assert code == 1
+    if as_json:
+        assert json.loads(out)["error"]["message"] == _CODED
+    else:
+        assert err == f"Error [EXAMPLE]: {_SHOWN}\n{_SHOWN}\n"
 
 
 def test_edit_memory_value_plain_string(vault: Path, capsys) -> None:
