@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
+from test_artifact_census_publication import _withhold_from_external
+from test_root_unique_names import RESTRICTED_WRITER
 
 from evermatter import commands
 from evermatter.vault import content_hash
@@ -1008,6 +1012,90 @@ def test_fold_cut_between_history_write_and_move_resumes_without_a_duplicate(
     assert _trashed(vault, manifest) == {path: before[path] for path in pages[:-1]}
     assert not any((vault / path).exists() for path in pages[:-1])
     assert (vault / pages[-1]).read_bytes() == before[pages[-1]]
+
+
+@contextmanager
+def _owner_of_hidden_pages(vault: Path, database: Path, kind: str) -> Iterator[None]:
+    """A vault in which some pages are hidden, as its owner uses it: a closed folder, or rules beside a bound store."""
+    from evermatter import access
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.preview import preview_store
+
+    if kind == "closed-folder":
+        access.access_config_path(vault).write_text("excluded: [Private]\n", encoding="utf-8")
+        yield
+        return
+    _withhold_from_external(vault, "Private/**")
+    with connection.open_writer(database, lease_check=lambda: True) as handle, preview_store(vault, handle):
+        yield
+
+
+@pytest.mark.parametrize("kind", ["closed-folder", "bound-store"])
+def test_the_owner_resumes_a_cut_fold_in_a_vault_with_hidden_pages(
+    vault: Path, tmp_path: Path, earlier_episode, monkeypatch, kind: str  # noqa: ANN001
+) -> None:
+    """The revision that the fold moved before the cut is in trash, not hidden from the owner."""
+    from evermatter import curation
+
+    pages = earlier_episode(4)
+    with _owner_of_hidden_pages(vault, tmp_path / "collections.sqlite", kind):
+        proposed = _propose(vault, _fold_step(pages, vault))
+        manifest = _sealed_fold(vault, proposed)
+
+        def cut(name: str) -> None:
+            if name == "fold-after-move":
+                raise _ProcessCut(name)
+
+        monkeypatch.setattr(curation, "_fault_barrier", cut)
+        with pytest.raises(_ProcessCut):
+            _apply(vault, proposed)
+        assert len(_trashed(vault, manifest)) == 1
+        monkeypatch.setattr(curation, "_fault_barrier", lambda _name: None)
+
+        assert curation.preview(vault, run_id=proposed["run_id"])["blockers"] == []
+        assert curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])["phase"] == "completed"
+    assert set(_trashed(vault, manifest)) == set(pages[:-1])
+
+
+@pytest.mark.parametrize("kind", ["closed-folder", "bound-store"])
+def test_the_owner_of_a_vault_with_hidden_pages_reads_why_a_fold_cannot_run(
+    vault: Path, tmp_path: Path, earlier_episode, kind: str  # noqa: ANN001
+) -> None:
+    from evermatter import curation
+
+    pages = earlier_episode(3)
+    with _owner_of_hidden_pages(vault, tmp_path / "collections.sqlite", kind):
+        run = _propose(vault, _fold_step(pages, vault))["run_id"]
+        page = vault / pages[0]
+        page.write_text(page.read_text(encoding="utf-8") + "\nAdded by hand.\n", encoding="utf-8")
+        blockers = curation.preview(vault, run_id=run)["blockers"]
+    assert [blocker["code"] for blocker in blockers] == ["CURATION_BINDING_STALE"]
+    assert pages[0] in blockers[0]["reason"]
+
+
+def test_a_restricted_caller_gets_one_answer_for_a_fold_of_a_page_that_is_hidden_changed_or_gone(
+    vault: Path, earlier_episode  # noqa: ANN001
+) -> None:
+    from evermatter import curation
+    from evermatter.governance.principal import request_scope
+
+    pages = earlier_episode(3)
+    run = _propose(vault, _fold_step(pages, vault))["run_id"]
+    page = vault / pages[0]
+    text = page.read_bytes()
+
+    def answer() -> list[dict[str, object]]:
+        with request_scope(RESTRICTED_WRITER):
+            return curation.preview(vault, run_id=run)["blockers"]
+
+    assert answer() == []
+    _withhold_from_external(vault, pages[0].removeprefix("Knowledge Base/"))
+    hidden = answer()
+    page.write_bytes(text + b"\nAdded by hand.\n")
+    changed = answer()
+    page.unlink()
+    assert hidden == changed == answer()
+    assert [blocker["code"] for blocker in hidden] == ["CURATION_BINDING_STALE"]
 
 
 def test_fold_blocks_when_a_revision_and_its_trash_identity_both_hold_bytes(

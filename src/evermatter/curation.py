@@ -3375,8 +3375,13 @@ def _binding_blockers(
     """Why a sealed plan's bindings no longer hold. `keep` is a caller's
     release filter: a hash-bound path it withholds is read as unreadable, so
     the list is exactly the one a deleted path gives. An expected absence is
-    still decided on disk; a withheld file there is never absent."""
-    blockers, store_owned = _records_store_blockers(vault_root, plan, keep)
+    still decided on disk; a withheld file there is never absent.
+
+    A fold and a Records step refuse in their own words, which tell a page that is
+    gone from one that changed. Only a restricted caller gets one answer for both:
+    `keep` can also be the owner's, and it refuses a page that a fold has moved to trash."""
+    limited = _caller_keep(vault_root)
+    blockers, store_owned = _records_store_blockers(vault_root, plan, keep, limited)
     # A path a step binds at an earlier step's exact after hash is that step's to write first.
     pending_steps = {str(item["step_id"]) for item in plan["binding_manifest"]}
     for name, expected in plan["registry_ids"].items():
@@ -3401,10 +3406,9 @@ def _binding_blockers(
                 if item["kind"] in _DUPLICATE_FOLD_KINDS
                 else episode_fold.binding_blockers
             )
-            # A fold's own refusals tell a page that is gone from one that changed, so a filtered caller gets one answer.
-            withheld = None if keep is None else _withheld_binding(item, keep)
+            withheld = None if limited is None else _withheld_binding(item, limited)
             found = [] if withheld is not None else judge(vault_root, item)
-            if keep is not None and (withheld is not None or found):
+            if limited is not None and (withheld is not None or found):
                 found = [_stale(str(item["path"]))]
             blockers.extend(found)
             continue
@@ -3446,7 +3450,8 @@ def _binding_expectations(item: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _records_store_blockers(
-    vault_root: Path, plan: Mapping[str, Any], keep: Callable[[str], bool] | None
+    vault_root: Path, plan: Mapping[str, Any], keep: Callable[[str], bool] | None,
+    limited: Callable[[str], bool] | None,
 ) -> tuple[list[dict[str, Any]], set[int]]:
     """The Records items whose collection the vault's marker now routes to the store.
 
@@ -3456,7 +3461,8 @@ def _records_store_blockers(
     that leaves a run approved before the migration resumable once the store thread runs it.
     The marker and `keep` decide through the one rule the Records writer applies: a caller
     `keep` withholds the collection from finds no blocker here, and its bound pages read as
-    missing below, as a deleted collection's do.
+    missing below, as a deleted collection's do. On the store thread `limited`, the filter of
+    a restricted caller alone, decides that and the wording.
     """
     from . import structured_collections as collections
     from .collection_store import curation_step
@@ -3474,10 +3480,10 @@ def _records_store_blockers(
         manifest_path = prepared.get("manifest_path")
         writer = selected_writer(vault_root, prepared["collection_id"])
         if writer is not None:
-            if keep is not None and not keep(str(manifest_path or "")):
+            if limited is not None and not limited(str(manifest_path or "")):
                 continue
             owned.add(index)
-            if keep is not None and _withheld_binding(item, keep) is not None:
+            if limited is not None and _withheld_binding(item, limited) is not None:
                 blockers.append(_stale(str(manifest_path or "")))
                 continue
             try:
@@ -3486,7 +3492,7 @@ def _records_store_blockers(
                 )
             except collections.CollectionError as error:
                 # Which guard failed tells a row that is gone from one that changed.
-                blockers.append(_stale(str(manifest_path or "")) if keep is not None else
+                blockers.append(_stale(str(manifest_path or "")) if limited is not None else
                                 {"code": error.code, "path": str(manifest_path or ""), "reason": error.reason})
             continue
         try:
