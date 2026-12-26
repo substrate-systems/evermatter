@@ -375,11 +375,15 @@ The service SHALL give the page-text extractor decoded text, never bytes. A page
 
 ### Requirement: A reading step runs once for each job
 
-The job SHALL record that it begins to read a feed, a page's markers or a page's main text before that step runs. A job that is adopted in one of these steps SHALL NOT run the step again. The original SHALL be held before the main-text step, so the adopted job files it without supplied text and without a second fetch; when that hold has expired, the job SHALL fetch the page again and leave out the main-text step.
+The job SHALL record that it begins to read a feed, a page's markers or a page's main text before that step runs. A job that is adopted in one of these steps SHALL NOT run the step again. The original SHALL be held before the main-text step, so the adopted job files it without supplied text and without a second fetch; when that hold has expired, the job SHALL fetch the page again and leave out the main-text step. A step that raises SHALL end as it does in an adopted job, in the same run.
 
 #### Scenario: A restart during the main-text step
 - **WHEN** the service stops while a page's main text is read, and the next start adopts the job
 - **THEN** the job files the held original without supplied text, and neither fetches nor extracts again
+
+#### Scenario: The main-text step raises
+- **WHEN** the main-text step of a fetched page raises an error
+- **THEN** the job files the held original without supplied text, and its diagnostics say that the main text could not be read
 
 #### Scenario: A restart while the page's markers are read
 - **WHEN** the service stops while a page's paywall and reservation markers are read, and the next start adopts the job

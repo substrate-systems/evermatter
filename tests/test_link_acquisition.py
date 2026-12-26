@@ -1395,6 +1395,39 @@ def test_a_restart_while_a_feed_is_read_ends_the_job(upload_env, origin, monkeyp
     assert (done["outcome"], len(calls), fetches) == ("failed", 1, 0)
 
 
+def _raises(_data):
+    raise RecursionError("an invented fault")
+
+
+def test_a_main_text_step_that_fails_files_the_original_without_text(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+    monkeypatch.setattr(policy, "main_text", _raises)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved" and reply["text"] != "ready"
+    (page,) = _pages(upload_env[0])
+    assert page.with_suffix("").read_bytes() == ARTICLE
+
+
+def test_page_markers_that_cannot_be_read_keep_only_the_link(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", ARTICLE)
+    monkeypatch.setattr(policy, "read_markup", _raises)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "saved_link_only" and not _pages(upload_env[0])
+
+
+def test_a_feed_that_cannot_be_read_names_the_next_step(upload_env, origin, monkeypatch, tmp_path):
+    origin.serve("/article", b"<rss/>", content_type="application/rss+xml")
+    monkeypatch.setattr(policy, "feed_episodes", _raises)
+
+    reply = _save(upload_env, monkeypatch, tmp_path, {"title": "Notes on tides", "url": origin.url("/article")})
+
+    assert reply["outcome"] == "failed" and "one episode" in reply["next_step"]
+
+
 # --- round 4: the call's own checks -----------------------------------------------------------------------
 
 

@@ -64,6 +64,9 @@ STILL_WORKING, REFUSED, FAILED, UNCLASSIFIED = "still_working", "refused", "fail
 # The closed text states of a `saved` reply.
 TEXT_READY, TEXT_PENDING, TEXT_NONE = "ready", "pending", "none"  # nosemgrep: ep-word-set -- the closed text states the spec fixes.
 # The steps of a job that parse a page or a feed in this process. A record names the one that began and did not end.
+_UNREAD: Any = object()  # what a reading step leaves when it raised
+_FEED_UNREAD = {"outcome": FAILED, "reason": "the feed could not be read",
+                "fix": "call save_source again with the address of one episode"}
 _FEED, _MARKERS, _MAIN_TEXT = "feed", "markers", "main_text"  # nosemgrep: ep-word-set -- the steps this module runs.
 _OPEN, _CLOSED = "open", "closed"  # nosemgrep: ep-word-set -- the two states of a job record.
 # The outcomes that name a Source of a video, so a reply says what its captions and comments are.
@@ -1221,10 +1224,14 @@ class _Job:
         """Record that `step` begins, before it runs, and that it ended. A job adopted in between does not run it again.
 
         A step that an earlier run began stays recorded until its page is filed, so a later adoption leaves it out too.
+        A step that raises ends here: the caller finds its result still unset and files what an adopted job would file.
         """
         earlier = self.record.get("reading")
         self._note(reading=step, **changes)
-        yield
+        try:
+            yield
+        except Exception:  # noqa: BLE001 - see above; the page is there, and only this reading of it failed
+            log.warning("link acquisition job %s could not finish the %s step", self.record["id"], step, exc_info=True)
         self._note(reading=earlier)
 
     # ----- the run
@@ -1289,8 +1296,7 @@ class _Job:
         if self.record.get("reading") == _MARKERS:
             return self._file_link_only(principal, policy.REASON_UNREAD)  # nothing says if the page is paid or reserved
         if self.record.get("reading") == _FEED:
-            return {"outcome": FAILED, "reason": "the feed could not be read",
-                    "fix": "call save_source again with the address of one episode"}
+            return dict(_FEED_UNREAD)
         row = policy.host_row(self.address.host)
         if row is not None and row.route == "media-text":
             return self._media_text(principal, row)  # decided from the address alone: no request goes to the site here
@@ -1526,8 +1532,11 @@ class _Job:
     def _route(self, principal: Any, fetched: _Fetched, scratch: Path) -> dict[str, Any]:
         row, staged = fetched.row, fetched.staged
         if row.route == "feed-list":
+            episodes = _UNREAD
             with self._reading(_FEED):
                 episodes = policy.feed_episodes(staged.path.read_bytes())
+            if episodes is _UNREAD:
+                return dict(_FEED_UNREAD)
             if episodes is None:
                 return _failure_result(policy.classify(artifacts.SafeFetchError("SAFE_FETCH_FAILED", "not a feed", cause="not_expected")))
             return {"outcome": REFUSED, "reason": "this address is a feed, not an item; Evermatter files nothing from a feed",
@@ -1543,9 +1552,12 @@ class _Job:
         from . import media_engines, media_types, page_text
 
         html = fetched.staged.path.read_bytes()
+        paid = _UNREAD
         with self._reading(_MARKERS):
             markup = policy.read_markup(html)
             paid = policy.marked_paid(markup)
+        if paid is _UNREAD:
+            return self._file_link_only(principal, policy.REASON_UNREAD)
         if markup.tdm is not None:
             self._reserved(markup.tdm)
         if paid:
@@ -1567,7 +1579,7 @@ class _Job:
         # that step files it from here, with no second fetch.
         handle = self._hold(principal, fetched)
         planned = _filing(fetched, supplied=None, text_state=self._text_state(fetched.staged))
-        installed = True
+        text, installed = _UNREAD, True
         with self._reading(_MAIN_TEXT, phase="filing", handle=handle, filing=planned):
             try:
                 text = policy.main_text(html)
@@ -1579,6 +1591,11 @@ class _Job:
             media = media_types.media_type_for(fetched.staged.filename)
             state = TEXT_PENDING if media_engines.stage_available(media) else TEXT_NONE
             return self._file_original(principal, fetched, supplied=None, text_state=state, handle=handle)
+        if text is _UNREAD:
+            result = self._file_original(
+                principal, fetched, supplied=None, text_state=self._text_state(fetched.staged), handle=handle)
+            result.setdefault("diagnostics", {})["main_text"] = "the page's main text could not be read"
+            return result
         if text is None:
             self._note(phase="fetching", handle=None, filing=None)  # only the link is filed; the hold expires unused
             return self._file_link_only(principal, policy.REASON_NO_TEXT)
