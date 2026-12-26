@@ -55,6 +55,10 @@ from .vault_store import cli_fence
 CHUNK_BYTES = 1024 * 1024
 _IMPORT_KEYS = ".import-keys"
 _IDENTITY_NAME = "identity"
+_REPLACES_STORE_VAULT = (
+    "This vault keeps its notes in the store, so an import cannot replace it as a whole yet. "
+    "Import the notes as a folder instead; nothing was changed."
+)
 _IMPORT_IDENTITY_BYTES = 1024
 _RECIPIENT_TIMEOUT_SECONDS = 2
 
@@ -235,6 +239,8 @@ def run_import(
             if request.kind == "archive_members":
                 _prove_manifest(vault_root, receipt["manifest"])
             return receipt["result"]
+        if request.kind == "restore":
+            _require_replaceable(vault_root)
         identity = vault_root.parent / _IMPORT_KEYS / request.import_id / _IDENTITY_NAME
         inherit = ()
         if protected_recipient is not None:
@@ -315,8 +321,8 @@ def run_import(
                 from . import cell_lease
                 from .writer_lease import LeaseConfig, LeaseManager
 
-                # A store-mode vault commits the members through its store, under the import's own lease.
-                cell_lease.embed_in_store_mode("import", vault_root, operator=True)
+                # A vault with a store commits the members under the import's own lease.
+                cell_lease.embed_for_store("import", vault_root, operator=True)
                 manager = LeaseManager(LeaseConfig.from_env())
                 with (staging / cloud_import_envelope.ARCHIVE_NAME).open("rb") as archive:
                     saved, _created = archive_members.preserve_members(
@@ -386,6 +392,16 @@ def run_import(
             process.wait()
             worker.join(timeout=35)
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _require_replaceable(vault_root: Path) -> None:
+    """Refuse a whole-vault import on a store-mode cell before any byte is fetched: it would put the cell on files."""
+    from .vault_store import mode
+
+    if mode.store_mode_active(vault_root):
+        refused = ArchiveRefused("IMPORT_REPLACES_STORE_VAULT", "store_vault")
+        refused.member = _REPLACES_STORE_VAULT
+        raise refused
 
 
 def _restore(vault_root: Path, staging: Path, request: CloudImportRequest) -> None:
