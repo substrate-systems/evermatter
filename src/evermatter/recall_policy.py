@@ -379,23 +379,27 @@ def admitted_among(vault_root: Path, rels: Iterable[str]) -> frozenset[str]:
 
     _fingerprint, predicate = access.indexable_filter(root)
     # Each identity's spelling is tested once, for the store read and for the decision below.
-    canonical = {rel for rel in wanted if _canonical_relative(rel)}
+    canonical = wanted if _all_canonical_relative(wanted) else [
+        rel for rel in wanted if _canonical_relative(rel)
+    ]
     queried = dict.fromkeys(wanted)
-    for rel in wanted:
-        if rel not in canonical:
+    if canonical is not wanted:
+        for rel in set(wanted).difference(canonical):
             normalized = _vault_relative(root, root / rel)
             if normalized is not None:
                 queried[normalized] = None
     held = read.held_lookup(root, queried)
+    # Store keys have a canonical relative spelling. Do not let an alias skip validation.
+    stored = {rel for rel in canonical if held(rel)}
+    # The policy alone decides a stored page (`_stored_admits`), and it was read once above.
+    admitted = stored if predicate is None else {rel for rel in stored if predicate(rel)}
+    if len(stored) == len(wanted):
+        return frozenset(admitted)
     token = _HELD_PASS.set(held)
     policy_token = _INDEXABLE_PASS.set(predicate or (lambda _rel: True))
     try:
-        return frozenset(
-            rel for rel in wanted if (
-                # Store keys have a canonical relative spelling. Do not let an alias skip validation.
-                _stored_admits(root, rel, True) if rel in canonical and held(rel)
-                else is_recall_candidate(root, root / rel)
-            )
+        return frozenset(admitted).union(
+            rel for rel in wanted if rel not in stored and is_recall_candidate(root, root / rel)
         )
     finally:
         _INDEXABLE_PASS.reset(policy_token)
@@ -410,6 +414,13 @@ _NON_CANONICAL_PARTS = frozenset({"", ".", ".."})
 def _canonical_relative(rel: str) -> bool:
     """Whether joining this identity to a root preserves its exact relative spelling."""
     return "\\" not in rel and "\x00" not in rel and _NON_CANONICAL_PARTS.isdisjoint(rel.split("/"))
+
+
+def _all_canonical_relative(rels: list[str]) -> bool:
+    """Whether `_canonical_relative` holds for every one of ``rels``, tested in one text."""
+    # Each identity stands between separators, so an empty, `.` or `..` component shows as one of these.
+    text = "/" + "/\n/".join(rels) + "/"
+    return not any(mark in text for mark in ("\\", "\x00", "//", "/./", "/../"))
 
 
 def _stored_admits(root: Path, rel: str, stored: bool) -> bool:
@@ -468,6 +479,8 @@ def recall_publication_policy_identity(vault_root: Path) -> tuple[str, str] | No
 
 
 def _vault_relative(root: Path, path: Path | str) -> str | None:
+    if os.sep == "/" and type(path) is str and _canonical_relative(path):
+        return path  # joined to any root and taken from it again, this spelling is unchanged
     raw = str(path)
     if ("\\" in raw and os.name != "nt") or "\x00" in raw:
         return None

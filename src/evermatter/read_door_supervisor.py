@@ -127,8 +127,9 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
         directory,
         python=lambda: manager.serving_python() if manager.read_engine.installed() else None,
         absence=lambda: "no_read_engine",
-        command=lambda python: [
-            *runtime._child_entrypoint({"python": python}, MODULE), "--host", host, "--port", str(port)],  # noqa: SLF001
+        # Not `_child_entrypoint`: during a release change that starts a release without a stop protocol by the worker's
+        # own bootstrap, and no such release has a door.
+        command=lambda python: [python, "-I", "-m", MODULE, "--host", host, "--port", str(port)],
         environment=lambda: runtime._owned_child_environment(None),  # noqa: SLF001 - the worker's own environment
         advertise=upstream.advertise,
         memory_bytes=memory,
@@ -138,6 +139,8 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
 
 
 def status(manager: Any) -> dict[str, Any]:
+    from .read_door_ingress import rests_after
+
     if manager.read_door is not None:
         found = manager.read_door.status()
         door = {**(found["door"] or {})}
@@ -158,8 +161,9 @@ def status(manager: Any) -> dict[str, Any]:
             found["summary"] += f"; the worker answers {command} since {gone['since']}, because {why}: {until}"
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
+            often = "repeated " if rests_after(command) > 1 else ""
             found["summary"] += (
-                f"; {command} rests after repeated {rest['reason']}: the worker answers it at once, and the first read after"
+                f"; {command} rests after {often}{rest['reason']}: the worker answers it at once, and the first read after"
                 f" {rest['until']} tries the door again")
         # The door keeps what it handed back in shadow, and the ingress what it handed back of the commands that are on.
         handed_back = read_door.most_costly_first([*door.pop("handed_back", ()), *manager.ingress.door.handed_back()])

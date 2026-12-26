@@ -261,15 +261,104 @@ def test_a_stop_by_the_calls_own_deadline_is_not_the_guards(world: Path, guard: 
     assert guard.offer(world).family == tcc.FAMILY
 
 
-def test_a_stop_is_forgotten_with_the_counts(world: Path, guard: _Asked, monkeypatch: pytest.MonkeyPatch) -> None:
-    now = [1000.0]
-    monkeypatch.setattr(tcc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+@pytest.fixture
+def now(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The clock of the remembered stops, which moves only by what a test adds."""
+    at = [1000.0]
+    monkeypatch.setattr(tcc, "time", SimpleNamespace(monotonic=lambda: at[0]))
+    return at
+
+
+def _saves(vault: Path, guard: _Asked, now: list[float], *, every: float, until: float) -> list[float]:
+    """Save once each `every` seconds until `until`; the times, from the first save, that asked the guard."""
+    start, asked_at = now[0], []
+    while now[0] - start < until:
+        before = guard.asked
+        guard.offer(vault)
+        if guard.asked > before:
+            asked_at.append(now[0] - start)
+        now[0] += every
+    return asked_at
+
+
+def test_a_guard_that_two_stops_brought_further_gives_its_offer_within_a_few_saves(
+    world: Path, guard: _Asked, now: list[float]
+) -> None:
+    """Defect: one stop withheld the offer for `COUNT_TTL_SECONDS`, also where the next questions would have
+    ended, because a stopped guard keeps the views it decided."""
+    guard.answer = lambda check: guard.stop(check) if guard.asked < 3 else None
+    offered = []
+    for _save in range(5):
+        offered.append(guard.offer(world) is not None)
+        now[0] += 60
+    assert any(offered)
+    assert guard.asked >= 3
+
+
+@pytest.mark.parametrize("every", [5, 60, 400])
+def test_a_guard_that_never_ends_is_asked_a_few_times_in_a_session(
+    world: Path, guard: _Asked, now: list[float], every: float
+) -> None:
+    asked_at = _saves(world, guard, now, every=every, until=tcc.COUNT_TTL_SECONDS)
+    assert 2 <= len(asked_at) <= 4
+    pauses = [later - earlier for earlier, later in zip(asked_at, asked_at[1:], strict=False)]
+    assert pauses == sorted(pauses)
+    # The pause stops growing there, so a guard that became quicker is asked again.
+    later = _saves(world, guard, now, every=every, until=3 * tcc.COUNT_TTL_SECONDS)
+    assert 2 <= len(later) <= 4
+
+
+@pytest.mark.parametrize("answer", [None, {"available": False, "reason": "audience_restricted"}])
+def test_an_answer_ends_the_series_of_stops(
+    world: Path, guard: _Asked, now: list[float], answer: dict[str, Any] | None
+) -> None:
+    def pause() -> float:
+        """Seconds from a stop until the guard is asked again."""
+        asked, since = guard.asked, now[0]
+        while guard.asked == asked:
+            now[0] += 5
+            guard.offer(world)
+        return now[0] - since
+
     guard.offer(world)
-    guard.answer = lambda _check: None
-    now[0] += tcc.COUNT_TTL_SECONDS - 1
-    assert guard.offer(world) is None
-    now[0] += 1
-    assert guard.offer(world).family == tcc.FAMILY
+    first, second = pause(), pause()
+    assert second > first
+    guard.answer = lambda _check: answer
+    pause()
+    guard.answer = guard.stop
+    guard.offer(world)
+    assert pause() == first
+
+
+def test_a_guard_that_failed_leaves_the_series_as_it_was(world: Path, guard: _Asked, now: list[float]) -> None:
+    """A failed read is no answer: it does not say that the guard ends inside its limit."""
+    def fail_once(_check: Any) -> None:
+        guard.answer = guard.stop
+        raise OSError("the guard could not read a view")
+
+    guard.offer(world)
+    now[0] += tcc.STOP_PAUSE_SECONDS
+    guard.answer = fail_once
+    guard.offer(world)
+    guard.offer(world)
+    assert guard.asked == 3
+    now[0] += tcc.STOP_PAUSE_SECONDS
+    guard.offer(world)
+    assert guard.asked == 3
+
+
+def test_two_saves_that_waited_together_lengthen_the_pause_once(world: Path, guard: _Asked, now: list[float]) -> None:
+    def together(check: Any) -> None:
+        guard.answer = guard.stop
+        guard.offer(world)
+        guard.stop(check)
+
+    guard.answer = together
+    guard.offer(world)
+    assert guard.asked == 2
+    now[0] += tcc.STOP_PAUSE_SECONDS
+    guard.offer(world)
+    assert guard.asked == 3
 
 
 def test_a_stop_holds_for_every_login_of_one_caller_and_for_no_other_caller(world: Path, guard: _Asked) -> None:

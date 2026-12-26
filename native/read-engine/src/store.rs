@@ -75,6 +75,11 @@ impl Control {
         Control { looks, ..Control::until(Instant::now() + Duration::from_secs(60)) }
     }
 
+    /// The deadline itself, for a walk of the vault.
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
     /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
     pub fn late(&self) -> bool {

@@ -610,6 +610,14 @@ def _note_identity_changes(
         changes.names.clear()
 
 
+def _note_owner_folders(vault_root: Path, descriptor_id: str, relative: Path) -> None:
+    """Log the owner's folders on the way to one of its names, before the call that makes those that are missing. No
+    registration follows for them, and a walk that the write crosses would not list them."""
+    folders = (folder.as_posix() for folder in relative.parents)
+    _note_identity_changes(vault_root, descriptor_id, [
+        folder for folder in folders if classify_logical(folder).descriptor_id == descriptor_id])
+
+
 def _identity_token_path(vault_root: Path) -> Path:
     from .writer_lease import _reserved_identity_generation_path, active_manager
 
@@ -5807,6 +5815,8 @@ def _publish_owner_bytes(
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             raise RuntimeError("private byte publication cannot acquire the vault")
+        if not route.external:
+            _note_owner_folders(root, descriptor_id, route.logical_relative)
         with acquired.require() as filesystem:
             parent_text = route.held_relative.parent.as_posix()
             parent_result = filesystem.parent(
@@ -6073,6 +6083,8 @@ def _stage_owner_chunks(
                 root, descriptor_ids=(descriptor_id,),
             ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
+                if not route.external:
+                    _note_owner_folders(root, descriptor_id, route.logical_relative)
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
@@ -6398,6 +6410,8 @@ def _move_owner_file(
                     raise FileNotFoundError(source)
                 raise OSError("private move source parent is unsafe")
             with source_parent_result.require() as source_parent:
+                if not destination_route.external:
+                    _note_owner_folders(root, destination_descriptor_id, destination_route.logical_relative)
                 destination_parent_result = filesystem.parent(
                     destination_parent_text
                     if destination_parent_text != "."
