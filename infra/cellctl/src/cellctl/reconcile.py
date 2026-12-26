@@ -199,6 +199,7 @@ from .state import (
     NODE_SWAP_ACTIVE,
     RELOCATION_REFUSED,
     RESTORE_FAILED,
+    RESTORE_STORE_INCOMPLETE,
     SNAPSHOT_BACKUP,
     TARGET_REJECTED,
     UPGRADE_BACKWARD_CROSSING,
@@ -1691,7 +1692,7 @@ def _select_relocation_candidates(
         return (
             _active_hold(row, observation) == "restore"
             and observation.statefulset_relocation_volume is not None
-            and row.last_error_code not in (RESTORE_FAILED, RELOCATION_REFUSED)
+            and row.last_error_code not in (RESTORE_FAILED, RESTORE_STORE_INCOMPLETE, RELOCATION_REFUSED)
         )
 
     due = sorted(

@@ -2358,7 +2358,7 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
         deployment = _find(_helm_template(*settings), "Deployment", "cellctl")
         return {entry["name"]: entry.get("value")
                 for entry in deployment["spec"]["template"]["spec"]["containers"][0]["env"]
-                if entry["name"].startswith("CELLCTL_STORE_MIGRATION_")}
+                if entry["name"].startswith("CELLCTL_STORE_")}
 
     for name, value in {"CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
                         "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket",
@@ -2368,15 +2368,18 @@ def test_the_store_migration_values_ship_dark_are_validated_and_reach_cellctl(mo
     for name, value in cellctl_env().items():
         monkeypatch.setenv(name, value)
     dark = main.build_cluster_config()
+    assert not dark.store_backup_checks
     assert (dark.store_migration_cell_ids, dark.store_migration_fleet_default,
             dark.store_migration_rollback_cell_ids) == ((), False, ())
 
     canary, rollback = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
-    for name, value in cellctl_env("--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
+    for name, value in cellctl_env("--set", "cellctl.storeBackupChecks=true",
+                                   "--set-json", f"cellctl.storeMigrationCellIds={json.dumps([canary])}",
                                    "--set-json", f"cellctl.storeMigrationRollbackCellIds={json.dumps([rollback])}",
                                    ).items():
         monkeypatch.setenv(name, value)
     listed = main.build_cluster_config()
+    assert listed.store_backup_checks
     assert (listed.store_migration_cell_ids, listed.store_migration_fleet_default,
             listed.store_migration_rollback_cell_ids) == ((canary,), False, (rollback,))
     # Helm refuses a true fleet default until task 7.5; test_store_migration.py keeps cellctl's own refusal.
