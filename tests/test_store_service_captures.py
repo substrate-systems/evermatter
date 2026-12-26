@@ -15,10 +15,10 @@ from test_vault_store_served import call as served_call
 from test_vault_store_served import commit, store_thread
 from test_vault_store_write_path import store_rows
 
-from evermatter import memory_refs, privacy_log, source_custody
+from evermatter import memory_refs, privacy_log, source_custody, writer_lease
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.vault_store import projector, removal, removal_work, service_erasure, write
+from evermatter.vault_store import projector, removal_work, service_erasure, write
 
 
 @pytest.fixture
@@ -151,14 +151,17 @@ def test_a_page_that_links_to_the_capture_keeps_it(service):
 def test_a_link_that_is_saved_between_the_check_and_the_commit_keeps_it(service, monkeypatch):
     _, result, reference, source_hash = capture(service)
     path = result["source"]["path"]
-    real = removal.remove
+    put(service, REVIEW, note(f"It quotes [[{path[:-3]}]]."))
+    # The call holds the boundary, so the first look misses the page here instead of a save arriving after it.
+    looks, real = [], service_erasure._linking
 
-    def late(root, confirmed, **kwargs):
-        put(root, REVIEW, note(f"It quotes [[{path[:-3]}]]."))
-        return real(root, confirmed, **kwargs)
+    def late(conn, pages):
+        looks.append(conn)
+        return set() if len(looks) == 1 else real(conn, pages)
 
-    monkeypatch.setattr(removal, "remove", late)
+    monkeypatch.setattr(service_erasure, "_linking", late)
     assert refused(service, reference, source_hash) == "SOURCE_ERASURE_DEPENDENT"
+    assert len(looks) == 2 and looks[0] is not looks[1]
     assert held(service, path) and not service_erasure.removed(service, reference)
 
 
@@ -230,6 +233,7 @@ def test_a_capture_from_before_the_move_to_the_store_can_go(vault, erasable):
     result = on_files("capture_source", **args, capture_reservation=reserve(on_files, args))
     text = (vault / result["source"]["path"]).read_text(encoding="utf-8")
     reference, source_hash = memory_refs.ref_from_markdown(text), vault_module.content_hash(text)
+    writer_lease.hand_back_after_command()
     build_indexes(vault)
     assert migrate_apply(vault) == 0
     with store_thread(vault):
