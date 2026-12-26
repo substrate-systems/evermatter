@@ -2949,6 +2949,7 @@ def container_parent_allows(
 ) -> bool:
     """Meet current parent authority before any cached child disclosure or model scoring.
 
+    A stored Markdown original has the page that describes it for a parent: a limited caller reads it with that page.
     ``binding`` is a container member's parent that release already validated from held evidence,
     so the member's own bytes need no second read; it is still rechecked below.
     """
@@ -2958,7 +2959,7 @@ def container_parent_allows(
         parent = binding if binding is not None else document_containers.parent_binding_for_path(
             vault_root, rel_path, content=content, artifact_copy=artifact_copy)
         if parent is None:
-            return True
+            return artifact_copy is not None or _captured_page_permits(vault_root, rel_path, principal, purpose=purpose)
         # Recheck the validated binding before using its fingerprint without a local inode.
         parent = document_containers._require_identity(vault_root, parent.path, parent.sha256, parent.size)
     except (ValueError, OSError, reserved_paths.ReservedPathLeafError):
@@ -3284,6 +3285,9 @@ def _decide_path(
             vault_root, rel_path, policy=policy, principal=who,
             purpose=purpose, content=raw, artifact_copy=artifact_copy,
             binding=held.parent if held is not None else None):
+        return Decision(DISCLOSURE_MIN)
+    # The check of a parent asks this too. Held evidence without a parent skips that check.
+    if held is not None and held.parent is None and not _captured_page_permits(vault_root, rel_path, who, purpose=purpose):
         return Decision(DISCLOSURE_MIN)
     canonical = projection_decision(
         vault_root, rel_path, policy=policy, audience=audience, purpose=purpose,
@@ -10529,8 +10533,17 @@ def _release_level_for_path_only_snapshot(
     return decision.level
 
 
+def _captured_page_permits(vault_root: Path, rel_path: str, who: RequestPrincipal, *, purpose: str | None) -> bool:
+    """`_page_beside_permits` for a read of a page. Only the folders of captured material hold a Markdown original."""
+    from .. import source_closure
+
+    return not source_closure._eligible_path(rel_path) or _page_beside_permits(  # noqa: SLF001
+        vault_root, rel_path, who, minimum_level=LEVEL_FULL, purpose=purpose, proven=True)
+
+
 def _page_beside_permits(
     vault_root: Path, rel_path: str, who: RequestPrincipal, *, minimum_level: int, purpose: str | None,
+    proven: bool = False,
 ) -> bool:
     """Whether each page that describes a stored Markdown original lets this caller have its complete bytes.
 
@@ -10539,7 +10552,7 @@ def _page_beside_permits(
     if not _is_markdown_path(rel_path) or not caller_restricted(vault_root, principal=who):
         return True
     try:
-        pages = membership_module.describing_pages(vault_root, rel_path)
+        pages = membership_module.describing_pages(vault_root, rel_path, proven=proven)
     except membership_module.MembershipUnresolved:
         return False
     levels = (release_level_for(vault_root, page.rel_path, principal=who, purpose=purpose, record=False,

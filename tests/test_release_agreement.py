@@ -345,6 +345,7 @@ def test_a_picture_of_a_scene_is_held_when_the_labels_of_its_video_are_damaged(v
                          ids=["older-capture", "own-type", "bare"])
 @pytest.mark.parametrize("path, beside", [
     ("Evidence/work/exports/plan.md", "plan-notes.md"),
+    ("Evidence/work/exports/plan.md", "plan.md.md"),
     ("Sources/Other/plan.md", "plan-notes.md"),
     ("Sources/Other/plan.md", "plan.md.md"),
 ])
@@ -367,3 +368,11 @@ def test_a_markdown_file_follows_a_page_beside_it_in_each_place_a_page_may_have(
     assert answers() == [False] * 3
     (vault / stored).with_name(beside).write_text("---\ntype: insight\n---\nA note of its own.\n", encoding="utf-8")
     assert answers() == [True] * 3
+
+
+def test_a_file_whose_page_would_have_too_long_a_name_has_none(vault, guest):
+    stored = f"Knowledge Base/Evidence/work/exports/{'n' * 250}.md"
+    (vault / stored).parent.mkdir(parents=True, exist_ok=True)
+    (vault / stored).write_bytes(PLAIN)
+    _select(vault, 'paths: ["Notes/**"]')
+    assert _download(vault, stored, guest)

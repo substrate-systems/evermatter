@@ -11,6 +11,7 @@ membership still evaluates the current policy at read time, so a policy edit nee
 
 from __future__ import annotations
 
+import errno
 import fnmatch
 import hashlib
 import json
@@ -973,36 +974,41 @@ def _describing_scopes(
 
 
 def describing_pages(
-    root: Path, rel_path: str, companion: companions.BoundCompanion | None = None,
+    root: Path, rel_path: str, companion: companions.BoundCompanion | None = None, *, proven: bool = False,
 ) -> tuple[ParsedPage, ...]:
     """The pages that describe an original. A page that is proven to only share its name describes nothing.
 
     Every place where a page of the original may be counts, so a page that names no original is found too. Raises
-    `MembershipUnresolved` when one of them cannot be read.
+    `MembershipUnresolved` when one of them cannot be read. `proven` says that the caller has already read the original.
     """
+    from .. import source_closure
+
+    # Outside the folders of captured material a Markdown file is a note, and so is a page beside it that names no file.
+    note = rel_path.lower().endswith(".md") and not source_closure._eligible_path(rel_path)  # noqa: SLF001
     bound = [] if companion is None else [proof.path for proof in companion.identities if proof.role == "companion"]
     found = []
-    for path in dict.fromkeys((*bound, *_describing_paths(root, rel_path, proven=companion is not None))):
+    for path in dict.fromkeys((*bound, *_describing_paths(root, rel_path, proven=proven or companion is not None))):
         if path == rel_path:
             continue
         page = _read_parent_path(root, path)
-        if path not in bound and _is_ordinary_note(root, page):
+        if path not in bound and _is_ordinary_note(root, page, any_type=note):
             continue
         _require_open_parent(path)
         found.append(page)
     return tuple(found)
 
 
-def _is_ordinary_note(root: Path, page: ParsedPage) -> bool:
+def _is_ordinary_note(root: Path, page: ParsedPage, *, any_type: bool) -> bool:
     """Whether a page beside a file is proven to be a note of its own.
 
     It declares a shipped type that no capture has, and no field of a stored original. A page that is damaged, has no
-    type or has one that the shipped pack does not know is no proof: older captures wrote no such field.
+    type or has one that the shipped pack does not know is no proof: older captures wrote no such field. With
+    `any_type`, for a place that no capture writes to, the type says nothing.
     """
     if not page.frontmatter_valid or originals.describes_original(page.frontmatter):
         return False
     declared = page.frontmatter.get("type")
-    if not any(kind.key == declared for kind in note_types.shipped() if not note_types.raw(kind)):
+    if not any_type and not any(kind.key == declared for kind in note_types.shipped() if not note_types.raw(kind)):
         return False
     try:
         vault.parse_frontmatter(_page_bytes(root, page).decode("utf-8"), custody=True)
@@ -1025,14 +1031,22 @@ def _page_bytes(root: Path, page: ParsedPage) -> bytes:
 def _describing_paths(root: Path, rel_path: str, *, proven: bool) -> tuple[str, ...]:
     """Where a page that may describe an original is now. `proven` says that the caller has already read the original.
 
-    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read.
+    A folder has none, and neither has a file in a reserved place, such as a rule: no page there can be read. A page
+    keeps its name when it moves with its file, so each name that a capture ever gave a page counts in every folder.
     """
-    if reserved_paths.classify_logical(rel_path).disposition is reserved_paths.PathDisposition.RESERVED:
+    from .. import preserve
+
+    disposition = reserved_paths.classify_logical(rel_path).disposition
+    if disposition is reserved_paths.PathDisposition.RESERVED:
         return ()
+    if disposition is reserved_paths.PathDisposition.INVALID:
+        raise MembershipUnresolved("the original has no place in the vault")
     try:
         if not proven:
-            originals.original_state(root, rel_path)  # Refuses a path that can name no file of the vault.
-        found = tuple(path for path in originals.companion_paths(rel_path) if _page_is_there(root, path))
+            _require_usable_file(root, rel_path)
+        named = (preserve.sidecar_page(Path(rel_path), protected=form).as_posix() for form in (False, True))
+        places = dict.fromkeys((*originals.companion_paths(rel_path), *named))
+        found = tuple(path for path in places if _page_is_there(root, path))
     except reserved_paths.ReservedPathLeafError as error:
         if _is_folder(root, rel_path):
             return ()
@@ -1050,19 +1064,41 @@ def _is_folder(root: Path, rel_path: str) -> bool:
     return not (read.serves(root, rel_path) and read.page_exists(root, rel_path)) and _is_directory(root, rel_path)
 
 
-def _page_is_there(root: Path, path: str) -> bool:
-    """Whether a page is at `path`. The store holds a page before its file is on the disk."""
+def _require_usable_file(root: Path, rel_path: str) -> None:
+    """Refuse an original that is on the disk and is no ordinary file, such as a link. A missing one is none of those."""
     from ..vault_store import read
 
-    if read.serves(root, path) and read.page_exists(root, path):
-        return True
+    if read.serves(root, rel_path):
+        return
+    try:
+        reserved_paths.inspect_generic_file(root, rel_path)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code != "MISSING":
+            raise
+
+
+def _page_is_there(root: Path, path: str) -> bool:
+    """Whether a page is at `path`. The store answers for a page of its own, which it holds before the disk does."""
+    from ..vault_store import read
+
+    if read.serves(root, path):
+        return read.page_exists(root, path)
     try:
         reserved_paths.inspect_generic_path(root, path)
     except reserved_paths.ReservedPathLeafError as error:
-        if error.code == "MISSING":
+        if error.code == "MISSING" or _is_too_long(Path(root) / path):
             return False
         raise
     return True
+
+
+def _is_too_long(path: Path) -> bool:
+    """Whether the disk can hold no file at `path`, because a name in it is too long."""
+    try:
+        path.lstat()
+    except OSError as error:
+        return error.errno == errno.ENAMETOOLONG
+    return False
 
 
 def _require_open_companion(companion: companions.BoundCompanion, rel_path: str) -> None:

@@ -7,6 +7,7 @@ from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_derived_identifier_egress import _materialize
 
+from evermatter import commands
 from evermatter.governance import egress, principal
 from evermatter.vault_store import read
 
@@ -38,3 +39,38 @@ def test_a_file_follows_its_page_before_the_page_has_a_file(tmp_path, vault_back
         (vault / stored).unlink()
         (vault / stored).mkdir()  # What the disk has in its place does not turn the served file into a folder.
         assert not released(stored)
+
+
+@pytest.mark.parametrize("folder", ["Evidence/work/exports", "Sources/Other"])
+@pytest.mark.parametrize("pointer", [True, False], ids=["bound", "older"])
+def test_a_captured_markdown_file_is_read_and_found_only_with_its_page(tmp_path, vault_backend, folder, pointer):
+    stored, page = (f"Knowledge Base/{folder}/{leaf}" for leaf in ("clay.md", "clay-notes.md"))
+    note, other = "Knowledge Base/Notes/clay.md", "Knowledge Base/Notes/clay-notes.md"
+    field = f"evidence_file: {stored}\n" if pointer else ""
+    vault = _materialize(tmp_path / "vault", {
+        stored: "---\ntype: source\ntitle: Clay\n---\n# Clay\n\nThe glazing trial.\n",
+        page: f"---\ntype: source\n{field}---\nAbout the file.\n",
+        note: "---\ntype: insight\ntitle: Kiln\n---\n# Kiln\n\nThe glazing plan.\n",
+        other: "---\ntitle: Withheld\n---\nA note of its own.\n",
+    }, GUEST, "**/clay-notes.md")
+    guest = principal.RequestPrincipal(audience_id=GUEST, surface="mcp", resolved=True)
+    owner = principal.owner_principal()
+
+    def text(path: str, who) -> str:
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
+            try:
+                return str(commands.op_get(vault, path, include_raw=True))
+            except ValueError as error:
+                assert str(error) == f"NOT_FOUND: file does not exist: {path}"
+                return ""
+
+    def found(who) -> str:
+        with principal.request_scope(who), read.request_snapshot(vault, holder="test"):
+            return str(commands.op_find(vault, query="glazing", mode="keyword"))
+
+    assert "glazing trial" in text(stored, owner) and stored in found(owner)
+    assert text(page, guest) == text(stored, guest) == ""
+    assert stored not in found(guest) and "glazing trial" not in found(guest)
+    assert "glazing plan" in text(note, guest) and note in found(guest)
+    with principal.request_scope(guest), read.request_snapshot(vault, holder="test"):
+        assert egress.release_allows_download(vault, note, principal=guest)
