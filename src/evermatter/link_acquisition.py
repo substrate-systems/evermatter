@@ -91,6 +91,8 @@ MAX_OPEN_JOBS = 5
 LEASE_HEARTBEAT_SECONDS = 5.0
 #: A lease older than this counts the owner as gone: a few heartbeats' slack for a loaded machine.
 LEASE_STALE_SECONDS = 20.0
+#: How long a repeat save waits for a job that has closed its record to leave the index: a few statements of that job.
+_LEAVE_SECONDS = 5.0
 #: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
 #: refuses a longer one with its fix before it looks for a grant.
 MAX_URL_CHARS = 2048
@@ -592,8 +594,14 @@ class Acquirer:
             running = job_id in self._open
         if running:
             # The job keeps its own phase.
-            _write_while_open(self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}))
-            return
+            if _write_while_open(
+                self.vault_root, job_id, link_comments.facts(fresh, _read(self.vault_root, job_id) or {}),
+            ) is not None:
+                return
+            # The job has closed its record and leaves the index next. This save opens it again after that.
+            self.wait(job_id, _LEAVE_SECONDS)
+            if self.running(job_id):
+                return
         with _record_mutex(self.vault_root, job_id):
             record = link_comments.reopened(read_record(self.vault_root, job_id), fresh)
             if record["state"] == _OPEN and not _lease_stale(self.vault_root, job_id):

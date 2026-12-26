@@ -850,6 +850,18 @@ def test_a_repeat_save_after_failed_comments_reads_them_and_files_no_second_sour
     assert len(saves.sources()) == 1 and _steps(video).count("text") == 1
 
 
+def test_a_repeat_save_right_after_the_job_closed_its_record_opens_it_again(saves, video, monkeypatch):
+    """Defect: the closed job is still in the index, so the repeat save joins it and nothing reads the comments."""
+    video.behave(answers={"text": text_answer(), "comments": failure("extractor")})
+    leave = link_acquisition.Acquirer._leave_index
+    monkeypatch.setattr(link_acquisition.Acquirer, "_leave_index", lambda self, job: (time.sleep(1.5), leave(self, job))[1])
+    saves.save()
+    _until(lambda: saves.parts()["comments"]["state"] == "failed")
+
+    video.behave(answers=ANSWERS)
+    assert saves.save()["parts"]["comments"]["state"] == "present"
+
+
 def test_new_comments_are_filed_beside_an_older_discussion_of_the_same_video(saves, video):
     """A person who deleted the video and saves it again gets today's comments, though the old file is still there."""
     saves.save()

@@ -289,7 +289,8 @@ def _preview_record(relative: str, digest: str, receipt_id: str) -> dict:
 
 
 def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[bytes | None, str | None]:
-    from .image_view import MAX_ORIGINAL_BYTES
+    from . import artifact_recovery
+    from .image_view import _DECODE, MAX_ORIGINAL_BYTES
     from .media_preview_child import PdfFailure
 
     if not held.size:
@@ -301,6 +302,9 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
     # Reserve room for a worker receipt in the same record budget as image previews.
     record = _preview_record(held.relative_path, held.sha256, "0" * 32)
     inline_bytes = MAX_RECORD_BYTES - len(json.dumps(record))
+    # One drawing at a time bounds the memory, as it does for a picture.
+    if not _DECODE.acquire(timeout=max(0, deadline - time.monotonic())):
+        raise artifact_recovery.RecoveryBusy
     try:
         return _decode(held.held.stream, "pdf", Path(held.relative_path).suffix, inline_bytes, deadline), None
     except subprocess.CalledProcessError as error:
@@ -318,6 +322,8 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
         return None, "This server cannot draw PDFs right now."
     except ValueError:
         return None, "The PDF could not be rendered within the preview limits."
+    finally:
+        _DECODE.release()
 
 
 def _sync_record(path: Path, *, existing: bool) -> None:

@@ -187,6 +187,35 @@ def test_a_pdf_preview_past_the_slots_answers_busy_not_missing(vault, monkeypatc
             commands.op_read_media(vault, media="preview", path=path)
 
 
+def test_a_pdf_preview_waits_for_the_picture_that_is_being_drawn(vault, monkeypatch):
+    """Defect: a PDF and a large picture are drawn at once, and together they pass the memory of the service."""
+    from evermatter import commands, image_view
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    monkeypatch.setattr(artifact_recovery, "request_deadline", lambda *_: time.monotonic() + 0.1)
+    with image_view._DECODE, request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_BUSY"):
+        commands.op_read_media(vault, media="preview", path=captured.path)
+
+
+@pytest.mark.parametrize("fault", ["nested", "erased"])
+def test_a_preview_of_an_unreadable_or_erased_page_answers_as_for_a_missing_file(vault, monkeypatch, fault):
+    """Defect: a deeply nested property or an erased Source ends the read with an internal error or an owner's code."""
+    from evermatter import commands, originals, source_custody
+    from evermatter.cli_ops import OpError
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    captured = _capture_preview_original(vault, "report.pdf", b"%PDF-1.7 invalid contents")
+    error = RecursionError() if fault == "nested" else OpError(source_custody.RETIRED, "the Source incarnation is retired")
+
+    def broken(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(originals, "bound_companion", broken)
+    with request_scope(owner_principal()), pytest.raises(ValueError, match="ORIGINAL_UNAVAILABLE"):
+        commands.op_read_media(vault, media="preview", path=captured.path)
+
+
 @pytest.mark.parametrize("case", ["encrypted", "damaged", "empty", "oversized", "missing library"])
 def test_pdf_preview_reports_why_it_is_unavailable(vault, served, tmp_path, monkeypatch, case):
     from _identity_pdf import make_pdf
