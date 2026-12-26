@@ -523,8 +523,8 @@ jobs:
     name: Windows held filesystem (native NTFS)
     if: *not-release-pr
     runs-on: windows-latest
-    # The collection step takes up to six of these minutes.
-    timeout-minutes: 18
+    # The collection step and the installed journey take up to fourteen of these minutes.
+    timeout-minutes: 26
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 5  # a runner that hangs in the checkout must not use up the job limit
@@ -676,6 +676,11 @@ jobs:
           --session-timeout=600
       # The Windows reading of the stat floor that OpenSpec change drop-store-mode-tree-walks gates its listing
       # cache on (task 1.1b). It measures and never gates. The change's second pull request removes both steps.
+      - name: Installed journey on Windows
+        # A person's first use on Windows: install this tree's wheel into a fresh environment,
+        # set it up, save, find it again, restart, and see an edit made outside the product.
+        timeout-minutes: 8
+        run: uv run --frozen --python 3.13 python scripts/e2e_windows_journey.py --budget-seconds 420
       - name: Owned-folder walk share and stat floor (measurement)
         if: ${{ !cancelled() }}
         continue-on-error: true

@@ -1319,7 +1319,11 @@ def test_native_held_filesystem_has_a_required_ntfs_gate() -> None:
     job = workflow["jobs"]["windows-held-filesystem"]
 
     assert job["runs-on"] == "windows-latest"
-    assert job["timeout-minutes"] == 18
+    assert job["timeout-minutes"] == 26
+    # A person's first use, from the installed wheel, runs on Windows in the same required job.
+    journey = next(step for step in job["steps"] if step.get("name") == "Installed journey on Windows")
+    assert "scripts/e2e_windows_journey.py" in journey["run"]
+    assert journey["timeout-minutes"] < job["timeout-minutes"]
     # Every test module must load on Windows, or the cross-platform run stops at collection.
     collection = next(step for step in job["steps"] if step.get("name") == "Every test module loads on Windows")
     assert "--collect-only" in collection["run"] and collection["run"].rstrip().endswith(" tests")
