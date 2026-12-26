@@ -74,6 +74,42 @@ If the upgraded cell misses its readiness deadline, cellctl restores in this ord
 
 A `forward-only-held` cell (upgrade phase `exomem.io/upgrade-phase: forward-only-held`) keeps the attempt's VolumeSnapshot and clone until the rollout resumes; clearing the pause releases them before the next attempt asks for its clone. After a successful clone restore, cellctl deletes the clone and the VolumeSnapshot while the restore hold still owns them.
 
+### Repair a restore that reports `RESTORE_STORE_INCOMPLETE`
+
+The restore Job found that the restore point lacks the cell's store, or a part of it. cellctl keeps the cell at zero
+replicas and does not restore that copy again. `cloud_restore.sh` refuses a cell that carries a hold, so do these steps:
+
+1. Choose another snapshot of the cell, with a drill that passes: `infra/scripts/cloud_restore.sh drill "$CELL_ID" "$SNAPSHOT"`.
+   A snapshot from before the failed attempt loses the saves made after it. Tell the owner which time it holds.
+2. Mint a break-glass identity for the cell and set up `kubectl` as the import runbook's step 5 does. Set `CELL_ID` and
+   `SNAPSHOT`, then run the first block. It pauses cellctl and starts the restore Job. Expect `condition met`.
+   If the Job fails, stop here: the cell stays stopped and nothing is marked.
+3. Run the second block. It marks the hold's own restore point as restored, which means that the volume is good, and
+   resumes cellctl. cellctl then starts the cell on its earlier image, ends the hold and clears the code.
+4. Expect the cell Ready. Recall one note through its connector, then make one governed write and read it back.
+5. Remove the mark: `kubectl -n "$NS" annotate statefulset cell exomem.io/restored-snapshot-`.
+6. Find why the restore point was incomplete before you resume the rollout or permit another store attempt.
+
+```bash
+: "${CELL_ID:?the cell ID}" "${SNAPSHOT:?the ID of the good snapshot}"
+NS="exo-cell-$CELL_ID"
+kubectl -n exomem-cloud scale deployment cellctl --replicas=0
+kubectl -n exomem-cloud wait --for=delete pod -l app.kubernetes.io/name=cellctl --timeout=120s
+kubectl -n "$NS" get pods   # expect no pod in phase Running
+JOB=$(python3 -I infra/scripts/cloud_restore_manifests.py in-place --kubeconfig "$ADMIN_KUBECONFIG" \
+    --cell-id "$CELL_ID" --snapshot "$SNAPSHOT" --field-manager cloud-operator-restore)
+kubectl -n "$NS" wait --for=condition=complete "job/$JOB" --timeout=60m
+```
+
+```bash
+: "${NS:?the namespace from the first block}"
+point() { kubectl -n "$NS" get statefulset cell -o "jsonpath={.metadata.annotations.exomem\.io/$1}"; }
+POINT=$(point pre-upgrade-snapshot)
+[ -n "$POINT" ] || POINT=$(point pre-upgrade-volume-snapshot)
+[ -n "$POINT" ] && kubectl -n "$NS" annotate --overwrite statefulset cell "exomem.io/restored-snapshot=$POINT" \
+  && kubectl -n exomem-cloud scale deployment cellctl --replicas=1
+```
+
 ## How the script runs
 
 Both tools run on the K3s server, the node that holds `/etc/rancher/k3s/k3s.yaml`, as root, from a checkout of the reviewed release. The script refuses to start on any other node. They run every read, write and log as that admin kubeconfig, including the scratch namespace's removal, which works after break-glass has expired. They use break-glass ([cloud operator access](cloud-operator-access.md#break-glass-mint-a-one-hour-identity)) for exec alone, because cell admission admits exec into cell and scratch pods only for it. The script mints its own one-hour opening with `infra/scripts/cloud_break_glass.sh`, just before its first exec. The opening names the scratch namespace while that exists. An in-place restore binds the cell's own namespace only at its first exec there, the free-space check after the scratch namespace is gone and every other check has passed, so a restore refused before then costs the tenant no restart. A drill never execs into the live cell, so its opening never reaches it. Before each exec, the script mints the next opening when the current one lapses within 15 minutes, or when it is not bound in that exec's namespace. On each round of a long wait, such as the restore Job or the cell's start, it mints the next opening for the same namespaces when the current one would lapse before the round ends. A named namespace therefore keeps a live binding, and the reaper deletes none of its pods during the run. When the run exits, it shortens each binding it made to `0s`, so the reaper restarts the cell on its next pass, while you watch, not up to 55 minutes later.

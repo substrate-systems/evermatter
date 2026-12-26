@@ -1536,10 +1536,6 @@ def _restore_step(
             **fields,
         )
 
-    # The Job can disappear at its TTL. Keep the refusal until the operator repairs the restore.
-    if observation.restore_store_incomplete or row.last_error_code == RESTORE_STORE_INCOMPLETE:
-        return hold(row_updates={"last_error_code": RESTORE_STORE_INCOMPLETE, "observed_state": "stopping",
-                                 "ready": False})
     if restore_point is None:
         # D6 resume: without a usable attempt source or a completed restore,
         # stop rather than guess at another snapshot and risk losing data.
@@ -1555,6 +1551,11 @@ def _restore_step(
         )
 
     if not already_restored:
+        # The Job can disappear at its TTL. Keep the refusal, and restore the refused copy no second time, until the
+        # operator repairs the volume and marks it restored.
+        if observation.restore_store_incomplete or row.last_error_code == RESTORE_STORE_INCOMPLETE:
+            return hold(row_updates={"last_error_code": RESTORE_STORE_INCOMPLETE, "observed_state": "stopping",
+                                     "ready": False})
         # L1: wait for the previous/canary pod to fully release the RWO
         # volume before the restore Job runs, the same guard the backup path
         # already has -- pods on the same node can share an RWO volume, so a

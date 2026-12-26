@@ -169,3 +169,4 @@ A cell backup SHALL carry the vault store database and the cell's coordinator da
 - **WHEN** store backup checks are enabled and the incoming state manifest or mode row indicates a store
 - **THEN** the restore requires the store and coordinator to exist and refuses a store-mode row that the manifest does not name
 - **AND** a failure reports `RESTORE_STORE_INCOMPLETE` and leaves the cell stopped
+- **AND** cellctl restores that copy no second time, and starts the cell once the operator repaired the volume and marked the hold's restore point as restored
