@@ -4106,8 +4106,12 @@ _STORE_TARGET_MODE = {STORE_MIGRATE: cell_readiness.VAULT_MODE_STORE, STORE_ROLL
 
 
 def _store_attempts(rows: Iterable[CellRow]) -> dict[str, dict]:
-    """Each cell's store attempt that no read of its mode has confirmed yet."""
-    found = {row.cell_id: json.loads(row.custody_observation or "{}").get(STORE_ATTEMPT_RECORD) for row in rows}
+    """Each cell's store attempt that no read of its mode has confirmed yet.
+
+    An observation that is no object names no attempt: `_recorded_move` holds the named cells for it, and the row's
+    own turn reports the fault."""
+    read = {row.cell_id: json.loads(row.custody_observation or "{}") for row in rows}
+    found = {cell_id: seen.get(STORE_ATTEMPT_RECORD) for cell_id, seen in read.items() if isinstance(seen, dict)}
     return {cell_id: attempt for cell_id, attempt in found.items() if attempt}
 
 
