@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from . import freshness
 
 if TYPE_CHECKING:
+    from .context_catalogue import ContextCatalogue
     from .working_set_index import WorkingSetIndex
 
 log = logging.getLogger(__name__)
@@ -315,13 +316,101 @@ def recall_lag_only_withheld(
     built: freshness.RecallFreshnessCheckpoint | None,
     visible: Callable[[str], bool],
 ) -> bool:
-    """Whether a structure published at recall checkpoint `built` trails only by withheld pages.
+    """Whether the index or the map published at recall checkpoint `built` trails only by what this caller may not see.
+
+    Only a page that has a row there counts (`_shows_a_row`).
 
     The lag is read from the live registry and never walks. It counts as visible
     when `built` is unknown, the scope is not live, the access policy moved, or
     the delta is not bridged, because each leaves what changed unknown.
     """
-    return recall_withheld_lag(vault_root, scope, built, visible) is not None
+
+    def withheld_before(paths: frozenset[str]) -> frozenset[str]:
+        proven = None if built is None else _held_withheld(vault_root, scope, built, visible)
+        return frozenset() if proven is None else proven(paths)
+
+    return recall_withheld_lag(
+        vault_root, scope, built, _shows_a_row(visible), withheld_before=withheld_before) is not None
+
+
+def _shows_a_row(visible: Callable[[str], bool]) -> Callable[[str], bool]:
+    """`visible` for the pages that the activation index and the context catalogue have a row of.
+
+    Neither has one of a navigation page. Each command writes a line to the log page, which most readers may see. So
+    a lag by that page would tell them of each change of a page that they may not see.
+    """
+    from . import working_set_index
+
+    return lambda path: not working_set_index.is_navigation_page(path) and visible(path)
+
+
+def store_lag_only_withheld(vault_root: Path, key: str, entry: str | None, visible: Callable[[str], bool]) -> bool:
+    """`recall_lag_only_withheld` in a store, whose change log names the pages that changed since a recorded state.
+
+    `key` is the freshness key that the structure recorded, with the log's `entry` beside it
+    (`read.pages_changed_after`). The lag counts as visible when the parser or the access policy moved, or when the log
+    names no pages, because each leaves what changed unknown.
+
+    A page that the store has no more does not count. The reader is served no row of it: the anchors are compared with
+    the store (`follow_the_vault`), and a caller's own release refuses a path that is no page. `visible` keeps such a
+    path, so it cannot tell whether this caller ever saw the page.
+    """
+    from . import working_set_runtime
+    from .vault_store import read as store_read
+
+    try:
+        live = working_set_runtime.name_lookup_stamp(store_read.recall_checkpoint(vault_root, "kb"))
+        if key.partition(":parser:")[2] != live.partition(":parser:")[2]:
+            return False
+        changed = store_read.pages_changed_after(vault_root, key, entry)
+        shows = _shows_a_row(visible)
+        return changed is not None and len(changed) <= MAX_DECIDED_PATHS and not any(
+            store_read.holds_file(vault_root, path) and shows(path) for path in changed)
+    except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
+        _report_fault("store_lag_only_withheld", error)
+        return False
+
+
+def catalogue_only_withheld(
+    vault_root: Path, catalogue: ContextCatalogue, index: WorkingSetIndex, visible: Callable[[str], bool],
+    *, registry_visible: bool,
+) -> bool:
+    """Whether the context catalogue is behind only by what this caller may not see.
+
+    It can be behind by pages, by the collections of a store, whose commits move no freshness key, and by the project
+    and plan anchors that it mirrors from `index`. Those are compared one by one, for a token moves with any of them.
+    `registry_visible` says whether the caller is served the project anchors.
+    """
+    from . import (
+        context_catalogue,
+        find_corpus,
+        record_governance,
+        working_set_index,
+        working_set_resolve,
+        working_set_runtime,
+    )
+
+    try:
+        key, entry = catalogue.built_at()
+        if not working_set_runtime.lag_is_withheld(vault_root, key, visible, entry=entry):
+            return False
+        if find_corpus.store_serves(vault_root):
+            if not context_catalogue.fold_basis_holds(vault_root):
+                return False
+            behind = context_catalogue.pages_behind(vault_root, catalogue.collection_signatures())
+            changed = [path for path, there in behind.items() if there]
+            if any(map(visible, changed)) or record_governance.manifests_that_wait(vault_root, changed):
+                return False
+        if registry_visible and catalogue.project_registry_hash() != index.project_registry_hash():
+            return False
+        return not any(
+            registry_visible if row.kind == working_set_index.PROJECT_ANCHOR_KIND
+            else working_set_resolve.anchor_visible(row, visible)
+            for row in catalogue.anchors_behind(index)
+        )
+    except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`
+        _report_fault("catalogue_only_withheld", error)
+        return False
 
 
 @_fault_reports_the_lag

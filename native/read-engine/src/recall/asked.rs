@@ -13,6 +13,9 @@ const ARGUMENTS: [&str; 17] = [
     "include_timings",
 ];
 
+/// The arguments that Python takes without a null. Under any other of these names, a null is an argument not given.
+const FILLED: [&str; 5] = ["turn", "max_chars", "trigger", "response_detail", "include_timings"];
+
 /// The arguments that change the whole packet, and that no version of the engine follows yet. A recall with a purpose
 /// withholds every collection (`collection_store.preview`).
 const WHOLE: [&str; 4] = ["anchor", "pending_write_refs", "include_timings", "purpose"];
@@ -77,10 +80,13 @@ pub struct Asked {
 impl Asked {
     pub fn parse(args: &Value, bounds: &Bounds, host: &Host, token: &Token) -> Result<Asked, Reason> {
         let mut given = args.as_object().ok_or(Reason::ArgsUnported)?.clone();
-        given.retain(|name, value| !value.is_null() && !(name == "include_timings" && *value == Value::Bool(false)));
-        if given.keys().any(|name| !ARGUMENTS.contains(&name.as_str())) {
+        let known = |name: &str, value: &Value| {
+            ARGUMENTS.contains(&name) && !(value.is_null() && FILLED.contains(&name))
+        };
+        if !given.iter().all(|(name, value)| known(name, value)) {
             return Err(Reason::ArgsUnported);
         }
+        given.retain(|name, value| !value.is_null() && !(name == "include_timings" && *value == Value::Bool(false)));
         let Some(Value::String(mut turn)) = given.remove("turn") else { return Err(Reason::ArgsUnported) };
         if turn.trim_matches(space).is_empty() {
             turn.clear();
@@ -133,7 +139,8 @@ mod tests {
         let token = Token::default();
         let parse = |args: Value| Asked::parse(&args, &bounds, &host, &token);
         let limit = |chars: Value| parse(json!({"turn": "t", "max_chars": chars})).unwrap().limit;
-        assert_eq!([limit(Value::Null), limit(json!(1)), limit(json!(9999)), limit(json!(700))], [6000, 500, 8000, 700]);
+        assert_eq!([limit(json!(1)), limit(json!(9999)), limit(json!(700))], [500, 8000, 700]);
+        assert_eq!(parse(json!({"turn": "t", "session": null, "purpose": null})).unwrap().limit, 6000);
         for refused in [
             json!({}),
             json!({"turn": " ", "trigger": "task_refresh"}),
@@ -144,6 +151,9 @@ mod tests {
             json!({"turn": "t", "trigger": "later"}),
             json!({"turn": "t", "later": 1}),
             json!({"turn": "t", "max_chars": "700"}),
+            json!({"turn": "t", "max_chars": null}),
+            json!({"turn": "t", "trigger": null}),
+            json!({"turn": "t", "later": null}),
         ] {
             assert_eq!(parse(refused.clone()).unwrap_err(), Reason::ArgsUnported, "{refused}");
         }

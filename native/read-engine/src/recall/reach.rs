@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::types::Value;
-use rusqlite::params_from_iter;
+use rusqlite::{params_from_iter, Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::fold;
@@ -18,6 +18,7 @@ use crate::protocol::{Reason, StoreRef};
 use crate::read::Reader;
 use crate::records::header_value;
 use crate::resident::Resident;
+use crate::search::lexical::best_first;
 use crate::search::pages::Pages;
 use crate::search::rank::registry_token;
 use crate::search::words::{self, Unit};
@@ -468,12 +469,10 @@ impl<'a> Reach<'a> {
             });
         }
         let Some((stems, test)) = asked(ask, test, |least| self.select(ask.units, least))? else { return Ok(Vec::new()) };
-        let mut sql = "SELECT p.path, fts.rowid, bm25(fts) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                       WHERE fts MATCH ? AND p.in_kb = 1"
-            .to_owned();
+        let mut sql = "SELECT fts.rowid, bm25(fts) FROM fts WHERE fts MATCH ?".to_owned();
         let mut values = vec![Value::Text(any(&stems))];
         if let Some(among) = ask.among {
-            sql.push_str(" AND p.path IN (SELECT value FROM json_each(?))");
+            sql.push_str(" AND +fts.rowid IN (SELECT rowid FROM pages WHERE path IN (SELECT value FROM json_each(?)))");
             values.push(Value::Text(serde_json::to_string(among).map_err(|_| Reason::StoreError)?));
         }
         if let Test::Groups(groups) = &test {
@@ -481,13 +480,9 @@ impl<'a> Reach<'a> {
             let groups: Vec<String> = groups.iter().map(|group| format!("({})", all(group))).collect();
             values.push(Value::Text(groups.join(" OR ")));
         }
-        if ask.kept {
-            let (clause, more) = self.kept();
-            sql.push_str(&clause);
-            values.extend(more);
-        }
-        sql.push_str(" ORDER BY bm25(fts), p.path");
-        self.passing(&sql, values, &test, ask.limit).map_err(self.reader.fail(Reason::StoreError))
+        sql.push_str(" ORDER BY bm25(fts)");
+        let kept = if ask.kept { self.kept() } else { Default::default() };
+        passing(self.reader.conn, &sql, values, &kept, &test, ask.limit).map_err(self.reader.fail(Reason::StoreError))
     }
 
     /// `lexstore._bm25_query` over the admitted pages.
@@ -508,26 +503,11 @@ impl<'a> Reach<'a> {
         best.into_iter().map(|(path, score)| (path.to_string(), score)).collect()
     }
 
-    fn passing(&self, sql: &str, values: Vec<Value>, test: &Test, limit: usize) -> rusqlite::Result<Hits> {
-        let mut read = self.reader.conn.prepare_cached("SELECT stemmed FROM fts WHERE rowid = ?")?;
-        let mut statement = self.reader.conn.prepare_cached(sql)?;
-        let mut rows = statement.query(params_from_iter(values))?;
-        let mut hits = Vec::new();
-        while hits.len() < limit {
-            let Some(row) = rows.next()? else { break };
-            let stemmed: String = read.query_row([row.get::<_, i64>(1)?], |row| row.get(0))?;
-            let stemmed: HashSet<&str> = stemmed.split(' ').collect();
-            if test.passes(|stem| stemmed.contains(stem)) {
-                hits.push((row.get(0)?, -row.get::<_, f64>(2)?));
-            }
-        }
-        Ok(hits)
-    }
-
     /// `select` over the whole scope.
     fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
-        let holding = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                       WHERE fts MATCH ? AND p.in_kb = 1";
+        // Counted without a read of each hit's row in `pages`.
+        let holding = "SELECT COUNT(*) FROM fts \
+                       WHERE fts MATCH ? AND +fts.rowid NOT IN (SELECT rowid FROM pages WHERE in_kb < 1)";
         select(
             units,
             &self.rules.budget(),
@@ -989,6 +969,27 @@ impl<'a> Reach<'a> {
     }
 }
 
+/// The first `limit` pages of the scope among `sql`'s rows that hold what `test` asks. `kept` leaves pages out.
+fn passing(
+    conn: &Connection,
+    sql: &str,
+    values: Vec<Value>,
+    (clause, kept): &(String, Vec<Value>),
+    test: &Test,
+    limit: usize,
+) -> rusqlite::Result<Hits> {
+    let mut page = conn.prepare_cached(&format!("SELECT p.path FROM pages p WHERE p.rowid = ? AND p.in_kb = 1{clause}"))?;
+    let mut read = conn.prepare_cached("SELECT stemmed FROM fts WHERE rowid = ?")?;
+    let hits = best_first(conn, sql, values, limit, |at| {
+        let values = std::iter::once(Value::Integer(at)).chain(kept.iter().cloned());
+        let Some(path) = page.query_row(params_from_iter(values), |row| row.get(0)).optional()? else { return Ok(None) };
+        let stemmed: String = read.query_row([at], |row| row.get(0))?;
+        let stemmed: HashSet<&str> = stemmed.split(' ').collect();
+        Ok(test.passes(|stem| stemmed.contains(stem)).then_some(path))
+    })?;
+    Ok(hits.into_iter().map(|(path, score)| (path, -score)).collect())
+}
+
 fn any(stems: &[String]) -> String {
     let quoted: Vec<String> = stems.iter().map(|stem| format!("\"{stem}\"")).collect();
     quoted.join(" OR ")
@@ -1132,4 +1133,34 @@ fn components(pairs: &BTreeSet<Pair>) -> Vec<Vec<Pair>> {
         groups = rest;
     }
     groups.into_iter().map(|(_, members)| members.into_iter().collect()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recall that ranks a page it must leave out, or that counts one toward its limit, loses a lead without a sign.
+    #[test]
+    fn the_pages_that_pass_come_by_score_and_then_by_path() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages(path TEXT PRIMARY KEY, in_kb INTEGER NOT NULL);
+             CREATE VIRTUAL TABLE fts USING fts5(stemmed);
+             INSERT INTO pages VALUES ('raw/a.md', 1), ('out.md', 0), ('z.md', 1), ('y.md', 1), ('x.md', 1), ('w.md', 1);
+             INSERT INTO fts(stemmed) VALUES ('tide tide kelp crane'), ('tide tide kelp crane'), ('tide kelp crane crane'),
+               ('tide kelp crane crane'), ('tide tide gull gull'), ('tide kelp crane crane crane crane'), ('tide tide kelp crane');",
+        )
+        .unwrap();
+        let sql = "SELECT rowid, bm25(fts) FROM fts WHERE fts MATCH ? ORDER BY bm25(fts)";
+        let kept = (" AND NOT (substr(p.path, 1, ?) = ?)".to_owned(), vec![Value::Integer(4), Value::Text("raw/".to_owned())]);
+        let test = Test::Groups(vec![vec!["tide".to_owned(), "kelp".to_owned()]]);
+        let found = |kept: &(String, Vec<Value>), limit| {
+            let hits = passing(&conn, sql, vec![Value::Text("tide".to_owned())], kept, &test, limit).unwrap();
+            assert!(hits.iter().all(|(_, score)| *score > 0.0), "a better page has a higher score: {hits:?}");
+            hits.into_iter().map(|(path, _)| path).collect::<Vec<_>>()
+        };
+        assert_eq!(found(&kept, 9), ["y.md", "z.md", "w.md"]);
+        assert_eq!(found(&kept, 1), ["y.md"]);
+        assert_eq!(found(&Default::default(), 2), ["raw/a.md", "y.md"]);
+    }
 }

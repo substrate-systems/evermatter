@@ -3071,6 +3071,13 @@ def _decision_from_scopes(
     return decide(scope_ids, audience=audience, purpose=purpose, policy=policy, active_grants=active_grants)
 
 
+#: Whether `_stored_admission_many` may take a page's scopes from its stored row (`scope_sets.placed_pages`). Only
+#: `edge_view` sets it: a graph read decides every page that its edges reach, and the rows spare it one computation of
+#: each page's scopes. Every other reader, the filter of a finished answer included, computes the scopes from the page's
+#: own facts, so it stays an independent check of the rows.
+_SCOPES_FROM_ROWS: ContextVar[bool] = ContextVar("egress_scopes_from_rows", default=False)
+
+
 def _stored_admission_many(
     root: Path, paths: list[str], publish: bool, *, policy: Policy, who: RequestPrincipal,
     identity: Callable[[], object], scalar: Callable[[str, bool], tuple[bool, bool]],
@@ -3085,6 +3092,7 @@ def _stored_admission_many(
     """
     from ..vault_store import read as store_read
     from . import page_admission
+    from . import scope_sets as stored_sets
 
     memo = store_read.request_memo(root)
     if memo is None:
@@ -3094,7 +3102,15 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
+    # A verdict that outlives the request is never taken from a row.
+    placed = (
+        stored_sets.placed_pages(root, paths, policy)
+        if named is not None and not publish and _SCOPES_FROM_ROWS.get() else {}
+    )
+    scope_sets = {} if named is None else {
+        **{path: page.scope_ids for path, page in placed.items()},
+        **page_admission.scopes_many(root, [path for path in paths if path not in placed], policy),
+    }
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
@@ -3124,7 +3140,8 @@ def _stored_admission_many(
         # A governed vault records here. Under an empty policy no request reaches this recorder (the receipt tests
         # show it), so it keeps its evidence read, and `_outcome_for_decision` still drops an ordinary full release.
         if record_outcomes and not floored and decision is not None and recording:
-            content_hash, size = page_admission.evidence(root, path)
+            page = placed.get(path)
+            content_hash, size = page_admission.evidence(root, path) if page is None else (page.sha256, page.size)
             _outcome_for_decision(
                 root, path, decision=_resolve_l4_bridge(root, decision, policy=policy, audience=who.audience_id),
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
@@ -5745,6 +5762,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None and intent_resolution.witnesses:
+        from ..vault_store import read as store_read
+
         # The slice checks lexical refusals. The final map guard must still catch later withdrawals.
         witness = {"anchors": intent_resolution.witnesses}
         # Checking a page for the status does not serve the page.
@@ -5754,10 +5773,10 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
-        from ..vault_store import read as store_read
-
-        if invalid or any(
-            not any(store_read.holds_file(vault_root, reading) for reading in readings)
+        # A saved page stands in the store before its file is written.
+        held = store_read.held_lookup(vault_root, frozenset().union(*interpretations.values()))
+        if invalid or not all(
+            any((vault_root / reading).is_file() if (stored := held(reading)) is None else stored for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
@@ -12167,6 +12186,26 @@ class _ArtifactReferenceGate:
             return _unquoted_link(value) is None and all(map(self.reads_as_stored, value))
         return True
 
+    def all_read_as_stored(self, rows: Iterable[Any]) -> bool:
+        """Whether `reads_as_stored` holds for each of `rows`, with one search over the texts of all of them.
+
+        No mark can hold a line break, so a break between two texts neither makes a mark nor hides one, and it
+        bounds a spelled key as the end of a text does.
+        """
+        texts: dict[str, None] = {}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                if not self.reads_as_stored(row):
+                    return False
+                continue
+            for held in (row, row.values()):
+                for value in held:
+                    if isinstance(value, str):
+                        texts[value] = None
+                    elif not self.reads_as_stored(value):
+                        return False
+        return self.reads_as_stored("\n".join(texts))
+
     def gate_payload(self, value: Any, *, scan_strings: bool = False) -> Any:
         self.prepare_text(_artifact_texts(value, scan_strings))
         return self._gate_payload(value, scan_strings=scan_strings)
@@ -12452,6 +12491,10 @@ def page_lines_by_view(vault_root: Path, path: str, lines: list[str]) -> list[st
     return gate.gate_payload(lines, scan_strings=True)
 
 
+#: Small enough that one row with a reference sends few others to be read alone.
+_ROWS_PER_SEARCH = 32
+
+
 class StoredValuesByView:
     """How one restricted caller reads stored values: a batch of them goes in, and each comes back with its unanswered
     references marked. The store is asked once for the whole batch. With `rows`, the values are fields of rows."""
@@ -12470,6 +12513,19 @@ class StoredValuesByView:
         self._gate.prepare_text(_artifact_texts(values, True))
         # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
         return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
+
+    def each(self, rows: list[Any]) -> list[Any]:
+        """Each of `rows` as a call with that row alone gives it. Most rows hold no reference, so one search clears
+        a batch of them, and only a batch with a mark is read row by row."""
+        marked: list[Any] = []
+        for start in range(0, len(rows), _ROWS_PER_SEARCH):
+            batch = rows[start:start + _ROWS_PER_SEARCH]
+            if not self._gate._pages and self._gate.all_read_as_stored(batch):
+                request_budget.checkpoint()
+                marked += batch
+            else:
+                marked += (self([row])[0] for row in batch)
+        return marked
 
     @property
     def policy(self) -> policy_module.Policy:
@@ -13762,8 +13818,12 @@ def edge_view(
         return released, local and release_local
 
     def decide_many(paths: list[str], publish: bool) -> dict[str, tuple[bool, bool]]:
-        answers = content.decide_many(paths, publish)
-        releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        token = _SCOPES_FROM_ROWS.set(True)
+        try:
+            answers = content.decide_many(paths, publish)
+            releases = release.decide_many([path for path in paths if answers[path][0]], publish)
+        finally:
+            _SCOPES_FROM_ROWS.reset(token)
         return {
             path: (releases[path][0], local and releases[path][1]) if allowed else (False, local)
             for path, (allowed, local) in answers.items()
