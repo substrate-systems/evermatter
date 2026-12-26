@@ -9,7 +9,6 @@
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
 mod behind;
-mod categories;
 mod dataset;
 mod excerpt;
 mod filters;
