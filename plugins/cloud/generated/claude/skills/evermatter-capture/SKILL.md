@@ -41,6 +41,7 @@ is durable: save it when it is agreed, as `proactive_capture` allows.
    - a recurring named item or measurement: a Records row (step 3);
    - something the person reports as done, such as a file posted, sent or published: a dated Records row (step 3) that links the kept file;
    - a stated intent or commitment: a plan item (step 4);
+   - something the person is only thinking of doing: saved as an idea, with the day they said it, never as a commitment;
    - a fact about a known person, place or thing: that entity (step 5);
    - a conclusion, decision, failure or method: a compiled note (step 6).
 3. Records: a file that shows a row of one of the person's collections, such as a meal or a purchase, brings that row: find the collection with `query_records` and add the row in the same turn, beside the file, whether you saved the file with `save_evidence` or `save_source`. The server suggests no collection, so look for it yourself. Call `query_records(collection=<name>)` on the collection that fits, then `add_record` or `edit_record` by its natural key. When none fits and the item recurs or is a reported event, `add_record` with `new_collection` creates a minimal one under the capture disposition. A fact that no field holds goes in with `new_fields`, never into another field. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. With `new_collection`, declare that field.
@@ -70,5 +71,5 @@ Report every other failed write, a failure at the primary included. Never send i
 Without a choice or default, check each connector's `store`; a connector you only read from is not a default. If writable connectors show different `store.vault_id` values, ask which to use before writing.
 
 ## Mistakes to avoid
-Do not write before you have looked for the home that fits. Do not save brainstorming as a conclusion, bury raw evidence inside a note, or create a parallel page where an existing note, entity or collection should change. A passing mention gets no note.
+Do not write before you have looked for the home that fits. Do not save brainstorming as a conclusion, bury raw evidence inside a note, or create a parallel page where an existing note, entity or collection should change. A momentary reaction gets no note.
 In a software project, the repository and its specifications carry transient progress; save the reusable decisions and verified milestones, not the progress.

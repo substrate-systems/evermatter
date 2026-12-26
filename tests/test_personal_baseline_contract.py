@@ -636,13 +636,55 @@ def test_active_baseline_blocks_preserve_doctrine_and_delegation() -> None:
             with pytest.raises(AssertionError):
                 _assert_baseline_authority_mapping(name, mutant)
     assert "when torn between saving and letting it pass, save" in blocks["maximal docs"]
-    assert "not mid-thought exploration" in blocks["balanced docs"]
+    assert "not thinking aloud about the task." in blocks["balanced docs"]
     # The generic "records" marker above is satisfied by the Planning/Records
     # routing line, so it cannot tell whether the engagement reference still carries the
     # Records route. Pin it: recurring items reuse a collection, else a minimal one.
     scaffold_block = " ".join(blocks["scaffold"].lower().split())
     assert "goes to records" in scaffold_block and "minimal one" in scaffold_block
     assert "records only" not in scaffold_block
+
+
+@pytest.mark.parametrize(
+    ("path", "wording"),
+    {
+        "SKILL.md": (
+            "Something the person may do, want or consider beyond the day they say it, however unsure, "
+            "is saved the same way, as an idea with the day they said it, never as decided.",
+            "Thinking aloud about the task at hand and incidental names get no note, and no write mentions them.",
+        ),
+        "references/engagement.md": (
+            "**An idea the person is only thinking of**: something they may do, want or consider in their own "
+            "life or work beyond the day they say it, such as a change, a purchase, a project or a habit, "
+            "however unsure. Save it in the turn they say it, also beside another request, as an idea: attributed, "
+            "with the day they said it and its doubt, never as decided, agreed or promised, and with no date "
+            "they did not name.",
+            "Not a stepping-stone: thinking aloud about the task at hand, what is over by tomorrow, "
+            "such as what to eat tonight, a feeling about the moment, a question that somebody else asked, "
+            "and incidental names.",
+        ),
+        "references/vault-care.md": (
+            '"No silent dump" targets noise, such as transcripts and thinking aloud about the task.',
+        ),
+        "workflow-skills/evermatter-capture/SKILL.md": (
+            "something the person is only thinking of doing: saved as an idea, with the day they said it, "
+            "never as a commitment;",
+            "A momentary reaction gets no note.",
+        ),
+        "workflow-skills/evermatter-reflect/SKILL.md": (
+            "ideas the person is only thinking of, as ideas",
+        ),
+    }.items(),
+)
+def test_scaffold_states_the_idea_rule_without_assigning_a_home(path: str, wording: tuple[str, ...]) -> None:
+    schema = ROOT / "src" / "evermatter" / "_scaffold" / "_Schema"
+    text = " ".join((schema / path).read_text(encoding="utf-8").split())
+    for expected in wording:
+        assert expected in text, path
+    for superseded in (
+        "mid-thought exploration", "brainstorm tangents", "mid-flight tangents", "a passing mention gets no note"
+    ):
+        assert superseded not in text.lower(), path
 
 
 @pytest.mark.parametrize("disposition", ("advisory", "silent"))

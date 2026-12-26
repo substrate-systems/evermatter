@@ -39,7 +39,7 @@ hundreds of reads would cost.
   stated is a `## Belief` unit ([page types](page-types.md)). Citation count and recency are the trust signal for
   the claim itself.
 - It compiles nothing blindly after a capture. Compilation is a deliberate step at a stepping-stone, and it is
-  always reported. "No silent dump" targets noise, such as transcripts and mid-flight tangents. It never licenses
+  always reported. "No silent dump" targets noise, such as transcripts and thinking aloud about the task. It never licenses
   pruning detail from a note ([writing](writing.md)).
 - An agent acts on the vault only inside a turn, because the user asked or because the conversation clearly
   warrants consulting or capturing. A hook reminder is a prompt, not an operation.
