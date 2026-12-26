@@ -2,8 +2,8 @@
 
 OpenSpec join-page-visibility-in-the-store, D1 to D3. A row says which scopes the membership kernel
 gave one page under one epoch: the inputs of the stored set that no page's bytes carry. The rows
-hold no caller verdict and are read by nothing yet. A later reader answers from a row only while the
-currency proof holds (`current_rows`), and takes the set from the kernel again when it does not.
+hold no caller verdict. A reader answers from a row only while the currency proof holds
+(`proof_conditions`), and takes the set from the kernel again when it does not.
 
 The derivation writes a row where it writes the admission facts, through the unchanged kernel:
 `evaluate_subject` for a plain page, `evaluate_snapshot` for a part or a frame, which reads its
@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .. import find_corpus, layout, state_paths
 from ..find_types import ParsedPage
+from ..published_admission import request_decisions
 from ..vault_store import sensitivity_lineage
 from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
@@ -461,6 +462,78 @@ def current_rows(
             found[path] = CurrentRow(set_id)
     return found
 
+
+@dataclass(frozen=True, slots=True)
+class PlacedPage:
+    """A plain page's stored scopes, proven current, with the hash and the size of the bytes that they describe."""
+
+    scope_ids: frozenset[str]
+    sha256: str
+    size: int
+
+
+def placed_pages(root: Path, paths: Sequence[str], compiled: policy.Policy) -> dict[str, PlacedPage]:
+    """The plain pages among `paths` that their stored rows place under `compiled`, in the request's snapshot.
+
+    It answers what `page_admission.scopes_many` answers for the same page, read from the row that the derivation
+    wrote and not computed again from the page's facts and classes. It keeps memberships and never a verdict, and
+    only in the request's memo. A graph read that binds the governed views (`graph_released.governed_reads`) has built
+    the request's admitted view, and without one for this caller and this policy no row places a page
+    (`AdmittedView.row_basis`). The view names the epoch that the rows must carry, and the pages that a row must not
+    decide. Under a policy with a class selector a row counts only while the page's classes are proven and unchanged
+    since the row was written. A part or a frame takes its scopes from its parent, so the per-path chain decides
+    it, as it does every page that is left out here.
+    """
+    from ..vault_store import governed_views, read
+
+    memo = read.request_memo(root)
+    if memo is None:
+        return {}
+    with read.snapshot(root) as snapshot:
+        conn = snapshot.connection
+        view = governed_views.bound(conn)
+        basis = None if view is None else view.row_basis(compiled)
+        if basis is None or (compiled.class_scope_ids and not sensitivity_lineage.owner_tables_present(conn)):
+            return {}
+        epoch, excepted = basis
+        # The epoch names the policy and every other input of the sets, and the memo is the snapshot's own.
+        placed: dict[str, PlacedPage | None] = memo.setdefault((__name__, "placed", epoch), {})
+        wanted = [path for path in dict.fromkeys(paths) if path not in placed]
+        if wanted:
+            # A graph read decides its pages in batches; the first batch reads the rows of every page that it named.
+            named = () if (asked := request_decisions()) is None else asked.pending()
+            wanted = list(dict.fromkeys([*wanted, *(path for path in named if path not in placed)]))
+            placed.update(_placed(conn, read.owned_as_pages(root, wanted), wanted, epoch, compiled))
+    return {
+        path: found for path in paths if path not in excepted and (found := placed.get(path)) is not None
+    }
+
+
+def _placed(
+    conn: sqlite3.Connection, pages: Mapping[str, bool], wanted: list[str], epoch: str, compiled: policy.Policy,
+) -> dict[str, PlacedPage | None]:
+    rows, meta, queue, sets = (
+        trusted_views.source(conn, table)
+        for table in ("page_scope_set", "store_pages_meta", "scope_set_queue", "scope_set")
+    )
+    names = {
+        set_id: frozenset(json.loads(text))
+        for set_id, text in conn.execute(f"SELECT scope_set_id, scope_ids FROM {sets}")  # noqa: S608
+    }
+    settled = (
+        f"AND {sensitivity_lineage.settled_sql('s.path', 's.sha256', 's.sensitivity_generation')} "
+        if compiled.class_scope_ids else ""
+    )
+    statement = (
+        f"SELECT s.path, s.scope_set_id, p.sha256, p.size FROM {rows} s "  # noqa: S608 - trusted view names
+        f"JOIN {meta} p ON {proof_conditions('s', 'p', '?2', pages=meta, queue=queue)} "
+        f"WHERE s.path IN (SELECT value FROM json_each(?1)) AND s.inherit_path IS NULL {settled}"
+    )
+    found: dict[str, PlacedPage | None] = dict.fromkeys(wanted)
+    for path, set_id, sha256, size in conn.execute(statement, (json.dumps(wanted), epoch)):
+        if pages.get(path) and set_id in names:
+            found[path] = PlacedPage(names[set_id], sha256, size)
+    return found
 
 
 def census(conn: sqlite3.Connection, root: Path, epoch: str) -> dict:
