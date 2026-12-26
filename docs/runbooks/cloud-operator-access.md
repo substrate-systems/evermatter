@@ -159,7 +159,7 @@ Check all effective policies and memberships for the server, including
 overlapping groups. Verify that the public address refuses or drops TCP 6443.
 Where available, repeat the negative probe from an authorised non-administrator peer.
 Run routine reads as `kubectl --kubeconfig "$READER_KUBECONFIG" ...` with
-`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBERC=off`, so that
+`KUBECONFIG`, `HTTPS_PROXY` and `https_proxy` unset and `KUBECTL_KUBERC=false`, so that
 no local context or preference overrides the verified route; `harness kube check`
 prints the exact form for the workstation class.
 
@@ -177,7 +177,7 @@ export READER_KUBECONFIG=<path of the installed reader kubeconfig>
 (
 set -euo pipefail
 unset KUBECONFIG HTTPS_PROXY https_proxy
-export KUBERC=off
+export KUBECTL_KUBERC=false
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
 test "$(stat -c '%a %U' "$READER_KUBECONFIG")" = "600 $(id -un)"
 test "$(reader auth whoami -o jsonpath='{.status.userInfo.username}')" = system:serviceaccount:exomem-platform:exomem-routine-reader
@@ -216,25 +216,32 @@ CHECKS
 )
 ```
 
-4. Check exec in a cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist.
+4. Check exec and Secrets in a cell namespace that exists. The block fails when there is none, because the API answers `no` for a namespace that does not exist. The Secret checks need their own namespace-scoped asks: a RoleBinding in one namespace is invisible to the cluster-wide ask in step 3.
 
+<!-- rehearsed: check-reader-cell -->
 ```bash
 (
 set -euo pipefail
 unset KUBECONFIG HTTPS_PROXY https_proxy
-export KUBERC=off
+export KUBECTL_KUBERC=false
 reader() { kubectl --kubeconfig "$READER_KUBECONFIG" "$@"; }
-cell=$(reader get namespaces -o name | sed -n 's|^namespace/||; /^exo-cell-/p' | head -n 1)
+# One awk reads the whole list: `sed | head -n 1` makes sed die of SIGPIPE under pipefail (exit 141) on a long list.
+cell=$(reader get namespaces -o name | awk '/^namespace\/(exo-cell-|evm-cell-)/ && !found { sub(/^namespace\//, ""); print; found = 1 }')
 test -n "$cell"
-for verb in get create; do
-  if answer=$(reader auth can-i "$verb" pods --subresource=exec -n "$cell"); then
-    echo "routine reader can $verb pods/exec in a cell namespace" >&2
+while read -r -a check; do
+  if answer=$(reader auth can-i "${check[@]}" -n "$cell"); then
+    echo "routine reader can ${check[*]} in a cell namespace" >&2
     exit 1
   elif [[ $? != 1 || "$answer" != no ]]; then
-    echo "could not verify the $verb denial" >&2
+    echo "could not verify the denial for ${check[*]}" >&2
     exit 1
   fi
-done
+done <<'CHECKS'
+get pods --subresource=exec
+create pods --subresource=exec
+get secrets
+list secrets
+CHECKS
 )
 ```
 

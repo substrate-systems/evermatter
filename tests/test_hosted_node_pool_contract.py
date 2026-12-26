@@ -2455,3 +2455,71 @@ def test_the_reader_check_passes_only_on_an_explicit_no(
     assert done.returncode == code, done.stdout + done.stderr
     if message:
         assert message in done.stderr, done.stderr
+
+
+def _check_reader_cell_block() -> str:
+    runbook = (ROOT / "docs/runbooks/cloud-operator-access.md").read_text(encoding="utf-8")
+    match = re.search(r"<!-- rehearsed: check-reader-cell -->\n```bash\n(.*?)\n```", runbook, re.S)
+    assert match, "the check-reader-cell block is missing"
+    return match.group(1)
+
+
+@pytest.mark.reads_repository_docs
+@pytest.mark.parametrize(
+    "mode,code,message,cell",
+    [
+        ("no", 0, "", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("no", 0, "", "exo-cell-aaaaaaaaaaaaaaaa"),
+        ("none", 1, "", ""),
+        ("yes_secrets", 1, "routine reader can get secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_exec", 1, "routine reader can get pods --subresource=exec in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("error", 1, "could not verify the denial for get pods --subresource=exec", "exo-cell-aaaaaaaaaaaaaaaa"),
+    ],
+)
+def test_the_cell_namespace_check_finds_a_cell_on_a_long_list_and_asks_for_secrets(
+    tmp_path: Path, mode: str, code: int, message: str, cell: str
+) -> None:
+    # A stub kubectl lists many namespaces, then the cell namespace many times, and logs each ask. The block
+    # must not die of SIGPIPE on the long list, must accept either cell prefix, and must
+    # ask about Secrets in the cell namespace.
+    log = tmp_path / "asks.log"
+    stub = tmp_path / "kubectl"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "shift 2\n"
+        'case "$*" in\n'
+        "  'get namespaces -o name')\n"
+        "    i=0; while [ $i -lt 4000 ]; do echo namespace/platform-$i; i=$((i+1)); done\n"
+        '    [ -n "$CELL" ] && { i=0; while [ $i -lt 400 ]; do echo "namespace/$CELL"; i=$((i+1)); done; }; exit 0;;\n'
+        "  auth\\ can-i*) echo \"$*\" >> \"$LOG\"\n"
+        '    case "$MODE" in\n'
+        "      yes_secrets) case \"$*\" in *secrets*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_exec) case \"$*\" in *'can-i get pods'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      error) echo 'server error' >&2; exit 2;;\n"
+        "      *) echo no; exit 1;;\n"
+        "    esac;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    kubeconfig = tmp_path / "reader.kubeconfig"
+    kubeconfig.write_text("stub", encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "READER_KUBECONFIG": str(kubeconfig),
+        "MODE": mode,
+        "CELL": cell,
+        "LOG": str(log),
+    }
+    done = subprocess.run(
+        ["bash", "-c", _check_reader_cell_block()], capture_output=True, text=True, env=env, check=False
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+    if message:
+        assert message in done.stderr, done.stderr
+    if code == 0:
+        asks = log.read_text(encoding="utf-8").splitlines()
+        assert len(asks) == 4, asks
+        assert all(ask.endswith(f"-n {cell}") for ask in asks), asks
+        assert any("get secrets" in ask for ask in asks) and any("list secrets" in ask for ask in asks), asks
