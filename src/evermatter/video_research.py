@@ -886,6 +886,15 @@ def _saved(call: _Call, item: str) -> dict[str, str]:
     return {"saved": found.sources[0].ref} if found is not None and found.sources else {}
 
 
+def _saved_note(marks: Iterable[dict[str, str]]) -> str:
+    """The sentence that an agent repeats: which of the videos the person has already."""
+    held = sum(1 for mark in marks if mark)
+    if not held:
+        return ""
+    return (f" The person already has {held} of these videos in memory: say so where you cite {'it' if held == 1 else 'them'} "
+            "(see saved).")
+
+
 def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str, Any]:
     return {"title": value.title or "unknown", "channel": value.channel or "unknown",
             "date": value.published or "unknown", "link": _link(row, item)}
@@ -905,10 +914,15 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
             videos, notes = call.of_anyone(topic, wanted)
     if not videos:
         raise _NoAnswer("the search found no video", "try broader terms, or fewer words")
-    found = _passages(call, topic, videos, of_maker=maker is not None) if read else {
-        "outcome": "found", "user_summary": f"Found {len(videos)} videos. None was read or saved, and the search cost nothing.",
-        "videos": [{**video.shown(row), **_saved(call, video.id)} for video in videos],
-        "next_step": "call again without read=false for what they say"}
+    if read:
+        found = _passages(call, topic, videos, of_maker=maker is not None)
+    else:
+        saved = [_saved(call, video.id) for video in videos]
+        found = {
+            "outcome": "found",
+            "user_summary": f"Found {len(videos)} videos. This call read and saved none, and it cost nothing.{_saved_note(saved)}",
+            "videos": [{**video.shown(row), **mark} for video, mark in zip(videos, saved, strict=True)],
+            "next_step": "call again without read=false for what they say"}
     if notes:
         found["note"] = "; ".join(notes)
     # What to do next stands before the long part of the reply.
@@ -989,6 +1003,7 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         summary = (f"Read {count} video{plural}, and no passage matches a word of the topic as written. {_AS_WRITTEN} "
                    "Nothing was saved, and it cost nothing.")
     saved = {item: _saved(call, item) for item in dict.fromkeys(passage.video for passage in ranking.passages)}
+    summary += _saved_note(saved.values())
     reply: dict[str, Any] = {
         "outcome": "read" if count else "not_read", "user_summary": summary,
         "passages": [{**_named(row, passage.video, reading.kept[passage.video]), **saved[passage.video], "at": media_text.clock(int(passage.start)),

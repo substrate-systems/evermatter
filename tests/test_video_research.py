@@ -991,6 +991,9 @@ def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_abou
         assert {row["link"].split("&")[0].rsplit("=", 1)[-1].rsplit("/", 1)[-1].split("?")[0]: row.get("saved") for row in reply} \
             == {_id(1): kept, _id(2): None}
 
+    assert "already has 1 of these videos in memory" in video_research.find(vault, topic="pegs")["user_summary"]
+    assert "already has 1 of these videos in memory" in _find(vault, topic="pegs")["user_summary"]
+
     # An index that cannot answer, and a Source that the caller may not read, both name nothing.
     monkeypatch.setattr(duplicates, "readable_page", lambda *_: None)
     assert not any("saved" in row for row in video_research.find(vault, topic="pegs")["passages"])
