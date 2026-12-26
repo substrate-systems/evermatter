@@ -4,7 +4,7 @@ T=$(mktemp -d)
 P="python -m pytest tests/diag_save_after_registry.py -s -x -q -p no:cacheprovider -o timeout=0 --tb=short"
 DIAG_PAGES=${DIAG_SMOKE:-300} $P > "$T/smoke" 2>&1; smoke=$?
 large=skipped
-[ "$smoke" = 0 ] && { DIAG_PAGES=${DIAG_LARGE:-6000} $P > "$T/large" 2>&1; large=$?; }
+[ "$smoke" = 0 ] && { DIAG_PAGES=${DIAG_LARGE:-6000} timeout -s INT ${DIAG_CUT:-3600} $P > "$T/large" 2>&1; large=$?; }
 touch "$T/large"
 python - "$T/large" "$T/smoke" "$large" "$smoke" <<'E'
 import base64, lzma, re, sys

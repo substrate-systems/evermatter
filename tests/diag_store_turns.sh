@@ -4,8 +4,8 @@ T=$(mktemp -d)
 P="python -m pytest tests/diag_store_turns.py -s -x -q -p no:cacheprovider -o timeout=0 --tb=short"
 fail() { echo "FAILED $1"; grep -vE '^[K.P]' "$1" | tail -c 3500; echo; echo "--- last lines"; tail -c 2500 "$1"; exit 1; }
 DIAG_PAGES=300 DIAG_ROUNDS=1 DIAG_LINKERS=70 DIAG_BUSY=1 $P > "$T/smoke" 2>&1 || fail "$T/smoke"
-DIAG_PAGES=${DIAG_LARGE:-6000} $P > "$T/large" 2>&1; large=$?
-DIAG_PAGES=${DIAG_SMALL:-1500} DIAG_TREES=0 DIAG_BUSY= $P > "$T/small" 2>&1; small=$?
+DIAG_PAGES=${DIAG_LARGE:-6000} timeout -s INT ${DIAG_CUT:-3000} $P > "$T/large" 2>&1; large=$?
+DIAG_PAGES=${DIAG_SMALL:-1500} DIAG_TREES=0 DIAG_BUSY= timeout -s INT ${DIAG_CUT_SMALL:-900} $P > "$T/small" 2>&1; small=$?
 python - "$T/large" "$T/small" "$large" "$small" <<'E'
 import base64, lzma, re, sys
 large, small = (open(path, errors="replace").read().splitlines() for path in sys.argv[1:3])
