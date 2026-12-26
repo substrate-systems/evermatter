@@ -249,6 +249,39 @@ def test_a_source_capability_resumes_into_sources_and_reports_unassessed_compila
     assert not (vault / "Knowledge Base/Evidence/Ignored").exists()
 
 
+@pytest.mark.parametrize("filename", ["chat.png", "notes.bin"])
+@pytest.mark.parametrize("resumable", [True, False])
+@pytest.mark.parametrize("lane", ["evidence", "source"])
+def test_a_picture_sent_for_upload_files_is_answered_with_its_meaning_next(vault, monkeypatch, lane, resumable, filename):
+    from evermatter import upload_tokens
+
+    client = _client(vault, monkeypatch)
+    data = b"\x89PNG bytes of a picture"
+    token = upload_tokens.mint_for_endpoint("sekret", "https://example.invalid", lane=lane)["token"]
+    fields = {"scope": "Test", "category": "Chats", "title": "A chat", "source_kind": "session"}
+    if resumable:
+        metadata = {**fields, "filename": filename, "sha256": hashlib.sha256(data).hexdigest()}
+        created = client.request("POST", "/upload/sessions", headers={
+            **TUS, "Authorization": "Bearer " + token, "Upload-Length": str(len(data)),
+            "Upload-Metadata": ",".join(f"{key} {base64.b64encode(value.encode()).decode()}" for key, value in metadata.items()),
+        })
+        location, secret = created.headers["location"], created.headers["exomem-upload-secret"]
+        assert _patch(client, location, secret, 0, data).status_code == 204
+        receipt = _settled(client, location, secret)["receipt"]
+    else:
+        sent = client.request("POST", "/upload", data=fields, files={"file": (filename, data)},
+                              headers={"Authorization": "Bearer " + token})
+        assert sent.status_code == 201, sent.text
+        receipt = sent.json()
+
+    page = receipt["sidecar_path"] if lane == "evidence" else receipt["path"]
+    if filename == "chat.png":
+        [step] = receipt["next"]
+        assert step["step"] == "meaning" and f"[[{page.removesuffix('.md')}]]" in step["text"]
+    else:
+        assert "next" not in receipt
+
+
 @pytest.mark.parametrize(("lane", "resumable"), [("evidence", True), ("source", True), ("source", False)])
 def test_speech_intake_keeps_the_diarization_choice(vault, monkeypatch, lane, resumable):
     from evermatter import media_jobs, upload_tokens

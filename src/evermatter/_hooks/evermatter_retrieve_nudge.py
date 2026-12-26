@@ -6751,7 +6751,7 @@ def _prompt_context(data: dict) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
-    if picture:
+    if picture and _picture_capture(prompt):  # asked again: the fetch may have just stored `off` or `light`
         additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session

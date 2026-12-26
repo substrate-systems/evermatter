@@ -1733,6 +1733,14 @@ def _picture_step(page: object) -> dict[str, str] | None:
         "and what a page already says with this link.")}
 
 
+def _with_picture_step(receipt: Any) -> Any:
+    """The receipt of a file sent for `upload_files`, with what follows a kept picture when it names the picture's page."""
+    if not isinstance(receipt, Mapping):
+        return receipt
+    then = _picture_step(receipt.get("page") or receipt.get("sidecar_path") or receipt.get("path"))
+    return {**receipt, "next": [then]} if then else receipt
+
+
 def _receipt_header(body: Mapping[str, Any]) -> str:
     # Escaping keeps Unicode and control bytes out of the header while preserving their JSON values.
     return json.dumps(body["diagnostics"], ensure_ascii=True, separators=(",", ":"))
@@ -2997,6 +3005,8 @@ async def _serve_upload_session(
             view = {**view, "outcome": outcome, "receipt": answer}
             if not cloud:
                 wire_headers.write(headers, upload_handoff.RECEIPT_HEADER, _receipt_header(answer))
+        elif view.get("state") == upload_sessions.COMMITTED and session.record["target"].get("hold") is not True:
+            view = {**view, "receipt": _with_picture_step(view.get("receipt"))}
         return _upload_response({"outcome": upload_handoff.outcome_sentence(outcome), **view}, headers=headers)
     if request.method == "HEAD":
         if state == upload_sessions.FAILED:
@@ -3453,7 +3463,7 @@ def register_transfer_routes(
                     artifact_rel,
                     exc_info=True,
                 )
-        return JSONResponse(result, status_code=201)
+        return JSONResponse(_with_picture_step(result), status_code=201)
 
     def _credential_binding(request: Request) -> str:
         """Which credential opened a session, for its per-binding quota; never the credential."""

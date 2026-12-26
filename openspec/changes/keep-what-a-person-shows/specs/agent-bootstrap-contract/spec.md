@@ -98,7 +98,7 @@ Unless the level that it knows is `off` or `light`, the prompt hook of Claude Co
 
 ### Requirement: The answer to a sent picture names its meaning as the next step
 
-The answer to a completed upload for a `save_source` or `save_evidence` call that saved a picture as a page SHALL hold a next step. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture. An answer about another file, or one that names no page, SHALL hold no such step.
+The answer to a completed upload that saved a picture as a page SHALL hold a next step, for a `save_source` or `save_evidence` call and for `upload_files`. The step SHALL ask for the picture's meaning on the pages of the people and work it concerns, unless it is saved already, as capture allows, and SHALL give the link to the kept picture. An answer about another file, about a file that is only held, or one that names no page, SHALL hold no such step.
 
 #### Scenario: The task was long
 
