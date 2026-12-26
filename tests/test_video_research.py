@@ -5,7 +5,9 @@ The site is a table of listings and reads that stands in for the resolver child,
 
 from __future__ import annotations
 
+import collections
 import datetime as dt
+import itertools
 import json
 import os
 import time
@@ -381,6 +383,103 @@ def test_a_video_that_keeps_failing_does_not_call_for_the_same_call_again(vault,
     assert len(again["not_read"]) == 3 and "time of this call" not in str(again["not_read"])
 
 
+_STATES = [("read", None), ("no_captions", None), ("withheld", None), ("closed", None), ("not_asked", None),
+           ("not_reached", None), *(("failed", cause) for cause in ("timeout", "no_network", "extractor")), ("failed_before", "malformed")]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4])
+def test_the_advice_follows_the_rules_for_every_set_of_outcomes(size):
+    """Single cases passed while the next combination was wrong."""
+    for chosen in itertools.combinations_with_replacement(_STATES, size):
+        states = {state for state, _ in chosen}
+        now = {cause for state, cause in chosen if state == "failed"}
+        causes = now or {cause for state, cause in chosen if state == "failed_before" and "not_reached" not in states}
+        for ended, refused in ((False, False), (True, False), (True, True)):
+            if ("not_asked" in states and not ended) or (ended and not refused and not now):
+                continue  # the asking ends for a refusal or for a failure of this call
+            advice = video_research._advice([video_research._Outcome(*one) for one in chosen], ended=ended, refused=refused)
+            said, about = advice or "", (chosen, ended, refused)
+            assert "another word" not in said, about
+            assert (advice is None) <= ("read" in states), about
+            if refused:
+                assert "ten minutes" in said and "same arguments" not in said, about
+                continue
+            assert ("same arguments" in said) == ("not_reached" in states and not ended and ("read" in states or not causes)), about
+            follows = [cause for cause in causes if said.endswith(video_research._NEXT[cause])]
+            assert len(follows) == (1 if causes and (ended or "read" not in states) else 0), about
+            if states <= {"no_captions", "closed"}:
+                assert said == "look for other videos", about
+
+
+def test_every_video_has_one_outcome_and_this_call_comes_first():
+    video = video_research.Video(_id(1))
+    for kept, failed, earlier, waiting, ended, left, before in itertools.product(
+            (None, "read", "no_captions", "withheld", "closed"), (None, "timeout"), (None, "no_network"), *[(False, True)] * 4):
+        reading = video_research._Reading(
+            waiting=collections.deque([video] if waiting else []), ended=ended, before=frozenset([video.id] if before else []),
+            kept={video.id: video_research.Kept(kept)} if kept else {},
+            failed={video.id: failed} if failed else {}, earlier={video.id: earlier} if earlier else {})
+        found = video_research._outcome(video.id, reading, [video.id] if left and kept == "read" else [])
+
+        expected = (("not_searched" if left and kept == "read" else kept, None) if kept else ("failed", failed) if failed else
+                    ("not_asked", None) if waiting and ended else ("failed_before", earlier) if earlier else
+                    ("withheld" if before else "not_reached", None))
+        assert (found.state, found.cause) == expected
+        assert kept == "read" or found.reason
+
+
+@pytest.mark.parametrize("now", ["none", "withheld", "members"])
+@pytest.mark.parametrize("cause", ["no_network", "server_error", "extractor"])
+def test_an_answer_of_the_site_replaces_the_advice_of_an_old_failure(vault, site, cause, now):
+    """The reply called the server offline although the site had just answered."""
+    site.lists(1)
+    site.videos = {_id(1): media_text.ReadFailed(cause)}
+    _find(vault, topic="pegs", read=True)
+    site.videos = {_id(1): now}
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert video_research._NEXT[cause] not in reply["next_step"]
+    assert "look for other videos" in reply["next_step"]
+
+
+def test_the_videos_that_failed_get_their_turn_by_the_longest_wait(vault, site, monkeypatch):
+    """The first ones of the list were asked in every call, and those that had recovered waited behind them."""
+    site.lists(*range(1, 17))
+    site.videos = {_id(n): media_text.ReadFailed("timeout") for n in range(1, 17)}
+    _find(vault, topic="pegs", read=True)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 1.0)
+    monkeypatch.setattr(video_research, "RANK_SECONDS", 1.0)
+    site.delay = 0.4
+    site.videos.update({_id(n): _speech((0, "The pegs held.")) for n in range(7, 17)})
+
+    read = [_find(vault, topic="pegs", read=True)["videos_read"] for _ in range(6)]
+
+    assert read[-1] == 10
+
+
+def test_a_withheld_video_behind_slow_failures_does_not_repeat_the_call(vault, site, monkeypatch):
+    site.lists(*range(1, 9))
+    site.videos = {_id(1): _speech((0, "The pegs held.")), _id(8): "withheld",
+                   **{_id(n): media_text.ReadFailed("timeout") for n in range(2, 8)}}
+    _find(vault, topic="pegs", read=True)
+    monkeypatch.setattr(video_research, "CALL_SECONDS", 0.5)
+    monkeypatch.setattr(video_research, "RANK_SECONDS", 1.0)
+    site.delay = 0.4
+
+    reply = _find(vault, topic="pegs", read=True)
+
+    assert reply["videos_read"] == 1 and "same arguments" not in reply["next_step"]
+
+
+def test_a_kept_failure_holds_no_captions_of_its_call(vault, site):
+    site.lists(1, 2)
+    site.videos = {_id(1): _speech((0, "The pegs held.")), _id(2): media_text.ReadFailed("timeout")}
+    _find(vault, topic="pegs", read=True)
+
+    assert [cause for _, cause in video_research._lanes(vault).failed.values()] == ["timeout"]
+
+
 def test_an_agent_that_follows_the_advice_leaves_a_refusing_site_alone(vault, site):
     """Each reply said to call again with the same arguments, so an agent that did so asked a refusing site without end."""
     site.lists(*range(1, 17))
@@ -623,6 +722,23 @@ def test_a_word_with_vowel_marks_stays_whole(topic, said, other):
 
     assert [passage.video for passage in ranking.passages] == [_id(1)]
     assert video_research.rank({_id(2): _speech((0, other))}, topic).not_matched == [topic]
+
+
+_HOSTILE = {
+    "one word": "x" * 500_000, "one word of marks": "a" + "\u0301\u0316" * 250_000, "many words": " ".join(f"w{n}" for n in range(70_000)),
+    "words alike": " ".join("peg" + "abcdefghij"[n % 10] * (n % 60 + 1) + "s" for n in range(14_000)), "no spaces": "\u4ef7" * 500_000,
+    "many lines": "\n[0:00] ".join(["x"] * 50_000), "long lines": "\n[0:00] ".join(["y" * 9_000] * 55)}
+
+
+@pytest.mark.parametrize("text", _HOSTILE.values(), ids=_HOSTILE)
+def test_no_text_of_a_stranger_makes_a_long_passage(text):
+    """The clock is looked at between texts, so none of them may be long. The topic's words stand at the end."""
+    lines = f"[0:00] {text} pegs tent"
+    passages = video_research.cut(_id(1), lines, ["pegs", "tent", "\u4ef7"])
+
+    assert max(len(passage.text) for passage in passages) <= video_research.MAX_WINDOW_CHARS
+    assert "pegs" in "".join(passage.text for passage in passages if "pegs" in passage.held)
+    assert sum(len(passage.text) for passage in passages) <= 4 * len(lines)
 
 
 def test_an_endless_run_of_accents_of_a_stranger_costs_no_time():

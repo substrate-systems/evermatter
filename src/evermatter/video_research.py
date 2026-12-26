@@ -74,7 +74,11 @@ MAX_AROUND_CHARS = 8000
 MAX_KEPT_CHARS = 512 * 1024
 #: How long the search for passages may take after the reads, whatever the captions hold.
 RANK_SECONDS = 5.0
-#: The longest word that is stemmed. The stemmer's time grows with the square of the length, and a caption can hold any word.
+#: A longer caption line is cut into pieces, and a passage ends at its seconds or at this many characters. The clock is
+#: looked at between texts, so no step between two looks works on a long one, whatever a stranger wrote.
+MAX_LINE_CHARS = 1000
+MAX_WINDOW_CHARS = 4000
+#: The longest word that is stemmed.
 MAX_STEMMED_CHARS = 64
 CAPTIONS_KEPT_SECONDS = 7 * 24 * 3600
 #: How long the state keeps that a video was withheld or gave no captions, so the next call asks the others first.
@@ -84,6 +88,9 @@ MAX_STATE_BYTES = 200 * 1024 * 1024
 COMMON_FROM_VIDEOS, COMMON_SHARE = 4, 2 / 3
 
 READ, NO_CAPTIONS, WITHHELD, CLOSED = "read", "no_captions", "withheld", "closed"
+#: What a call has for a video that it kept nothing of.
+FAILED, FAILED_BEFORE, NOT_ASKED = "failed", "failed_before", "not_asked"
+NOT_REACHED, NOT_SEARCHED = "not_reached", "not_searched"
 #: The resolver's own words for a video that the site gives to some people only.
 # nosemgrep: ep-word-set -- the closed availability values of the resolver, not a vocabulary.
 CLOSED_TO_THE_PUBLIC = frozenset({"private", "premium_only", "subscriber_only", "needs_auth"})
@@ -138,8 +145,8 @@ class _Lanes:
     calls: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(CALLS_READING))
     #: When the site last ended the asking of a call, on the monotonic clock.
     refused_at: float | None = None
-    #: The videos whose read failed in the last minutes, with the time and the failure. They are asked last.
-    failed: dict[str, tuple[float, media_text.ReadFailed]] = field(default_factory=dict)
+    #: The videos whose read failed in the last minutes, with the time and the cause. They are asked after the new ones.
+    failed: dict[str, tuple[float, str]] = field(default_factory=dict)
 
 
 _LANES: dict[Path, _Lanes] = {}  # nosemgrep: ep-word-dict -- one set of lanes per vault, keyed by the vault path.
@@ -363,17 +370,8 @@ def _word_shape() -> re.Pattern[str]:
     return re.compile(rf"(?:(?=[\w{marks}])[{unspaced}])+|(?:(?=[\w{marks}])[^{unspaced}])+")
 
 
-@functools.lru_cache(maxsize=1)
-def _endless_marks() -> re.Pattern[str]:
-    marks = text_scripts.character_tables()[0]
-    return re.compile(rf"([{marks}]{{30}})[{marks}]+")
-
-
 def words(text: str) -> list[str]:
-    """The words in one form of Unicode. Some versions of Python take quadratic time to order a run of marks, and a
-    caption can hold any run, so in a long text each keeps its first 30: no script writes more on one letter."""
-    if len(text) > 1000:
-        text = _endless_marks().sub(r"\1", text)
+    """The words of a short text, in one form of Unicode. The time of some steps grows with the square of its length."""
     return _word_shape().findall(unicodedata.normalize("NFC", text).casefold())
 
 
@@ -413,8 +411,9 @@ class Ranking:
 
 def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
     """The speech of one video in half-overlapping windows, each with the asked words that it holds."""
-    timed = semantic_segments.parse_timed_lines(lines)
-    counted = [Counter(words(line.text)) for line in timed]
+    timed = [(line.ts, line.text[at:at + MAX_LINE_CHARS]) for line in semantic_segments.parse_timed_lines(lines)
+             for at in range(0, len(line.text), MAX_LINE_CHARS)]
+    counted = [Counter(words(text)) for _, text in timed]
     # Two forms of a word begin alike, so most words are settled by one look-up.
     near: dict[str, list[str]] = {}
     inside = [ask for ask in asked if text_scripts.contains_scriptio_continua(ask)]
@@ -424,9 +423,10 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
     same: dict[str, list[str]] = {}
     found, first = [], 0
     while first < len(timed):
-        start = timed[first].ts
-        end = first
-        while end < len(timed) and timed[end].ts < start + PASSAGE_SECONDS:
+        start, size = timed[first][0], len(timed[first][1])
+        end = first + 1
+        while end < len(timed) and timed[end][0] < start + PASSAGE_SECONDS and size + len(timed[end][1]) < MAX_WINDOW_CHARS:
+            size += len(timed[end][1]) + 1
             end += 1
         said: Counter[str] = Counter()
         for line in counted[first:end]:
@@ -438,7 +438,7 @@ def cut(video: str, lines: str, asked: Sequence[str]) -> list[Passage]:
         for word, times in said.items():
             for ask in same[word]:
                 held[ask] += times
-        found.append(Passage(video, start, " ".join(line.text for line in timed[first:end]), dict(held)))
+        found.append(Passage(video, start, " ".join(text for _, text in timed[first:end]), dict(held)))
         if end >= len(timed):
             break
         first = max(first + 1, (first + end) // 2)
@@ -506,9 +506,9 @@ class _Reading:
 
     waiting: deque[Video]
     kept: dict[str, Kept] = field(default_factory=dict)
-    failed: dict[str, media_text.ReadFailed] = field(default_factory=dict)
-    #: The failures of an earlier call, for the videos that this one did not get to.
-    earlier: dict[str, media_text.ReadFailed] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)
+    #: The causes of failures in earlier calls.
+    earlier: dict[str, str] = field(default_factory=dict)
     run: int = 0
     #: How many withheld videos in a row end the asking.
     enough: int = WITHHELD_RUN
@@ -678,6 +678,7 @@ class _Call:
                         reading.working -= 1
                         if value is not None:
                             reading.kept[video.id] = value
+                            self.lanes.failed.pop(video.id, None)
                             if value.state == WITHHELD:
                                 reading.run += 1
                                 reading.fresh += video.id not in reading.before
@@ -685,8 +686,9 @@ class _Call:
                                 reading.run, reading.fresh, reading.enough, self.lanes.refused_at = 0, 0, WITHHELD_RUN, None
                         else:
                             assert failure is not None
-                            reading.failed[video.id] = failure
-                            self.lanes.failed[video.id] = time.monotonic(), failure
+                            # Only the cause is kept: the exception would hold this call and its captions in memory.
+                            reading.failed[video.id] = failure.cause
+                            self.lanes.failed[video.id] = time.time(), failure.cause
                         limited = failure is not None and failure.cause == "rate_limited"
                         if limited or reading.run >= reading.enough:
                             reading.ended = reading.refused = True
@@ -705,20 +707,21 @@ class _Call:
     def read_all(self, videos: Sequence[Video]) -> _Reading:
         """Read the videos that are not kept, a few at a time, until all are read, the site refuses or the time ends.
 
-        Videos that an earlier call could not read come last. A read that is under way when the time ends finishes on
-        its own thread, and the next call finds it kept.
+        Videos that an earlier call could not read come after the others, the longest wait first. A read that is under
+        way when the time ends finishes on its own thread, and the next call finds it kept.
         """
         known = {video.id: found for video in videos if (found := kept(self.vault_root, self.row, video.id)) is not None}
         done = {item: value for item, value in known.items() if value.state != WITHHELD}
         for item, (when, _) in list(self.lanes.failed.items()):
-            if time.monotonic() - when >= FAILED_FOR_SECONDS or item in done:
+            if time.time() - when >= FAILED_FOR_SECONDS:
                 self.lanes.failed.pop(item, None)
         earlier = {video.id: found[1] for video in videos if (found := self.lanes.failed.get(video.id)) is not None}
         new = [video for video in videos if video.id not in known and video.id not in earlier]
-        broken = [video for video in videos if video.id not in known and video.id in earlier]
         again = [video for video in videos if video.id in known and video.id not in done]
+        tried = [video for video in videos if video.id not in done and (video.id in known or video.id in earlier)]
+        tried.sort(key=lambda video: self._last_asked(video.id))  # the longest wait first, so each gets its turn
         refused = self.lanes.refused_at is not None and time.monotonic() - self.lanes.refused_at < REFUSED_FOR_SECONDS
-        reading = _Reading(waiting=deque(new + broken + again), kept=dict(done), earlier=earlier, enough=1 if refused else WITHHELD_RUN,
+        reading = _Reading(waiting=deque(new + tried), kept=dict(done), earlier=earlier, enough=1 if refused else WITHHELD_RUN,
                            before=frozenset(video.id for video in again))
         workers = [threading.Thread(target=self._worker, args=(reading,), name="exomem-video-reader", daemon=True)
                    for _ in range(min(READS_AT_ONCE, len(reading.waiting)))]
@@ -734,7 +737,16 @@ class _Call:
                     for worker in workers[1:]:
                         worker.start()
                 reading.changed.wait(min(left, 0.5))
-            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), earlier, ended=reading.ended, refused=reading.refused)
+            return _Reading(deque(reading.waiting), dict(reading.kept), dict(reading.failed), earlier, before=reading.before,
+                            ended=reading.ended, refused=reading.refused)
+
+    def _last_asked(self, item: str) -> float:
+        if (failed := self.lanes.failed.get(item)) is not None:
+            return failed[0]
+        try:
+            return _state_file(self.vault_root, self.row, item).stat().st_mtime
+        except OSError:  # swept meanwhile
+            return 0.0
 
 
 def _bare(name: str) -> str:
@@ -839,7 +851,7 @@ def _around(call: _Call, given: str, at: int) -> dict[str, Any]:
         with call.reading():
             reading = call.read_all([Video(item)])
         if item in reading.failed:
-            raise _failed(reading.failed[item])
+            raise _failed(media_text.ReadFailed(reading.failed[item]))
         value = reading.kept.get(item)
         if value is None:
             raise _failed(media_text.ReadFailed("timeout"))
@@ -861,7 +873,10 @@ def _around(call: _Call, given: str, at: int) -> dict[str, Any]:
 # nosemgrep: ep-word-dict -- the closed states of a kept read, not a vocabulary.
 _UNREAD_REASONS = {
     NO_CAPTIONS: "no captions could be read for this video", WITHHELD: "the video could not be read now",
-    CLOSED: "the site gives this video only to some people, such as members"}
+    CLOSED: "the site gives this video only to some people, such as members",
+    NOT_ASKED: "not asked, because the site gave too few of the others",
+    NOT_REACHED: "not read yet, because the time of this call ended",
+    NOT_SEARCHED: "its words were not looked through, because the captions of the others took too long"}
 
 
 def _named(row: link_providers.ProviderRow, item: str, value: Kept) -> dict[str, Any]:
@@ -893,6 +908,52 @@ def _search(call: _Call, topic: str, maker: str | None, read: bool, limit: int |
     return {**first, **reply, **found, "strangers_text": _STRANGERS}
 
 
+@dataclass(frozen=True, slots=True)
+class _Outcome:
+    """What a call has for one video. The reply takes both its reason and the advice from this alone."""
+
+    state: str
+    #: The cause of a failed read, and nothing for the other states.
+    cause: str | None = None
+
+    @property
+    def reason(self) -> str:
+        return media_text.reason_for(media_text.ReadFailed(self.cause)) if self.cause is not None else _UNREAD_REASONS[self.state]
+
+
+def _outcome(item: str, reading: _Reading, left: Sequence[str] = ()) -> _Outcome:
+    """This call's own answer comes first. An earlier one counts only for a video that the time did not reach."""
+    if (value := reading.kept.get(item)) is not None:
+        return _Outcome(NOT_SEARCHED if item in left else value.state)
+    if item in reading.failed:
+        return _Outcome(FAILED, reading.failed[item])
+    if reading.ended and any(video.id == item for video in reading.waiting):
+        return _Outcome(NOT_ASKED)
+    if item in reading.earlier:
+        return _Outcome(FAILED_BEFORE, reading.earlier[item])
+    return _Outcome(WITHHELD if item in reading.before else NOT_REACHED)
+
+
+def _advice(outcomes: Sequence[_Outcome], *, ended: bool, refused: bool) -> str | None:
+    """What to do about the videos that were not read, or nothing when all that can be read was. The asking of a call
+    ends early at a refusal of the site, or at a failure of the one video that is asked first after a refusal."""
+    states = Counter(outcome.state for outcome in outcomes)
+    # A failure of an earlier call explains this one only when no video is left that was never asked.
+    explains = (FAILED,) if states[FAILED] or states[NOT_REACHED] else (FAILED_BEFORE,)
+    causes = Counter(outcome.cause for outcome in outcomes if outcome.cause is not None and outcome.state in explains)
+    some = states[READ] > 0
+    if refused:
+        return ("answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
+                if some else "the site gives this server no captions now: try again in ten minutes at the earliest")
+    if causes and (ended or not some):
+        return ("answer from what was read; for the others, " if some else "") + _NEXT[causes.most_common(1)[0][0]]
+    if states[NOT_REACHED]:
+        return "call again with the same arguments to read the rest"
+    if some:
+        return None
+    return "try again later, or look for other videos" if states[WITHHELD] else "look for other videos"
+
+
 def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: bool) -> dict[str, Any]:
     row = call.row
     reading = call.read_all(videos)
@@ -901,23 +962,9 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
     ranking = rank(texts, topic, max(call.deadline, time.monotonic() + RANK_SECONDS))
     for item in ranking.left:
         del texts[item]
-    waiting = {video.id for video in reading.waiting}
-    unread = []
-    for video in videos:
-        if video.id in texts:
-            continue
-        value = reading.kept.get(video.id)
-        if video.id in ranking.left:
-            reason = "its words were not looked through, because the captions of the others took too long"
-        elif value is not None:
-            reason = _UNREAD_REASONS[value.state]
-        elif (failure := reading.failed.get(video.id) or reading.earlier.get(video.id)) is not None:
-            reason = media_text.reason_for(failure)
-        elif video.id in waiting and reading.ended:
-            reason = "not asked, because the site gave too few of the others"
-        else:
-            reason = "not read yet, because the time of this call ended"
-        unread.append({"title": video.title or "unknown", "link": _link(row, video.id), "reason": reason})
+    outcomes = {video.id: _outcome(video.id, reading, ranking.left) for video in videos}
+    unread = [{"title": video.title or "unknown", "link": _link(row, video.id), "reason": outcomes[video.id].reason}
+              for video in videos if outcomes[video.id].state != READ]
     days = sorted(value.published for item in texts if (value := reading.kept[item]).published)
     count = len(texts)
     plural = "" if count == 1 else "s"
@@ -949,22 +996,8 @@ def _passages(call: _Call, topic: str, videos: Sequence[Video], *, of_maker: boo
         reply["words_not_matched_as_written"] = ranking.not_matched
     if ranking.too_common:
         reply["words_too_common"] = ranking.too_common
-    timed_out = any("time of this call" in entry["reason"] for entry in unread)
-    # An earlier failure gives the advice only when nothing else explains this call.
-    causes = Counter(failure.cause for failure in (reading.failed or ({} if timed_out else reading.earlier)).values())
-    if reading.ended and not reading.refused:
-        reply["next_step"] = ("answer from what was read; for the others, " if count else "") + _NEXT[causes.most_common(1)[0][0]]
-    elif reading.refused:
-        reply["next_step"] = (
-            "answer from what was read; the site does not give the others now, so try those in ten minutes at the earliest"
-            if count else "the site gives this server no captions now: try again in ten minutes at the earliest")
-    elif timed_out and (count or not causes):
-        reply["next_step"] = "call again with the same arguments to read the rest"
-    elif not count:
-        withheld = any(value.state == WITHHELD for value in reading.kept.values())
-        reply["next_step"] = (
-            _NEXT[causes.most_common(1)[0][0]] if causes else
-            "try again later, or look for other videos" if withheld else "look for other videos")
+    if (advice := _advice(list(outcomes.values()), ended=reading.ended, refused=reading.refused)) is not None:
+        reply["next_step"] = advice
     elif not ranking.passages:
         reply["next_step"] = ("try another word that the maker would say for it, or another spelling; in a language written "
                               "without spaces, put a space between whole words")
