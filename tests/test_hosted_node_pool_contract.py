@@ -2457,6 +2457,14 @@ def test_the_reader_check_passes_only_on_an_explicit_no(
         assert message in done.stderr, done.stderr
 
 
+@pytest.mark.reads_repository_docs
+def test_both_reader_check_blocks_switch_off_every_kuberc_form() -> None:
+    # kubectl 1.38 ignores KUBECTL_KUBERC; older versions honour both. A kuberc default
+    # such as --as could otherwise change the identity a check asks as and give a false pass.
+    for block in (_check_reader_block(), _check_reader_cell_block()):
+        assert "export KUBERC=off KUBECTL_KUBERC=false" in block
+
+
 def _check_reader_cell_block() -> str:
     runbook = (ROOT / "docs/runbooks/cloud-operator-access.md").read_text(encoding="utf-8")
     match = re.search(r"<!-- rehearsed: check-reader-cell -->\n```bash\n(.*?)\n```", runbook, re.S)
@@ -2470,9 +2478,12 @@ def _check_reader_cell_block() -> str:
     [
         ("no", 0, "", "evm-cell-aaaaaaaaaaaaaaaa"),
         ("no", 0, "", "exo-cell-aaaaaaaaaaaaaaaa"),
-        ("none", 1, "", ""),
+        ("none", 1, "no cell namespace found", ""),
         ("yes_secrets", 1, "routine reader can get secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
         ("yes_exec", 1, "routine reader can get pods --subresource=exec in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_watch", 1, "routine reader can watch secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_list", 1, "routine reader can list secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("dropped", 1, "could not verify the denial for get pods --subresource=exec", "evm-cell-aaaaaaaaaaaaaaaa"),
         ("error", 1, "could not verify the denial for get pods --subresource=exec", "exo-cell-aaaaaaaaaaaaaaaa"),
     ],
 )
@@ -2488,6 +2499,7 @@ def test_the_cell_namespace_check_finds_a_cell_on_a_long_list_and_asks_for_secre
         "#!/bin/sh\n"
         "shift 2\n"
         'case "$*" in\n'
+        "  'auth whoami -o jsonpath={.status.userInfo.username}') echo system:serviceaccount:exomem-platform:exomem-routine-reader;;\n"
         "  'get namespaces -o name')\n"
         "    i=0; while [ $i -lt 4000 ]; do echo namespace/platform-$i; i=$((i+1)); done\n"
         '    [ -n "$CELL" ] && { i=0; while [ $i -lt 400 ]; do echo "namespace/$CELL"; i=$((i+1)); done; }; exit 0;;\n'
@@ -2495,6 +2507,9 @@ def test_the_cell_namespace_check_finds_a_cell_on_a_long_list_and_asks_for_secre
         '    case "$MODE" in\n'
         "      yes_secrets) case \"$*\" in *secrets*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
         "      yes_exec) case \"$*\" in *'can-i get pods'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_watch) case \"$*\" in *'watch secrets'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_list) case \"$*\" in *'list secrets'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      dropped) exit 1;;\n"
         "      error) echo 'server error' >&2; exit 2;;\n"
         "      *) echo no; exit 1;;\n"
         "    esac;;\n"
@@ -2520,6 +2535,6 @@ def test_the_cell_namespace_check_finds_a_cell_on_a_long_list_and_asks_for_secre
         assert message in done.stderr, done.stderr
     if code == 0:
         asks = log.read_text(encoding="utf-8").splitlines()
-        assert len(asks) == 4, asks
+        assert len(asks) == 5, asks
         assert all(ask.endswith(f"-n {cell}") for ask in asks), asks
-        assert any("get secrets" in ask for ask in asks) and any("list secrets" in ask for ask in asks), asks
+        assert all(any(verb in ask for ask in asks) for verb in ("get secrets", "list secrets", "watch secrets")), asks
