@@ -212,8 +212,14 @@ A save with `upload` SHALL resolve `belongs_to` before it issues the ticket. Its
 
 #### Scenario: The status of an upload is read later
 
-- **WHEN** a caller reads the status of an upload after its file was saved
-- **THEN** the answer names the file's page, and it holds neither `linked_to` nor `not_linked`
+- **WHEN** a caller reads the status of an upload whose file was linked to one page and not to another
+- **THEN** the answer names the file's page and has the sentence for the page that was not linked, in the words of the call
+- **AND** it holds no title of a linked page
+
+#### Scenario: A large file is sent in parts
+
+- **WHEN** a file is sent in parts, and a page that the call names is gone when the last part arrives
+- **THEN** the answer to the send has the sentence for that page
 
 #### Scenario: A page without a stored id moves
 

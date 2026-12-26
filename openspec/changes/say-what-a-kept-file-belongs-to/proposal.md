@@ -2,7 +2,7 @@
 
 A person talks about somebody or some work that Evermatter knows, and shows a file. The assistant keeps the file, but nothing links the file to the page of that person or work. Whoever opens that page later does not find the file, and the file does not say what it is about.
 
-An assistant can write such a link today, but only with a second call that changes another page. The answer to an uploaded picture asks for that call. No other save does.
+An assistant can write such a link today, but only with a second call that changes another page. The replies to some saves ask for that call: the answer to an uploaded picture, and the reply to a Source that may be the current state of something. No save writes the link itself.
 
 ## What Changes
 
