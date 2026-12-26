@@ -109,9 +109,9 @@ def _age_follows(coverage: dict[str, Any], window: Window | None) -> bool:
     return succeeded is not None and type(age) is int and age == (_instant(computed) - succeeded).total_seconds()
 
 
-def _rendered(text: Any, window: Window | None) -> Any:
+def _rendered(text: str, window: Window | None) -> str | list[str]:
     """Only the header written by record_formats._render_query. Keep all other bytes, even another stamp."""
-    if not isinstance(text, str) or window is None:
+    if window is None:
         return text
     if text.startswith("{"):
         try:
@@ -125,11 +125,11 @@ def _rendered(text: Any, window: Window | None) -> Any:
             return text
         stamp = view.get("generated_at")
     else:
-        lines = text.split("\n", 7)
+        lines = text.split("\n", 8)
         markdown = lines[0] == "---"
         header = lines[1:] if markdown else lines
         prefix = "" if markdown else "# "
-        if len(header) < 6 or header[5] != prefix + "derived: true":
+        if len(header) < 6 or header[5] != prefix + "derived: true" or markdown and header[6:7] != ["---"]:
             return text
         if not all(line.startswith(prefix + key + ": ") for line, key in zip(
                 header[:5], ("collection_id", "snapshot", "source_hashes", "query", "generated_at"), strict=True)):
@@ -145,19 +145,30 @@ def _rendered(text: Any, window: Window | None) -> Any:
         return text
     if text.startswith("{"):
         view["generated_at"] = None
-        return (json.dumps(view, ensure_ascii=False, separators=(",", ":")),)
+        return [json.dumps(view, ensure_ascii=False, separators=(",", ":"))]
     lines[4 + int(markdown)] = prefix + "generated_at: "
-    return ("\n".join(lines),)
+    return ["\n".join(lines)]
 
 
-def _warning(value: Any) -> Any:
-    """The two changing readings in disk_report.warning. Keep the cause, thresholds and other warnings."""
-    if not isinstance(value, str):
-        return value
-    value = re.sub(r"^Evermatter's disk has (?:under )?[0-9]+(?:[.][0-9])? GiB free",  # nosemgrep: ep-word-regex -- disk_report format
-                   "Evermatter's disk has <free> GiB free", value)
-    return re.sub(r"(^| )A queued save has waited [0-9]+ minutes[.]$",  # nosemgrep: ep-word-regex -- disk_report format
-                  r"\1A queued save has waited <age> minutes.", value)
+def align_warnings(left: Any, right: Any, windows: tuple[Window | None, Window | None]) -> None:
+    """Align the two readings of disk_report.warning on the comparison copies. Keep every cause and threshold."""
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return
+    one, two = left.get("disk_warning"), right.get("disk_warning")
+    if not isinstance(one, str) or not isinstance(two, str) or one == two:
+        return
+    free = re.compile(r"^Evermatter's disk has (?:under 0[.]1|[0-9]+(?:[.][0-9])?) GiB free")  # nosemgrep: ep-word-regex -- disk_report format
+    if free.match(one) and free.match(two):
+        one, two = free.sub("", one), free.sub("", two)
+    age = re.compile(r"(?:^| )A queued save has waited ([0-9]+) minutes[.]\Z")  # nosemgrep: ep-word-regex -- disk_report format
+    first, second = windows
+    if first and second and (a := age.search(one)) and (b := age.search(two)):
+        # A whole-minute age implies a range of possible enqueue times. The ranges must overlap.
+        delta = (int(b[1]) - int(a[1])) * 60
+        if second[0] - first[1] - 60 < delta < second[1] - first[0] + 60:
+            one, two = one[:a.start(1)], two[:b.start(1)]
+    if one == two:
+        right["disk_warning"] = left["disk_warning"]
 
 
 def _strip(value: Any, path: Path, window: Window | None) -> Any:
@@ -177,15 +188,13 @@ def _strip(value: Any, path: Path, window: Window | None) -> Any:
             if "summary" in value and not isinstance(summary, str):
                 stripped["summary"] = {"literal": summary}
             if valid and isinstance(summary, str):
-                phrase = f"read at {stamp[11:16]} UTC"
+                phrase = f", read at {stamp[11:16]} UTC"
                 if summary.count(phrase) == 1:
                     stripped["summary"] = summary.split(phrase)
         if path == ("reply",):
             if "rendered" in value:
-                rendered = _rendered(value["rendered"], window)
-                stripped["rendered"] = list(rendered) if isinstance(rendered, tuple) else rendered if isinstance(rendered, str) else {"literal": rendered}
-            if "disk_warning" in value:
-                stripped["disk_warning"] = _warning(value["disk_warning"])
+                text = value["rendered"]
+                stripped["rendered"] = _rendered(text, window) if isinstance(text, str) else {"literal": text}
         return stripped
     if isinstance(value, list):
         return [_strip(item, (*path, COLLAPSED), window) for item in value]

@@ -34,7 +34,7 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from .read_door import COMPUTED_SCORES, SCORE_PLACE
-from .reply_volatile import Window, normalise
+from .reply_volatile import Window, align_warnings, normalise
 
 GOVERNANCE = "governance"
 TRUTH = "truth"
@@ -310,9 +310,10 @@ def classify(python: dict[str, Any], engine: dict[str, Any], name: Callable[[Any
     ``python["released"]`` is the packet of a recall before the connector cut it to its caller's size. The engine names
     the pages of the whole packet, so those are judged against it. What the engine's own reply names is judged against
     the reply that Python's caller got."""
-    python_view, engine_view = (normalise({"reply": side["reply"], "intents": side["intents"]},
-                                          observed=observed[index] if observed else side.get("observed"))
-                                for index, side in enumerate((python, engine)))
+    windows = observed or (python.get("observed"), engine.get("observed"))
+    python_view, engine_view = (normalise({"reply": side["reply"], "intents": side["intents"]}, observed=window)
+                                for side, window in zip((python, engine), windows, strict=True))
+    align_warnings(python_view["reply"], engine_view["reply"], windows)
     paths = list(_compare(python_view, engine_view, "$", name))
     found = governance(python["reply"], engine["reply"], [])
     found += governance(

@@ -115,3 +115,20 @@ def test_a_rendered_stamp_can_move_but_no_stamp_in_a_row_can(form, monkeypatch):
     assert not reply_judge.classify(view(first), view(second))
     assert reply_judge.classify(view(first), view(second, row=second))
     assert reply_judge.classify(view(first), {**view(second), "observed": window(first)})
+
+
+def test_a_disk_warning_keeps_its_cause_and_only_the_time_that_could_have_passed():
+    def warning(free, minutes, floor=1):
+        return {"reply": {"disk_warning": (
+            f"Evermatter's disk has {free} GiB free; saves stop at {floor} GiB. "
+            f"A queued save has waited {minutes} minutes.")}, "intents": {}}
+
+    before = warning(2, 40)
+    after = warning(3, 41)
+    times = ((100.0, 100.2), (101.0, 101.2))
+    assert not reply_judge.classify(before, after, observed=times)
+    assert reply_judge.classify(before, warning(2, 42), observed=times)
+    assert reply_judge.classify(before, warning(2, 41, floor=2), observed=times)
+    assert reply_judge.classify(before, {"reply": {"disk_warning": "A queued save has waited 41 minutes."},
+                                         "intents": {}}, observed=times)
+    assert before == warning(2, 40) and after == warning(3, 41)
