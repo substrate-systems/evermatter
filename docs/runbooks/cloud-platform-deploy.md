@@ -1441,12 +1441,12 @@ To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The w
 ### Move named cells into the vault store
 
 A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,
-in the order of the list, each in its own upgrade window. No image update starts while a move runs.
+in the order of the list. No image update starts while a move runs.
 
 1. Check that the cell's image holds `VAULT_STORE_CLOUD_V1`. An older image records `CELL_STORE_NOT_RELEASED`, which counts
    as a failed attempt.
-2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
-   restarts it.
+2. Decide when the cell may be away. With `cellctl.upgradeWindow.enabled`, it moves in its own upgrade window. To
+   move a cell at once, with its owner's agreement, also put it in `cellctl.storeMigrationImmediateCellIds`.
 3. In the private values, add the cell to `cellctl.storeMigrationCellIds`. Give its page count and time budget in
    `cellctl.storeMigrationEstimates`, so that the readiness deadline allows for the move.
 4. Upgrade the release. The change restarts cellctl and no cell.

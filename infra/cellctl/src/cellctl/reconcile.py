@@ -799,6 +799,8 @@ class ClusterConfig:
     store_migration_cell_ids: tuple[str, ...] = ()
     store_migration_fleet_default: bool = False
     store_migration_rollback_cell_ids: tuple[str, ...] = ()
+    #: Of the cells named above, those that need not wait for their upgrade window.
+    store_migration_immediate_cell_ids: tuple[str, ...] = ()
     # add-cloud-media-store D4-D6: the media edge's settings; None leaves every cell as before.
     media_edge: MediaEdgeConfig | None = None
     # Whether the schema has the media key columns. run_loop observes it on each connect; it is
@@ -927,7 +929,8 @@ class ClusterConfig:
             or len(set(faces)) != len(faces)
         ):
             raise ValueError("a face search selection is a list of unique base32 cell IDs")
-        for selection in (self.store_migration_cell_ids, self.store_migration_rollback_cell_ids):
+        for selection in (self.store_migration_cell_ids, self.store_migration_rollback_cell_ids,
+                          self.store_migration_immediate_cell_ids):
             if (
                 not isinstance(selection, tuple)
                 or len(selection) > 1024
@@ -2793,7 +2796,8 @@ async def reconcile_once(
         holds = {_active_hold(row, observations[row.cell_id]) for row in non_deleted_rows}
         movable = select_store_moves(
             non_deleted_rows, observations, rollout, named_moves, now=now, busy=bool(holds & _EXCLUSIVE_HOLDS),
-            refused=refused, due=due, exporting=frozenset(packing_cells),
+            refused=refused, due=(due or frozenset()) | set(cluster_config.store_migration_immediate_cell_ids),
+            exporting=frozenset(packing_cells),
         )
         move_pins = await _store_migration_pins(cluster, cluster_config, observations, set(movable))
         store_move = next((cell_id for cell_id in movable if cell_id in move_pins), None)

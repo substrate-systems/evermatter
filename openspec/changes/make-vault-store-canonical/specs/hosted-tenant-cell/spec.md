@@ -83,13 +83,19 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 
 ### Requirement: A named cell changes its store mode on the image it runs
 
-cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window, for one cell at a time, in the order the operator named them, and never while the rollout is paused or another cell's upgrade, restore or move hold runs. No upgrade of another cell SHALL start while a hold with a store action runs. An upgrade hold that changes a named cell's image SHALL still carry the action. The cell's custody record SHALL say whether the named cell is `listed`, `moving`, `moved`, `failed` or `unclear`, and since when.
+cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window, or at once for a named cell that the operator also lists as immediate, for one cell at a time, in the order the operator named them, and never while the rollout is paused or another cell's upgrade, restore or move hold runs. No upgrade of another cell SHALL start while a hold with a store action runs. An upgrade hold that changes a named cell's image SHALL still carry the action. The cell's custody record SHALL say whether the named cell is `listed`, `moving`, `moved`, `failed` or `unclear`, and since when.
 
 #### Scenario: A named cell moves without a release
 
 - **WHEN** the operator names a file-mode cell that already runs the current image and its upgrade window opens
 - **THEN** cellctl stops the cell, records a restore point, starts the same image with the migrate key and ends the hold when the cell is ready
 - **AND** an image update that is due for another cell waits until that hold ends
+
+#### Scenario: The operator lets a named cell move at once
+
+- **WHEN** a named cell is also listed as immediate and no other hold runs
+- **THEN** its hold starts outside its upgrade window
+- **AND** a cell that is listed as immediate and not named for a move or a rollback never starts one
 
 #### Scenario: The restore point cannot be taken
 
@@ -114,6 +120,15 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 
 - **WHEN** cell-init is killed during a migration and the cell starts again
 - **THEN** the cell serves in one mode, readiness reports `CELL_STORE_INTERRUPTED`, and nothing migrates a second time under that id
+
+### Requirement: An import does not take a store-mode cell back to files
+
+An import that replaces a cell's whole vault SHALL refuse with `IMPORT_REPLACES_STORE_VAULT` while the vault is in store mode, before it moves anything. An import into a folder of the vault SHALL keep working.
+
+#### Scenario: An owner restores an archive over a moved cell
+
+- **WHEN** an import of kind `restore` runs on a cell whose vault is in store mode
+- **THEN** it refuses, names the folder import as the way, and leaves the vault and its state as they were
 
 ### Requirement: Readiness reports the vault mode and the last store outcome
 
