@@ -534,8 +534,8 @@ def _older(path: Path, moment: float) -> bool:
 
 
 def names_kept() -> list[str]:
-    """The places that keep the name of a removed Source, as the registries say."""
-    kept = {}
+    """The places that keep the name of a removed Source, as the steps and the registries say."""
+    kept = dict.fromkeys(work.label for work in places.STEPS.values() if work.keeps_name)
     for entry in (*state_registry.STATE.values(), *state_registry.SERVICE.values(), *state_registry.LOGS.values()):
         hows = entry.tables.values() if isinstance(entry, places.Database) else (entry.removal,)
         if any(isinstance(how, places.Empty) and how.keeps_name for how in hows):

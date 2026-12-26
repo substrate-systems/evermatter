@@ -138,16 +138,18 @@ class Work:
     """A named step: what it clears, in the owner's words, the function that does it, and the steps it waits for.
 
     `run` is `module:function` below this package, so that a registry entry can name code that imports the registry.
+    With `keeps_name`, the place keeps the Source's name once it is clear.
     """
 
     label: str
     run: str
     after: tuple[str, ...] = ()
+    keeps_name: bool = False
 
 
 #: The steps, in the order in which a removal starts them. Each one can repeat.
 STEPS: dict[str, Work] = {
-    "mentions": Work("the activity log and the index page", "removal_steps:mentions"),
+    "mentions": Work("the activity log and the index pages", "removal_steps:mentions", keeps_name=True),
     "files": Work("the files in the vault folder", "removal_steps:files", after=("mentions",)),
     "exports": Work("the exports of held edits", "removal_steps:exports"),
     "saves": Work("the saves that wait", "removal_waiting:saves"),

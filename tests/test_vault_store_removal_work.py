@@ -34,7 +34,7 @@ from evermatter import (
     working_set_index,
     writer_lease,
 )
-from evermatter.vault_store import derivation, held, importer, removal, removal_work
+from evermatter.vault_store import derivation, held, importer, places, removal, removal_work
 
 #: Words that no other page holds. The title is in names that stay, so it is not one of them.
 WORDS = ("zqwumbat", "zqwdahlia", "zqwreason", "zqwaddress", "zqwtag")
@@ -283,7 +283,7 @@ def test_the_graph_s_record_of_past_saves_stays(stored, served, writer):  # noqa
 
 def test_the_log_keeps_the_owner_s_own_words(stored, served, writer):  # noqa: F811
     """Defect: the removal clears an entry of the activity log up to the next entry of the service, and takes a section
-    that the owner wrote between the two."""
+    that the owner wrote between the two. Or the log keeps the path, and the reply does not name the log."""
     log = kbdir.managed_join("log.md")
     ((raw,),) = store_rows(stored, "SELECT body FROM store_pages WHERE path = ?", log)
     own = b"\n## My own plan\n\nAsk the pilot about the quay.\n"
@@ -296,6 +296,7 @@ def test_the_log_keeps_the_owner_s_own_words(stored, served, writer):  # noqa: F
     kept = (stored / log).read_bytes()
     assert kept.endswith(own)
     assert b"harbour-notes" in kept  # the date, the kind of change and the path
+    assert places.STEPS["mentions"].label in removal_work.names_kept()
     assert holding(stored) == {}
 
 
