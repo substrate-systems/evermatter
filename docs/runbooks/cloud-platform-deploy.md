@@ -1479,7 +1479,24 @@ the cause is in the log of the cell's start.
 
 When the rollout is paused with `UPGRADE_READINESS_TIMEOUT` and the cell still has its `upgrade` hold, the cell served
 after its move and then lost its pod. cellctl restores nothing, because the restore point is older than the saves made
-since. Repair the pod's start; the hold then ends by itself.
+since. The hold keeps its image, so a new release does not reach the cell, and every other update waits. Take the first
+way out that works:
+
+1. Repair the pod's start. The hold then ends by itself.
+2. When the image cannot start, give the hold a repaired image. The next pass applies it:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate --overwrite statefulset cell "exomem.io/upgrade-target=${REPAIRED_IMAGE:?set REPAIRED_IMAGE to the digest reference}"
+   ```
+
+3. When no image can start, return to the restore point. The cell loses every save made since the move. Remove the mark,
+   and the next pass restores the point:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate statefulset cell exomem.io/store-served-
+   ```
+
+Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again.
 
 To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
 rollback runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the

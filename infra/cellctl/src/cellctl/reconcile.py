@@ -3999,8 +3999,9 @@ def _store_move_record(
         state = cell_readiness.store_move_state(wanted, mode, outcome)
         if state == cell_readiness.MOVE_LISTED and _recorded_retry(attempt, mode) is not None:
             state = cell_readiness.MOVE_FAILED  # a new volume lost the cell's own record of it
-        if state == cell_readiness.MOVE_LISTED and previous is not None and previous.get("error"):
-            state = previous["state"]
+        if previous is not None and previous.get("error") and state in (
+                cell_readiness.MOVE_LISTED, cell_readiness.MOVE_UNCLEAR):
+            state = previous["state"]  # one answer without a mode must not start the cell again
     if state == cell_readiness.MOVE_LISTED and not named:
         return None  # nothing was tried, and nobody asks for it any more
     if previous is not None and previous["state"] == state:
