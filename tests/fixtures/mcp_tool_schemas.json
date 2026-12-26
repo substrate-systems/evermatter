@@ -1836,6 +1836,40 @@
       "type": "object"
     }
   },
+  "search_public_transcripts": {
+    "description": "What a maker or other people say in public videos, when no link was given. Search saved transcripts with search_memory first; this adds what is missing or newer. Sends topic and maker to the site; saves nothing.",
+    "inputSchema": {
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "A speaker's words for it, with other names: fridge refrigerator leaks. Nothing personal."
+        },
+        "maker": {
+          "type": "string",
+          "description": "Name or nickname as the person said it, @handle or channel link."
+        },
+        "read": {
+          "type": "boolean",
+          "description": "false: only list videos."
+        },
+        "link": {
+          "type": "string",
+          "description": "With at: an earlier reply's link."
+        },
+        "at": {
+          "type": "string",
+          "description": "Minute to read around: 16:02."
+        },
+        "platform": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
   "supersede_note": {
     "description": "Replace a changed conclusion, keeping the old note linked and readable. For one claim inside a note, use edit_note. Confirm a save with read_page, not the file, a search or a hash.",
     "inputSchema": {
