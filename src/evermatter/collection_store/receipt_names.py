@@ -51,13 +51,21 @@ def receipt_names(writer, collection_id: str, item_key: str, after_item_hash: st
     The title is the collection manifest's, released to a caller whose decision on it is full disclosure.
     The label needs the row at the version the receipt committed.
     """
+    title, label, _path = receipt_details(writer, collection_id, item_key, after_item_hash)
+    return title, label
+
+
+def receipt_details(
+    writer, collection_id: str, item_key: str, after_item_hash: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Include the current view path only when the caller can read the exact row."""
     operation = writer._operation
     with writer.read_collection(collection_id) as manifest:
         released = operation.decision(operation.manifest_subject(collection_id)).level >= egress.LEVEL_FULL
         title = manifest.title if released else None
         row = None if after_item_hash is None else whole_row_at(writer, collection_id, item_key, after_item_hash)
         if row is None:
-            return title, None
+            return title, None, None
         values = json.loads(row["values_json"])
         by_view = egress.stored_values_by_view(writer.root, policy=operation.policy, rows=True)
-        return title, row_label(manifest, values if by_view is None else by_view([values])[0])
+        return title, row_label(manifest, values if by_view is None else by_view([values])[0]), row["view_path"]

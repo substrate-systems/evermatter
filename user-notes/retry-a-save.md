@@ -1,4 +1,4 @@
 ---
 title: A retry names what you saved
 ---
-If Evermatter restarts while saving a note, observation or record, your assistant can retry the same request and see what was saved without adding it twice.
+After a restart, a request with a retry key can confirm a new note, an edit to one note, an observation, or one added or edited record without saving it twice.

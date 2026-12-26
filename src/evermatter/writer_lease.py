@@ -4114,11 +4114,17 @@ class IdempotencyStore:
                     )
                     # The terminal update clears the input, however it is written: an older release's update also
                     # leaves a completed claim holding no arguments.
+                    old_trigger = conn.execute(
+                        "SELECT sql FROM sqlite_schema WHERE name = 'mutations_clear_input'",
+                    ).fetchone()
+                    if old_trigger is not None and "NEW.core_token" not in old_trigger[0]:
+                        conn.execute("DROP TRIGGER mutations_clear_input")
                     conn.execute(
                         "CREATE TRIGGER IF NOT EXISTS mutations_clear_input AFTER UPDATE OF state ON mutations "
                         "WHEN NEW.state IN ('completed', 'canonically_committed') "
                         "AND (NEW.arguments IS NOT NULL OR NEW.receipt_root IS NOT NULL) "
-                        "BEGIN UPDATE mutations SET arguments = NULL, receipt_root = NULL WHERE key = NEW.key; END"
+                        "BEGIN UPDATE mutations SET arguments = NULL, receipt_root = "
+                        "CASE WHEN NEW.core_token IS NOT NULL THEN NEW.receipt_root END WHERE key = NEW.key; END"
                     )
                     if "refusal_scope" not in columns:
                         conn.execute("ALTER TABLE mutations ADD COLUMN refusal_scope TEXT")
@@ -4321,9 +4327,9 @@ class IdempotencyStore:
             return None
         # The table's own closed state set: these record a commit, `refused` records none. A legacy
         # `graph_pending` row can still be outcome-unknown, so it falls through to None.
-        if row[1] in ("committed_failure", "canonically_committed"):
+        if row[1] in ("committed_failure", "canonically_committed", "store_saved", "store_replayed"):
             return True
-        if row[1] == "refused":
+        if row[1] in ("refused", "store_rolled_back"):
             return False
         if row[1] == "completed":
             terminal = self.completed_terminal(key, digest)
@@ -4363,6 +4369,10 @@ class IdempotencyStore:
         if row[0] != origin.digest:
             return ClaimState.OTHER_INPUT
         state = row[1]
+        if state in ("store_saved", "store_replayed"):
+            return ClaimState.SAVED
+        if state == "store_rolled_back":
+            return ClaimState.FREE
         if state == "completed":
             try:
                 completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
@@ -4391,12 +4401,14 @@ class IdempotencyStore:
         """
         now = self.clock()
         row = self._foreground_row(
-            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ? AND state = 'completed' "
-            "AND updated_at > ?", (origin.key, now - origin.expires_after),
+            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ? "
+            "AND state IN ('completed', 'store_saved', 'store_replayed')", (origin.key,),
             subject="the original mutation claim",
         )
-        if row is None or row[0] != origin.digest:
+        if row is None or row[0] != origin.digest or self._expired_row(row, now, origin.expires_after):
             return None
+        if row[1] != "completed":
+            return {"committed": True}  # The intake needs only proof of landing here.
         try:
             completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
         except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
@@ -4702,7 +4714,8 @@ class IdempotencyStore:
         receipted: Callable[[], bool] | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
         head_receipt: Callable[[str], Any] | None = None,
-        settle: Callable[[str], save_settle.Settled] | None = None,
+        settle: Callable[[str], save_settle.Settled | None] | None = None,
+        store_root: Path | None = None,
     ) -> Any:
         """Run `operation` once under the idempotency claim for `key`.
 
@@ -4749,9 +4762,12 @@ class IdempotencyStore:
                     claim_input=claim_input,
                     replace_unknown=replace_unknown,
                     settle=settle,
+                    store_root=store_root,
                 )
             if disposition == "owner":
                 break
+            if disposition == "store_saved":
+                return self._replay_store_save(key, stored, on_replay)
             if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
                     and not isinstance(stored, _HeadReportOwed)):
                 # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
@@ -4777,11 +4793,14 @@ class IdempotencyStore:
                     existing_only=existing_only,
                     claim_input=claim_input,
                     settle=settle,
+                    store_root=store_root,
                 )
                 if waited is _RETRY_IDEMPOTENCY_CLAIM:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
+                if disposition == "store_saved":
+                    return self._replay_store_save(key, stored, on_replay)
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -5085,7 +5104,8 @@ class IdempotencyStore:
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         replace_unknown: bool = False,
-        settle: Callable[[str], save_settle.Settled] | None = None,
+        settle: Callable[[str], save_settle.Settled | None] | None = None,
+        store_root: Path | None = None,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -5123,16 +5143,24 @@ class IdempotencyStore:
                     commit_evidence=commit_evidence,
                     legacy_graph_pending_proof=legacy_graph_pending_proof,
                     settle=settle,
+                    store_root=store_root,
                 )
                 if row is not None:
+                    if row[1] in ("store_saved", "store_replayed"):
+                        root, token = conn.execute(
+                            "SELECT receipt_root, core_token FROM mutations WHERE key = ?", (key,),
+                        ).fetchone()
+                        return "store_saved", (root, token, row[2])
                     from . import source_result_custody
 
                     source_result = source_result_custody.current(self)
                     if source_result is not None and row[5] and row[6]:
                         source_result.pin(conn, source_result_custody.mutation_pointer(key, row), row[1])
                     disposition = self._decode_disposition(row, digest, commit_evidence=commit_evidence)
-                    retry_refused = (existing_only is not None and disposition[0] == "refused"
-                                     and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay))
+                    retry_refused = row[1] == "store_rolled_back" or (
+                        existing_only is not None and disposition[0] == "refused"
+                        and replay_can_reclaim(disposition[1].code, protocol_retry=disposition[1].retry_replay)
+                    )
                     if not retry_refused:
                         # A commit that owes its head report answers from its record; nothing runs it again.
                         if (disposition[0] != "outcome_unknown" or isinstance(disposition[1], _HeadReportOwed)
@@ -5140,6 +5168,10 @@ class IdempotencyStore:
                             return disposition
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
+                        if conn.execute(
+                            "SELECT core_token IS NOT NULL FROM mutations WHERE key = ?", (key,),
+                        ).fetchone()[0]:
+                            return disposition  # An aged-out token cannot prove it is safe to run again.
                         if replace_unknown:
                             # No intake row holds the call: its unknown terminal ends as an expired row does, and
                             # the call takes a fresh attempt in this transaction.
@@ -5256,6 +5288,7 @@ class IdempotencyStore:
     def dead_redeem_claim(
         self, key: str, commit_evidence: Any, *, read_timeout: float | None = None,
         report_head: Callable[[Mapping[str, Any], str | None], Any] | None = None,
+        store_root: Path | None = None,
     ) -> tuple[str, Any]:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
@@ -5281,11 +5314,18 @@ class IdempotencyStore:
                 row = conn.execute(select, (key,)).fetchone()
         else:
             now = self.clock()
-            with self._connect() as conn:
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(select, (key,)).fetchone()
-                if row is not None:
-                    row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            try:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    row = conn.execute(select, (key,)).fetchone()
+                    if row is not None:
+                        row = self._abandon_if_dead(
+                            conn, key, row, now, commit_evidence=commit_evidence, store_root=store_root,
+                        )
+            except OpError as error:
+                if error.code == "MUTATION_ACKNOWLEDGEMENT_PENDING":
+                    return "open", None
+                raise
         if row is None:
             return "missing", None
         standing, found = self._claim_standing(row, commit_evidence)
@@ -5310,6 +5350,14 @@ class IdempotencyStore:
         `committed_uncertain` proves a whole commit. It requires a proven commit, a reported head or
         a saved store outcome whose terminal was lost.
         """
+        if row[1] in ("store_saved", "store_replayed"):
+            return "applied", None
+        if row[1] == "store_rolled_back":
+            from .write_intake_settle import NOT_LANDED_CODE
+
+            return "uncommitted", OpError(
+                NOT_LANDED_CODE, "The save did not commit.", details={"committed": False},
+            )
         try:
             disposition, stored = self._decode_disposition(
                 row, row[0], commit_evidence=commit_evidence
@@ -5378,14 +5426,6 @@ class IdempotencyStore:
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            if settled is not None and not settled.saved:
-                # The intake now holds the input. Preserve the digest until an identical retry
-                # replaces this dead attempt, so a changed call cannot take its key.
-                conn.execute(
-                    "UPDATE mutations SET arguments = NULL WHERE key = ? AND state = 'executing' AND core_token = ?",
-                    (key, settled.token),
-                )
-                return
             row = conn.execute(
                 "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
                 "commit_secret FROM mutations WHERE key = ?",
@@ -5404,7 +5444,8 @@ class IdempotencyStore:
         *,
         commit_evidence=None,  # noqa: ANN001
         legacy_graph_pending_proof=None,  # noqa: ANN001
-        settle: Callable[[str], save_settle.Settled] | None = None,
+        settle: Callable[[str], save_settle.Settled | None] | None = None,
+        store_root: Path | None = None,
     ) -> tuple[Any, ...] | None:
         """Resolve proven-dead idempotency ownership without replaying a leaf.
         Fail-closed: an inconclusive liveness probe leaves the row `pending`.
@@ -5478,9 +5519,10 @@ class IdempotencyStore:
             if cursor.rowcount == 1:
                 return (row[0], "canonically_committed", row[2], now, None, row[5], row[6], row[7])
             return row
-        if row[1] not in {"pending", "reserved", "executing"}:
+        unknown = row[1] == "completed" and row[2] == _OUTCOME_UNKNOWN_PAYLOAD
+        if row[1] not in {"pending", "reserved", "executing"} and not unknown:
             return row
-        if not self._owner_dead(row, now):
+        if (row[4] is not None or not unknown) and not self._owner_dead(row, now):
             return row
         if row[1] == "reserved":
             # No leaf can have started before the executing transition. A
@@ -5491,24 +5533,33 @@ class IdempotencyStore:
                 (key,),
             )
             return None if cursor.rowcount == 1 else row
-        settled = None
-        if row[1] == "executing":
+        if row[1] == "executing" or unknown:
             token, root = conn.execute("SELECT core_token, receipt_root FROM mutations WHERE key = ?", (key,)).fetchone()
-            if save_settle.current(token, now):
+            if token is not None:
+                root = root or (str(store_root) if store_root is not None else None)
                 if settle is None:
                     if not root:
                         raise save_settle.not_known()
-                    settle = partial(save_settle.settle, Path(root))
+                    settle = partial(save_settle.settle, Path(root), now=now)
                 settled = settle(token)
-                if settled.token != token:
-                    raise save_settle.not_known()
-                if not settled.saved:
-                    conn.execute("DELETE FROM mutations WHERE key = ? AND core_token = ?", (key, token))
+                if settled is not None:
+                    if settled.token != token:
+                        raise save_settle.not_known()
+                    state = ("store_saved" if settled.saved or settled.later is True else
+                             "completed" if settled.later is None else "store_rolled_back")
+                    result = (_OUTCOME_UNKNOWN_PAYLOAD if state == "completed" else
+                              json.dumps(settled.result) if settled.result is not None else None)
+                    recorded_at = save_settle.asked_at(token) if state == "store_saved" else now
+                    conn.execute(
+                        "UPDATE mutations SET state = ?, result = ?, owner = NULL, arguments = NULL, "
+                        "updated_at = ?, core_token = ?, receipt_root = ? WHERE key = ? AND core_token = ?",
+                        (state, result, recorded_at, None if state == "completed" else token, root, key, token),
+                    )
                     self._notify_waiters()
-                    return None
-        # A graph receipt deliberately omits page details. Ask for it only when the store has no terminal.
-        if (row[1] == "executing" and (settled is None or settled.result is None)
-                and self.claim_committed(row, commit_evidence)):
+                    return (row[0], state, result, recorded_at, None, *row[5:])
+            if unknown:
+                return row
+        if row[1] == "executing" and self.claim_committed(row, commit_evidence):
             cursor = conn.execute(
                 "UPDATE mutations SET state = 'canonically_committed', owner = NULL, updated_at = ? "
                 "WHERE key = ? AND state IN ('pending', 'reserved', 'executing')",
@@ -5517,16 +5568,6 @@ class IdempotencyStore:
             if cursor.rowcount == 1:
                 self._notify_waiters()
                 return (row[0], "canonically_committed", row[2], now, None, row[5], row[6], row[7])
-        elif settled is not None:
-            state = "completed" if settled.result is not None else "committed_uncertain"
-            result = pickle.dumps(settled.result) if settled.result is not None else None
-            conn.execute(
-                "UPDATE mutations SET state = ?, result = ?, owner = NULL, arguments = NULL, "
-                "receipt_root = NULL, updated_at = ? WHERE key = ? AND core_token = ?",
-                (state, result, now, key, settled.token),
-            )
-            self._notify_waiters()
-            return (row[0], state, result, now, None, *row[5:])
         else:
             try:
                 cursor = conn.execute(
@@ -5575,13 +5616,17 @@ class IdempotencyStore:
         if expires_after is not None:
             cutoff = now - expires_after
             expired_completed = conn.execute(
-                "SELECT key, result FROM mutations WHERE key LIKE ? "
-                "AND state = 'completed' "
+                "SELECT key, result, state FROM mutations WHERE key LIKE ? "
                 "AND typeof(updated_at) IN ('integer', 'real') "
-                "AND updated_at >= 0 AND updated_at <= ?",
-                (key_pattern, cutoff),
+                "AND updated_at >= 0 AND ("
+                "(state IN ('completed', 'store_replayed') AND updated_at <= ?) "
+                "OR (state = 'store_saved' AND updated_at <= ?))",
+                (key_pattern, cutoff, now - save_settle.CLAIM_SECONDS),
             ).fetchall()
-            for expired_key, expired_payload in expired_completed:
+            for expired_key, expired_payload, state in expired_completed:
+                if state != "completed":
+                    conn.execute("DELETE FROM mutations WHERE key = ? AND state = ?", (expired_key, state))
+                    continue
                 try:
                     completed = pickle.loads(expired_payload)  # noqa: S301 - trusted runtime state
                 except Exception:  # noqa: BLE001 - probe the alternate fail-closed encoding
@@ -5664,7 +5709,9 @@ class IdempotencyStore:
                 )
 
     def _expired_row(self, row: tuple[Any, ...], now: float, expires_after: float | None) -> bool:
-        if expires_after is None or row[1] not in {"completed", "committed_failure"}:
+        if row[1] == "store_saved":
+            expires_after = save_settle.CLAIM_SECONDS
+        elif expires_after is None or row[1] not in {"completed", "committed_failure", "store_replayed"}:
             return False
         updated_at = row[3]
         if row[1] == "completed":
@@ -5697,6 +5744,8 @@ class IdempotencyStore:
         if row[0] != digest:
             raise key_reused_refusal()
         state = row[1]
+        if state == "store_rolled_back":
+            return "store_rolled_back", None
         if state == "completed":
             try:
                 completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
@@ -5794,7 +5843,8 @@ class IdempotencyStore:
         reconcile_abandoned: bool = False,
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
-        settle: Callable[[str], save_settle.Settled] | None = None,
+        settle: Callable[[str], save_settle.Settled | None] | None = None,
+        store_root: Path | None = None,
     ) -> Any:
         _log_mutation_event("pending", receipt=_receipt_tag(key))
         deadline = self.monotonic() + self.wait_seconds
@@ -5816,6 +5866,7 @@ class IdempotencyStore:
                 existing_only=existing_only,
                 claim_input=claim_input,
                 settle=settle,
+                store_root=store_root,
             )
             if disposition == "owner":
                 return _RETRY_IDEMPOTENCY_CLAIM
@@ -5834,6 +5885,21 @@ class IdempotencyStore:
                 )
             with self._condition:
                 self._condition.wait(timeout=min(self.poll_interval_seconds, remaining))
+
+    def _replay_store_save(self, key: str, stored: tuple[str, str, str | None], on_replay) -> Any:  # noqa: ANN001
+        if on_replay is not None:
+            on_replay()
+        root, token, result = stored
+        answer = save_settle.replay(Path(root), json.loads(result)) if result is not None else None
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE mutations SET state = 'store_replayed', updated_at = ? "
+                "WHERE key = ? AND core_token = ? AND state = 'store_saved'",
+                (self.clock(), key, token),
+            )
+        if answer is None:
+            raise _CommittedResultLost()
+        return answer
 
     def _replay(self, disposition: str, stored: Any, on_replay) -> Any:  # noqa: ANN001
         if on_replay is not None:
@@ -8541,7 +8607,7 @@ class LeaseManager:
                         nullcontext() if worker_terminal else write_advice.suspended(),
                         write_advice.unserved() as unserved,
                         save_settle.serving(partial(self.idempotency.ask_core, key) if key else None,
-                                            request_id, receipt, command.name,
+                                            receipt, command.name,
                                             call=save_settle.call_digest(kept_capture.scope, digest)
                                             if kept_capture is not None else None),
                     ):
@@ -9485,6 +9551,7 @@ class LeaseManager:
                         legacy_graph_pending_proof=legacy_graph_pending_proof,
                         reconcile_abandoned=command.name == "adoption_studio" and kwargs.get("action") in ("apply", "file"),
                         existing_only=(lambda: intake_replay.commit_reached) if intake_replay is not None else None,
+                        store_root=receipt_vault_root,
                         on_rollback=record_definite_validation_refusal if intake_replay is not None else None,
                         claim_input=claim_input,
                         on_unsettled_refusal=keep_unsettled_refusal,
@@ -9655,7 +9722,7 @@ class LeaseManager:
 
         def present(terminal: Any) -> Any:
             if (_command_field(command, "leaf_reply") and is_canonical_terminal(terminal)
-                    and terminal.get("leaf_result") == {}):
+                    and terminal.get("leaf_result") == {} and "_recovered_save_summary" not in terminal):
                 # A closed reply holds at least its path, so an empty one is a reply that only the portable
                 # receipt kept and the vault no longer proves (`recovered_reply`). The save stands.
                 raise _CommittedResultLost()

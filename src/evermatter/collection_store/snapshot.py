@@ -263,7 +263,16 @@ def _collection_fill(source_path: Path):
                 if not without_rowid and not (len(keyed) == 1 and keyed[0][1].upper() == "INTEGER"):
                     names.insert(0, "rowid")
                 listed = ", ".join(names)
-                destination.execute(f"INSERT INTO main.{_quoted(name)}({listed}) SELECT {listed} FROM live.{_quoted(name)}")
+                if name == "store_meta":
+                    from ..save_settle import OUTCOME, RESULT
+
+                    # Save proofs belong to the live vault store, including earlier results with page details.
+                    destination.execute(
+                        f"INSERT INTO main.{_quoted(name)}({listed}) SELECT {listed} FROM live.{_quoted(name)} "
+                        "WHERE key NOT GLOB ? AND key NOT GLOB ?", (OUTCOME + "*", RESULT + "*"),
+                    )
+                else:
+                    destination.execute(f"INSERT INTO main.{_quoted(name)}({listed}) SELECT {listed} FROM live.{_quoted(name)}")
                 check()
             # A copied index's state rows would read as built on the restored store; the
             # declarations copy as warming so the restored store's backfill builds them.

@@ -1273,7 +1273,10 @@ def observe_memory(
                 "LOG_PLAN_CONFLICT", "observe log update could not be planned safely"
             ) from error
         try:
-            with semantic_contract.call_context("write"):
+            from . import save_settle
+
+            with (semantic_contract.call_context("write"),
+                  save_settle.observation(getattr(proposed_unit, "unit_ref", None))):
                 committed = semantic_writes.commit_existing(
                     vault_root,
                     preflight=preflight,

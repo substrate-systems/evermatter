@@ -61,11 +61,32 @@ The projection keeps storing an unbounded deadline for an unresolved row, so no 
 
 ### 2. Check the store before ending an unknown claim
 
-For a keyed note, observation or record save in store mode, the claim holds a time-ordered attempt token before the writer starts the transaction. Its first write inserts `core.outcome.<token>` as `saved`. A conflict stops the attempt. The same transaction writes `core.result.<token>` with the reply, revision, intents and the Python writer mark. It keeps only the primary page identity and title or the row receipt, never the body.
+This proof covers keyed saves in store mode that create or edit a note, change an observation, or add or edit one record. It excludes replacing a note outright, creating entities, accepting relations, plans, removing rows, saving rows in bulk, defining collections, episodes, requests with no retry key, batches with no single main page, moves, deletes, and files.
 
-The retry checks the claim scope, input and owner first. Once the owner is provably dead, the retry and the sweep read both rows in one fresh snapshot. A saved result supplies the reply even when the graph receipt exists. The usual access checks still apply. A saved outcome without a terminal falls back to the receipt or reports a lost reply. An unreadable store leaves the claim open. Only a successful read showing no commit permits another attempt.
+**Store rows.** Both keys are text in `store_meta`. The suffix of `core.outcome.<token>` and `core.result.<token>` is the same 32 lowercase hexadecimal digits, with no hyphens. The token is UUIDv7. Its high 48 bits are Unix wall-clock milliseconds in big-endian order, followed by version 7, 12 random bits, the two variant bits `10`, and 62 random bits. The caller's claim records the token before the writer opens its transaction.
 
-The claim consults the token for six days. Both writers keep the rows for seven days. The newest 6,000 store metadata row numbers protect outcomes and the newest 600 protect results even after that. Each Python commit removes at most 32 expired rows of each kind.
+The first write inserts `core.outcome.<token>` with the literal text `saved`. A conflict stops the transaction before it changes the content. A writer must also refuse to start with a token past the six-day window, so a pruned cancellation cannot admit a stalled attempt. The same commit inserts the result as a JSON object with these fields.
+
+| Field | Type and meaning |
+|---|---|
+| `kind` | String, `page` or `record`. The kind of saved item. |
+| `revision` | Integer, the vault store revision at commit. |
+| `by` | String, `python` or `rust`. The engine that saved the change. |
+| `call_digest` | String or null. Lowercase SHA-256 hex of the UTF-8 caller scope, one zero byte, and the argument digest's text, which matches an identical call under a later retry key. Null where this binding is unavailable. |
+| `page_id` | Page results only. The page's canonical UUID string, or null if unavailable. |
+| `page_version` | Page results only. Lowercase SHA-256 hex of the committed page bytes. |
+| `unit_ref` | Page results only. The saved observation's stable reference if known at commit, or null. |
+| `collection_id` | Record results only. The collection's stable identifier string. |
+| `item_key` | Record results only. The row's stable key string inside the collection. |
+| `row_version` | Record results only. The committed row's opaque version string. |
+
+`saved` with no result still proves the save landed. The reply details were lost. A replay resolves the page's identity to its current title and path with the caller's current access. An observation can name its page and the stored unit reference while the page still matches the committed version. A missing or withheld page receives the same reply, “Saved. The page cannot be shown now.” The result contains no page title, path, body, or error text. Neither proof row travels in the vault-side collection replica.
+
+**Recovery.** Verify caller scope, input and owner before asking the store, including when a claim already says its outcome is unknown. A present outcome is proof at any age. For the six days after the token's timestamp, one transaction inserts the literal text `cancelled` with `ON CONFLICT DO NOTHING` and reads the outcome and result. `saved` wins if the original writer committed first. `cancelled` proves that attempt wrote nothing and prevents a late writer using that token from committing. It has no result row. A busy or unreadable store leaves the claim open. After six days an absent row proves nothing and the token alone cannot authorize an identical retry.
+
+A saved claim that a sweep settled still answers its first identical request throughout the six-day window. That answer starts the ordinary retry window. A fenced rollback ends the dead claim while preserving its input binding. A queued attempt can run with its retained input and a dead redeem returns its row to the person with its input intact. If a queued replay already gave up with an unknown outcome, the identical call can queue its retained input again. A swept interactive rollback keeps its input in the receipt. An identical later landing or ambiguous newer proof still governs whether that receipt offers a resend.
+
+Both store writers prune on commit. A proof row qualifies only after seven days by the token clock and outside the newest 2,000 store metadata row numbers, for either prefix. Python removes at most 32 qualified rows per prefix per commit. The time floor protects all proofs during the claim window even during a backlog.
 
 The intake rules below apply where no current store token decides the claim, including file mode and earlier releases.
 
@@ -253,7 +274,7 @@ A Cloud cell gets the same next step, the same resend, the same read-first line 
 
 ## Load
 
-- A covered store commit adds two proof rows and bounded pruning. Recovery reads both keys together. The intake adds no read for a save that meets no retained row.
+- A covered store commit adds two proof rows and bounded pruning. Recovery takes a short store write transaction to fence a rollback. A busy store makes the retry wait for another pass. A recovered page's current access and name cost a governed read. The intake adds no read for a save that meets no retained row.
 - An identical call of an unresolved row reads that row, as today, with three more columns. Claim checks at resend or replay take one namespace lookup and up to two claim reads, all indexed and bounded by one deadline. An identical call or a `superseded` settlement that meets an unclassified row parses that row's arguments once, up to 4 MiB, on that path only.
 - An unknown terminal of a call that the intake can keep adds up to three indexed intake reads. Two seek by the claim's key, and one reads the call over the claim's client registration. A verified family can also need an indexed alias lookup for each of the at most 65 kept candidates. Legacy classification can recheck both claim keys within the same deadline before it records the mark.
 - A reply reads `read_first` and `read_first_at` with each row that it names: at most five in `unsettled_writes` and five in the notice. It parses no stored arguments, so read-first adds two integer columns to the 100 ms read.

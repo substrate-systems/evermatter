@@ -104,9 +104,10 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
         evidence = partial(manager.exact_commit_evidence, root, key_digest)
         token = row[8]
         proof = None
-        if save_settle.current(token, manager.idempotency.clock()):
+        if token is not None:
             try:
-                proof = save_settle.settle(root, token, call=save_settle.call_digest(captured.scope, row[0]))
+                proof = save_settle.settle(root, token, now=manager.idempotency.clock(),
+                                          call=save_settle.call_digest(captured.scope, row[0]))
             except OpError:
                 continue  # Keep the input on the open claim until the store can answer.
         committed = proof.saved if proof is not None else manager.idempotency.claim_committed(row, evidence)

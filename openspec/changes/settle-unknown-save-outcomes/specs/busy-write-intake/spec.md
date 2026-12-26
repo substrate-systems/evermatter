@@ -2,7 +2,7 @@
 
 ### Requirement: A store save carries its own proof
 
-In store mode a keyed note, observation or record save SHALL claim its attempt token with the first write and commit the outcome and reply with the content. The reply SHALL identify the revision and the page or row without storing its body. For six days a retry or sweep SHALL check a dead owner's token before any receipt or intake inference. Only a readable store with no commit permits another attempt. Replay SHALL use the original caller scope and current access checks.
+In store mode a keyed note, observation or single record save SHALL write its token first and commit proof with its content. A retry or sweep SHALL check a dead owner's token, even on an unknown claim. Presence proves the outcome at any age. For six days, absence permits another attempt only after the store atomically fences the old token. Replay SHALL use the same caller scope and input, and current access. A swept save SHALL answer once before ordinary retry expiry starts.
 
 #### Scenario: The owner dies immediately after committing
 
@@ -13,12 +13,13 @@ In store mode a keyed note, observation or record save SHALL claim its attempt t
 #### Scenario: A receipt exists but the claim still runs
 
 - **WHEN** the owner dies after writing the graph receipt and before completing the claim
-- **THEN** the stored reply supplies the identity and title even though the receipt omits them
+- **THEN** the stored identity supplies the reply through a current access check, even though the receipt omits it
 
 #### Scenario: The transaction rolls back
 
 - **WHEN** the owner dies before commit and the store has no outcome for its token
-- **THEN** the same call can run and commit once
+- **THEN** a cancellation fences the token and the same call can run and commit once
+- **AND** the dead claim ends, a queued input can run again, and a redeem returns to its kept input
 
 #### Scenario: The store cannot answer
 
@@ -32,8 +33,14 @@ In store mode a keyed note, observation or record save SHALL claim its attempt t
 
 #### Scenario: A token already belongs to a save
 
-- **WHEN** a second transaction tries the same attempt token
+- **WHEN** a transaction tries an already saved or cancelled attempt token
 - **THEN** it stops before changing the page or row
+
+#### Scenario: The saved page can no longer be shown
+
+- **WHEN** the current caller cannot see the page or it has been deleted
+- **THEN** both replies say “Saved. The page cannot be shown now.”
+- **AND** neither the result row nor the vault-side replica exposes its title or path
 
 #### Scenario: A retry changes the input or caller
 
@@ -45,7 +52,16 @@ In store mode a keyed note, observation or record save SHALL claim its attempt t
 
 - **WHEN** a Python save commits after seven days of inactivity
 - **THEN** it prunes a bounded batch of expired rows
-- **AND** the newest 6,000 metadata row numbers protect outcomes and the newest 600 protect results
+- **AND** both writers protect both kinds of proof within the newest 2,000 metadata row numbers
+
+### Requirement: Store save proof has a limited scope
+
+Store save proof SHALL exclude replaced notes, new entities, accepted relations, plans, removed rows, bulk rows, collection definitions, episodes, calls without a retry key, batches without one main page, moves, deletes, and files.
+
+#### Scenario: A save is outside the proof coverage
+
+- **WHEN** the save is outside the supported scope
+- **THEN** the existing recovery rules apply
 
 ### Requirement: An identical call runs again once a save's unknown outcome is recorded
 

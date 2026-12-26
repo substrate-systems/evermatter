@@ -3028,6 +3028,8 @@ def project_terminal(
         )
     )
     stated_outcome = _stated_outcome(leaf)
+    if isinstance(recovered := result.get("_recovered_save_summary"), str):
+        user_summary = recovered
     if user_summary is not None and stated_outcome is not None:
         user_summary = stated_outcome
     if user_summary is not None and (left_out := _unapplied_rows_summary(outcome_verb, leaf)) is not None:
@@ -3136,7 +3138,11 @@ def project_terminal(
                 compact["advisory_sync_code"] = _ADVISORY_FAILURE[0]
             if result.get("advisory_sync_next_action") == _ADVISORY_FAILURE[1]:
                 compact["advisory_sync_next_action"] = _ADVISORY_FAILURE[1]
-    if _is_record_receipt(leaf):
+    if isinstance(recovered, str) and isinstance(leaf, Mapping) and leaf.get("outcome") == "replayed":
+        compact.update({key: leaf[key] for key in ("collection_id", "item_key", "after_item_hash", "outcome")})
+        compact["paths"] = written_paths(result)
+        _mark_row_id(compact, leaf["item_key"], leaf["after_item_hash"])
+    elif _is_record_receipt(leaf):
         if leaf["receipt_version"] == _LIFECYCLE_RECEIPT_VERSION:
             compact.update(
                 {

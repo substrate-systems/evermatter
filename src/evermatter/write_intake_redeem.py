@@ -1249,7 +1249,9 @@ def _claim_stands(
     if read_timeout is None:
         # The sweep checks a collection create's head report, so its save ends applied once the coordinator has
         # acknowledged the head; until then the claim reads "owed", and the row stays for the next pass.
-        return manager.idempotency.dead_redeem_claim(claim, evidence, report_head=manager.report_collection_head)
+        return manager.idempotency.dead_redeem_claim(
+            claim, evidence, report_head=manager.report_collection_head, store_root=vault_root,
+        )
     return manager.idempotency.dead_redeem_claim(claim, evidence, read_timeout=read_timeout)
 
 

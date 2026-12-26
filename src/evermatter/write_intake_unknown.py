@@ -122,7 +122,8 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
     it failed with nothing committed, and "final" records `claim_read_at` so that no pass reads the claims again. An
     "open" claim leaves the row. Returns whether the row changed.
     """
-    from . import write_intake, write_intake_access, write_intake_kept, write_intake_redeem
+    from . import cli_ops, write_intake, write_intake_access, write_intake_kept, write_intake_redeem
+    from .write_intake_settle import NOT_LANDED_CODE
 
     if state == "open":
         return False
@@ -162,11 +163,19 @@ def settle(vault_root: Path, intake_id: str, generation: int, state: Stands, fou
                 error = dict(found) if isinstance(found, Mapping) else {
                     "code": "SAVE_NOT_APPLIED", "message": "the save wrote nothing", "committed": False}
                 code = str(error.get("code") or "SAVE_NOT_APPLIED")
+            rollback = state == "uncommitted" and getattr(found, "code", None) == NOT_LANDED_CODE
+            if rollback:
+                # The earlier replay gave up while it still could not read its store. Let the
+                # matching caller requeue the retained input with ordinary admission and ordering.
+                error = cli_ops.public_refusal(found) or {}
+                error["remediation"] = "Send the same save again. It queues again under this reference."
+                code = NOT_LANDED_CODE
             changed = conn.execute(
-                "UPDATE intake SET error_code = ?, error = ?, commit_reached = ?, updated_at = ?, finished_at = ? "
+                "UPDATE intake SET error_code = ?, error = ?, commit_reached = 0, updated_at = ?, finished_at = ?, "
+                "origin_ttl = CASE WHEN ? THEN 1e999 ELSE origin_ttl END "
                 f"WHERE id = ? AND generation = ? AND {unresolved} RETURNING origin, origin_ttl",
                 # The claim states the whole effect, as `effect_proved` does at the replay's own finish.
-                (code, write_intake._report_json(error), 0, now, now, intake_id, generation),  # noqa: SLF001
+                (code, write_intake._report_json(error), now, now, rollback, intake_id, generation),  # noqa: SLF001
             ).fetchone()
     if changed is None:
         return False

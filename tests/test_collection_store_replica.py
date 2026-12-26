@@ -71,6 +71,22 @@ def _commit(writer):
     return sequence, head
 
 
+def test_replica_carries_neither_save_proofs_nor_legacy_replies(store):
+    from evermatter import save_protocol, save_settle
+
+    root, writer = store
+    token = save_protocol.new_token()
+    with writer.transaction() as conn:
+        conn.executemany("INSERT INTO store_meta (key, value) VALUES (?, ?)", (
+            (save_settle.OUTCOME + token, "saved"),
+            (save_settle.RESULT + token, '{"terminal":{"path":"Notes/Beacon.md","title":"The beacon"}}'),
+        ))
+    assert _publish(root, writer).status == "published"
+    with closing(connection.open_reader(replica.replica_path(root))) as reader:
+        assert not reader.execute("SELECT 1 FROM store_meta WHERE key GLOB 'core.*'").fetchall()
+    assert save_settle.RESULT + token in _metadata(writer)
+
+
 def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
     root, writer = store
     target = replica.replica_path(root)
