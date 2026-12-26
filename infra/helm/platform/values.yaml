@@ -222,7 +222,8 @@ cellctl:
   # Keep the estimate in place through the hold. The rebuild deadline remains the absolute cap.
   storeMigrationEstimates: {}
   # After repair, map a listed cell ID to the retry reference of its last attempt. cellctl logs the reference
-  # when it holds the cell back. Remove the entry after the attempt. It cannot grant another retry.
+  # when it holds the cell back. Remove the entry after the attempt. It grants no other retry, and after a success
+  # cellctl ignores it.
   storeMigrationRetryAfter: {}
   # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false

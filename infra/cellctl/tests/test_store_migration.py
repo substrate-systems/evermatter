@@ -526,6 +526,16 @@ async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
     assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
 
 
+async def test_a_used_retry_entry_does_not_block_the_next_action() -> None:
+    """Defect: the entry of a retry that succeeded silently blocks the rollback the operator asks for next."""
+    leftover = {CELL: POINT}
+    back = store_config(store_migration_rollback_cell_ids=(CELL,), store_migration_retry_after=leftover)
+    migrated = json.dumps({"vault_store": {"mode": "store", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
+    assert await pins(back, {CELL: migrated}) == {CELL: "rollback"}
+    # An open attempt still needs its own reference, whatever the cell last reported.
+    assert await pins(back, {CELL: migrated}, {CELL: open_attempt("rollback")}) == {}
+
+
 def fresh() -> CellRow:
     return CellRow(cell_id=CELL, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
                    rollout_priority=1, desired_state="running", desired_image=None, generation=1)

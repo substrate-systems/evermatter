@@ -87,6 +87,11 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 - **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
 - **THEN** it may migrate under a new restore point
 
+#### Scenario: A used retry entry stays in the values
+
+- **WHEN** a listed cell's last outcome succeeded, no attempt is open and a retry reference is still configured for it
+- **THEN** cellctl ignores the reference, and the next listed migration or rollback starts without it
+
 #### Scenario: A list without backup checks is refused
 
 - **WHEN** the operator lists a cell to migrate, or an image that creates a store, while store backup checks are off

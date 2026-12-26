@@ -179,7 +179,9 @@ def store_attempt_allowed(body: bytes, outcome: str, retry: str | None, recorded
     own = store_retry_after(body)
     if own is None and outcome not in (VAULT_NO_OUTCOME, *STORE_SUCCESS):
         return False
-    return retry == (recorded or own)
+    needed = recorded or own
+    # After a success nothing is left to retry, so an entry that the operator left behind asks for nothing.
+    return retry == needed or (needed is None and outcome in STORE_SUCCESS)
 
 
 def _payload(body: bytes) -> dict | None:
