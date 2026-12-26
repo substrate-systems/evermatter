@@ -608,9 +608,10 @@ The engine runs only once the service's owner has switched it on. That takes two
   EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
   EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
   EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
+  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT_REST=shadow
   ```
 
-  The last four are for page reads, records queries, searches and recalls. A command without its line is off. The launcher
+  The last five are for page reads, records queries, searches, recalls and recalls over REST. A command without its line is off. The launcher
   and the worker must both be of a release that has the command's setting.
 
   Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
