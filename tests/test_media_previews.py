@@ -152,7 +152,10 @@ def test_pdf_preview_does_not_disclose_a_tombstone_or_text_only_release(vault, m
     write_rule(vault, ceiling=egress.LEVEL_FULL)
     with request_scope(reader):
         assert egress.release_allows_download(vault, captured.path)
+    # Only a restricting rule makes a deletion leave its marker, which then outlives the rule.
+    write_rule(vault, ceiling=egress.LEVEL_EXCERPT)
     lifecycle.begin_deletion(vault, source_rel=captured.path, trash_rel="Knowledge Base/_trash/report.pdf")
+    write_rule(vault, ceiling=egress.LEVEL_FULL)
     assert lifecycle.is_tombstoned(vault, captured.path)
     with request_scope(reader):
         for path in (captured.path, captured.sidecar_path):

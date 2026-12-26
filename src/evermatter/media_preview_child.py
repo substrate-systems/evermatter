@@ -21,9 +21,8 @@ _MAX_VIDEO_PIXELS = 16_000_000
 class PdfFailure(IntEnum):  # nosemgrep: ep-word-set -- fixed exit codes of the PDF preview child
     NO_RENDERER = 2
     ENCRYPTED = 3
-    NO_PAGES = 4
-    DAMAGED = 5
-    TOO_LARGE = 6
+    UNREADABLE = 4
+    TOO_LARGE = 5
 
 
 def _pdf_poster(source: BinaryIO, inline_bytes: int) -> bytes | PdfFailure:
@@ -38,14 +37,12 @@ def _pdf_poster(source: BinaryIO, inline_bytes: int) -> bytes | PdfFailure:
         with pdfium.PdfDocument(source) as document:
             if pdfium.raw.FPDF_GetSecurityHandlerRevision(document) >= 0:
                 return PdfFailure.ENCRYPTED
-            if not pdfium.raw.FPDF_DocumentHasValidCrossReferenceTable(document):
-                return PdfFailure.DAMAGED
-            if not len(document):
-                return PdfFailure.NO_PAGES
+            if not pdfium.raw.FPDF_DocumentHasValidCrossReferenceTable(document) or not len(document):
+                return PdfFailure.UNREADABLE
             with closing(document[0]) as page:
                 width, height = page.get_size()
                 if not all(math.isfinite(side) and side > 0 for side in (width, height)):
-                    return PdfFailure.DAMAGED
+                    return PdfFailure.UNREADABLE
                 # PDFium rounds the raster up to whole pixels.
                 scale = min(1.0, math.nextafter(MAX_SIDE / max(width, height), 0.0))
                 with closing(page.render(scale=scale)) as bitmap, closing(bitmap.to_pil()) as image:
@@ -53,7 +50,7 @@ def _pdf_poster(source: BinaryIO, inline_bytes: int) -> bytes | PdfFailure:
     except pdfium.PdfiumError as error:
         if error.err_code in (pdfium.raw.FPDF_ERR_PASSWORD, pdfium.raw.FPDF_ERR_SECURITY):
             return PdfFailure.ENCRYPTED
-        return PdfFailure.DAMAGED
+        return PdfFailure.UNREADABLE
     except (MemoryError, _TooLarge):
         return PdfFailure.TOO_LARGE
 

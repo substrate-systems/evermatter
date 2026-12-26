@@ -147,7 +147,7 @@ Where `read_media` is offered, its preview action SHALL accept the canonical ori
 
 ### Requirement: Preview reads can draw the first page of a PDF
 
-After the live original and pixel checks pass, the preview action SHALL render page one of a stored PDF as one JPEG in the existing bounded decoder child, with the output limits of an image preview. When the renderer is absent, or the PDF is encrypted, empty, damaged or oversized, the action SHALL return an unavailable status and the reason.
+After the live original and pixel checks pass, the preview action SHALL render page one of a stored PDF as one JPEG in the existing bounded decoder child, with the output limits of an image preview. When the renderer is absent, or the PDF is encrypted, damaged, oversized or without pages, the action SHALL return an unavailable status and the reason.
 
 #### Scenario: An authorized original has several PDF pages
 
@@ -156,8 +156,8 @@ After the live original and pixel checks pass, the preview action SHALL render p
 
 #### Scenario: The PDF cannot be drawn
 
-- **WHEN** the caller selects an encrypted, empty, damaged or oversized PDF, or the server has no renderer
-- **THEN** the reply has no image and says which of these it is
+- **WHEN** the caller selects an encrypted, damaged or oversized PDF, one without pages, or the server has no renderer
+- **THEN** the reply has no image and says why
 
 ### Requirement: A format without a preview says so
 

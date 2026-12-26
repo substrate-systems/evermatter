@@ -307,8 +307,8 @@ def _draw_pdf(held: reserved_paths.GenericFileCopy, deadline: float) -> tuple[by
         return None, {
             PdfFailure.NO_RENDERER: "This server cannot draw PDFs.",
             PdfFailure.ENCRYPTED: "The PDF is encrypted.",
-            PdfFailure.NO_PAGES: "The PDF has no pages.",
-            PdfFailure.DAMAGED: "The PDF is damaged or could not be read.",
+            # PDFium refuses to open a PDF without pages and gives no reason of its own for it.
+            PdfFailure.UNREADABLE: "The PDF is damaged or has no pages.",
             PdfFailure.TOO_LARGE: "The PDF is too large to render within the preview limits.",
             -signal.SIGALRM: "The PDF took too long to render.",
         }.get(error.returncode, "The PDF renderer stopped before producing a preview.")
