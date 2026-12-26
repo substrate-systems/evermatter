@@ -275,7 +275,8 @@ class CollectionWriter:
         if not self._operation.withholds_unproven_classes:
             self._operation.require_collection(cid, refresh=True)
             return
-        sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
+        with self.handle.release_cache.lineage_step():
+            sensitivity_lineage.prove_owed_rows(self.connection, self.root, cid, BULK_UPSERT_MAX_ROWS)
         try:
             self._operation.require_collection(cid, refresh=True)
         except governance.RowsUnproven:
@@ -317,9 +318,9 @@ class CollectionWriter:
         preparation = {}
         try:
             # Direct preparation lends its authorization only until this mutation ends, before advisory reads.
-            authorization = self._record_authorization or nullcontext()
+            authorization, recheck = self._record_authorization or (nullcontext(), None)
             self._record_authorization = None
-            with self.handle.transaction(), authorization, self._authorization():
+            with self.handle.transaction(before_commit=recheck), authorization, self._authorization():
                 if not reconcile and self.connection.execute(
                     "SELECT 1 FROM store_meta WHERE key=? AND value='1'", (schema.META_VIEW_DIVERGED,)
                 ).fetchone():
@@ -1364,7 +1365,8 @@ class CollectionWriter:
         if txn["manifest_version_before"] != txn["manifest_version_after"]:
             from ..vault_store import sensitivity_lineage
 
-            sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
+            with self.handle.release_cache.lineage_step():
+                sensitivity_lineage.owe_changed_manifest(self.connection, self.root, txn["collection_id"])
         from . import history
 
         through = history.verify(self.connection, txn["collection_id"],

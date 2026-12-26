@@ -822,6 +822,10 @@ def _mutate(vault_root, method, *args, _holder_kind="command", **kwargs):
             "append_record", "update_record", "bulk_upsert_records"}:
         return method(*args, **kwargs)
 
+    if _holder_kind == "command" and source_dependencies.takes_boundary(method):
+        # It prepares first and takes the same boundary itself, so that others wait only for its commit.
+        return method(*args, **kwargs)
+
     if kwargs.get("_prepare") is not None:
         # A prepare writes no row and rolls back. The curation command that asks already holds the
         # boundary, so a second one would only advance the commit generation a second time.
