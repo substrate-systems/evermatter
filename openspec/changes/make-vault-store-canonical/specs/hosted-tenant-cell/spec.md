@@ -41,6 +41,12 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 - **WHEN** the selected initial image, including a pin or paused rollout fallback, is outside the configured set of store-capable digests
 - **THEN** the cell waits without starting that image
 
+#### Scenario: A new cell comes up on files despite its grant
+
+- **WHEN** a new cell completes its first initialization with a creation grant and its readiness reports file mode, or no mode
+- **THEN** cellctl does not call the cell ready, and the row reports `STORE_CREATION_WRONG_MODE`, or `STORE_CREATION_UNCONFIRMED` until a mode is read
+- **AND** the cell becomes ready when it reports a store, or when the operator names no creation image any more
+
 ### Requirement: cell-init changes an existing vault's store mode only on a key rendered inside an admitted upgrade hold
 
 cell-init SHALL migrate a vault to store mode, or roll it back to file mode, only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, keep that restore point for 14 days, and render the key to cell-init's container alone. A hold exit SHALL drop the key from the rendered Secret. A restore or a relocation SHALL leave the vault in the mode that the restored data holds.

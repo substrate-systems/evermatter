@@ -700,7 +700,43 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
     claim = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_exists=False)
     assert await advance(claim) == (1, "1")
     assert durable.custody["store_creation"]["claim"] == claim.pvc_uid
-    running = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True)
+    running = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True,
+                                     ready_pod_ip="10.42.0.9")
+    cluster.readiness = {CELL: readiness("store")}
     assert await advance(running) == (1, None)
     assert durable.row.ready and durable.row.observed_image == IMAGE_B
     assert durable.custody["store_creation"] == {"pending": False}
+
+
+async def test_a_new_cell_that_came_up_on_files_is_an_error_and_not_ready(monkeypatch, caplog) -> None:
+    """Defect: the API server refuses the creation key, the cell starts on files and nobody ever hears of it."""
+    config = store_config(store_creation_images=(IMAGE_B,))
+    durable = DurableRow(monkeypatch, fresh(), config)
+    cluster, advance = durable.cluster, durable.advance
+    await advance(ClusterObservation())
+    await advance(_observed_from_applied(cluster, CELL, pvc_exists=True, pod_ready=False, pod_exists=False))
+    running = _observed_from_applied(cluster, CELL, pvc_exists=True, pod_init_completed=True,
+                                     ready_pod_ip="10.42.0.9")
+    # No answer yet: unknown stays unknown, and the pod keeps running.
+    assert await advance(running) == (1, None)
+    assert (durable.row.ready, durable.row.last_error_code) == (False, "STORE_CREATION_UNCONFIRMED")
+    cluster.readiness = {CELL: readiness("file")}
+    for _ in range(2):
+        assert await advance(running) == (1, None)
+        assert (durable.row.ready, durable.row.last_error_code) == (False, "STORE_CREATION_WRONG_MODE")
+    assert caplog.text.count("STORE_CREATION_WRONG_MODE") == 1
+    # The operator can accept the cell on files, and a later pass clears the code.
+    durable.config = _cluster_config()
+    await advance(running)
+    assert durable.row.ready and durable.row.last_error_code is None
+    assert durable.custody["store_creation"] == {"pending": False}
+
+
+async def test_an_import_ends_the_check_of_a_new_cells_mode() -> None:
+    claim = {"store_creation": {"pending": True, "claim": "first"}}
+    done = ClusterObservation(pod_init_completed=True)
+    unconfirmed = reconcile._creation_record(fresh(), done, claim, (IMAGE_B,))
+    assert unconfirmed == {"pending": False, "confirmed": False}
+    importing = dataclasses.replace(fresh(), hold_kind="import")
+    assert reconcile._creation_record(importing, done, {"store_creation": unconfirmed}, (IMAGE_B,)) == {
+        "pending": False}

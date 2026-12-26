@@ -3907,6 +3907,8 @@ def _creation_record(
     The custody observation is written before the first apply and survives controller restarts.
     A later empty volume, a hold, or a cell already provisioned when the setting changes
     never acquires a creation grant. A completed init consumes it even before serving readiness.
+    The used grant stays unconfirmed until the cell reports a store (`_created_mode`). An import, or an operator who
+    no longer names a creation image, ends that wait.
     """
     record = previous.get("store_creation")
     used = (
@@ -3925,16 +3927,38 @@ def _creation_record(
             return None
         return {"pending": True}
     if used or not record.get("pending"):
-        return {"pending": False}
+        held = row.hold_kind or observation.statefulset_hold_kind
+        granted = "claim" in record or "confirmed" in record
+        return {"pending": False} | ({"confirmed": False} if granted and images and held != "import" else {})
     if ("claim" not in record and observation.pvc_uid and observation.statefulset_exists
             and observation.statefulset_replicas == 0 and not observation.pod_exists):
         return {"pending": True, "claim": observation.pvc_uid}
     return record
 
 
+async def _created_mode(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation) -> str:
+    """The vault mode that a new cell reports after it used its creation grant."""
+    if not observation.ready_pod_ip:
+        return cell_readiness.VAULT_UNKNOWN
+    try:
+        answers = await asyncio.to_thread(cluster.read_cell_readiness, {cell_id: observation.ready_pod_ip})
+    except Exception as error:  # noqa: BLE001 - the cell then counts as unread
+        logger.error("cellctl: the new cell %s's vault mode could not be read: %s", cell_id, _describe_error(error))
+        answers = {}
+    return cell_readiness.vault_store_state(answers.get(cell_id) or b"")[0]
+
+
 def _creation_decision(
     decision: Decision, record: dict | None, observation: ClusterObservation, images: tuple[str, ...],
+    mode: str = cell_readiness.VAULT_UNKNOWN,
 ) -> Decision:
+    if record and "confirmed" in record and decision.row_updates.get("ready"):
+        # The key is optional to the pod, so a cell whose key was refused starts on files and looks healthy.
+        code = ("STORE_CREATION_WRONG_MODE" if mode == cell_readiness.VAULT_MODE_FILE
+                else "STORE_CREATION_UNCONFIRMED")
+        decision.row_updates = {**decision.row_updates, "ready": False, "observed_state": "provisioning",
+                                "last_error_code": code}
+        return decision
     if (not record or not record["pending"] or not decision.apply_manifests
             or decision.replicas != 1 or decision.hold_kind is not None):
         return decision
@@ -4228,7 +4252,7 @@ async def _reconcile_row(
         if limits != row.import_limits:
             await db.write_observed(connection, row.cell_id, {"import_limits": limits})
             row = dataclass_replace(row, import_limits=limits)
-    creation = None
+    creation, created_mode = None, cell_readiness.VAULT_UNKNOWN
     if row.desired_state != "deleted":
         storage_class = observation.pvc_storage_class or observation.pv_storage_class
         custody = {
@@ -4256,6 +4280,13 @@ async def _reconcile_row(
         previous = json.loads(row.custody_observation or "{}")
         previous.pop("observed_at", None)
         creation = _creation_record(row, observation, previous, cluster_config.store_creation_images)
+        if creation is not None and "confirmed" in creation:
+            created_mode = await _created_mode(cluster, row.cell_id, observation)
+            if created_mode == cell_readiness.VAULT_MODE_STORE:
+                creation = {"pending": False}
+            elif created_mode == cell_readiness.VAULT_MODE_FILE and row.last_error_code != "STORE_CREATION_WRONG_MODE":
+                logger.error("cellctl: new cell %s was to create a store and came up on files: "
+                             "STORE_CREATION_WRONG_MODE", row.cell_id)
         if creation is not None:
             custody["store_creation"] = creation
         attempt = _open_store_attempt(row, observation, previous.get(STORE_ATTEMPT_RECORD), memory)
@@ -4432,7 +4463,8 @@ async def _reconcile_row(
         canary=canary,
         store_migration=store_migration,
     )
-    decision = _creation_decision(decision, creation, observation, cluster_config.store_creation_images)
+    decision = _creation_decision(decision, creation, observation, cluster_config.store_creation_images,
+                                  created_mode)
     _log_upgrade_step(row.cell_id, observation, decision, now, memory)
     prune_snapshot = decision.row_updates.get("last_backup_snapshot")
     prune_snapshot_changed = (prune_snapshot is not None and "last_backup_at" not in decision.row_updates
