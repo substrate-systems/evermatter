@@ -904,8 +904,9 @@ def plan_import_items(
     date_iso = today.isoformat()
     skipped: list[dict] = []
     index = adoption_plan.read_import_index(root)
+    reads = adoption_plan.caller_reads(root)
     # This path has no note rule, so the index is never read.
-    notes = adoption_plan.NoteIndex(root)
+    notes = adoption_plan.NoteIndex(root, reads)
     destinations = adoption_plan.Destinations(root)
     from .cloud_cell import cloud_mode_enabled
 
@@ -926,7 +927,7 @@ def plan_import_items(
         result = adoption_plan.plan_item(
             root, rel, collection=None, collection_root="", classification=None,
             taxonomy=None, text_hint=True, date_iso=date_iso, destinations=destinations,
-            index=index, notes=notes, ceiling=ceiling, seen=seen,
+            index=index, notes=notes, reads=reads, ceiling=ceiling, seen=seen,
         )
         if isinstance(result, dict):
             skipped.append(result)
@@ -942,7 +943,7 @@ def plan_import_items(
         if text is not None:
             texts[rel] = text
 
-    adoption_plan.resolve_links(root, planned, index, collection=None)
+    adoption_plan.resolve_links(reads, planned, index, collection=None)
     items: list[ImportItem] = []
     for item in planned:
         if item["action"] != "copy-as-source":

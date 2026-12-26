@@ -10,6 +10,7 @@ import ast
 import datetime as dt
 import json
 import re
+import sys
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -47,6 +48,7 @@ from test_structured_file_migration import FIRST_ID, _seed, _update_title
 
 from evermatter import (
     access,
+    adoption_plan,
     adoption_proposals,
     adoption_run,
     attention,
@@ -325,6 +327,39 @@ def test_the_owner_of_a_nested_vault_applies_the_import_that_a_restricted_caller
                                    outcomes[row["original_path"]]["note"].get("target_path")) for row in plan["items"]}
     assert made == {row["original_path"]: (row["target_path"], row["note"]["target_path"]) for row in plan["items"]}, outcomes
     assert all((legacy / path).is_file() for pair in made.values() for path in pair)
+
+
+def test_an_import_asks_once_what_its_caller_may_see_whatever_the_vault_holds(tmp_path: Path, monkeypatch) -> None:
+    """The filter was made again for each file that an earlier import holds, so the time told of such an import."""
+    legacy = _legacy_vault(tmp_path / "owner")
+    _withhold_from_external(legacy, "Private/**")
+    find.clear_cache()
+    make, made = egress.restricted_release_filter, []
+
+    def counted(*args, **kwargs):
+        if sys._getframe(1).f_globals["__name__"] == adoption_plan.__name__:
+            made.append(args)
+        return make(*args, **kwargs)
+
+    monkeypatch.setattr(egress, "restricted_release_filter", counted)
+
+    def imported() -> tuple[int, int, set[str]]:
+        """How often a plan and its application make the filter, and what the plan does with the files."""
+        with request_scope(RESTRICTED_WRITER):
+            run_id = adoption_run.start(legacy, path="Old Notes", today=ADOPTION_DAY)["run_id"]
+            adoption_run.select(
+                legacy, run_id=run_id, include=[{"path": "Old Notes", "adopt_as": "note", "note_type": "insight"}])
+            made.clear()
+            plan = adoption_run.plan(legacy, run_id=run_id, today=ADOPTION_DAY)["plan"]
+            planned = len(made)
+            made.clear()
+            adoption_run.apply(legacy, run_id=run_id, plan_id=plan["plan_id"], today=ADOPTION_DAY)
+        assert len(plan["items"]) > 1
+        return planned, len(made), {row["action"] for row in plan["items"]}
+
+    first, again = imported(), imported()
+    assert (first[2], again[2]) == ({"copy-as-source"}, {"already-imported"})
+    assert (first[:2], again[:2]) == ((1, 1), (1, 1))
 
 
 def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_vault: Path, monkeypatch) -> None:

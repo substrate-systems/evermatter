@@ -472,21 +472,25 @@ class ImportIndex:
         return [self.entries[position] for position in sorted(positions)]
 
 
-def _caller_reads(root: Path) -> Callable[[str], bool]:
-    """Whether the caller reads the page at a path. An import that a withheld page records never happened for them."""
+def caller_reads(root: Path) -> Callable[[str], bool]:
+    """Whether the caller reads the page at a path. An import that a withheld page records never happened for them.
+
+    A plan and an `apply` call make this once, before their first lookup, so their time tells of no import that
+    the caller may not see.
+    """
     keep = egress.restricted_release_filter(root) if egress.caller_restricted(root) else None
     return keep or (lambda path: True)
 
 
 def latest_earlier_import(
-    root: Path,
+    reads: Callable[[str], bool],
     index: Iterable[EarlierImport],
     *,
     collection: str | None,
     collection_path: str | None,
     original_path: str,
 ) -> EarlierImport | None:
-    """The newest earlier Source for this original, or None.
+    """The newest earlier Source for this original that the caller reads (`caller_reads`), or None.
 
     A Source carrying ``import_collection`` and ``collection_path`` matches on that
     pair. One that lacks both matches on ``imported_from``, so imports made before
@@ -508,9 +512,7 @@ def latest_earlier_import(
             same = entry.imported_from == nfc(original_path)
         if same:
             matches.append(entry)
-    if matches:
-        reads = _caller_reads(root)
-        matches = [entry for entry in matches if reads(entry.path)]
+    matches = [entry for entry in matches if reads(entry.path)]
     if not matches:
         return None
     # A twin original, whose name differs only in Unicode normalisation, matches the
@@ -526,7 +528,7 @@ def latest_earlier_import(
 
 
 def earlier_with_same_bytes(
-    root: Path,
+    reads: Callable[[str], bool],
     index: Iterable[EarlierImport],
     *,
     collection: str | None,
@@ -542,7 +544,7 @@ def earlier_with_same_bytes(
     """
     entries = index if isinstance(index, ImportIndex) else list(index)
     latest = latest_earlier_import(
-        root, entries, collection=collection, collection_path=collection_path,
+        reads, entries, collection=collection, collection_path=collection_path,
         original_path=original_path,
     )
     if latest is not None:
@@ -550,16 +552,13 @@ def earlier_with_same_bytes(
     of_path = entries.of_original(original_path) if isinstance(entries, ImportIndex) else entries
     twins = [
         entry for entry in of_path
-        if entry.imported_from == nfc(original_path) and entry.original_sha256 == sha256
+        if entry.imported_from == nfc(original_path) and entry.original_sha256 == sha256 and reads(entry.path)
     ]
-    if twins:
-        reads = _caller_reads(root)
-        twins = [entry for entry in twins if reads(entry.path)]
     return max(twins, key=lambda entry: (entry.captured, entry.path)) if twins else None
 
 
 def root_warnings(
-    root: Path, index: Iterable[EarlierImport], *, collection: str | None, collection_root: str
+    reads: Callable[[str], bool], index: Iterable[EarlierImport], *, collection: str | None, collection_root: str
 ) -> list[dict[str, Any]]:
     """A warning naming each other root that earlier imports of this collection came from.
 
@@ -570,7 +569,6 @@ def root_warnings(
         return []
     own = nfc(collection_root).rstrip("/")
     roots: set[str] = set()
-    reads = _caller_reads(root)
     for entry in index:
         if entry.import_collection != nfc(collection) or not (
             entry.imported_from and entry.collection_path
@@ -977,8 +975,9 @@ class NoteIndex:
     edit that keeps the size and restores the exact mtime is served as it was.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, reads: Callable[[str], bool] | None = None) -> None:
         self._root = root
+        self._reads = reads or caller_reads(root)
         self._paths: dict[tuple[str, str], list[str]] | None = None
 
     def _refresh(self) -> dict[str, _NotePage]:
@@ -1038,7 +1037,7 @@ class NoteIndex:
         if self._paths is None:
             self._paths = self._read()
         paths = self._paths.get((nfc(collection), collection_path))
-        return next(filter(_caller_reads(self._root), paths), None) if paths else None
+        return next(filter(self._reads, paths), None) if paths else None
 
 
 def find_note(
@@ -1182,6 +1181,7 @@ def plan_item(
     destinations: Destinations,
     index: Iterable[EarlierImport],
     notes: NoteIndex,
+    reads: Callable[[str], bool],
     ceiling: int,
     vouched: tuple[import_stage.Identity, str] | None = None,
     seen: dict[tuple[str, bool, str], Mapping[str, Any]] | None = None,
@@ -1194,7 +1194,7 @@ def plan_item(
     `seen` holds the writes the plan has made so far, by digest, protection class and form (`seen_in_plan`);
     an original that repeats one gives `duplicate-of` and the same mapping. A text file and a file kept as an
     original are two forms, so neither is the other's duplicate, in the plan or in the vault. A write this call plans
-    joins `seen`.
+    joins `seen`. `reads` is the plan's `caller_reads`.
     """
     with call_spans.span("adoption.plan_read"):
         read = read_facts(root, original_path, ceiling=ceiling, text_hint=text_hint, vouched=vouched)
@@ -1244,7 +1244,7 @@ def plan_item(
 
     with call_spans.span("adoption.plan_earlier"):
         earlier = earlier_with_same_bytes(
-            root, index, collection=collection, collection_path=item["collection_path"],
+            reads, index, collection=collection, collection_path=item["collection_path"],
             original_path=original_path, sha256=item["original_sha256"],
         )
     if earlier is not None:
@@ -1256,7 +1256,7 @@ def plan_item(
         return holds_source(item)
     with call_spans.span("adoption.plan_earlier"):
         changed = latest_earlier_import(
-            root, index, collection=collection, collection_path=item["collection_path"],
+            reads, index, collection=collection, collection_path=item["collection_path"],
             original_path=original_path,
         )
     if changed is not None:
@@ -1432,7 +1432,7 @@ class LinkResolver:
 
 
 def resolve_links(
-    root: Path,
+    reads: Callable[[str], bool],
     items: list[dict[str, Any]],
     index: Iterable[EarlierImport],
     *,
@@ -1447,7 +1447,6 @@ def resolve_links(
     """
     entries: dict[str, dict[str, Any]] = {}
     if collection is not None:
-        reads = _caller_reads(root)
         for entry in sorted(index, key=lambda e: (e.captured, e.path)):
             if entry.import_collection == nfc(collection) and entry.collection_path and reads(entry.path):
                 entries[entry.collection_path] = {

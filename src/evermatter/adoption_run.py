@@ -2966,7 +2966,8 @@ def plan(
             measured["entries"] = len(entries or ())
         _note_sources_read(root, draft, entries is None)
         index = adoption_plan.ImportIndex(entries or ())
-        notes = adoption_plan.NoteIndex(root)
+        reads = adoption_plan.caller_reads(root)
+        notes = adoption_plan.NoteIndex(root, reads)
         destinations = adoption_plan.Destinations.frozen_by(root, draft["items"])
         seen = adoption_plan.seen_in_plan(draft["items"])
         kept_counts = draft.setdefault("kept_speech", _no_kept_speech())
@@ -2999,7 +3000,7 @@ def plan(
                     text_hint=(inventory.get(rel) or {}).get("form", "text") == "text"
                     and rel.removeprefix(stage_prefix) not in exports,
                     date_iso=draft["date"], destinations=destinations, index=index, notes=notes,
-                    ceiling=ceiling, vouched=adoption_consume.vouched(stage, rel), seen=seen,
+                    reads=reads, ceiling=ceiling, vouched=adoption_consume.vouched(stage, rel), seen=seen,
                 )
                 draft["next"] += 1
                 handled += 1
@@ -3037,7 +3038,7 @@ def plan(
 
         items = draft["items"]
         adoption_plan.resolve_links(
-            root, items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
+            reads, items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
         )
         skipped = list(draft["skipped"])
         for planned in items:
@@ -3067,7 +3068,7 @@ def plan(
             "items": items,
             "skipped": skipped,
             "warnings": adoption_plan.root_warnings(
-                root, index, collection=collection["label"], collection_root=collection["root"]
+                reads, index, collection=collection["label"], collection_root=collection["root"]
             ),
             "total_bytes": adoption_plan.plan_total_bytes(items),
             "notes": adoption_plan.note_counts(items),
@@ -3171,10 +3172,11 @@ def _original_unchanged(root: Path, planned: dict) -> bool:
 
 
 def _earlier_with_same_bytes(
-    root: Path, index: list[adoption_plan.EarlierImport], label: str | None, planned: dict
+    root: Path, reads_page: Callable[[str], bool], index: list[adoption_plan.EarlierImport], label: str | None,
+    planned: dict,
 ) -> adoption_plan.EarlierImport | None:
     earlier = adoption_plan.earlier_with_same_bytes(
-        root, index, collection=label, collection_path=planned["collection_path"],
+        reads_page, index, collection=label, collection_path=planned["collection_path"],
         original_path=planned["original_path"], sha256=planned["original_sha256"],
     )
     if earlier is not None and planned["form"] == "artifact":
@@ -3713,6 +3715,13 @@ class _CallReads:
     held: dict[str, str] = dataclass_field(default_factory=dict)
     _arrivals: _Arrivals | None = None
     _kept_recordings: frozenset[str] | None = None
+    _page_filter: Callable[[str], bool] | None = None
+
+    def page_filter(self, root: Path) -> Callable[[str], bool]:
+        """Which pages the call's caller reads (`adoption_plan.caller_reads`), made once for the call."""
+        if self._page_filter is None:
+            self._page_filter = adoption_plan.caller_reads(root)
+        return self._page_filter
 
     def kept_recordings(self, run: dict) -> frozenset[str]:
         """The plan's recordings that a transcript page of the plan settles on, read once for each call."""
@@ -3944,7 +3953,7 @@ def _commit_chunk(
         landed: list[dict] = []
         unlanded: list[tuple[dict, adopt_module.ImportItem]] = []
         for planned, item in survivors:
-            earlier = _earlier_with_same_bytes(root, index, label, planned)
+            earlier = _earlier_with_same_bytes(root, reads.page_filter(root), index, label, planned)
             if earlier is not None:
                 outcomes[planned["original_path"]] = _already_applied(
                     earlier.path, adoption_plan.artifact_of(root, earlier.path),
@@ -4113,7 +4122,7 @@ def _apply_chunk(
             index = reads.earlier_imports(root, run, planned)
             if planned["action"] == "already-imported" and not planned.get("mapping"):
                 frozen = [entry for entry in index if entry.path == planned["target_path"]]
-                if _earlier_with_same_bytes(root, frozen, label, planned) is None:
+                if _earlier_with_same_bytes(root, reads.page_filter(root), frozen, label, planned) is None:
                     outcomes[path] = _failed(
                         "PLAN_STALE", "the earlier Source or artifact is missing or changed; re-plan this import"
                     )
@@ -4124,7 +4133,7 @@ def _apply_chunk(
                 _hold_for_note(outcomes[path], planned)
                 settled.append(planned)
                 continue
-            earlier = _earlier_with_same_bytes(root, index, label, planned)
+            earlier = _earlier_with_same_bytes(root, reads.page_filter(root), index, label, planned)
             if earlier is not None:
                 outcomes[path] = _already_applied(
                     earlier.path, adoption_plan.artifact_of(root, earlier.path),
@@ -4239,7 +4248,7 @@ def _apply_chunk(
     # backlog itself, before any note does. Each draft note's own commit refreshes its Source.
     due_state.refresh_after_writes(root, [due_state.PageWrite(path) for path in copied])
     if reads.notes is None:
-        reads.notes = adoption_plan.NoteIndex(root)
+        reads.notes = adoption_plan.NoteIndex(root, reads.page_filter(root))
     rewritten += _create_notes(
         root, store, run, chunk, texts,
         label=label, notes=reads.notes, pacer=pacer, stats=stats, written=written,
@@ -4618,7 +4627,8 @@ def _filed_and_gone(
     if stage is None or adoption_consume.entry_of(stage, planned["original_path"]) is None:
         return None
     earlier = _earlier_with_same_bytes(
-        root, reads.earlier_imports(root, run, planned), (run.get("collection") or {}).get("label"), planned
+        root, reads.page_filter(root), reads.earlier_imports(root, run, planned),
+        (run.get("collection") or {}).get("label"), planned,
     )
     if earlier is not None and planned["form"] == "text" and not (
         ((run.get("outcomes") or {}).get(planned["original_path"]) or {}).get("status") in _APPLIED_STATUSES
@@ -4739,6 +4749,7 @@ def _legacy_apply_invocation(
         scope = sorted({_clean(path) for path in only_paths} & planned_paths) if only_paths else None
     selected = set(scope) if scope is not None else None
     label = (run.get("collection") or {}).get("label")
+    reads_page = adoption_plan.caller_reads(root)
     for planned in plan_items:
         path = planned["original_path"]
         if selected is not None and path not in selected:
@@ -4746,7 +4757,7 @@ def _legacy_apply_invocation(
         outcome = (run.get("outcomes") or {}).get(path) or {}
         if outcome.get("status") in _APPLIED_STATUSES or outcome.get("status") == _SOURCE_ONLY:
             earlier = adoption_plan.read_import_entries(root, root / planned["target_path"])
-            if _earlier_with_same_bytes(root, earlier, label, planned) is not None:
+            if _earlier_with_same_bytes(root, reads_page, earlier, label, planned) is not None:
                 continue
             raise AdoptionRunError("IMPORT_RECOVERY_UNRESOLVED", "an earlier committed outcome no longer proves Source custody")
         if any(os.path.lexists(root / target) for target in (planned["target_path"], planned.get("artifact_path")) if target):
