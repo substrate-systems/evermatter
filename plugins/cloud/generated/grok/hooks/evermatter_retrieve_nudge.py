@@ -830,6 +830,11 @@ def _prompt(data: dict) -> str:
     return ""
 
 
+#: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
+#: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
+_HELPER_REPORT = re.compile(r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message\s")
+
+
 def _is_task_control_event(data: dict) -> bool:
     """Recognize hook control envelopes without filtering ordinary questions."""
     event_name = str(
@@ -844,7 +849,7 @@ def _is_task_control_event(data: dict) -> bool:
     if data.get("stop_hook_active") is True or data.get("stopHookActive") is True:
         return True
     prompt = _prompt(data).strip()
-    return bool(re.match(
+    return bool(_HELPER_REPORT.match(prompt) or re.match(
         r"^\s*(?:[<\[](?:task[-_ ]notification|stop[-_ ]hook)[>\]:]|stop hook feedback:)",
         prompt,
         re.IGNORECASE,
@@ -1189,6 +1194,12 @@ def _mcp_activation_text() -> str:
 
 #: How Claude Code and Codex mark a picture that the person pasted into a prompt.
 _PASTED_PICTURE = re.compile(r"\[Image #\d+\]")
+#: Where that mark is only quoted, such as in a report about pictures: code, a pasted text, a line that quotes another
+#: message, and the mark in quotation marks. No picture comes with it.
+_QUOTED_TEXT = re.compile(
+    r"```.*?(?:```|\Z)|`[^`\n]*`|<pasted_content\b.*?(?:</pasted_content\b[^>]*>|\Z)|^[ \t]*>[^\n]*|[\"'“‘«]\[Image #\d+\]",
+    re.DOTALL | re.MULTILINE,
+)
 #: Sent only with a prompt that carries a pasted picture: the client keeps the file in a temporary folder, so a picture
 #: that nobody saves is lost, and its text alone does not say why the person showed it.
 _PICTURE_CAPTURE = (
@@ -1203,8 +1214,12 @@ _PICTURE_CAPTURE = (
 
 
 def _picture_capture(prompt: str) -> str:
-    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none."""
-    if _prominence() not in ("balanced", "maximal") or not _PASTED_PICTURE.search(prompt):
+    """The line for a prompt with a pasted picture, or `""`. `light` captures only on request, so it gets none.
+
+    A level that is not known gets it too. The line asks only for what capture allows, and an agent that learned
+    afterwards that it may save can no longer get the picture.
+    """
+    if _prominence() in ("off", "light") or not _PASTED_PICTURE.search(_QUOTED_TEXT.sub("", prompt)):
         return ""
     return _PICTURE_CAPTURE
 
@@ -6638,7 +6653,7 @@ def _prompt_context(data: dict) -> str:
     # packet's recent-context block answers. Direct and native activation both
     # include them; the legacy reminder and routing-stub modes stay quiet.
     # A pasted picture is a short prompt too, and the only words of a turn that shows one can be its mark.
-    picture = _picture_capture(prompt) if mode in {_WORKING_SET_MODE, _MCP_MODE} else ""
+    picture = _picture_capture(prompt)
     referential = bool(picture) or (mode in {_WORKING_SET_MODE, _MCP_MODE} and _is_referential_prompt(prompt))
 
     length_gate = not referential or (
@@ -6659,21 +6674,22 @@ def _prompt_context(data: dict) -> str:
         # reminder, so a second tab opened inside the window does not repeat what
         # another session was just told; that session stays eligible and is reminded
         # once the window passes.
+        # A pasted picture gets its line each time: it says what to do with this one.
         reminded_ok, reminded = _cooldown_ok(session_id, 10**9)
         global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
         if reminded_ok:
             if not global_ok:
-                return ""
+                return picture
             text = REMINDER
         elif _prominence() == "maximal":
             text = REMINDER_POINTER
         else:
-            return ""
+            return picture
         _touch(reminded)
         if text == REMINDER and global_cooldown > 0:
             _touch(global_stamp)
         _log(prompt, "off", 0)
-        return text
+        return f"{text}\n{picture}" if picture else text
     ok, stamp = _cooldown_ok(session_id, cooldown)
     # Native activation is per turn; reminder cooldowns do not apply. Direct
     # working-set mode also exempts referential turns carrying recent context.
@@ -6688,7 +6704,7 @@ def _prompt_context(data: dict) -> str:
     # turn; legacy reminder/stub modes stay silent here exactly as before.
     global_ok, global_stamp = _global_cooldown_ok(global_cooldown)
     if not global_ok and mode not in {_WORKING_SET_MODE, _MCP_MODE}:
-        return ""
+        return picture
 
     additional_context = REMINDER
     lane, hit_count, session, policy_text = "off", 0, "", ""
@@ -6740,7 +6756,7 @@ def _prompt_context(data: dict) -> str:
         # First, before any retrieved material or reminder: the agent reads its authority before its
         # context, and whatever would have followed is unchanged.
         additional_context = f"{policy_text}\n{additional_context}" if additional_context else policy_text
-    if picture:
+    if picture and _picture_capture(prompt):  # asked again: the fetch may have just stored `off` or `light`
         additional_context = f"{additional_context}\n{picture}" if additional_context else picture
     # Stamped after the transport ran: a hook the client kills mid-ladder must
     # not also burn the session's cooldown and the client-wide one. The session

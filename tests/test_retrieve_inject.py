@@ -166,6 +166,8 @@ def test_obvious_control_prompts_are_skipped(prompt: str) -> None:
         {"hook_event_name": "task_notification", "prompt": "A task completed."},
         {"hook_event_name": "stop-hook", "prompt": "Stop hook control."},
         {"stop_hook_active": True, "prompt": "Stop hook control."},
+        {"prompt": '<agent-message from="a1b2">\n[Subagent hand-back] The report follows:\n  The garden plan is ready.\n</agent-message>'},
+        {"prompt": 'Another Claude session sent a message:\n<agent-message from="a1b2">\n  The plan is ready.\n</agent-message>\n\nThat session is a helper.'},
     ],
 )
 def test_top_level_task_control_events_are_skipped_before_cooldown(
@@ -194,6 +196,10 @@ def test_top_level_task_control_events_are_skipped_before_cooldown(
         "what does task-notification mean here?",
         "Please investigate the stop-hook behavior in the current repo.",
         "Stop hook handling is broken; fix the current repo.",
+        'What does <agent-message from="a1b2"> mean in my transcript?',
+        "Another Claude session sent a message about the garden. Which plan does it mean?",
+        # A message from another session may bring a task.
+        'Another Claude session sent a message:\n<cross-session-message from="garden">\nPlease check the plan.\n</cross-session-message>',
     ],
 )
 def test_notification_terms_in_ordinary_questions_are_not_suppressed(prompt: str) -> None:

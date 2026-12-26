@@ -830,6 +830,11 @@ def _prompt(data: dict) -> str:
     return ""
 
 
+#: How Claude Code hands a helper's report to the session that started it, with or without the client's line above it.
+#: A message from another session has an envelope of its own and may bring a task, so it is not one of these.
+_HELPER_REPORT = re.compile(r"\A\s*(?:Another Claude session sent a message[^\n<]*\n\s*)?<agent-message\s")
+
+
 def _is_task_control_event(data: dict) -> bool:
     """Recognize hook control envelopes without filtering ordinary questions."""
     event_name = str(
@@ -844,7 +849,7 @@ def _is_task_control_event(data: dict) -> bool:
     if data.get("stop_hook_active") is True or data.get("stopHookActive") is True:
         return True
     prompt = _prompt(data).strip()
-    return bool(re.match(
+    return bool(_HELPER_REPORT.match(prompt) or re.match(
         r"^\s*(?:[<\[](?:task[-_ ]notification|stop[-_ ]hook)[>\]:]|stop hook feedback:)",
         prompt,
         re.IGNORECASE,

@@ -95,32 +95,13 @@ def _leading_object(text: str) -> dict:
     object. It also cuts a long MCP text (20,000 bytes by default) and adds a notice, so the object can end in
     the middle of a member: every member before that one is whole and is read.
     """
-    decoder = json.JSONDecoder()
     start = text.find("{")
     if start < 0:
         return {}
     try:
-        value, _end = decoder.raw_decode(text, start)
-        return value if isinstance(value, dict) else {}
-    except ValueError:
-        pass
-    members: dict = {}
-    space = re.compile(r"\s*")
-    position = start + 1
-    try:
-        while True:
-            key, position = decoder.raw_decode(text, space.match(text, position).end())
-            position = space.match(text, position).end()
-            if not isinstance(key, str) or text[position : position + 1] != ":":
-                return members
-            value, position = decoder.raw_decode(text, space.match(text, position + 1).end())
-            position = space.match(text, position).end()
-            if text[position : position + 1] != ",":
-                return members  # the cut may have shortened this value
-            members[key] = value
-            position += 1
-    except ValueError:
-        return members
+        return json.JSONDecoder().raw_decode(text, start)[0]
+    except (ValueError, RecursionError):
+        return _capture()._cut_object(text, start)
 
 
 def _grok_payloads(response: object) -> tuple[list[dict], bool]:
@@ -310,6 +291,20 @@ def _event(data: dict, client: str | None) -> tuple[str, object, object, bool, s
         False,
         str(data.get("session_id") or data.get("sessionId") or ""),
     )
+
+
+#: Grok Build's own tool that runs a helper. Its reply names the helper's session.
+GROK_HELPER_TOOL = "spawn_subagent"
+
+
+def _take_over_helper(core: object, hook_home: Path, data: dict, session_id: str) -> None:
+    """Give the turn that started a Grok helper the marks that the helper's saves left in the helper's own session."""
+    result = data.get("toolResult")
+    helper = result.get("subagent_id") if isinstance(result, dict) else None
+    if not isinstance(helper, str) or not helper or not session_id or helper == session_id:
+        return
+    for kind in core.take_nudge_marks(hook_home, "grok", helper):
+        core.add_nudge_mark(hook_home, "grok", session_id, kind)
 
 
 def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored: bool) -> str | None:
@@ -536,6 +531,9 @@ def _run(args: argparse.Namespace) -> int:
     if not isinstance(data, dict):
         return 0
     tool_name, tool_input, response, client_error, session_id = _event(data, args.client)
+    if args.client == "grok" and tool_name == GROK_HELPER_TOOL:
+        _take_over_helper(core, capture._hook_home(), data, session_id)
+        return 0
     if not re.search(capture._KB_SERVER, tool_name, re.I):
         return 0
     if antigravity is not None and antigravity.began_elsewhere(capture._hook_home(), session_id):
