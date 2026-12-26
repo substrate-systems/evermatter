@@ -1,6 +1,6 @@
 ## Context
 
-The capture rule reaches an assistant in three places: the skill, the rules that a recall serves, and one sentence that the prompt hook sends on each turn in its mode `mcp`. The sentence is the only one that survives a compaction. Its size counts on every turn.
+The capture rule reaches an assistant in three places: the skill, the rules that a recall serves, and one sentence that the prompt hook sends on each turn in its mode `mcp` at `balanced` and `maximal`. The sentence is the only one that survives a compaction. Its size counts on every turn.
 
 Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. The mark is part of the client's own format, so a hook can read it without judging what the person wrote. Claude Code also tells the assistant the path of the file. This change relies on a path from no other client.
 
@@ -39,7 +39,7 @@ Claude Code and Codex mark a pasted picture in the prompt text as `[Image #N]`. 
 10. **A client that cannot send still saves the meaning.** The answer to a picture's save names the upload block in the skill. A client without the skill or a shell cannot take that step, so the answer names a second one: save what the picture means, and tell the person that the picture itself was not kept. Only the answer to a save by a picture's path holds that step. The requirement "A picture that cannot be sent still has its meaning saved" states it, with the case of a client that gives the assistant no file.
 11. **A person without a page needs no new rule.** What the picture says about a person goes on their entity page when it resolves to one. Otherwise the assistant saves one short compiled observation, as the capture rule already says.
 
-The prompt hook sends the same text to Claude Code and Codex, and the text asks for an upload with the path. For an assistant that has no path, the text says to save only what the picture means and to say that the picture was not kept.
+The prompt hook sends the same text to Claude Code and Codex, in the modes and at the levels that its requirement names. The text asks for an upload with the path. For an assistant that has no path, the text says to save only what the picture means and to say that the picture was not kept.
 
 A picture that is named by its path, or that another client sends without the mark, gets no conditional text. The rule still covers it.
 
@@ -49,4 +49,4 @@ Real assistants run the same cases with the old and the new texts, with the hook
 
 With the new texts and the hooks, the three cases with a picture passed in every run. The number case passed in all runs but one. Both controls passed in every run, with the hooks and through the connector alone. Through the connector alone, no run of a case with a picture kept the file. So the three cases with a picture miss the bar as it was set: they meet its share only with the hooks. The number case meets the bar over both modes together.
 
-The texts ship all the same, for clients with the hooks. There each case with a picture passed in every run, and with the old texts none passed in more than a minority of the runs. Through the connector alone the file is not kept yet: this change states that result, and the next change takes that route. `tasks.md` gives the results by case and mode.
+The texts ship all the same, for clients whose hooks run in the mode `mcp` or `working_set`. In the prompt hook's default mode a pasted picture gets no text yet; `tasks.md` lists that as not delivered. There each case with a picture passed in every run, and with the old texts none passed in more than a minority of the runs. Through the connector alone the file is not kept yet: this change states that result, and the next change takes that route. `tasks.md` gives the results by case and mode.
