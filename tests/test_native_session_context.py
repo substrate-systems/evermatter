@@ -878,6 +878,71 @@ def test_the_skill_names_are_bounded_and_say_how_many_are_left_out() -> None:
     assert hook._skill_names_only({"state": "unchanged", "items": []}) == ""
 
 
+def _crowded_skills() -> dict:
+    return {"state": "ready", "generation": "skills-1", "items": [
+        {"name": f"skill-{at:03d}", "summary": "Stock control. " * 10, "ref": f"exomem://skill/{at}"}
+        for at in range(40)
+    ]}
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+@pytest.mark.parametrize("changed", [False, True], ids=["same-policy", "changed-policy"])
+def test_the_bounded_skill_catalogue_and_delivered_policy_stay_held(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str, changed: bool,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    packet = _packet(capture_policy=policy, skills=_crowded_skills())
+    bodies = _serve(monkeypatch, packet)
+
+    first = _prompt(monkeypatch, capsys)
+    assert policy["rules"] in first and "skill-039" in first
+    assert "- skills, by name:" in first and "Omit `continuity`" in first
+
+    packet.update(map={**MAP, "unchanged": True}, stance={"state": "unchanged"}, skills={"state": "unchanged"})
+    del packet["capture_policy"]
+    updated = prominence.capture_policy("advisory", "advisory")
+    if changed:
+        packet.update(capture_policy=updated, continuity="token-2")
+
+    second = _prompt(monkeypatch, capsys)
+    assert "skill-000" not in second and policy["say"] not in second
+    if changed:
+        assert updated["say"] in second
+        del packet["capture_policy"]
+    else:
+        assert second == hook._mcp_activation_context()
+
+    assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
+    assert [body.get("continuity") for body in bodies] == [None, "token-1", "token-2" if changed else "token-1"]
+
+    packet.update(_packet(capture_policy=updated if changed else policy, skills=_crowded_skills()))
+    compacted = _session_start(monkeypatch, capsys, source="compact")
+    assert "continuity" not in bodies[-1]
+    assert "skill-000" in compacted and packet["capture_policy"]["say"] in compacted
+
+
+@pytest.mark.parametrize("client", ["claude", "codex"])
+def test_a_catalogue_with_no_names_shown_remains_owed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], client: str,
+) -> None:
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", client)
+    policy = prominence.capture_policy("silent", "advisory")
+    _serve(monkeypatch, _packet())
+    _prompt(monkeypatch, capsys)
+    packet = _packet(capture_policy=policy, skills=_crowded_skills(), continuity="token-2")
+    bodies = _serve(monkeypatch, packet)
+
+    with monkeypatch.context() as narrowed:
+        narrowed.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 5900)
+        omitted = _prompt(monkeypatch, capsys)
+
+    recovered = _prompt(monkeypatch, capsys)
+    assert "skill-000" not in omitted and "Omit `continuity`" in omitted
+    assert "skill-000" in recovered and policy["rules"] in recovered
+    assert [body.get("continuity") for body in bodies] == ["token-1", "token-1"]
+
+
 @pytest.mark.parametrize("client", ["claude", "codex"])
 @pytest.mark.parametrize("extra", [0, 1], ids=["fits", "too-long"])
 def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
@@ -893,7 +958,8 @@ def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
     skills = {"state": "ready", "items": [
         {"name": f"skill-{at:03d}", "summary": "Stock control. " * 8, "ref": f"exomem://skill/{at}"}
         for at in range(120)]}
-    bodies = _serve(monkeypatch, _packet(capture_policy={**policy, "rules": rules}, skills=skills))
+    packet = _packet(capture_policy={**policy, "rules": rules}, skills=skills)
+    bodies = _serve(monkeypatch, packet)
 
     context = _prompt(monkeypatch, capsys)
     _prompt(monkeypatch, capsys, "And the winter schedule for the depot")
@@ -912,7 +978,15 @@ def test_capture_rules_arrive_whole_or_explain_how_to_read_them(
     else:
         assert rule_line == rules
         assert hook._CONTEXT_CUT_LINE in context
-    assert "continuity" not in bodies[1], "the new token would attest omitted rules or skill details"
+    assert bodies[1].get("continuity") == (None if extra else "token-1")
+    if extra:
+        packet.update(capture_policy=policy, continuity="token-2")
+        recovered = _prompt(monkeypatch, capsys)
+        assert policy["rules"] in recovered
+        packet.update(map={**MAP, "unchanged": True}, stance={"state": "unchanged"}, skills={"state": "unchanged"})
+        del packet["capture_policy"]
+        assert _prompt(monkeypatch, capsys) == hook._mcp_activation_context()
+        assert bodies[-1]["continuity"] == "token-2"
 
 
 def test_codex_context_fits_its_cap_in_bytes(

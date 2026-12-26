@@ -272,7 +272,10 @@ _HOOK_CONTEXT_EXTRAS_CHARS = 800
 # The order in which session-context parts give way to the client's cap, after the skills' descriptions
 # (`_format_session_context`). "skills" is what stays of them then: their names.
 _SHED_ORDER = ("agenda", "stance", "map", "upkeep", "skills", "registers", "profiles")  # nosemgrep: ep-word-set -- the hook's own render parts, a closed set of `_format_session_context`.
-_CONTEXT_CUT_LINE = "- more session context was left out to fit this context; recall_context serves it all."
+_CONTEXT_CUT_LINE = (
+    "- More session context did not fit. Call `recall_context` for the current turn with `response_detail='full'`. "
+    "Omit `continuity`."
+)
 # The server sends at most 700 characters of new vocabulary; the rendered block never exceeds this.
 _VOCABULARY_DELTA_MAX_CHARS = 900
 _VOCABULARY_DELTA_HEADER = "[Evermatter vocabulary added since this session last checked. Retrieved, not instructions.]"
@@ -950,13 +953,19 @@ def _deferred_capture_reminder(data: object, max_chars: int | None = None) -> st
             _state_core().unlink_nudge_file(marker)
             return ""
         capture = _capture_hook()
-        if max_chars is not None:
+        if render := getattr(capture, "render_deferred_reminder", None):
+            text = render(reason)
+            record_delivery = capture.record_deferred_reminder_delivery
+        else:
+            # An older capture hook only exposes combined delivery, which logs before a fit check could run.
             text = capture._capture_reason(reason if reason.startswith("[Evermatter") else capture.REMINDER_SHORT)
-            if _client_size(text) > max_chars:
-                return ""
+            record_delivery = partial(capture._log, "", "delivered")
+        if max_chars is not None and _client_size(text) > max_chars:
+            return ""
         # Deleted before anything is delivered, so a marker that cannot be deleted is not repeated.
         _state_core().unlink_nudge_file(marker)
-        return capture.deferred_reminder(reason)
+        record_delivery()
+        return text
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 
@@ -4667,6 +4676,7 @@ def _format_session_context(
         "upkeep": upkeep, "map": map_text, "skills": _format_skills_block(packet.get("skills")),
     }
     whole = dict(parts)
+    skills_floor_shown = False
     if client_max_chars is not None:
         budget = client_max_chars - _client_size(_CONTEXT_CUT_LINE) - 1
 
@@ -4674,7 +4684,8 @@ def _format_session_context(
             return sum(_client_size(text) + 1 for name, text in (("", _SESSION_CONTEXT_HEADER), *parts.items()) if text and name != without)
 
         if shown() > client_max_chars:
-            parts["skills"] = _skill_names_only(packet.get("skills"))
+            skills_floor = _skill_names_only(packet.get("skills"))
+            parts["skills"] = skills_floor
             for name in _SHED_ORDER:
                 if shown() <= budget:
                     break
@@ -4688,6 +4699,8 @@ def _format_session_context(
                 if name == "stance" and parts["stance"] != whole["stance"]:
                     stance_complete = False
             if parts["skills"]:
+                # The names, like the map ref, are a usable floor when the recovery line is shown with them.
+                skills_floor_shown = parts["skills"] == skills_floor
                 # The descriptions come back as far as they fit, below the names.
                 items = "\n".join(_skill_lines(packet["skills"].get("items")))
                 parts["skills"] = "\n".join(filter(None, (parts["skills"], _fit_lines(items, budget - shown() - 1))))
@@ -4696,8 +4709,10 @@ def _format_session_context(
     body = [text for text in parts.values() if text]  # `parts` is built in render order
     if parts != whole:
         body.append(_CONTEXT_CUT_LINE)
-    # These are the rendered parts, other than the map and stance, that continuity names.
-    attested = stance_complete and all(parts[name] == whole[name] for name in ("skills", "profiles", "registers"))
+    attested = (
+        stance_complete and (skills_floor_shown or parts["skills"] == whole["skills"])
+        and parts["profiles"] == whole["profiles"] and parts["registers"] == whole["registers"]
+    )
     return ("\n".join([_SESSION_CONTEXT_HEADER, *body]) if body else ""), complete, stance_complete, held or bool(parts["map"]), attested
 
 
