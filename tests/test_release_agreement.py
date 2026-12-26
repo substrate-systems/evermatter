@@ -8,14 +8,15 @@ import tempfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 from evermatter import artifact_recovery, preserve
 from evermatter.governance import egress, principal
 
 SCOPE = "01ARZ3NDEKTSV4RRFFQ69G5FC0"
 RULE = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
-RESIDUAL = "01ARZ3NDEKTSV4RRFFQ69G5FC2"
 ISSUER = "https://archive.example"
+OTHER = "01ARZ3NDEKTSV4RRFFQ69G5FC3"
 GUEST = "external"
 PROSE = "Notes on the trial of the blue kiln."
 MARKED = f"---\ntype: note\ntags: [kiln]\n---\n{PROSE}\n".encode()
@@ -124,10 +125,57 @@ def test_a_stored_file_is_handed_out_only_to_a_caller_who_may_read_its_page(vaul
         _tag_page(vault, saved, tag)
         assert _page(vault, saved.sidecar_path, guest) is readable
         assert _held(vault, saved.path, guest) == (data if readable else None)
-        if not name.endswith(".md"):
-            with principal.request_scope(guest):
-                assert egress.release_allows_download(vault, saved.path, principal=guest) is readable
+        assert _download(vault, saved.path, guest) is readable
         assert _held(vault, saved.path, principal.owner_principal()) == data
+
+
+def _download(vault: Path, path: str, who) -> bool:
+    with principal.request_scope(who):
+        return egress.release_allows_download(vault, path, principal=who)
+
+
+def _select(vault: Path, selector: str) -> None:
+    scope = vault / "Knowledge Base/_Governance/scopes/kiln.yaml"
+    scope.write_text(scope.read_text(encoding="utf-8").replace("tags: [kiln]", selector), encoding="utf-8")
+
+
+@pytest.mark.parametrize("selector", [
+    "tags: [kiln]", 'paths: ["Evidence/work/exports/clip.mp4.md"]', 'paths: ["Evidence/work/exports/clip.mp4"]',
+], ids=["tag", "page", "file"])
+def test_a_picture_of_a_scene_follows_its_video(vault, guest, selector):
+    data = b"\x00" * 64
+    video = _saved(vault, data, "clip.mp4")
+    picture = f"{video.path}.frames/scene-001-t0ms.jpg"
+    (vault / picture).parent.mkdir()
+    (vault / picture).write_bytes(b"picture")
+    bound = {
+        "version": 1, "state": "classified", "artifact_class": "scene_frame", "artifact_path": picture,
+        "artifact_sha256": hashlib.sha256(b"picture").hexdigest(), "artifact_size": 7,
+        "semantics": {"projects": [], "tags": [], "types": [], "classes": []},
+        "parent_path": video.path, "parent_sha256": hashlib.sha256(data).hexdigest(), "frame_timestamp_ms": 0,
+    }
+    fields = {"type": "source", "title": "Scene", "parent_media": video.path, "evidence_file": picture,
+              "governance_companion": bound}
+    (vault / f"{picture}.md").write_text(f"---\n{yaml.safe_dump(fields)}---\n# Scene\n", encoding="utf-8")
+    assert _download(vault, picture, guest)
+    _select(vault, selector)
+    if selector.startswith("tags"):
+        _tag_page(vault, video, "kiln")
+    assert not _download(vault, video.path, guest)
+    assert not _download(vault, picture, guest)
+    assert _download(vault, picture, principal.owner_principal())
+
+
+@pytest.mark.parametrize("selector", ["tags: [kiln]", 'paths: ["Notes/**"]'], ids=["tag", "place"])
+def test_an_unreadable_page_keeps_its_file_from_a_limited_caller(vault, guest, selector):
+    saved = _saved(vault, PROSE.encode(), "clay.bin")
+    _select(vault, selector)
+    assert _download(vault, saved.path, guest)
+    (vault / saved.sidecar_path).write_bytes(b"\xff\xfe not a page")
+    assert not _page(vault, saved.sidecar_path, guest)
+    assert not _download(vault, saved.path, guest)
+    if selector.startswith("paths"):  # No scope needs the page here, so its damage does not reach the owner.
+        assert _download(vault, saved.path, principal.owner_principal())
 
 
 @pytest.mark.parametrize("typed", ["{}", "./{}", "{folder}//{rest}", "{folder}/./{rest}", "{folder}/Evidence/../{rest}"])
@@ -157,3 +205,41 @@ def test_every_spelling_of_a_path_gets_the_answer_of_its_file(vault, guest, monk
         with principal.request_scope(principal.owner_principal()), pytest.raises(ValueError, match="^opened"):
             commands.op_read_media(vault, media=media, path=path)
         assert opened.pop() == saved[name]
+
+
+def _add_scope(vault: Path, selector: str) -> None:
+    (vault / "Knowledge Base/_Governance/scopes/other.yaml").write_text(
+        f"governance_version: 1\nid: {OTHER}\nname: Other\n{selector}\n", encoding="utf-8")
+
+
+def test_a_file_with_a_scope_of_its_own_still_follows_its_page_into_the_rest(vault, guest):
+    saved = _saved(vault, PROSE.encode(), "clay.bin")
+    _add_scope(vault, f'paths: ["{saved.path.partition("/")[2]}"]')
+    assert _download(vault, saved.path, guest)
+    _select(vault, "residual: true")
+    assert not _page(vault, saved.sidecar_path, guest)
+    assert not _download(vault, saved.path, guest)
+    assert _download(vault, saved.path, principal.owner_principal())
+
+
+def test_a_scope_that_serves_a_view_also_keeps_a_file_with_its_page(vault, guest):
+    saved = _saved(vault, PROSE.encode(), "clay.bin")
+    _select(vault, "tags: [kiln]\nserves_view: owner_memory")
+    assert _download(vault, saved.path, guest)
+    _tag_page(vault, saved, "kiln")
+    assert not _download(vault, saved.path, guest)
+
+
+@pytest.mark.parametrize("selector, tag, admitted", [
+    ('paths: ["Evidence/**"]', "garden", True),
+    ("tags: [garden]", "garden", False),
+    ('paths: ["Evidence/**"]\nexclude: {tags: [garden]}', "garden", False),
+], ids=["both", "page-alone", "file-alone"])
+def test_a_view_shows_a_file_only_with_its_page(vault, selector, tag, admitted):
+    _policy(vault, rule=False)
+    saved = _saved(vault, PROSE.encode(), "clay.bin")
+    _add_scope(vault, f"{selector}\nserves_view: owner_memory")
+    _tag_page(vault, saved, tag)
+    viewer = principal.owner_principal().with_read_view("owner_memory")
+    assert _download(vault, saved.path, viewer) is admitted
+    assert _download(vault, saved.path, principal.owner_principal())

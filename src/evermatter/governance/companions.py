@@ -128,6 +128,12 @@ class CompanionClassificationError(Exception):
     reason: CompanionReason
 
 
+def scene_video(path: str) -> str | None:
+    """The video whose scene the picture at `path` shows, by its canonical file name, or None for another file."""
+    match = _FRAME_PATH_RE.fullmatch(path)
+    return None if match is None else match.group("parent")
+
+
 def _canonical_relative_path(value: str) -> str:
     normalized = value.replace("\\", "/")
     path = PurePosixPath(normalized)

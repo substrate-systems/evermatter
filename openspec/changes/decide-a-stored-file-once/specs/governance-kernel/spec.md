@@ -2,7 +2,7 @@
 
 ### Requirement: A stored original and its page have one release decision
 
-Each scope that names the page describing a stored original SHALL also name the original, except the residual scope and a scope that serves a read view. These scopes SHALL only add to those of the original's own selectors and descriptor. When that page exists and cannot be decided, the original SHALL be `UNRESOLVED`. For a restricted caller, a stored Markdown original SHALL be released only at the lower of its levels as an original and as a page. Read as a page, it is decided by its own text.
+Each scope that holds the page describing a stored original SHALL also restrict the original. A read view or a write ceiling SHALL admit an original only when it admits its page too. A picture of a scene SHALL also take the scopes of its video. For a restricted caller, an original whose page cannot be decided SHALL be withheld, and a stored Markdown original SHALL be released only at the lower of its levels as an original and as a page.
 
 #### Scenario: The page carries a restricting tag
 
@@ -13,25 +13,35 @@ Each scope that names the page describing a stored original SHALL also name the 
 #### Scenario: The page is open
 
 - **WHEN** no scope withheld from the caller names the page or the file
-- **THEN** the caller gets the file as before
+- **THEN** the caller gets the file
 
-#### Scenario: A Markdown original restricts itself
+#### Scenario: A read view shows the page
 
-- **WHEN** the front matter of a stored Markdown original puts it in a scope withheld from a caller
-- **THEN** the caller is refused the page and the original alike
+- **WHEN** the scope of a read view selects only one of an original and its page
+- **THEN** a caller under that view does not get the original
 
-#### Scenario: A dataset under rules by place alone
+#### Scenario: A video is withheld
 
-- **WHEN** every scope of the policy selects by path or reference, and a dataset card lies in another folder than its data file
+- **WHEN** a scope withheld from a caller names a video or its page
+- **THEN** the caller gets no stored picture of its scenes
+
+#### Scenario: An unreadable page under rules by place
+
+- **WHEN** every scope selects by path or reference and the page of an original cannot be read
+- **THEN** the unrestricted owner still gets the original
+
+#### Scenario: A dataset under rules by place
+
+- **WHEN** every scope selects by path or reference, and a dataset card lies in another folder than its data file
 - **THEN** the card and the data file are each decided by their own place
 
 ### Requirement: Rules name an item by its stored path
 
-A release decision for a restricted caller SHALL refuse a path that is not written as the vault stores it. A door that accepts other spellings SHALL resolve the path once, decide on the stored path and open that path. A refusal SHALL read as the one for a missing item.
+A door that opens a file by its path SHALL resolve the path once, decide on the stored path and open that path. A release decision for a restricted caller SHALL accept the stored path alone. A refusal SHALL read as the one for a missing item.
 
-#### Scenario: A path with a doubled separator
+#### Scenario: A video is asked for by its path
 
-- **WHEN** a restricted caller asks for frames of a withheld video with another spelling of its path
+- **WHEN** a restricted caller asks for frames of a withheld video
 - **THEN** the answer is that of a missing file
 
 ### Requirement: A download strips nothing

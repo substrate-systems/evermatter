@@ -101,6 +101,14 @@ class MembershipOutcome:
     ] | None = None
     # Includes the proven scopes. None means this outcome has no bound on unresolved membership.
     possible_scope_ids: frozenset[str] | None = None
+    # The original's own scopes, then those of its page and, for a picture of a scene, of its video. `scope_ids` is
+    # their union, which decides a level: each scope there only lowers it. Empty for an item with one set.
+    subjects: tuple[frozenset[str], ...] = ()
+
+    def require_subjects(self) -> tuple[frozenset[str], ...]:
+        """Each scope set of the item, for a caller that a set must admit: every one has to."""
+        scope_ids = self.require_classified()
+        return self.subjects or (scope_ids,)
 
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
@@ -670,6 +678,7 @@ def evaluate_path_only(
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
     unproven: frozenset[str] | None = None,
+    undecided_page_names_all: bool = False,
 ) -> MembershipOutcome:
     """`_path_only_outcome`, plus the class scopes of the item's stored lineage under a class policy.
 
@@ -677,10 +686,15 @@ def evaluate_path_only(
     Unproven classes make the outcome unresolved and retain every class scope: a caller that narrows by the
     retained scopes then withholds the item, as it would withhold one that holds each class. With `unproven`, such
     classes add those class scopes instead, and an outcome that is unresolved for another reason keeps that reason.
+
+    An original whose describing page cannot be decided is unresolved. With `undecided_page_names_all`, for a caller
+    that no limit binds, each scope that could name the page counts instead, so a damaged page does not keep a file
+    from its owner.
     """
     outcome = _path_only_outcome(
         vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
         resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes, unproven=unproven,
+        undecided_page_names_all=undecided_page_names_all,
     )
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
@@ -701,7 +715,7 @@ def evaluate_path_only(
             ),
         )
     return replace(
-        outcome, scope_ids=outcome.scope_ids | lineage,
+        outcome, scope_ids=outcome.scope_ids | lineage, subjects=tuple(scopes | lineage for scopes in outcome.subjects),
         possible_scope_ids=None if outcome.possible_scope_ids is None else outcome.possible_scope_ids | lineage,
     )
 
@@ -713,6 +727,7 @@ def _path_only_outcome(
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
     unproven: frozenset[str] | None = None,
+    undecided_page_names_all: bool = False,
 ) -> MembershipOutcome:
     """Classify a non-Markdown item's path/ref membership without reading it.
 
@@ -782,10 +797,14 @@ def _path_only_outcome(
         try:
             named = _describing_scopes(vault_root, rel_path, policy, companion, unproven)
         except MembershipUnresolved as error:
+            if undecided_page_names_all and unproven is None and not isinstance(error, (ClassesUnproven, PlaceUnproven)):
+                return replace(outcome, scope_ids=outcome.scope_ids | frozenset(policy.scopes))
             unproven_page = isinstance(error, ClassesUnproven) and not isinstance(error, PlaceUnproven)
             return MembershipOutcome(
                 "unresolved", outcome.scope_ids, _LINEAGE_UNPROVEN if unproven_page else "companion_unsafe")
-        return replace(outcome, scope_ids=outcome.scope_ids | named) if named else outcome
+        if not named:
+            return outcome
+        return replace(outcome, scope_ids=outcome.scope_ids.union(*named), subjects=(outcome.scope_ids, *named))
 
     if resolve_bytes:
         matched, undecided = _binary_selectors(rel_path, policy, assigned)
@@ -844,7 +863,7 @@ def _path_only_outcome(
             # A portable assignment supplies registry metadata only when no
             # companion exists; malformed or conflicting companion data still refuses.
             if assigned is not None and error.reason == "descriptor_missing":
-                return classified(matched)
+                return described(classified(matched), None)
             return MembershipOutcome("unresolved", frozenset(matched), error.reason)
         memo_key = (_selector_key(policy), rel_path, companion.identities, companion.stored_originals, assigned)
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
@@ -913,35 +932,32 @@ def _require_open_parent(parent: str) -> None:
 def _describing_scopes(
     root: Path, rel_path: str, policy: Policy, companion: companions.BoundCompanion | None,
     unproven: frozenset[str] | None,
-) -> frozenset[str]:
-    """The scopes that name the page that describes a stored original: its file is part of that item.
+) -> tuple[frozenset[str], ...]:
+    """The scope sets of what a stored original belongs to: the page that describes it and the video of a scene.
 
-    They only add to the original's own. The residual scope names no item, and a scope that serves a read
-    view admits what it names, so the original takes neither from its page.
+    The set of a page is its whole membership, with what it inherits from a video or a container.
     """
     if companion is not None:
         page_path = next((proof.path for proof in companion.identities if proof.role == "companion"), None)
     else:
-        page_path = _describing_page(root, rel_path, policy)
-    if page_path is None or page_path == rel_path:
-        return frozenset()
-    named = _page_membership(
-        _read_parent_path(root, page_path), policy, _registry_assignment(root, page_path, policy), unproven=unproven)
-    return frozenset(
-        scope_id for scope_id in named
-        if scope_id not in policy.scopes or not (
-            policy.scopes[scope_id].residual or policy.scopes[scope_id].serves_view is not None))
+        page_path = _describing_page(root, rel_path)
+    found: tuple[frozenset[str], ...] = ()
+    if page_path is not None and page_path != rel_path:
+        page = _read_parent_path(root, page_path)
+        found = (evaluate_snapshot(page, policy, content_hash=page.snapshot_hash, unproven=unproven),)
+    if (video := companions.scene_video(rel_path)) is not None:
+        # A picture of a scene shows its video, also where a scope names only the video's file.
+        found += evaluate_path_only(root, video, policy, unproven=unproven).require_subjects()
+    return found
 
 
-def _describing_page(root: Path, rel_path: str, policy: Policy) -> str | None:
-    """The page beside an original, when a scope of a policy without other selectors could name the page alone."""
-    if not any(
-        scope.refs or _path_ref_matches(scope, candidate) and not _path_ref_matches(scope, rel_path)
-        for scope in policy.scopes.values() for candidate in (f"{rel_path}.md", f"{rel_path[:-3]}-notes.md")
-    ):
+def _describing_page(root: Path, rel_path: str) -> str | None:
+    """The page beside an original whose own scopes needed no descriptor, or None without one. A folder has none."""
+    if _is_directory(root, rel_path):
         return None
     try:
         page = originals.original_state(root, rel_path).sidecar_path.relative_to(Path(root).resolve()).as_posix()
+        _require_open_parent(page)
         reserved_paths.inspect_generic_path(root, page)
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":

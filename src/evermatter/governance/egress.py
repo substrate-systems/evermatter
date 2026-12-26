@@ -3304,6 +3304,7 @@ def _decide_path(
         # companion descriptors are implemented.
         found = deciding_scopes(vault_root, who, policy, lambda unproven: membership_module.evaluate_path_only(
             vault_root, rel_path, policy, artifact_copy=artifact_copy, unproven=unproven,
+            undecided_page_names_all=not caller_restricted(vault_root, principal=who),
         ).require_classified())
         if found is None:
             return None
@@ -10527,6 +10528,26 @@ def _release_level_for_path_only_snapshot(
     return decision.level
 
 
+def _page_beside_permits(
+    vault_root: Path, rel_path: str, who: RequestPrincipal, *, minimum_level: int, purpose: str | None,
+) -> bool:
+    """Whether the page that describes a stored Markdown original lets this caller have its complete bytes.
+
+    By path, such a file is decided as the page that it also is. A held copy is decided as an original, with its page.
+    """
+    if not _is_markdown_path(rel_path) or not caller_restricted(vault_root, principal=who):
+        return True
+    try:
+        found = originals.bound_companion(vault_root, rel_path)
+    except (*vault.FRONTMATTER_PARSE_ERRORS, OSError, reserved_paths.ReservedPathLeafError):
+        return False
+    if found is None or found[0] == rel_path:
+        return True
+    level = release_level_for(
+        vault_root, found[0], principal=who, purpose=purpose, record=False, require_unstripped=True)
+    return level is not None and level >= minimum_level
+
+
 def _binary_boundary(
     vault_root: Path,
     rel_path: str,
@@ -10540,6 +10561,9 @@ def _binary_boundary(
 ) -> bool:
     """Own direct download/frame authorization when no command dispatcher does. `refused` withholds what the level
     alone would release."""
+    refused = refused or (artifact_copy is None and not _page_beside_permits(
+        vault_root, rel_path, principal if principal is not None else effective_principal(),
+        minimum_level=minimum_level, purpose=purpose))
     decision = "withheld" if refused else "release_authorized"
     if _collector() is not None:
         level = release_level_for(
