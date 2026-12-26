@@ -387,7 +387,9 @@ class _Cutting:
 
     def day_in_short(self, kept: Mapping[str, int]) -> Fitted | None:
         """The reply with only title, state and id of the items for the day, where an owed line is missing at the levels in
-        `kept` and that reply holds more in the order of the steps. None where the items keep their dates."""
+        `kept` and that reply holds more in the order of the steps. None where the items keep their dates.
+
+        They go for owed lines, so a second lead that fits without them never takes the room of these lines."""
         owed = [part for part, lines in ((_STANCE, self.stance), (_PROFILES, self.owed)) if lines]
         if _DETAILS not in self.full or all(kept[part] == self.full[part] for part in owed):
             return None
@@ -395,7 +397,12 @@ class _Cutting:
         if found is None:
             return None
         reply, held, levels = found
-        return reply if held >= self._held(kept) and self._after_dates(levels) > self._after_dates(kept) else None
+        more = self._after_dates(levels) > self._after_dates(kept) and self._owed_first(levels) >= self._owed_first(kept)
+        return reply if held >= self._held(kept) and more else None
+
+    def _owed_first(self, levels: Mapping[str, int]) -> tuple[int, int]:
+        """The owed lines that outlive the third lead: the first half of the stance, then the profile entries."""
+        return min(levels.get(_STANCE, 0), self.half), levels.get(_PROFILES, 0)
 
     def _after_dates(self, levels: Mapping[str, int]) -> list[int]:
         """What a reply holds of all that goes after the dates of the day, to compare two replies by: of the part that each
@@ -860,10 +867,11 @@ def _lines_missing(cut: int, bound: int, subjects: str, pages: Sequence[str], *,
     read = f"open {''.join(pages[:1])} with {capabilities.active_spell_call('read_memory', {})[0]}"
     many = cut + bound > 1
     if short:
-        said = f"{cut + bound} standing line{'s are' if many else ' is'} missing: "
+        # Each word more here took the room of a line.
+        said = f"{cut + bound} standing line{'s' * many} missing: "
         if not cut:
             return said + _STANCE_FULL
-        again = f"call again with max_chars {most}{f' for {cut}' if bound else ''}"
+        again = f"recall {cut if bound else 'again'} with max_chars {most}"
         said += read + " for the first" * (len(pages) > 1) if pages else again
         return f"{said}; for {bound} {_STANCE_FULL}" if bound else f"{said}."
     said = f"{cut + bound} of the person's standing lines {'are' if many else 'is'} not in this reply."

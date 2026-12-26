@@ -174,8 +174,13 @@ A reply whose `next_action` says recall ran out of time still carries the contex
 `next_action` names the blocks that were cut and the subjects they were cut for. Make the one
 refresh call it gives, with the same `turn` and those subjects in `conversation.focus`, and hold
 the continuity value unchanged. If that refresh is cut too, its `next_action` points at
-`search_memory`: use it and do not refresh again. A reply cut only by its character allowance is
-not out of time, so a refresh gains nothing: read the refs it lists.
+`search_memory`: use it and do not refresh again.
+
+A reply cut only by its character allowance is not out of time. When its `limits` say that standing
+lines are missing, do what they say before you write or decide for the person: call again with the
+same `turn`, the reply's continuity value and the larger `max_chars` they name, or open the page
+they name. Lines that have no room in the list for every chat do not come with a larger reply.
+When no standing line is missing, a refresh gains nothing: read the refs the reply lists.
 
 Before consequential output, or after a continuation is restored, check held episode open items and
 Planning refs against newer closure evidence. Refresh only for a gap that remains. Memory replies

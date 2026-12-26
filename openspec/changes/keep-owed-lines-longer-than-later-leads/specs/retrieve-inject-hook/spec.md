@@ -18,7 +18,7 @@ When the session context exceeds the client's cap, the hook SHALL give up its pa
 
 ### Requirement: The kept token names no standing block that the hook showed in part
 
-Before the hook saves a packet's token, it SHALL take out the field of the stance, the domain profiles or the domain registers when the packet held lines of it that the hook did not show. A profile whose lines `--session-profile` all printed at this start SHALL count as shown. The other fields SHALL stay. When the hook cannot take a field out, it SHALL keep the previous token. The map keeps its own rule; the skills SHALL be exempt. The hook's record of a held stance SHALL follow this rule.
+Before the hook saves a packet's token, it SHALL take out the field of the stance, the domain profiles or the domain registers when the packet held lines of it that the hook did not show. A profile SHALL count as shown when `--session-profile` printed all its lines of the packet at this start. The other fields SHALL stay. When it cannot take a field out, it SHALL keep the previous token. The map keeps its own rule; the skills are exempt. The hook's record of a held stance SHALL follow this rule.
 
 #### Scenario: A stance shown in part is sent again
 
@@ -45,6 +45,11 @@ Before the hook saves a packet's token, it SHALL take out the field of the stanc
 
 - **WHEN** `--session-profile` printed one of the profile's three lines, or one of the lines changed after it printed them
 - **THEN** `--session-start` keeps the profile with all its lines, and the token names the profiles only where it shows them all
+
+#### Scenario: The packet only names the profile
+
+- **WHEN** `--session-profile` printed a line of the profile, and the packet of `--session-start` holds no line of it and names it in `omitted`
+- **THEN** `--session-start` still names the profile with its page
 
 #### Scenario: A token that the hook cannot read
 

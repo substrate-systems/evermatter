@@ -205,6 +205,22 @@ def test_a_profile_that_was_not_printed_as_the_packet_has_it_stays_in_the_packet
     assert [goal for goal in GOALS[:3] if goal in started] == GOALS[:3]
 
 
+def test_a_profile_that_the_packet_only_names_stays_named(monkeypatch, capsys) -> None:
+    """The packet holds no line to compare, so one printed line took the profile's name and page out of it."""
+    packet = _short_packet()
+    packet["domain_profiles"] |= {
+        "profiles": [], "omitted": [{"domain": "lantern", "label": "Lantern", "ref": PAGE, "basis": "budget"}],
+    }
+
+    def answer() -> dict:
+        assert GOALS[0] in _profile_start(monkeypatch, capsys)
+        return packet
+
+    _service(monkeypatch, profile=_reply(_product(GOALS[:1], live=3, omitted=2)), packet=answer)
+
+    assert f"profile Lantern: not shown; read it with read_page [{PAGE}]" in _session_start(monkeypatch, capsys)
+
+
 def test_a_profile_printed_before_this_start_hides_nothing(monkeypatch, capsys) -> None:
     """A record left by an earlier start of the same session must not cost the new context its profile."""
     _service(monkeypatch, profile=_reply(), packet=_short_packet())

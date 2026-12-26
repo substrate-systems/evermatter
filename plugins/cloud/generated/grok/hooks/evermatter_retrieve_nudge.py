@@ -2699,17 +2699,16 @@ def _printed_profiles(session_id: str, since: float) -> dict[str, frozenset[str]
 
 def _without_profiles(block: object, printed: dict[str, frozenset[str]]) -> object:
     """The packet's profiles block without each profile whose every line here is `printed`, and without the definitions that
-    only their lines used. A profile printed in part, or in other words since, stays whole: what it lacked was never shown."""
+    only their lines used. A profile printed in part, or in other words since, stays whole: what it lacked was never shown.
+    An entry that only names its profile stays too: it holds no line that could show what was printed."""
     if not printed or not isinstance(block, dict):
         return block
 
     def was_printed(entry: object) -> bool:
-        if not isinstance(entry, dict) or entry.get("domain") not in printed:
+        if not isinstance(entry, dict) or entry.get("domain") not in printed or not entry.get("lines"):
             return False
         label = str(entry.get("label") or entry["domain"])
-        return printed[entry["domain"]].issuperset(
-            _line_mark(item_line(label, {**line, "ref": ""})) for line in entry.get("lines") or ()
-        )
+        return printed[entry["domain"]].issuperset(_line_mark(item_line(label, {**line, "ref": ""})) for line in entry["lines"])
 
     kept = {name: [entry for entry in block.get(name) or () if not was_printed(entry)] for name in ("profiles", "omitted")}
     lines = [
