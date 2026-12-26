@@ -22,7 +22,7 @@ The system SHALL read each entry of `readonly` and `excluded` in `_access.yaml` 
 - **THEN** its identity differs from the one that the earlier release gave it, so no index of that release counts as current
 
 ### Requirement: An entry holds its folder whatever the registries name
-In the `root` layout, where a note area or a home is a top folder, an entry `Notes/<X>/...` SHALL hold both `Notes/<X>/...` and `<X>/...`, whether or not a registry names `<X>` as an area or a home. An `<X>` that is a name of the product's own SHALL be the exception: `Notes/Sources` holds nothing in `Sources/`. So no change of a registry opens a folder. In the `nested` layout an entry SHALL hold the place as written.
+In the `root` layout, where a note area or a home is a top folder, an entry `Notes/<X>/...` SHALL hold both `Notes/<X>/...` and `<X>/...`, whether or not a registry names `<X>` as an area or a home. An `<X>` that is a name of the product's own SHALL be the exception: `Notes/Sources` holds nothing in `Sources/`. So no change of a registry takes a page of the folder out of the entry. In the `nested` layout an entry SHALL hold the place as written.
 
 #### Scenario: A tool adds or removes the home of a closed folder
 - **WHEN** the file says `excluded: [Notes/Diary]`, and a registry then gains or loses a home with the folder `Notes/Diary`
