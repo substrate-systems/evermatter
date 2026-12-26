@@ -77,8 +77,29 @@ cell-init SHALL migrate a vault to store mode, or roll it back to file mode, onl
 
 #### Scenario: A restore returns a successfully migrated cell to files
 
-- **WHEN** a listed cell returns to file mode after a successful conversion and no retry permission is pending
-- **THEN** it may migrate under a new restore point
+- **WHEN** a listed cell converts, does not become ready in time and is restored to file mode
+- **THEN** that conversion SHALL count as failed, readiness SHALL supply its `retry_after` reference, and no new attempt starts until the operator names it
+- **AND** the same rule applies to a rollback that a restore undid
+
+### Requirement: A named cell changes its store mode on the image it runs
+
+cellctl SHALL start an upgrade hold for a cell that the operator names for migration or rollback, also when no other image is due, with the image that the cell runs as the hold's target. It SHALL start such a hold only inside the cell's own upgrade window, for one cell at a time, in the order the operator named them, and never while the rollout is paused or another cell's upgrade, restore or move hold runs. No upgrade of another cell SHALL start while a hold with a store action runs. An upgrade hold that changes a named cell's image SHALL still carry the action. The cell's custody record SHALL say whether the named cell is `listed`, `moving`, `moved`, `failed` or `unclear`, and since when.
+
+#### Scenario: A named cell moves without a release
+
+- **WHEN** the operator names a file-mode cell that already runs the current image and its upgrade window opens
+- **THEN** cellctl stops the cell, records a restore point, starts the same image with the migrate key and ends the hold when the cell is ready
+- **AND** an image update that is due for another cell waits until that hold ends
+
+#### Scenario: The restore point cannot be taken
+
+- **WHEN** the restore point of a hold that keeps the cell's image fails
+- **THEN** the hold ends without applying a key, the cell serves as before and the backup backoff delays the next attempt
+
+#### Scenario: A move misses its readiness deadline
+
+- **WHEN** a cell does not become ready in time after the migrate key was applied on its own image
+- **THEN** cellctl restores the restore point on that image and pauses the rollout, and no other named cell starts
 
 ### Requirement: cell-init acts at most once on each key on one volume
 

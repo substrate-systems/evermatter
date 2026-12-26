@@ -24,8 +24,10 @@ from cellctl.manifests import (
     namespace_name,
     render_cell_manifests,
 )
+from cellctl.rollout import select_store_moves
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
+from cellctl.upgrade_window import WindowConfig
 
 from .conftest import CellDatabase
 from .test_local_storage import LOCAL, MIGRATING, _bound, _row
@@ -449,10 +451,19 @@ async def test_the_operator_can_retry_only_the_named_failure() -> None:
     assert secret_data(rendered(decision))["store-migration"] == f"migrate:{POINT}:" + "a" * 64
 
 
-async def test_a_restored_mode_is_distinct_from_a_failed_conversion() -> None:
-    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
-    answer = json.dumps({"vault_store": {"mode": "file", "last_outcome": "CELL_STORE_MIGRATED"}}).encode()
-    assert await pins(config, {CELL: answer}) == {CELL: "migrate"}
+@pytest.mark.parametrize(("mode", "outcome", "listed"), [
+    ("file", "CELL_STORE_MIGRATED", "store_migration_cell_ids"),
+    ("store", "CELL_STORE_ROLLED_BACK", "store_migration_rollback_cell_ids"),
+])
+async def test_an_attempt_that_a_restore_undid_counts_as_failed(mode, outcome, listed) -> None:
+    """Defect: a cell that moved, missed its readiness deadline and was restored is moved again by itself."""
+    config = dataclasses.replace(_cluster_config(), **{listed: (CELL,)})
+    block = {"mode": mode, "last_outcome": outcome, "retry_after": POINT}
+    answer = json.dumps({"vault_store": block}).encode()
+    assert await pins(config, {CELL: answer}) == {}
+    named = dataclasses.replace(config, store_migration_retry_after={CELL: POINT})
+    action = "migrate" if mode == "file" else "rollback"
+    assert await pins(named, {CELL: answer}) == {CELL: f"{action}:{POINT}"}
 
 
 def fresh() -> CellRow:
@@ -591,3 +602,155 @@ async def test_store_creation_reconciles_the_durable_row_before_starting_a_pod(m
     assert await advance(running) == (1, None)
     assert row.ready and row.observed_image == IMAGE_B
     assert json.loads(row.custody_observation)["store_creation"] == {"pending": False}
+
+
+# --- A named cell moves on the image it runs ------------------------------------------------------------------
+
+
+def running(cell_id: str = CELL, **overrides) -> CellRow:
+    fields = dict(cell_id=cell_id, tenant_id="00000000-0000-0000-0000-000000000001", storage_gib=10,
+                  rollout_priority=1, desired_state="running", desired_image=None, generation=1,
+                  observed_image=IMAGE_A, observed_state="running", ready=True)
+    return CellRow(**{**fields, **overrides})
+
+
+SERVING = ClusterObservation(statefulset_exists=True, statefulset_image=IMAGE_A, statefulset_replicas=1, pod_ready=True)
+
+
+def moves(*, rows=None, observations=None, rollout=None, named=(CELL,), busy=False, due=frozenset({CELL, OTHER}), **kwargs):
+    rows = rows or [running(), running(OTHER)]
+    observations = {row.cell_id: SERVING for row in rows} | (observations or {})
+    return select_store_moves(rows, observations, rollout or RolloutRow(), named, now=NOW, busy=busy, due=due, **kwargs)
+
+
+def test_named_cells_move_in_the_named_order_without_an_image_change() -> None:
+    assert moves(named=(OTHER, CELL)) == [OTHER, CELL]
+    assert moves(named=()) == []
+
+
+@pytest.mark.parametrize("blocked", [
+    {"due": frozenset()}, {"due": None}, {"busy": True}, {"rollout": RolloutRow(paused=True)},
+    {"refused": frozenset({CELL})}, {"exporting": frozenset({CELL})},
+    {"rows": [running(ready=False)]}, {"rows": [running(desired_state="stopped")]},
+    {"observations": {CELL: dataclasses.replace(SERVING, statefulset_hold_kind="backup")}},
+    {"observations": {CELL: dataclasses.replace(SERVING, statefulset_backup_retry_after=NOW + timedelta(minutes=1))}},
+])
+def test_a_move_waits_for_its_quiet_hour_and_for_every_other_hold(blocked) -> None:
+    """Defect: a move takes a cell away while its owner works, beside another update, or in a paused rollout."""
+    assert moves(**blocked) == []
+
+
+def test_a_move_hold_targets_the_image_the_cell_runs() -> None:
+    start = decide(running(), RolloutRow(last_good_image=IMAGE_A), SERVING, now=NOW, cell_image=IMAGE_B,
+                   start_upgrade=True, store_move=True, config=CONFIG, store_migration="migrate")
+    assert (start.hold_kind, start.previous_image, start.upgrade_target, start.store_migration) == (
+        "upgrade", IMAGE_A, IMAGE_A, "migrate")
+
+
+def test_a_move_hold_applies_the_key_on_the_same_image_and_ends_there() -> None:
+    hold = dict(statefulset_upgrade_target=IMAGE_A)
+    recorded = step(restic_hold(**hold, backup_job_succeeded=True, backup_job_snapshot_id=POINT,
+                                backup_job_retention="restore-point"))
+    assert recorded.replicas == 0 and secret_data(rendered(recorded))["store-migration"] == f"migrate:{POINT}"
+    applied = step(restic_hold(**hold, statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT))
+    assert (applied.replicas, applied.image, applied.store_migration) == (1, IMAGE_A, "migrate")
+    done = step(restic_hold(**hold, statefulset_pre_upgrade_snapshot=POINT, statefulset_store_restore_point=POINT,
+                            statefulset_replicas=1, statefulset_target_applied_at=NOW, pod_exists=True, pod_ready=True))
+    assert (done.hold_kind, done.replicas, done.image) == (None, 1, IMAGE_A)
+    assert "store-migration" not in secret_data(rendered(done))
+
+
+def test_a_move_that_misses_its_deadline_restores_the_files_on_the_same_image() -> None:
+    late = restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_pre_upgrade_snapshot=POINT,
+                       statefulset_store_restore_point=POINT, statefulset_replicas=1, pod_exists=True,
+                       statefulset_target_applied_at=NOW - CONFIG.upgrade_ready_deadline - timedelta(minutes=1))
+    missed = step(late)
+    assert (missed.hold_kind, missed.pre_upgrade_snapshot, missed.previous_image) == ("restore", POINT, IMAGE_A)
+    assert missed.rollout_updates["paused"] is True
+
+
+def test_a_move_without_a_restore_point_ends_and_backs_off() -> None:
+    """Defect: a move whose safety copy failed restarts the cell for nothing, again and again in one window."""
+    failed = step(restic_hold(statefulset_upgrade_target=IMAGE_A, backup_job_failed=True,
+                              backup_job_retention="restore-point"))
+    assert failed.store_migration is None and failed.replicas == 0
+    ended = step(restic_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_migration=None))
+    assert (ended.hold_kind, ended.replicas, ended.image) == (None, 1, IMAGE_A)
+    assert ended.backup_retry_after > NOW and ended.rollout_updates == {}
+
+
+def test_a_local_move_without_a_restore_point_never_applies_and_removes_its_snapshot() -> None:
+    dropped = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, backup_job_failed=True,
+                                    backup_job_retention="restore-point", clone_exists=True, clone_bound=True))
+    assert (dropped.replicas, dropped.store_migration, dropped.target_applied_at) == (0, None, None)
+    cleaning = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_migration=None,
+                                     clone_exists=True))
+    assert cleaning.delete_snapshot_backup and cleaning.replicas == 0
+    ended = local_step(local_hold(statefulset_upgrade_target=IMAGE_A, statefulset_store_migration=None,
+                                  snapshot_exists=False, clone_exists=False))
+    assert (ended.hold_kind, ended.replicas) == (None, 1) and ended.backup_retry_after > NOW
+
+
+def test_the_row_says_how_far_a_named_cells_move_is_and_keeps_it_across_a_restart() -> None:
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    memory = reconcile.LoopMemory()
+
+    def record(observation, previous, state=None, *, at=NOW, config=config):
+        if state is not None:
+            memory.vault_store_states[CELL] = state
+        return reconcile._store_move_record(running(), observation, previous, config, memory, at)
+
+    listed = record(SERVING, None, ("file", "none"))
+    assert listed == {"state": "listed", "at": NOW.isoformat()}
+    later = NOW + timedelta(hours=1)
+    moving = record(restic_hold(), listed, at=later)
+    assert moving == {"state": "moving", "at": later.isoformat()}
+    assert record(SERVING, moving) == moving, "a read from before the move must not end it"
+    assert record(SERVING, moving, ("store", "CELL_STORE_MIGRATED"))["state"] == "moved"
+    assert record(SERVING, moving, ("file", "CELL_STORE_MIGRATED"))["state"] == "failed"
+    assert record(SERVING, moving, ("file", "CELL_STORE_SPACE_SHORT"))["state"] == "failed"
+    assert record(SERVING, moving, ("unknown", "unknown"))["state"] == "unclear"
+    memory.vault_store_states.clear()
+    done = {"state": "moved", "at": NOW.isoformat()}
+    assert record(SERVING, done, config=_cluster_config()) == done
+    assert record(SERVING, None, config=_cluster_config()) is None
+
+
+async def test_a_named_cell_moves_in_its_window_while_an_image_update_waits(cell_db: CellDatabase) -> None:
+    """The whole pass: no image changes, the hold starts with its action, and another cell's due update waits."""
+    await _seed_cell(cell_db, CELL, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster, secrets, provider = FakeClusterGateway(), _secrets_config(), FakeHetznerVolumeProvider()
+    config = dataclasses.replace(_cluster_config(), store_migration_cell_ids=(CELL,))
+    window = WindowConfig(enabled=True, lookback_days=7, min_coverage=0.5, default_hour_start=2, default_hour_end=5,
+                          idle_minutes=15, force_minutes=15)
+
+    memory = reconcile.LoopMemory()
+
+    async def run(now, **changes) -> None:
+        await reconcile.reconcile_once(connection, cluster, provider, secrets, config, now=now, memory=memory,
+                                       config=ReconcileConfig(upgrade_window=window))
+        cluster.observations[CELL] = _observed_from_applied(cluster, CELL, ready_pod_ip="10.42.0.9", **changes)
+
+    try:
+        await run(NOW)
+        cluster.readiness[CELL] = readiness("file")
+        await run(NOW + timedelta(seconds=5), statefulset_upgrade_window="3 default")
+        cluster.observations[CELL] = dataclasses.replace(cluster.observations[CELL], statefulset_upgrade_window="3 default")
+        owner = await asyncpg.connect(cell_db.dsn(role="substrate_owner"))
+        try:
+            await owner.execute("UPDATE exomem_cloud_cells SET last_backup_at = $1 WHERE cell_id = $2", NOW, CELL)
+        finally:
+            await owner.close()
+        await run(NOW + timedelta(seconds=10), statefulset_upgrade_window="3 default")
+        annotations, _, _ = applied_state(cluster)
+        assert STORE_MIGRATION_ANNOTATION not in annotations, "the move started outside the cell's window"
+
+        night = NOW.replace(hour=3, minute=50)
+        await run(night, statefulset_upgrade_window="3 default")
+        annotations, secret, _ = applied_state(cluster)
+        assert annotations[STORE_MIGRATION_ANNOTATION] == "migrate" and "store-migration" not in secret
+        image = cluster.applied[(namespace_name(CELL), "StatefulSet", "cell")]["spec"]["template"]["spec"]["containers"][0]["image"]
+        assert image == cluster.observations[CELL].statefulset_image
+    finally:
+        await connection.close()

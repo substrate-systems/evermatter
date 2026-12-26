@@ -157,6 +157,30 @@ def vault_store_state(body: bytes) -> tuple[str, str]:
     return mode, outcome
 
 
+def store_attempt_undone(mode: str, outcome: str) -> bool:
+    """Whether a restore put back the mode that the last successful attempt left, so that attempt failed."""
+    return ((outcome == "CELL_STORE_MIGRATED" and mode == VAULT_MODE_FILE)
+            or (outcome == "CELL_STORE_ROLLED_BACK" and mode == VAULT_MODE_STORE))
+
+
+STORE_SETTLED = (VAULT_NO_OUTCOME, "CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BACK",
+                 "CELL_STORE_ALREADY_STORE", "CELL_STORE_ALREADY_FILE")
+#: How far the move of a named cell is, for the operator who names the next one. A closed set this module writes.
+MOVE_LISTED, MOVE_RUNNING, MOVE_DONE = "listed", "moving", "moved"
+MOVE_FAILED, MOVE_UNCLEAR = "failed", "unclear"
+
+
+def store_move_state(mode: str, outcome: str) -> str:
+    """The state of a named cell outside a hold, from its readiness: the store says `moved`, whatever led there."""
+    if mode == VAULT_MODE_STORE and outcome != VAULT_UNKNOWN:
+        return MOVE_DONE
+    if mode != VAULT_MODE_FILE or outcome == VAULT_UNKNOWN:
+        return MOVE_UNCLEAR
+    if outcome in STORE_SETTLED and not store_attempt_undone(mode, outcome):
+        return MOVE_LISTED
+    return MOVE_FAILED
+
+
 def store_attempt_allowed(body: bytes, outcome: str, retry: str | None) -> bool:
     """Only the failure the operator named may buy a fresh restore point.
 
@@ -165,8 +189,7 @@ def store_attempt_allowed(body: bytes, outcome: str, retry: str | None) -> bool:
     """
     if outcome == VAULT_UNKNOWN:
         return False
-    if outcome in (VAULT_NO_OUTCOME, "CELL_STORE_MIGRATED", "CELL_STORE_ROLLED_BACK",
-                   "CELL_STORE_ALREADY_STORE", "CELL_STORE_ALREADY_FILE"):
+    if outcome in STORE_SETTLED and not store_attempt_undone(vault_store_state(body)[0], outcome):
         return retry is None
     block = (_payload(body) or {}).get(VAULT_STORE_BLOCK)
     return retry is not None and isinstance(block, dict) and block.get("retry_after") == retry

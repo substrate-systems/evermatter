@@ -235,6 +235,7 @@ def decide(
     crossing: bool = False,
     canary: bool = False,
     store_migration: str | None = None,
+    store_move: bool = False,
 ) -> Decision:
     """`refusal_parked` is reconcile.py's in-memory refusal park (D4): the
     row's last apply was refused for its current generation, render digest
@@ -242,7 +243,8 @@ def decide(
     cell's upgrade attempt moves it across a one-way `cell` barrier
     (automate-cloud-releases D3), so a readiness miss holds instead of restoring.
     `canary` says that the row is the owner's cell, which goes first in a rollout.
-    `store_migration` is the action that an upgrade hold starting this pass pins (hosted-tenant-cell)."""
+    `store_migration` is the action that an upgrade hold starting this pass pins (hosted-tenant-cell).
+    `store_move` says that this hold starts for that action alone, so its target is the image the cell runs."""
 
     if _identity_conflict(row, observation, storage):
         return Decision(
@@ -336,7 +338,7 @@ def decide(
         elif already_served and start_backup:
             decision = _start_backup(row, observation, now)
         elif start_upgrade:
-            decision = _start_upgrade(row, observation, now, cell_image, store_migration)
+            decision = _start_upgrade(row, observation, now, cell_image, store_migration, store_move)
         else:
             decision = _routine_converge(
                 row, rollout, observation, now, cell_image, read_only, config, changes_live, refusal_parked
@@ -620,7 +622,7 @@ def _decide_stopped(
 
 def _start_upgrade(
     row: CellRow, observation: ClusterObservation, now: datetime, cell_image: str | None,
-    store_migration: str | None = None,
+    store_migration: str | None = None, store_move: bool = False,
 ) -> Decision:
     # D6 step 1: scale to 0 unconditionally to prepare for the pre-upgrade
     # backup, whatever the desired state -- unlike every later step in the
@@ -637,7 +639,7 @@ def _start_upgrade(
         hold_kind="upgrade",
         hold_started_at=now,
         previous_image=previous,
-        upgrade_target=target_image(row, cell_image),
+        upgrade_target=previous if store_move else target_image(row, cell_image),
         # hosted-tenant-cell: admission is pinned here, so a configuration change during the hold changes nothing.
         store_migration=store_migration,
         row_updates={
@@ -808,6 +810,20 @@ def _continue_upgrade(
     if (rollout.paused and observation.statefulset_target_applied_at is None) or target is None:
         return end_attempt(
             error_code=None,
+            delete_backup_job=True,
+            pause=False,
+        )
+
+    # hosted-tenant-cell: a hold whose target is the image the cell ran exists only for its store action. When that
+    # action was dropped, because the restore point could not be taken, nothing is left to do: the cell restarts as
+    # it was, and the backup backoff keeps the next try out of the same window.
+    if (target == previous_image and observation.statefulset_target_applied_at is None
+            and observation.statefulset_store_migration is None):
+        retry_after, retry_minutes = _next_backup_backoff(observation, now, config)
+        return end_attempt(
+            error_code=BACKUP_FAILED,
+            backup_retry_after=retry_after,
+            backup_retry_minutes=retry_minutes,
             delete_backup_job=True,
             pause=False,
         )
@@ -1092,6 +1108,9 @@ def _continue_upgrade_local(
             if not backup_done:
                 # hosted-tenant-cell: an admitted hold's target waits for the clone's restore-point backup.
                 return step({"observed_state": "stopping"}, replicas=0, image=previous_image, **backup_steps)
+            if target == previous_image:
+                # A hold for the store action alone ends instead; the next pass sees the dropped action.
+                return step({"observed_state": "stopping"}, replicas=0, image=previous_image, store_migration=None)
             # That backup failed or ran out of time: the target applies without the key and keeps file mode.
             admission = {"store_migration": None}
         elif admitted and observation.statefulset_store_restore_point is None:

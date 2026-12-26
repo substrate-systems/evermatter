@@ -107,9 +107,12 @@ def read_record(vault_root: Path) -> dict:
     return record
 
 
-def _retry_after(record: dict) -> str | None:
+def _retry_after(record: dict, vault_root: Path) -> str | None:
+    """The reference that a new attempt must name, or None when a listed cell may simply start one."""
     # Expose an attempt reference to the operator without publishing the restic snapshot id on readiness.
-    if not record["attempts"] or record["last"] in (MIGRATED, ROLLED_BACK, ALREADY_STORE, ALREADY_FILE):
+    if not record["attempts"]:
+        return None
+    if record["last"] in (MIGRATED, ROLLED_BACK, ALREADY_STORE, ALREADY_FILE) and not _undone(record, vault_root):
         return None
     return hashlib.sha256(("cell-store-retry:" + record["attempts"][-1]["id"]).encode("ascii")).hexdigest()
 
@@ -141,6 +144,18 @@ def _attempt(record: dict, key: Key, outcome: str) -> None:
     record["last"] = outcome
 
 
+def _undone(record: dict, vault_root: Path) -> bool:
+    """Whether a restore put back the mode that the last successful attempt left: the cell moved, did not become
+    ready in time and was restored. That attempt failed, whatever its own code says."""
+    from .vault_store import mode
+
+    try:
+        active = mode.store_mode_active(vault_root)
+    except Exception:  # noqa: BLE001 - an unreadable mode proves no undo; readiness reports it as unknown
+        return False
+    return (record["last"] == MIGRATED and not active) or (record["last"] == ROLLED_BACK and active)
+
+
 def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     """Settle an interrupted attempt, then act on ``key`` once per id; returns the last outcome code.
 
@@ -161,13 +176,13 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         return record["last"]
     parsed = parse_key(key)
     if parsed is None:
-        if _retry_after(record):
+        if _retry_after(record, vault_root):
             return record["last"]
         if record["last"] != KEY_INVALID:
             record["last"] = KEY_INVALID
             _write_record(vault_root, record)
         return KEY_INVALID
-    if parsed.id in record["consumed"] or parsed.retry_after != _retry_after(record):
+    if parsed.id in record["consumed"] or parsed.retry_after != _retry_after(record, vault_root):
         return record["last"]
     record["consumed"] = [*record["consumed"], parsed.id]
     _attempt(record, parsed, STARTED)
@@ -279,7 +294,7 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     except RecordUnreadable:
         return {"mode": current, "last_outcome": UNKNOWN}
     block = {"mode": current, "last_outcome": record["last"]}
-    if retry := _retry_after(record):
+    if retry := _retry_after(record, vault_root):
         block["retry_after"] = retry
     return block
 

@@ -210,7 +210,9 @@ cellctl:
   facesHostedCellIds: []
   # Store migration admission (hosted-tenant-cell). Each upgrade hold pins it at its start: an admitted cell
   # whose readiness reports file mode migrates in that hold's cell-init, behind a tagged restore point.
-  # None of these values restarts a cell. The canary cells, e.g. ["<cell id>"]:
+  # A named cell moves in its own upgrade window on the image it runs, one cell at a time in this order, and no
+  # upgrade starts meanwhile. The database row's custody_observation.store_move says listed, moving, moved, failed
+  # or unclear. With upgrade windows off, a cell moves only when an image update restarts it. E.g. ["<cell id>"]:
   storeMigrationCellIds: []
   # Check the store in each backup and restore on images that support the check.
   storeBackupChecks: false
@@ -225,7 +227,7 @@ cellctl:
   storeMigrationRetryAfter: {}
   # Keep the fleet default off. Only named cells can change mode.
   storeMigrationFleetDefault: false
-  # Cells to roll back to file mode in their next upgrade hold. A listed cell never migrates while listed.
+  # Cells to roll back to file mode, started as above. A listed cell never migrates while listed.
   storeMigrationRollbackCellIds: []
   # Qualified values are operator supplied only after shared-worker acceptance.
   sharedWorker:

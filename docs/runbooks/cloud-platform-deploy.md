@@ -1438,6 +1438,40 @@ Expected result: step 7 prints only `main`.
 To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The workflow then prints
 `cloud-deploy: CLOUD_DEPLOY_NOT_CONFIGURED` and sets nothing.
 
+### Move named cells into the vault store
+
+A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,
+in the order of the list, each in its own upgrade window. No image update starts while a move runs.
+
+1. Check that the cell's image holds `VAULT_STORE_CLOUD_V1`. An older image records `CELL_STORE_NOT_RELEASED`, which counts
+   as a failed attempt.
+2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
+   restarts it.
+3. In the private values, add the cell to `cellctl.storeMigrationCellIds`. Give its page count and time budget in
+   `cellctl.storeMigrationEstimates`, so that the readiness deadline allows for the move.
+4. Upgrade the release. The change restarts cellctl and no cell.
+5. Read each named cell's state and the time of its last change:
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, custody_observation::jsonb -> 'store_move' AS store_move FROM exomem_cloud_cells WHERE custody_observation::jsonb ? 'store_move'"
+   ```
+
+| State | Meaning | Step |
+|---|---|---|
+| `listed` | The cell serves files and waits for its window | None |
+| `moving` | The cell's hold runs: restore point, move, start | None. `cloud-rollout-held` alerts when it takes too long |
+| `moved` | The cell serves the store | Remove it from the list when you want. The state stays |
+| `failed` | The cell serves files, or a rollback left it in the store | Follow the steps below |
+| `unclear` | Readiness gives no mode or no outcome | Read the cell's log. No attempt starts |
+
+A failed move starts no second attempt. When the cell missed its readiness deadline, the rollout is paused too: follow
+"Read and clear a paused rollout". Then find the cause in `vault_store.last_outcome` of the cell's readiness answer and
+repair it. To permit one more attempt, map the cell to the answer's `vault_store.retry_after` in
+`cellctl.storeMigrationRetryAfter` and upgrade the release. Remove that entry after the attempt.
+
+To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
+rollback runs in the same way as a move.
+
 ### Read and clear a paused rollout
 
 Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for these steps only.

@@ -89,6 +89,20 @@ def should_attempt_upgrade(
     refused: bool = False,
     exporting: bool = False,
 ) -> bool:
+    return (_may_start(row, rollout, observation, now=now, refused=refused, exporting=exporting)
+            and _is_candidate(row, observation, cell_image))
+
+
+def _may_start(
+    row: CellRow,
+    rollout: RolloutRow,
+    observation: ClusterObservation,
+    *,
+    now: datetime,
+    refused: bool,
+    exporting: bool,
+) -> bool:
+    """Whether an upgrade hold may start on this cell now, whatever its target."""
     if rollout.paused:
         return False
     # An export's transfer Jobs run the image its pause ran, and the deploy tier admits no other image for
@@ -107,9 +121,7 @@ def should_attempt_upgrade(
         return False
     # D6: not inside a backup backoff.
     retry_after = observation.statefulset_backup_retry_after
-    if retry_after is not None and retry_after > now:
-        return False
-    return _is_candidate(row, observation, cell_image)
+    return retry_after is None or retry_after <= now
 
 
 def select_upgrade_candidates(
@@ -176,6 +188,35 @@ def select_upgrade_candidates(
             counts[node] = counts.get(node, 0) + 1
             chosen.add(row.cell_id)
     return chosen
+
+
+def select_store_moves(
+    rows: list[CellRow],
+    observations: dict[str, ClusterObservation],
+    rollout: RolloutRow,
+    named: tuple[str, ...],
+    *,
+    now: datetime,
+    busy: bool,
+    refused: frozenset[str] = frozenset(),
+    due: frozenset[str] | None = None,
+    exporting: frozenset[str] = frozenset(),
+) -> list[str]:
+    """hosted-tenant-cell: the named cells that may start their store move on the image they run, in the order the
+    operator named them. The caller starts at most one. A move starts only while the cell is due in its own upgrade
+    window, so with windows off none starts, and never beside another cell's hold or while the rollout is paused."""
+
+    if busy or rollout.paused or not due:
+        return []
+    by_id = {row.cell_id: row for row in rows}
+    return [
+        cell_id for cell_id in named
+        if cell_id in due and (row := by_id.get(cell_id)) is not None
+        and row.desired_state in ("running", "read_only")
+        and current_image(row, observations[cell_id]) is not None
+        and _may_start(row, rollout, observations[cell_id], now=now, refused=cell_id in refused,
+                       exporting=cell_id in exporting)
+    ]
 
 
 def owner_cell(rows: list[CellRow]) -> CellRow:
