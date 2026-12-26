@@ -208,7 +208,7 @@ def _named_path(root: Path, value: str) -> str:
     try:
         # A Source often shares its title with the note compiled from it; the Source is the one a correction means.
         named = page_names.resolve_page(
-            root, value, prefer=lambda path: vault.in_append_only_tree(path) is not None, field="supersedes",
+            root, value, prefer=page_names.prefer_source, field="supersedes",
         )
     except ValueError:
         # A name that matches several pages raises `AmbiguousTitle`, an OpError, and keeps its candidate list.

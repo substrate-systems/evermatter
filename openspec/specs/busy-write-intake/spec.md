@@ -104,6 +104,27 @@ One drainer in the serving process SHALL apply queued saves in acceptance order,
 - **THEN** the call returns its queued receipt without waiting the intake wait
 - **AND** the save is applied after the earlier ones
 
+### Requirement: A queued save keeps its page identity
+
+The intake SHALL keep the caller's arguments and separately record the readable identity of each page field it can resolve within a bounded read, without a vault scan or store-thread wait. A replay SHALL resolve each bound field as the same caller within the write boundary. If the identity differs or cannot be seen, the replay SHALL refuse before writing and retain the original input. Legacy rows and fields whose identity was unknown at intake SHALL use ordinary replay.
+
+#### Scenario: Another page takes the name of the intended page
+
+- **WHEN** a queued save names a page and another page takes that name before replay
+- **THEN** the save is refused with its unchanged input and a request to name the intended page by its memory reference
+- **AND** the refusal identifies neither page and the save writes nothing
+
+#### Scenario: The name still leads to the intended page after it moves
+
+- **WHEN** a queued save names a page that moves before replay
+- **AND** the name still leads to the same memory reference
+- **THEN** the save runs on the moved page
+
+#### Scenario: The name leads to a page the caller may not see
+
+- **WHEN** a bound name leads only to a withheld page at replay
+- **THEN** the refusal is the same as when the name leads nowhere
+
 ### Requirement: A replay commits at most once
 
 The drainer SHALL replay each save under its own durable replay identity, so a commit made before a process stop is not written again. Before a replay writes its first canonical byte, the service SHALL record durably that the replay reached its commit; when that record cannot be written, the replay SHALL be refused with nothing committed and retried. A replay that stopped before it reached its commit SHALL be replayed under a fresh identity, so a dead attempt never leaves a save stuck.

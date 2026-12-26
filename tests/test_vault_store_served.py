@@ -6639,3 +6639,55 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+def test_queued_edit_refuses_a_reused_path_in_store_mode(stored, monkeypatch):
+    from test_write_intake import _Hold
+    from test_write_intake_page_identity import (
+        _EDIT,
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _TITLE,
+        _note,
+        _terminal,
+    )
+
+    from evermatter import write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+
+    def draft(title, identity):
+        return _note(title, identity).replace("type: insight\n", "type: insight\nstatus: draft\n").encode()
+
+    moved = draft("Fern watering", _FIRST_ID)
+    replacement = draft(_TITLE, _SECOND_ID)
+    claim = write_intake._claim_head
+    resume = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: claim(root) if resume.is_set() else 0.05)
+
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(_PAGE, draft(_TITLE, _FIRST_ID)),))
+        write_intake.start(stored)
+        try:
+            with monkeypatch.context() as held:
+                held.setattr(get_manager(), "_mutation_timeout_seconds", 0.15)
+                with _Hold(get_manager(), stored):
+                    arguments = {**_EDIT, "path": _PAGE}
+                    reply = call(stored, "edit_memory", **arguments, idempotency_key="queued-fern")
+                    queued = reply["queued_write"]
+                    assert queued["status"] == "accepted"
+            commit(stored, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, moved)))
+            resume.set()
+            row = _terminal(stored, queued["ref"])
+            assert row["state"] == "failed", row
+            assert row["error"]["code"] == "QUEUED_PAGE_CHANGED", row
+            assert row["arguments"]["path"] == _PAGE
+            with read.snapshot(stored) as view:
+                assert view.page(_PAGE).body == replacement
+                assert view.page(_MOVED).body == moved
+        finally:
+            write_intake.stop(stored)
