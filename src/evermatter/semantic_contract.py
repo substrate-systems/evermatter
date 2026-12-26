@@ -1333,8 +1333,8 @@ class SemanticCorpusContext:
     resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
     #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
-    #: Which page authors each fact of `relation_facts`, by identity, made on the first page that a restricted writer judges.
-    fact_authors: dict[str, str] = field(default_factory=dict, init=False, repr=False, compare=False)
+    #: The facts of `relation_facts` by identity, made on the first page that a restricted writer judges.
+    facts_by_identity: dict[str, RelationFact] = field(default_factory=dict, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -7385,9 +7385,13 @@ def _derive_relation_facts(
     target_states: Mapping[str, SemanticPageState] | None = None,
     complete_authored_effects: bool = False,
     visible: Callable[[str], bool] | None = None,
+    only_targets: Mapping[str, Collection[str]] | None = None,
 ) -> tuple[RelationFact, ...]:
     """With `visible`, the targets of `states` resolve only over the pages it admits (a writer's own view, see
     `vault.writer_link_visibility`); without it they resolve over all.
+
+    A page that `only_targets` names gives only its relations with one of those targets as written. Relations that are
+    counted as repeats of each other have the same target, so each fact keeps its identity.
     """
     resolved_states = target_states if target_states is not None else states
     raw_facts: list[dict[str, Any]] = []
@@ -7453,6 +7457,11 @@ def _derive_relation_facts(
                         "reverse": False,
                     }
                 )
+    if only_targets:
+        raw_facts = [
+            row for row in raw_facts
+            if (targets := only_targets.get(row["authored"].path)) is None or str(row["raw_target"]) in targets
+        ]
     return _relation_facts_from_rows(root, raw_facts, resolver, registry, resolved_states, visible)
 
 
@@ -7925,8 +7934,8 @@ def is_relation_review_current(
     )
 
 
-def _possible_link_authors(page: SemanticPageState, corpus: SemanticCorpusContext) -> set[str]:
-    """Every page with a relation that reaches `page`, or that would if other pages were absent."""
+def _possible_links(page: SemanticPageState, corpus: SemanticCorpusContext) -> dict[str, set[str]]:
+    """The targets as written of each relation that reaches `page`, or that would if other pages were absent, by author."""
     from . import prior_claims as claims_module
 
     root = corpus.vault_root
@@ -7934,12 +7943,16 @@ def _possible_link_authors(page: SemanticPageState, corpus: SemanticCorpusContex
     keys = _resolver_dependency_keys(root, {page.path: page.title}) | _resolver_dependency_keys(
         root, {prior.removesuffix(".md") + ".md": "" for prior in claims.priors_of(page.path)}
     )
-    if not corpus.fact_authors:
-        corpus.fact_authors.update((fact.identity, fact.authored_path) for fact in corpus.relation_facts)
-    reaching = (*corpus.outbound.get(page.path, ()), *corpus.inbound.get(page.path, ()))
-    return {fact.authored_path for fact in reaching} | {
-        corpus.fact_authors[identity] for key in keys for identity in corpus.raw_target_dependencies.get(key, ())
-    }
+    if not corpus.facts_by_identity:
+        corpus.facts_by_identity.update((fact.identity, fact) for fact in corpus.relation_facts)
+    reaching = [*corpus.outbound.get(page.path, ()), *corpus.inbound.get(page.path, ())]
+    reaching.extend(
+        corpus.facts_by_identity[identity] for key in keys for identity in corpus.raw_target_dependencies.get(key, ())
+    )
+    links: dict[str, set[str]] = {}
+    for fact in reaching:
+        links.setdefault(fact.authored_path, set()).add(fact.raw_target)
+    return links
 
 
 def relations_in_view(
@@ -7995,7 +8008,9 @@ def writer_view_relations(
     else:
         facts = _stored_facts_in_view(corpus, visible)
         if judged:
-            authors = sorted(path for path in _possible_link_authors(page, corpus) - {page.path} if visible(path))
+            links = _possible_links(page, corpus)
+            links.pop(page.path, None)
+            authors = sorted(filter(visible, links))
             facts += _derive_relation_facts(
                 corpus.vault_root,
                 {page.path: page, **{path: corpus.pages[path] for path in authors}},
@@ -8003,6 +8018,7 @@ def writer_view_relations(
                 corpus.registry,
                 target_states=corpus.pages,
                 visible=visible,
+                only_targets=links,
             )
     outbound = tuple(fact for fact in facts if fact.logical_source_path == page.path)
     inbound = tuple(fact for fact in facts if fact.logical_target_path == page.path)
