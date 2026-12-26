@@ -63,9 +63,7 @@ A file that exists and cannot be opened, a link whose target is gone included, S
 - **THEN** every page is excluded, and the owner's refusals say why
 
 ### Requirement: A tool adds to the access file and a person opens a folder
-Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. It SHALL refuse a new text that has a fault, that is longer than 64 KiB, that repeats a part by a YAML alias or holds lists far inside each other, or that no longer excludes or protects all that the rules in force exclude and protect. It SHALL refuse to move or delete the file and to put anything else in its place or where its link leads. The refusal SHALL say that a person opens a folder by hand or on the command line, and SHALL quote no entry. The command line SHALL keep every operation on the file.
-
-In a Cloud cell, where the owner has neither way, the system SHALL let the owner's tools save a text that opens a folder, and a refusal there SHALL say so. Every other refusal SHALL stay for the owner of a cell, and every refusal for each other caller.
+Over MCP and REST, the system SHALL let a tool add an entry to `_access.yaml`. It SHALL refuse a new text that has a fault, or that no longer excludes or protects all that the rules in force exclude and protect. It SHALL refuse to move or delete the file and to put anything else in its place or where its link leads. The refusal SHALL say that a person opens a folder by hand or on the command line, and SHALL quote no entry. The command line SHALL keep every operation on the file.
 
 #### Scenario: A tool closes one more folder
 - **WHEN** the owner's assistant saves the file with every entry that it has and a new one under `excluded:`
@@ -83,17 +81,23 @@ In a Cloud cell, where the owner has neither way, the system SHALL let the owner
 - **WHEN** a call moves, deletes or restores the file, or deletes the folder that holds the file that `_access.yaml` links to
 - **THEN** the call is refused, and the file stays where it is
 
+#### Scenario: A person opens a folder
+- **WHEN** a person takes an entry out by hand or on the command line
+- **THEN** the folder is open from the next call
+
+### Requirement: A tool leaves an access file that can be read
+Over MCP and REST, the system SHALL refuse a new text of `_access.yaml` that a later read could not take: one that is longer than 64 KiB, that repeats a part by a YAML alias, or that holds lists far inside each other.
+
 #### Scenario: A tool saves a text that a later read could not take
 - **WHEN** a call saves a text that keeps every entry and adds one with a YAML tag, or that is longer than 64 KiB
 - **THEN** the call is refused, in a Cloud cell too, and the file keeps its bytes
 
+### Requirement: The owner of a Cloud cell opens a folder through their tools
+In a Cloud cell, where the owner has no file to edit by hand and no command line, the system SHALL let the owner's tools save a text that opens a folder, and a refusal there SHALL say so. Every other refusal SHALL stay for the owner of a cell, and every refusal for each other caller.
+
 #### Scenario: The owner of a Cloud cell opens a folder
 - **WHEN** the owner's assistant saves the file without an entry in a Cloud cell
 - **THEN** the folder is open from the next call, while the same text from another caller is refused
-
-#### Scenario: A person opens a folder
-- **WHEN** a person takes an entry out by hand or on the command line
-- **THEN** the folder is open from the next call
 
 ### Requirement: The owner hears that the access file has a fault
 While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, a media reply excepted, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL report the same text as a failure that stops no upgrade or restart. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
