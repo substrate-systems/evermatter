@@ -304,6 +304,8 @@ class StoreChange:
     relationship_change: relationships.Change | None = None
     anchor_landings: tuple[unit_anchors.AnchorLanding, ...] = ()
     supersessions: tuple[canonicity.Supersession, ...] = ()
+    #: The history and operation log that the vocabulary writer sealed with its primary write.
+    registry_audit: frozenset[str] = frozenset()
 
     @property
     def paths(self) -> tuple[str, ...]:
@@ -1066,6 +1068,15 @@ def commit(
         unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
         overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
     overlay = rederive.changes_overlay(writer.root, overlay_paths)
+    proof = None
+    if (overlay and layout_transfer is None and len(change.paths) == len(change.puts)
+            and not (change.refresh or change.relationship_change or change.anchor_landings or change.supersessions
+                     or change.meta_entries or change.meta_removals or change.vacated_folders)):
+        from . import relation_additions
+
+        primary = [put for put in change.puts if put.rel not in change.registry_audit]
+        if len(primary) == 1:
+            proof = relation_additions.prepare(writer.connection, writer.root, primary[0].rel, primary[0].body)
     collections = layout_transfer.collections if layout_transfer is not None else None
     transaction = writer.handle.transaction(
         before_commit=before_move_commit, collection_free=not overlay and collections is None,
@@ -1087,7 +1098,7 @@ def commit(
         newly_occupied = case_check.plan(tx, change) if change.origin is Origin.GOVERNED else None
         # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
         settle = overlay and rederive.changes_rows(
-            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts},
+            tx, writer.root, overlay_paths, {put.rel: put.body for put in change.puts}, proof=proof,
         )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)

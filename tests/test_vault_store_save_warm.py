@@ -9,7 +9,15 @@ import pytest
 from conftest import initialize_vault_state_offline
 from test_vault_store_rederive import READ_ONLY_NOTES, commit_policy, project
 
-from evermatter import edit, find, lexstore, semantic_contract, state_migration, writer_lease
+from evermatter import (
+    edit,
+    find,
+    lexstore,
+    relation_registry,
+    semantic_contract,
+    state_migration,
+    writer_lease,
+)
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, preview, runtime
 from evermatter.collection_store.writer import CollectionWriter
@@ -116,3 +124,40 @@ def test_background_publication_enriches_off_the_writer(store, monkeypatch):
     assert (BETA, False) in calls
     assert semantic_contract.build_corpus_context_with_census(root, writer_preflight=True)[0].pages
     assert not any(on_writer for _, on_writer in calls)
+
+
+def test_a_registry_save_warms_the_next_edit_without_rebuilding_the_corpus(store, monkeypatch):
+    root, writer = store
+    assert semantic_contract.publish_store_corpus(root)
+    semantic_contract.warm_writer_enrichment(root)
+    owner = threading.current_thread()
+    calls = []
+    enrich = semantic_contract.enrich_page_state
+    builds = []
+
+    def counted(path, state, *args, **kwargs):
+        calls.append((state.path, threading.current_thread() is owner))
+        return enrich(path, state, *args, **kwargs)
+
+    def unexpected(*args, **kwargs):
+        builds.append(True)
+        pytest.fail("the registry save required a fresh structural corpus")
+
+    monkeypatch.setattr(semantic_contract, "collect_store_corpus", unexpected)
+    monkeypatch.setattr(semantic_contract, "_build_corpus_context_uncached", unexpected)
+    monkeypatch.setattr(semantic_contract, "enrich_page_state", counted)
+    monkeypatch.setattr(runtime, "request_writer_enrichment",
+                        lambda path: find.schedule_writer_enrichment(path, stop=threading.Event()))
+    relation_registry.save_registry(root, {
+        "schema_version": 1,
+        "extensions": {"journal.quotes": {"description": "Quotes the log.", "parent": "cites"}},
+    })
+    assert find.await_recall_resolver_warm()
+    assert (BETA, False) in calls
+    monkeypatch.setattr(runtime, "on_store_thread", lambda path: threading.current_thread() is owner)
+    edit.edit(root, path=ALPHA, new_body="# Alpha\n\nAdded detail.", why="Add detail")
+    assert b"Added detail." in writer.connection.execute(
+        "SELECT body FROM store_pages WHERE path = ?", (ALPHA,),
+    ).fetchone()[0]
+    assert (BETA, True) not in calls
+    assert not builds
