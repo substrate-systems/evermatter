@@ -160,7 +160,7 @@ def candidates(
     chosen: dict[str, Candidate] = {}
 
     def offer(candidate: Candidate) -> None:
-        if candidate.key not in wanted and candidate.key not in chosen:
+        if candidate.key in in_use and candidate.key not in wanted and candidate.key not in chosen:
             chosen[candidate.key] = candidate
 
     for key, reason in (ties or {}).items():
@@ -171,7 +171,7 @@ def candidates(
             offer(Candidate(key, SPELLING, near))
     for key in sorted(in_use, key=lambda key: (-in_use[key], key))[:MOST_USED]:
         offer(Candidate(key, USE))
-    ordered = sorted(chosen.values(), key=lambda item: (item.source, -in_use.get(item.key, 0), item.key))
+    ordered = sorted(chosen.values(), key=lambda item: (item.source, -in_use[item.key], item.key))
     return ordered[:POOL_CAP]
 
 

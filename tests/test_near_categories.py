@@ -506,6 +506,21 @@ def test_a_search_with_query_text_names_near_categories_without_counts(tmp_path:
     assert "near_categories_not_counted" in reply["diagnostics"]
 
 
+@needs_fts5
+def test_a_tied_category_loses_its_suggestion_when_its_last_statement_is_removed(tmp_path: Path) -> None:
+    from test_category_ties import propose_and_accept
+
+    vault = _goal_vault(tmp_path)
+    propose_and_accept(vault, {"aim-goal": ("related", "aim", "goal")})
+    (vault / "Knowledge Base" / "Notes" / "aims.md").unlink()
+    _refresh(vault)
+
+    reply = _search(vault, query="missing", categories=["goal"])
+
+    assert [entry["category"] for entry in reply["near_categories"]] == ["shop_goal", "rule"]
+    assert "widen_categories" not in reply["user_summary"]
+
+
 def _log_vault(tmp_path: Path) -> Path:
     """The goal vault with an activity log whose dated headings the category parser refuses."""
     vault = _goal_vault(tmp_path)
@@ -796,7 +811,7 @@ def test_the_candidate_pool_never_exceeds_the_shortcut_bound() -> None:
 def test_an_asked_category_is_never_a_candidate_and_ties_come_first() -> None:
     """Catches the asked word suggested back, and an order that breaks when ties join."""
     pool = category_counts.candidates(
-        ["goal"], {"goal": 9, "goal_x": 2, "aim": 7}, ties={"target": "a kind of goal"},
+        ["goal"], {"goal": 9, "goal_x": 2, "aim": 7, "target": 1}, ties={"target": "a kind of goal"},
     )
 
     assert [(candidate.key, candidate.source) for candidate in pool] == [
