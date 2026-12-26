@@ -85,6 +85,10 @@ def searches(service) -> dict:
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
+        "a list of units": ("served", search(service, "", options={"kinds": ["observation"]})),
+        "the first unit of a list": ("served", search(service, "", limit=1, options={"kinds": ["observation"]})),
+        "a list of units, deep": ("deep_paging", search(service, "", options={"kinds": ["observation"]}, deep=True)),
+        "a short list of a category": ("not_ported", search(service, "", options={"categories": ["operating constraint"]})),
         "deep, with its neighbourhood": (
             "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),

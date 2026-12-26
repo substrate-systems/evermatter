@@ -29,6 +29,7 @@ from evermatter import (
     read_door_search,
     read_door_serve,
     read_door_shadow,
+    read_engine_client,
     read_engine_search_state,
     reply_judge,
     source_corrections,
@@ -236,6 +237,22 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
             patch.setattr(read_door_search, "commits", lambda _root, seen=seen: next(seen))
             assert asked()[::2] == ("store_moved", [])
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
+
+
+@pytest.mark.parametrize("fields", [{"more_may_match": True, "continuation": "rp1.a"}, {"more_may_match": False}, {"total": 2}])
+def test_a_deep_search_never_gets_the_pages_of_a_plain_one(ask, vault, search, fields):  # noqa: F811
+    """Catches a deep search that loses the word that more may match: the worker packs the first hits and pages none, so
+    the engine's page of a plain search is no answer to it."""
+    deep = {**QUERY, "deep": True}
+    plain, _ = workers(vault, **QUERY)
+    paths = [hit["path"] for hit in plain["hits"]]
+
+    def asked(reply):
+        return ask("ask_memory", deep, reply, [{"path": path, "whole": False} for path in paths], intents=[logged(paths)])
+
+    assert asked({**plain, **fields})[::2] == ("deep_paging", [])
+    assert asked(plain)[0] == "served", "control: a page that is not full"
+    assert search(reply={**plain, **fields})[0] == "served", "control: the plain search pages"
 
 
 def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
@@ -457,3 +474,22 @@ def test_the_two_logs_of_a_search_agree_but_for_the_scores_each_side_computes():
     assert read_door.mark(scored) == read_door.mark(row) and "vector_score" in scored["top_k"][0]["signals"]
     swapped = {**row, "top_k": row["top_k"][::-1]}
     assert read_door.mark(swapped) != read_door.mark(row)
+
+
+def test_a_unit_is_released_by_the_page_that_it_names():
+    """Catches a unit that leaves although no record names its page, whose log row names none."""
+    def answer(*hits: dict, logged: list, recorded: list) -> read_engine_client.EngineReply:
+        return read_engine_client.EngineReply(
+            status="served", reason=None, reply={"hits": list(hits)}, records=[{"path": path} for path in recorded],
+            intents=[{"kind": "query_log", "top_k": [{"path": path} for path in logged]}])
+
+    unit = {"result_type": "semantic_unit", "parent_path": "Notes/Tide.md"}
+    assert read_door_search.hits(answer(unit, unit, logged=[None, None], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"] * 2
+    assert read_door_search.hits(answer({"title": "Tide"}, logged=["Notes/Tide.md"], recorded=["Notes/Tide.md"])) == ["Notes/Tide.md"]
+    for unrecorded in (
+        answer(unit, logged=[None], recorded=["Notes/Moon.md"]), answer(unit, logged=[None], recorded=[]),
+        answer({"title": "Tide"}, logged=[None], recorded=["Notes/Tide.md"]), answer(unit, logged=[], recorded=["Notes/Tide.md"]),
+    ):
+        with pytest.raises(read_door_search.Pass) as passed:
+            read_door_search.hits(unrecorded)
+        assert passed.value.reason == "unrecorded"

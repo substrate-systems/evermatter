@@ -371,6 +371,25 @@ class _Plan:
     renewal: _Renewal | None = None
 
 
+def owe(vault_root: Path, paths: Sequence[str]) -> None:
+    """Owe new rows for pages whose derived units changed while their bytes stayed the same.
+
+    A stamp proves a page by its bytes alone, so a derivation that reads the same bytes into other units, as
+    a raised category limit does, leaves rows that the stamp still proves. Marking the stamp owed is the
+    drain's own per-page debt: readers withhold those rows and the retry turn embeds the page again. A page
+    with no stamp needs nothing: the drain has not embedded it yet. Call it before the derivation commits,
+    so a kill between the two leaves the debt and at worst one page embedded twice, never a page without it.
+    """
+    from .. import embeddings
+
+    index = embeddings.get_embedding_index(vault_root)
+    if not paths or not index.path.exists():
+        return
+    owed = {rel: stamp._replace(owed=True) for rel, stamp in index.store_stamps(paths).items() if not stamp.owed}
+    if owed:
+        index.record_store_stamps(owed)
+
+
 def needs_vectors(stamp: StoreStamp | None, sha256: str) -> bool:
     """Whether a page whose current stamp would record `sha256` (`_basis`) is owed new rows, given its stamp.
 

@@ -22,7 +22,14 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import planning_values, prominence, sensitivity_classes, serving_vault, vault_skills
+from . import (
+    planning_values,
+    prominence,
+    semantic_language_registry,
+    sensitivity_classes,
+    serving_vault,
+    vault_skills,
+)
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
 from .evidence_title import MAX_TITLE_CHARS
@@ -380,7 +387,7 @@ class SearchMemory(Wire):
         default=None, description="Page metadata filter; read_instructions lists the keys."
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
+        default=None, description="Rare settings: mode, rerank, scope, relations, categories, widen_categories, kinds, list_categories, pending_write_refs."
     )
     deep: bool | None = Field(default=None, description="Also return the matching passages.")
     limit: int | None = None
@@ -551,10 +558,30 @@ def _create_note(wire: dict[str, Any], ctx: Context) -> Translated:
     return "remember", _leaf_call(wire, "fields", ctx, "remember", "create_note", leaf)
 
 
+def category_help() -> str:
+    """The `category` text of the save tools: when to list two keys, then the shipped core categories.
+
+    The keys and each one's `contrast` line come from the shipped category pack, so a pack edit changes
+    this text with no code change. A vault's own categories are named by `schema.inspect`, never here.
+    """
+    listed = ", ".join(
+        f"{key} ({definition.contrast})" if definition.contrast else key
+        for key, definition in semantic_language_registry.core_registry().core_categories.items()
+    )
+    return (
+        "One observation can need several keys. Check each clause, including conditions. "
+        "If it both states something and sets a limit, list the two keys, primary first. "
+        "Choose the best key for each distinct role. Use one key for one role. "
+        f"{listed}. For local keys call schema.inspect for categories."
+    )
+
+
+_CATEGORY_HELP = category_help()
+
+
 class AddObservation(Wire):
     note: Page
-    category: str | list[str] = Field(
-        description="Observation category, such as decision or finding. A list, primary first, files it under each.")
+    category: str | list[str] = Field(description=_CATEGORY_HELP)
     text: str = Field(description=f"The observation, on one line. {LINK_NAMED_IDENTITIES_GUIDANCE}")
     tags: list[str] | None = None
     context: str | None = None
@@ -653,7 +680,10 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
-    category: str | list[str] | None = Field(default=None, description="Omit to keep the categories.")
+    category: str | list[str] | None = Field(
+        default=None,
+        description="Omit to keep categories. Choose keys as add_observation's category says.",
+    )
     text: str | None = None
     context: str | None = None
     links: list[Link] | None = Field(default=None, description="For edit_observation the full list; otherwise links to add.")

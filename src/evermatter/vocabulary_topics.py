@@ -75,10 +75,10 @@ class Register:
 
 
 def _tieable() -> frozenset[str]:
-    """The registries a tie may name: every registered subject except this one."""
+    """The registries a tie may name: every registered subject except a table of ties, this one too."""
     from .vocabulary import registry_specs
 
-    return frozenset(registry_specs()) - {NAME}
+    return frozenset(name for name, spec in registry_specs().items() if not spec.cross_registry) - {NAME}
 
 
 def _tied(entry: registry.Entry) -> tuple[str, str]:

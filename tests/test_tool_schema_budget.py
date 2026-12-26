@@ -200,15 +200,30 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
+# `add_observation.category` lists the shipped core categories from the registry, with the pack's `contrast` line
+# where one exists, and says when to list two keys (name-near-categories-and-list-signals D8): an agent filed a
+# statement that both states something and sets a limit under one key. `edit_note.category` points to it.
+# `search_memory` names `list_categories` among its rare settings (D7). The merged wire is 43,704 bytes. Round the
+# total and the add_observation ceiling up to the next 10 bytes.
+# `search_memory` also names `widen_categories` among its rare settings (relate-signals-and-widen-search D6). The
+# merged wire is 43,722 bytes, and the total is set to it.
+# The pack's `fact` and `constraint` entries gain a `contrast` line that a stated fact with a limit drawn from it
+# lists both keys, fact first (name-near-categories-and-list-signals task 1.2): a capture run filed such a line
+# under one key. The merged wire is 43,884 bytes, and the total and the add_observation ceiling are set to it.
+# Merged with main of 2026-12-24, whose tool wording grew by 6 bytes since the last merge: the merged wire is
+# 43,890 bytes, and the total is set to it.
 # The media link description in `save_source` (ingest-media-links) adds to that: the merged wire is 43,304 bytes
 # and save_source 3,012. Round both up to the next 10 bytes.
+# Merged with main of 2026-12-26, with that link description: the merged wire is 43,934 bytes, and the total is set
+# to it.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-TOTAL_BUDGET = 43_460
+# Merged with that main: the merged wire is 44,088 bytes, and the total is set to it.
+TOTAL_BUDGET = 44_088
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2140,
+    "add_observation": 2690,
     "add_plan_item": 770,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

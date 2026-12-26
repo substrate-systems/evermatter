@@ -6,7 +6,14 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import activation_result, capabilities, mode, working_set_resolve
+from . import (
+    activation_result,
+    capabilities,
+    mode,
+    ranked_paging,
+    unit_listing,
+    working_set_resolve,
+)
 from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
@@ -274,9 +281,21 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
         return activation_result.INDEX_WARMING
     if search:
         hits = packet.get("hits", packet.get("results", packet.get("items")))
-        if not hits:
-            return "search_miss"
-        return "media_view" if any(_viewable(hit) for hit in _shown(hits)) else None
+        # A shown picture or recording leads: showing it is this page's move. A cut page keeps its
+        # next page one call away through `continuation`, which its first line says exists.
+        if hits and any(_viewable(hit) for hit in _shown(hits)):
+            return "media_view"
+        # Otherwise a cut page leads with its paging move: the rest of the answer is one call away.
+        paging = ranked_paging.next_state(packet) or unit_listing.next_state(packet)
+        if paging is not None:
+            return paging
+        offset = packet.get("offset")
+        continued = isinstance(offset, int) and not isinstance(offset, bool) and offset > 0
+        if not hits and continued and (
+            isinstance(packet.get("more_may_match"), bool) or isinstance(packet.get("total"), int)
+        ):
+            return None  # a continued page past the last match: nothing was missed
+        return "search_miss" if not hits else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
@@ -330,11 +349,13 @@ def move(
 
 
 def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
-    command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
+    command = {ranked_paging.MORE_STATE: "search_memory", ranked_paging.NARROW_STATE: "search_memory", unit_listing.CHANGED_STATE: "search_memory", activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
         return _media_view_move(packet)
+    if selected in (ranked_paging.MORE_STATE, ranked_paging.NARROW_STATE, unit_listing.CHANGED_STATE):
+        return _paging_move(selected, packet)
     text = templates(
         capabilities.active_call_text("activate_context", {}),
         capabilities.active_call_text("read_memory", {}),
@@ -406,6 +427,20 @@ def _follow_up(packet: Mapping[str, Any], selected: str, turn: str) -> dict[str,
         else:
             follow_up["args"] = capabilities.active_spell_call("search_memory", {"query": focus or turn})[1]
     return follow_up
+
+
+def _paging_move(selected: str, packet: Mapping[str, Any]) -> dict[str, Any]:
+    """The next page of a cut ranked search, or the advice to narrow it once its deepest pool is used up.
+
+    It names the tool but carries no `args`: the next page takes the search's own arguments, which
+    the reply does not repeat, plus `more`.
+    """
+    call = capabilities.active_call_text("search_memory", {})
+    listed = unit_listing.next_state(packet) is not None
+    text = (unit_listing if listed else ranked_paging).next_say(selected, packet, call)
+    if len(text) > MAX_CHARS:
+        raise ValueError("next-action prose exceeds its protocol bound")
+    return {"state": selected, "say": text, "tool": capabilities.active_spell_call("search_memory", {})[0]}
 
 
 def _media_view_move(packet: Mapping[str, Any]) -> dict[str, Any]:

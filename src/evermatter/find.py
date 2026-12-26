@@ -59,7 +59,9 @@ from . import (
     unit_rows,
     view_lag,
 )
+from . import category_counts as category_counts_module
 from . import ranking_config as _ranking_config
+from . import unit_listing as unit_listing_module
 from .find_types import (
     LENT_FRAME,
     LENT_PATH,
@@ -1820,6 +1822,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    unit_listing: unit_listing_module.UnitListing | None = None,
     released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
@@ -2217,27 +2220,32 @@ def find(
             )
         return key
 
-    filter_plan = structured_filters.compile_filter(
-        filters,
-        shortcuts=structured_filters.FilterShortcuts(
-            types=tuple(types or ()),
-            projects=tuple(projects or ()),
-            tags=tuple(tags or ()),
-            speakers=tuple(speakers or ()),
-            file_types=tuple(file_types or ()),
-            exclude_file_types=tuple(exclude_file_types or ()),
-            categories=tuple(categories or ()),
-            source_kinds=tuple(source_kinds or ()),
-            domains=tuple(domains or ()),
-            kinds=tuple(kinds or ()),
-            updated_after=updated_after,
-            updated_before=updated_before,
-            recency_days=recency_days,
-        ),
-        resolve_category=lambda value: _resolve_language_value(value, namespace="category"),
-        resolve_kind=lambda value: _resolve_language_value(value, namespace="kind"),
-        resolve_dimension=_resolve_dimension_name,
+    shortcuts = structured_filters.FilterShortcuts(
+        types=tuple(types or ()),
+        projects=tuple(projects or ()),
+        tags=tuple(tags or ()),
+        speakers=tuple(speakers or ()),
+        file_types=tuple(file_types or ()),
+        exclude_file_types=tuple(exclude_file_types or ()),
+        categories=tuple(categories or ()),
+        source_kinds=tuple(source_kinds or ()),
+        domains=tuple(domains or ()),
+        kinds=tuple(kinds or ()),
+        updated_after=updated_after,
+        updated_before=updated_before,
+        recency_days=recency_days,
     )
+
+    def compiled(shortcuts: structured_filters.FilterShortcuts) -> structured_filters.FilterPlan:
+        return structured_filters.compile_filter(
+            filters,
+            shortcuts=shortcuts,
+            resolve_category=lambda value: _resolve_language_value(value, namespace="category"),
+            resolve_kind=lambda value: _resolve_language_value(value, namespace="kind"),
+            resolve_dimension=_resolve_dimension_name,
+        )
+
+    filter_plan = compiled(shortcuts)
     # Membership lookups are registry reads; the graph read waits until a cache miss. Indexed
     # proposals precede exact selected membership; file-mode edge dimensions still check the hits.
     requested_plan = filter_plan
@@ -2429,6 +2437,14 @@ def find(
             decision="skipped",
             reason="result_level_unit",
         )
+        # A complete list is exact only when every eligible unit is a hit: a relation, person or
+        # dimension check on the hits, or a grouping, keeps the search's ordinary page.
+        listing = (
+            unit_listing
+            if unit_listing is not None and not relation_active and face_restriction is None
+            and dimension_check is None and not group_keys
+            else None
+        )
         unit_cache_key: tuple | None = None
         if cache_size > 0:
             with _span(timings, "freshness"):
@@ -2457,6 +2473,7 @@ def find(
                 resolved_config,
                 _origin_view(vault_root),
                 source_corrections.silence(vault_root),
+                None if listing is None else listing.cache_key(),
             )
             unit_cache_key = (unit_request_key, unit_fresh)
             with _span(timings, "cache_lookup", source=find_types.SOURCE_CACHE):
@@ -2467,6 +2484,10 @@ def find(
             if cached_units is not None and _current(cached_units[1]):
                 cached_hits = _cached_selection_hits(vault_root, cached_units[0], pending)
                 partial_coverage.extend(cached_units[2])
+                if listing is not None:
+                    listing.restore(cached_units[3])
+                    if (counting := category_counts_module.current()) is not None:
+                        counting.store = cached_units[4]
                 _note_projection_lag()
                 if timings is not None:
                     timings.cache["hit"] = True
@@ -2527,6 +2548,12 @@ def find(
                 prepared_queries=_prepared_queries,
                 parent_reads=unit_reads,
                 _defer_hydration=True,
+                _listing=listing,
+                _count_plan=(
+                    None if listing is None or dimension_lookups is not None
+                    or category_counts_module.current() is None
+                    else lambda key: _withhold_positions(vault_root, compiled(replace(shortcuts, categories=(key,))))
+                ),
             )
         if relation_paths is not None:
             # A unit qualifies through its parent page (per-unit edge anchoring is
@@ -2580,7 +2607,13 @@ def find(
                 and not _budget_yielded() and _publishable()
             ):
                 with _FIND_CACHE_LOCK:
-                    _FIND_CACHE[unit_cache_key] = (copy.deepcopy(verified), _dependency(), tuple(partial_coverage))
+                    counting = category_counts_module.current()
+                    _FIND_CACHE[unit_cache_key] = (
+                        copy.deepcopy(verified), _dependency(), tuple(partial_coverage),
+                        None if listing is None else listing.result(),
+                        # The list's store count, current while the entry is.
+                        None if listing is None or counting is None else counting.store,
+                    )
                     _FIND_CACHE_CHECKPOINTS.pop(unit_cache_key, None)
                     _FIND_CACHE.move_to_end(unit_cache_key)
                     _trim_find_cache(cache_size)
@@ -3521,6 +3554,64 @@ def _eligible_unit_records(
     return eligible
 
 
+def _store_counts(
+    vault_root: Path,
+    plan: structured_filters.FilterPlan,
+    plan_for: Callable[[str], structured_filters.FilterPlan],
+    *,
+    scope: str,
+    freshness: tuple,
+    recall_checkpoint: Any,
+    allowed_parent_paths: set[str] | None,
+    released_parent_paths: set[str] | None,
+) -> category_counts_module.Store | None:
+    """The store count of the request's complete list with other categories, or None when the store cannot
+    count it exactly.
+
+    Each key is the request with its category shortcut set to that key (`plan_for`), counted as the list's
+    own `count_out` counts: its category and kind clauses, the filter columns it needs, the scope, the
+    parents and the released parents. A plan whose filters the store cannot resolve exactly gets no count.
+    """
+    from . import lexstore
+
+    algebra = structured_filters.plan_index_candidates(plan)
+    if algebra.status != "complete":
+        return None
+    filtered = bool(plan.index_dimensions) or algebra.post_filter_required
+    if filtered:
+        eligibility = structured_filters.plan_index_eligibility(plan)
+        if not (eligibility.resolvable and eligibility.exact):
+            return None
+
+    def counts(keys: Sequence[str], keep_counting: Callable[[], bool]) -> dict[str, int] | None:
+        sets: list[tuple[str, tuple | None, Any | None]] = []
+        for key in keys:
+            key_plan = plan_for(key)
+            sets.append((
+                key, structured_filters.plan_index_candidates(key_plan).clauses, key_plan if filtered else None,
+            ))
+        counted: dict[str, int] = {}
+        result = lexstore.search_semantic_units_result(
+            vault_root,
+            "",
+            k=0,
+            scope=scope,
+            freshness=freshness,
+            recall_checkpoint=recall_checkpoint,
+            allowed_parent_paths=allowed_parent_paths,
+            admitted_parent_paths=allowed_parent_paths,
+            released_parent_paths=released_parent_paths,
+            _validate_current=False,
+            clause_counts=sets,
+            counts_out=counted,
+            keep_counting=keep_counting,
+        )
+        # A read that the clock stopped keeps the counts it made; the rest are reported as not counted.
+        return counted if result.readiness.complete or result.readiness.status == "deadline" else None
+
+    return category_counts_module.Store(counts)
+
+
 def _withhold_positions(
     vault_root: Path, plan: structured_filters.FilterPlan
 ) -> structured_filters.FilterPlan:
@@ -4450,11 +4541,18 @@ def _find_semantic_units(
     _candidate_window: _UnitCandidateWindow | None = None,
     _dimension_window: int | None = None,
     _dimension_parents: set[str] | None = None,
+    _listing: unit_listing_module.UnitListing | None = None,
+    _count_plan: Callable[[str], structured_filters.FilterPlan] | None = None,
 ) -> list[SemanticUnitHit]:
     """Rank current, exactly eligible units through lexical and vector lanes.
 
     `page_cap` is the caller's result limit where `limit` is None: it bounds only the pages that stand in
     for a metadata read that the deadline ended.
+
+    With `_listing`, an exact plan in key order (no query, or keyword mode) serves the listing's
+    page instead of the first `limit`: the bounded filter-only read seeks after the listing's
+    cursor and counts the candidates in the store, and a whole-plan read cuts the page after the
+    cursor from its complete list. The listing records the total and the next cursor.
     """
     from . import lexstore
 
@@ -4625,6 +4723,36 @@ def _find_semantic_units(
     )
     bound = window * _DIMENSION_MEMBER_WINDOWS
     exact_eligibility = dnf_clauses is not None or (indexed_dimensions and not pushed_dimensions)
+    # Only an exact plan whose final order is a key can continue from a key: a ranked order
+    # (hybrid or vector) has no stable position and keeps its ordinary page.
+    listing = (
+        _listing
+        if exact_eligibility and mode == "keyword" and limit is not None and max_catalog_candidates is None
+        and _candidate_window is None and _dimension_window is None
+        else None
+    )
+    if listing is not None:
+        listing.observe(unit_listing_module.revision(snapshot.for_scope(scope)))
+        if _count_plan is not None and not query.strip() and (counting := category_counts_module.current()):
+            counting.store = _store_counts(
+                vault_root, plan, _count_plan, scope=scope, freshness=snapshot.for_scope(scope),
+                recall_checkpoint=recall_checkpoint, allowed_parent_paths=allowed_parent_paths,
+                released_parent_paths=released_parent_paths,
+            )
+    # The bounded seek's store count of the list's candidates, and whether its read reached the end.
+    seek_count: int | None = None
+    seek_exhausted = True
+    tier_counts: tuple[int, int, int] | None = None
+    hits_by_ref: dict[str, Any] = {}
+
+    def key_of(record: tuple[Any, Any, int], demoted: bool = False) -> tuple[Any, ...]:
+        # The store row's own order key, which the store's keyset seek compares. A widened list
+        # puts the unit's tier in front, so every exact hit lists before any related one.
+        hit = hits_by_ref[record[1].unit_ref]
+        key = (int(demoted), hit.parent_updated or unit_listing_module.UNDATED, hit.parent_path, hit.source_order)
+        tier = None if listing is None else listing.tier_of(hit.resolved_categories)
+        return key if tier is None else (tier, *key)
+
     if exact_eligibility:
         # Exact eligibility is normal-table metadata only. Hybrid/vector
         # content ranking consumes this finite candidate set independently,
@@ -4638,8 +4766,10 @@ def _find_semantic_units(
             )
             exact_checkpoint = recall_checkpoint
             exact_allow_delta = True if repair is None else repair
+            # Widened lists need their own tier seek. Other lists can reuse the ordinary prefix.
             bounded_filter_only = (
                 not query.strip() and limit is not None
+                and (listing is None or not listing.whole and listing.tiering is None)
                 and (indexed_dimensions or not algebra.post_filter_required)
             )
             if bounded_filter_only:
@@ -4651,11 +4781,15 @@ def _find_semantic_units(
                 # row between reads; offset pagination could skip across that
                 # moving boundary. The common eligible path still opens only
                 # max(8, requested_limit) rows.
-                prefix_size = max(8, requested_limit)
+                # A listing's page starts after its cursor, and one record past the page says
+                # whether more follow; its first read also counts the list's candidates.
+                wanted = requested_limit if listing is None else listing.page_size + 1
+                prefix_size = max(8, wanted)
                 if max_catalog_candidates is not None:
                     prefix_size = min(prefix_size, max_catalog_candidates)
                 indexed = []
                 records = {}
+                counted: list[int] | None = None if listing is None else []
                 while True:
                     catalog_result = lexstore.search_semantic_units_result(
                         vault_root,
@@ -4674,13 +4808,15 @@ def _find_semantic_units(
                         allow_delta=exact_allow_delta,
                         validated=parent_reads.validated if parent_reads else None,
                         _validate_current=False,
+                        after=None if listing is None else listing.seek(),
+                        count_out=None if counted is None or counted else counted,
                     )
                     _set_catalog_timing_profile(timings, catalog_result.readiness)
                     if not catalog_result.readiness.complete:
                         _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                     indexed = list(catalog_result.value or [])
                     records = select(indexed)
-                    if cut or len(records) >= requested_limit or len(indexed) < prefix_size:
+                    if cut or len(records) >= wanted or len(indexed) < prefix_size:
                         break
                     if (
                         max_catalog_candidates is not None
@@ -4694,40 +4830,72 @@ def _find_semantic_units(
                         if max_catalog_candidates is not None
                         else prefix_size * 2
                     )
+                if counted:
+                    seek_count, seek_exhausted = counted[-1], len(indexed) < prefix_size
             else:
                 # Category/kind rows are only the exact seed. Page
                 # predicates and other canonical filters run after
                 # hydration, so limiting this seed before post-evaluation
                 # can false-empty when the first window is ineligible.
-                exact_limit = 2_147_483_647
-                catalog_result = lexstore.search_semantic_units_result(
-                    vault_root,
-                    query,
-                    k=exact_limit,
-                    clauses=dnf_clauses,
-                    filter_plan=plan if indexed_dimensions else None,
-                    scope=scope,
-                    freshness=exact_freshness,
-                    recall_checkpoint=exact_checkpoint,
-                    allowed_parent_paths=allowed_parent_paths,
-                    admitted_parent_paths=allowed_parent_paths,
-                    released_parent_paths=released_parent_paths,
-                    literal_all=mode == "keyword" and bool(query.strip()),
-                    _repair_stale=True,
-                    repair=exact_repair,
-                    allow_delta=exact_allow_delta,
-                    validated=parent_reads.validated if parent_reads else None,
-                    _validate_current=False,
-                )
-                _set_catalog_timing_profile(timings, catalog_result.readiness)
-                if not catalog_result.readiness.complete:
-                    _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
-                indexed = list(catalog_result.value or [])
-                records = (
-                    {}
-                    if mode == "vector"
-                    else select(indexed)
-                )
+                read_plan = plan if indexed_dimensions else None
+                if listing is not None and listing.tiering is not None and algebra.post_filter_required:
+                    # The page filters narrow a widened list in the store, so its bound counts what they leave.
+                    narrowing = structured_filters.plan_index_eligibility(plan)
+                    if narrowing.status == "resolvable" and not (
+                        narrowing.requires_row_keys or narrowing.requires_edge_families
+                    ):
+                        read_plan = plan
+
+                def read_exact(k: int, tier_seek: lexstore.TierSeek | None = None) -> list:
+                    catalog_result = lexstore.search_semantic_units_result(
+                        vault_root,
+                        query,
+                        k=k,
+                        clauses=dnf_clauses,
+                        filter_plan=read_plan,
+                        scope=scope,
+                        freshness=exact_freshness,
+                        recall_checkpoint=exact_checkpoint,
+                        allowed_parent_paths=allowed_parent_paths,
+                        admitted_parent_paths=allowed_parent_paths,
+                        released_parent_paths=released_parent_paths,
+                        literal_all=mode == "keyword" and bool(query.strip()),
+                        _repair_stale=True,
+                        repair=exact_repair,
+                        allow_delta=exact_allow_delta,
+                        validated=parent_reads.validated if parent_reads else None,
+                        _validate_current=False,
+                        tier_seek=tier_seek,
+                    )
+                    _set_catalog_timing_profile(timings, catalog_result.readiness)
+                    if not catalog_result.readiness.complete:
+                        _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
+                    return list(catalog_result.value or [])
+
+                if listing is not None and listing.tiering is not None and not listing.whole:
+                    from .vault_store import read as store_read
+
+                    # The store gives an unfiltered caller no cut. It proves release only for
+                    # owned pages, so the seek must leave any matching file to the exact path.
+                    require_owned = released_parent_paths is None
+                    tier_seek = lexstore.TierSeek(
+                        listing.tiering.asked, listing.cursor, bool(query.strip()) and prefer_active,
+                        require_owned=require_owned,
+                        seek=not algebra.post_filter_required and not indexed_dimensions
+                        and (not require_owned or store_read.caller_unfiltered(vault_root)),
+                    )
+                    indexed = read_exact(listing.page_size + 1, tier_seek)
+                    if tier_seek.counts is not None:
+                        records = select(indexed)
+                        if len(records) == len(indexed):
+                            tier_counts = tier_seek.counts
+                        else:
+                            tier_seek.too_long = sum(tier_seek.counts[:2]) > unit_listing_module.WIDENED_WHOLE_MAX
+                    if tier_counts is None and tier_seek.too_long:
+                        raise unit_listing_module.WidenedListTooLong
+                if tier_counts is None:
+                    indexed = read_exact(2_147_483_647)
+                    records = {} if mode == "vector" else select(indexed)
     elif pushed_dimensions:
         # The store checks each proposed row's dimensions exactly and stops after `window + 1` members
         # or `bound` rejected rows.
@@ -4790,19 +4958,33 @@ def _find_semantic_units(
             else select(indexed)
         )
 
+    if listing is not None:
+        hits_by_ref = {hit.unit_ref: hit for hit in indexed or ()}
+
     if not query.strip():
         if not records:
+            if listing is not None:
+                listing.place([], count=seek_count, exhausted=seek_exhausted, tier_counts=tier_counts)
             return finish([])
-        ordered = sorted(
-            records.values(),
-            key=lambda record: (
-                record[0].updated or "0000-00-00",
-                record[0].rel_path,
-                -record[2],
-            ),
-            reverse=True,
-        )
-        selected = ordered if limit is None else ordered[:limit]
+        if listing is not None:
+            ordered = unit_listing_module.ordered(records.values(), key_of)
+            keys = [key_of(record) for record in ordered]
+            selected = [
+                ordered[index] for index in listing.place(
+                    keys, count=seek_count, exhausted=seek_exhausted, tier_counts=tier_counts,
+                )
+            ]
+        else:
+            ordered = sorted(
+                records.values(),
+                key=lambda record: (
+                    record[0].updated or "0000-00-00",
+                    record[0].rel_path,
+                    -record[2],
+                ),
+                reverse=True,
+            )
+            selected = ordered if limit is None else ordered[:limit]
         ordered_hits = [
             _semantic_unit_hit(page, unit, bm25_rank=None, bm25_score=None)
             for page, unit, _source_order in selected
@@ -4820,6 +5002,8 @@ def _find_semantic_units(
         if not records:
             if candidate_window_exhausted and pushed_dimensions and limit is not None and not cut:
                 return widen()
+            if listing is not None:
+                listing.place([], tier_counts=tier_counts)
             return finish([])
         needles = find_results.literal_needles(query.lower())
         ordered = sorted(
@@ -4849,7 +5033,13 @@ def _find_semantic_units(
         if candidate_window_exhausted and pushed_dimensions and limit is not None and short and not cut:
             # Recency is the final order, so only a short or superseded prefix needs more rows.
             return widen()
-        selected = ordered if limit is None else ordered[:limit]
+        if listing is not None:
+            # A demoted unit sorts after every other, so the key holds the demotion first.
+            ordered = unit_listing_module.ordered(ordered, lambda record: key_of(record, superseded[id(record)]))
+            keys = [key_of(record, superseded[id(record)]) for record in ordered]
+            selected = [ordered[index] for index in listing.place(keys, tier_counts=tier_counts)]
+        else:
+            selected = ordered if limit is None else ordered[:limit]
         hits = []
         for record in selected:
             hit = _semantic_unit_hit(record[0], record[1], bm25_rank=None, bm25_score=None)

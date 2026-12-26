@@ -54,8 +54,13 @@ _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 _IDENTITY_SCHEMA = "exomem.semantic-unit.identity.v1"
 # This version describes retained parser facts, independently of selected vocabulary.
 STRUCTURAL_FORMAT = 1
-#: The most categories one unit carries. A bound on what one line may claim, not vocabulary.
-MAX_CATEGORIES = 8
+#: The most categories one unit carries. A bound on what one line may claim, not vocabulary: it only
+#: stops a runaway list, so normal use never meets it. It is fixed, not a setting, and enters no page
+#: generation or registry identity. A store records the limit its rows were derived under and derives
+#: again the pages that hold a longer list than that (`holds_longer_category_list`).
+MAX_CATEGORIES = 32
+#: The limit before it rose to `MAX_CATEGORIES`: what a store or catalogue that records none derived under.
+EARLIER_MAX_CATEGORIES = 8
 
 #: Governed rich unit-metadata keys this module parses, validates, and projects.
 GOVERNED_UNIT_METADATA_KEYS = semantic_blocks.GOVERNED_UNIT_METADATA_KEYS
@@ -1065,7 +1070,7 @@ def canonicalize_category(raw: str) -> str:
     if not _is_valid_category(category):
         raise ValueError(
             "category must start with a Unicode letter, contain only letters, "
-            "digits, spaces, underscores, or hyphens, and be at most 64 codepoints"
+            f"digits, spaces, underscores, or hyphens, and be at most {CATEGORY_MAX_CHARS} codepoints"
         )
     normalized = unicodedata.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
@@ -1114,6 +1119,30 @@ def parse_categories(raw: str) -> tuple[tuple[str, str], ...]:
             raise CategoryListError("duplicate_category", key, f"category {key!r} is listed twice")
         seen.add(key)
     return pairs
+
+
+def holds_longer_category_list(text: str, limit: int) -> bool:
+    """Whether ``text`` may hold a category list of more than ``limit`` comma-separated elements.
+
+    A text pre-scan for the pages that a raised limit derives again. It reads the two forms that
+    `parse_categories` reads: the bracketed list of a compact unit line and the `category` row of a
+    rich unit block. It never misses such a list; it may keep a page whose list the parser rejects for
+    another reason or that sits in a fence, which only costs that page one more derivation.
+    """
+    if text.count(",") < limit:
+        return False
+    for line in text.splitlines():
+        compact = _COMPACT_RE.match(line)
+        if compact is not None:
+            listed = compact.group("label")
+        else:
+            row = semantic_blocks.METADATA_ROW_RE.match(line)
+            if row is None or semantic_blocks.normalize_label(row.group(1)) != "category":
+                continue
+            listed = row.group(2)
+        if listed.count(",") >= limit:
+            return True
+    return False
 
 
 def render_categories(keys: Iterable[str]) -> str:
@@ -2102,8 +2131,12 @@ def _take_tags(value: str) -> tuple[str, tuple[str, ...]]:
     return remaining, tuple(reversed_tags)
 
 
+#: The most code points of a category label.
+CATEGORY_MAX_CHARS = 64
+
+
 def _is_valid_category(value: str) -> bool:
-    if not value or len(value) > 64 or not value[0].isalpha():
+    if not value or len(value) > CATEGORY_MAX_CHARS or not value[0].isalpha():
         return False
     return all(
         char.isalpha()

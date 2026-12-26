@@ -86,6 +86,9 @@ class CategoryDefinition:
     # The name of the skill that applies to units of this category. A save checks its shape only; a read
     # serves it only when it names a skill the caller can see (`skill_names`).
     skill: str | None = None
+    # Pack-only: one line that tells this category from a close one, for the save tools' `category` text.
+    # A vault entry cannot set it, and no registry read serves it.
+    contrast: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = _definition_dict(self)
@@ -2259,6 +2262,9 @@ def _core_categories() -> dict[str, CategoryDefinition]:
             ),
             heading_labels=tuple(entry.attributes.get("heading_labels") or ()),
             teach=_shipped_teach(entry),
+            contrast=vocabulary_registry.pack_line(
+                "categories", entry.key, "contrast", entry.attributes.get("contrast")
+            ),
         )
         for entry in vocabulary_registry.pack_entries("categories.yaml")
     }

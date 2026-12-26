@@ -991,7 +991,7 @@ pub(crate) fn display_title(
 }
 
 /// RFC 4648 base32, lower-case, of `raw`, cut to `chars` (`page_ids._base32`).
-fn base32(raw: &[u8], chars: usize) -> String {
+pub(crate) fn base32(raw: &[u8], chars: usize) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut out = String::new();
     let (mut buffer, mut bits) = (0u64, 0u32);
@@ -2073,7 +2073,7 @@ fn missing_ref(request: &Request, id: &str, revision: Option<i64>) -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::time::Duration;
 
     use super::*;
@@ -2161,7 +2161,7 @@ mod tests {
         }
     }
 
-    fn state() -> State {
+    pub(crate) fn state() -> State {
         serde_json::from_value(serde_json::json!({
             "surface": {"kind": "mcp", "links_by_title": false, "sensing": false},
             "vault": {

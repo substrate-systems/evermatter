@@ -56,6 +56,8 @@ from evermatter import (  # noqa: E402
     ocr_facts,
     preserve,
     ranking_config,
+    read_door_search,
+    read_door_serve,
     read_engine_client,
     read_engine_search_state,
     scene_frames,
@@ -613,8 +615,17 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
             assert kinds == [["None", "None", skill], [skill]], "one of three pages with the name of a skill is one"
 
             deep = [await same_deep_search(client, engine_client, vault_root, log, args) for args in (
-                {"query": "kelp", "limit": 1}, {"query": "links kelp counted grew", "detail": "full"}, FILTERED,
+                {"query": "kelp", "limit": 90}, {"query": "links kelp counted grew", "detail": "full"}, FILTERED,
                 {"query": "zzyzx"})]
+            # Python pages no deep search, so the door hands a full page of the plain one back.
+            deeper = {"query": "kelp", "limit": 1}
+            served = await asyncio.to_thread(engine_search, engine_client, vault_root, deeper)
+            assert served.reply["more_may_match"], served
+            with pytest.raises(read_door_serve.Pass) as passed:
+                read_door_search.packed(vault_root, served, [], {**deeper, "deep": True}, read_door_search.commits(vault_root))
+            assert passed.value.reason == "deep_paging"
+            oracle = await python_search(client, {**deeper, "deep": True})
+            assert len(oracle["hits"]) == 1 and "pack" in oracle and "more_may_match" not in oracle, oracle
             for part in ("claims", "semantic_units", "neighborhood"):
                 assert any(found["pack"][part] for found in deep), part
             assert deep[-1]["hits"] == [] and "next_action" in deep[-1], "a search that finds nothing has a pack too"

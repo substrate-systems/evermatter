@@ -22,7 +22,7 @@ mod manifests;
 mod map;
 mod moment;
 mod parts;
-mod pyjson;
+pub(crate) mod pyjson;
 mod reach;
 mod resolve;
 mod short_name;
