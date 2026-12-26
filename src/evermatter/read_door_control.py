@@ -185,7 +185,13 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Call
             _count_half_recorded(vault_root)
 
 
-def _record(root: Path, intent: dict[str, Any]) -> None:
+def record_cell_read(root: Path, intents: list[dict[str, Any]]) -> None:
+    """Keep the caller's identity and correlation in the worker after a cell read."""
+    for intent in intents:
+        _record(root, intent, in_worker=True)
+
+
+def _record(root: Path, intent: dict[str, Any], *, in_worker: bool = False) -> None:
     """Record one thing a door-served request left to record, through the function the worker's own read calls."""
     from . import (
         call_ledger,
@@ -202,9 +208,10 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
 
     kind, client = intent.pop("kind", None), intent.pop("client", None)
     try:
-        # A door serves the owner only, so what it leaves to record is the owner's.
-        with (command_surface.mcp_request_correlation(intent.pop("request_id", None) or "unknown"),
-              principal.library_scope()):
+        # Only the separate door needs to restore the owner's context.
+        request_id = intent.pop("request_id", None) or "unknown"
+        with (contextlib.nullcontext() if in_worker else command_surface.mcp_request_correlation(request_id),
+              contextlib.nullcontext() if in_worker else principal.library_scope()):
             if kind == "query_log":
                 # A page read and a recall name their tool; a search is the other row that this log keeps.
                 tool = intent.pop("tool", None)
