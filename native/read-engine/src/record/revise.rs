@@ -16,6 +16,7 @@ use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape, StoreError};
 use crate::records::Spec;
+use crate::rows::Stored;
 use crate::save::terminal::dashed;
 use crate::save::{Ids, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -95,6 +96,12 @@ pub fn wanted(
     let added = if target.profile == Profile::Planning { window(target, values)? } else { asked_for(target, asked, values, is_held)? };
     if added.is_empty() {
         return Ok(None);
+    }
+    if super::keeps_shapes(store)? {
+        return Err(Refusal::ShapeHistory);
+    }
+    if matches!(target.found.stored, Stored::Document) {
+        return Err(Refusal::DocumentField);
     }
     let rules: Rules = super::stated(request, "fields")?;
     require(added.iter().all(|(name, _)| fields::is_plain(name) && !rules.reserved.contains(name)), ArgsUnported)?;
@@ -327,7 +334,7 @@ impl Revision {
         let target = &save.target;
         // A row that is refused and kept moves no counter of the store, so the plan is not made anew for it.
         let id = &target.found.id;
-        if !target.stands(tx)? || keeps_refused(tx, id)? || has_unknown_page(tx, id)? {
+        if super::keeps_shapes(tx)? || !target.stands(tx)? || keeps_refused(tx, id)? || has_unknown_page(tx, id)? {
             return Err(Refusal::Conflict);
         }
         let at = timeline::written(at_ns);

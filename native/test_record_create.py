@@ -38,6 +38,7 @@ from test_read_door_service import store_mode_service
 from test_read_engine import built_engine  # noqa: F401
 from test_read_page_parity import vault_root  # noqa: F401
 from test_record_saves import RECORDS, VESSELS, Case, add, difference, pages  # noqa: F401
+from test_record_shape_history import SHAPES
 from test_save_route import ON
 
 from evermatter import (
@@ -105,6 +106,8 @@ OVERTAKEN = {
     "a_full_day": "DROP TRIGGER txns_append_only_update; UPDATE txns SET committed_at='2999-01-01T00:00:00Z',"
                   "receipt_json=json_set(receipt_json,'$.automatic',json('true')) WHERE txn_id=(SELECT min(created_txn) FROM collections)",
     "another_head": "UPDATE store_meta SET value='0' WHERE key='store_head_hash'",
+    # The new collection would have no entry in the history of shapes.
+    "a_history_of_shapes": SHAPES,
 }
 #: One stored value of the new collection that is not what its transaction says, before the transaction of its row. The
 #: row is right, so only a check of the first transaction finds it.
@@ -296,8 +299,11 @@ def test_a_create_stores_what_python_stores(served, binary):  # noqa: F811
         conn.execute("DROP TRIGGER collection_manifests_append_only_update")
         conn.execute("UPDATE collection_manifests SET manifest_text=replace(manifest_text,'Buoy checks','Another title')")
         assert conn.execute("SELECT count(*) FROM txns WHERE request_id=?", (kept["given"]["request_id"],)).fetchone() == (1,)
+    _again(served, "with_a_history", "every_type")
+    with closing(sqlite3.connect(served / "with_a_history.sqlite")) as conn:
+        conn.executescript(SHAPES)
     refusals = {**dict.fromkeys(unchanged, "conflict"), **dict.fromkeys((*MARRED, "another_head"), "store_error"),
-                "sent_again": "args_unported"}
+                "sent_again": "args_unported", "with_a_history": "shape_history"}
     facts = lambda state: state["create"]  # noqa: E731
     for name, reason, change in (
         ("no_order", "args_unported", lambda state: state.pop("fields_in_order")),
