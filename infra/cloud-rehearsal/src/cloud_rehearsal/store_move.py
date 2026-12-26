@@ -9,7 +9,8 @@ release. A is the canary. The cells keep the P3 storage domain, so each hold tak
 
 - B is named too early, on the baseline image: its attempt fails, it keeps its files and nothing tries again. After the
   update the operator permits a second attempt, which refuses halfway: its collections are in the store and its pages
-  are not. It must serve and back up in that state. The third attempt moves it on the image it runs.
+  are not. It must serve and back up in that state. The third attempt is killed while it runs, and the same must hold.
+  The fourth attempt moves it on the image it runs.
 - A moves inside its own update.
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
   goes back to files with everything it saved in the store, and moves once more on the image it runs.
@@ -59,6 +60,7 @@ from .scenarios import (
     first_session,
     redeem_invite,
 )
+from .shell import run
 from .store_measure import retried
 from .substrate import seed_invite
 
@@ -76,7 +78,7 @@ MOVE_TIMEOUT = 1500
 # cellctl reads the vault mode of a serving cell every ten minutes, so the row's record can be that late.
 RECORD_TIMEOUT = 780
 # Every proof runs on one UTC day, because cellctl computes a cell's window again when the day changes.
-MINUTES_NEEDED_IN_DAY = 170
+MINUTES_NEEDED_IN_DAY = 190
 
 ROWS, PLAN = "Store move rows", "Store move plan"
 # How long a queued row may take to show in a query, and a call may be refused as busy after a start.
@@ -118,6 +120,35 @@ twin.write_text("# A second spelling" + chr(10))
 print(twin)
 """
 REMOVE_TWIN = "import pathlib, sys; pathlib.Path(sys.argv[1]).unlink()"
+
+# Run by root on the runner, which sees every container's processes: a container cannot kill its own first process.
+KILL_THE_MOVE = """
+import glob, json, os, signal, sys, time
+deadline = time.monotonic() + float(sys.argv[1])
+while time.monotonic() < deadline:
+    found = []
+    for directory in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(directory + "/cmdline", "rb") as command:
+                if b"cell-init" not in command.read():
+                    continue
+            with open(directory + "/root/data/cell-init/store-record.json") as record:
+                attempts = json.load(record)["attempts"]
+            if attempts and attempts[-1]["outcome"] == "CELL_STORE_STARTED":
+                found.append(int(directory[6:]))
+        except (OSError, ValueError, KeyError):
+            continue
+    for pid in found:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if found:
+        print(len(found))
+        sys.exit(0)
+    time.sleep(0.02)
+sys.exit("nothing to kill before the deadline")
+"""
 
 READINESS_PROBE = """
 import json, urllib.error, urllib.request
@@ -453,34 +484,61 @@ class StoreMove:
             await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
             await self.open_window(b, record)
             await self.one_hold(record, b, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
-            await self.close_windows()
-            # The first reference is used up, so naming it still permits nothing more.
-            state = await self.vault_store(b)
-            record.evidence["B_after_half_a_move"] = {key: state.get(key) for key in ("mode", "last_outcome")}
-            if state.get("mode") != "file" or state.get("last_outcome") in (None, "CELL_STORE_MIGRATED", "CELL_STORE_NOT_RELEASED"):
-                raise StepFailure(f"the move did not refuse halfway: {record.evidence['B_after_half_a_move']}")
-            if state.get("retry_after") in (None, self.retry_after):
-                raise StepFailure("the second failure gives the operator no new reference")
-            self.retry_after = state["retry_after"]
-            await self.read_all(b)
-            await self.save(b, "after half a move")
-            await self.read_all(b)
-            record.evidence["nightly_backup_taken"] = bool(await ctx.backup(b.cell_id))
-            await self.close_windows()
-            await self.read_all(b)
+            await self.unmoved_and_whole(record, b, "after half a move")
         finally:
             await self.run_in(b, REMOVE_TWIN, twin)
 
+    async def unmoved_and_whole(self, record: StepRecord, tenant: Tenant, stage: str) -> str:
+        """The attempt failed: the cell keeps its files and everything in them, saves, backs up, and gives the operator
+        a new reference. The one named before is used up, so naming it still permits nothing more."""
+
+        await self.close_windows()
+        state = await self.vault_store(tenant)
+        seen = record.evidence[f"{tenant.label}_{stage.replace(' ', '_')}"] = {key: state.get(key) for key in ("mode", "last_outcome")}
+        if seen["mode"] != "file" or seen["last_outcome"] in (None, "CELL_STORE_MIGRATED", "CELL_STORE_NOT_RELEASED"):
+            raise StepFailure(f"the move did not stop as arranged: {seen}")
+        if state.get("retry_after") in (None, self.retry_after):
+            raise StepFailure("this failure gives the operator no new reference")
+        self.retry_after = state["retry_after"]
+        await self.read_all(tenant)
+        await self.save(tenant, stage)
+        await self.read_all(tenant)
+        record.evidence["nightly_backup_taken"] = bool(await self.ctx.backup(tenant.cell_id))
+        await self.close_windows()
+        await self.read_all(tenant)
+        return seen["last_outcome"]
+
     # 19
+    async def a_killed_move_leaves_a_whole_cell(self, record: StepRecord) -> None:
+        """The node kills cell-init while it moves the cell, as it does when memory runs out. The unit tests place the
+        kill at each step of the install; here the container restarts and the controller sees what is left."""
+
+        ctx, b = self.ctx, self.ctx.b
+        await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
+        killer = asyncio.create_task(asyncio.to_thread(
+            run, ["sudo", "python3", "-I", "-c", KILL_THE_MOVE, str(HOLD_TIMEOUT)], check=False, timeout=HOLD_TIMEOUT + 30))
+        try:
+            await self.open_window(b, record)
+            await self.one_hold(record, b, 3, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
+        finally:
+            killed = await killer
+        record.evidence["killed_processes"] = killed.stdout.strip()
+        if killed.returncode:
+            raise StepFailure(f"no running move was found to kill: {killed.stderr.strip()[-200:]}")
+        outcome = await self.unmoved_and_whole(record, b, "after a killed move")
+        if outcome != "CELL_STORE_INTERRUPTED":
+            raise StepFailure(f"the killed move is reported as {outcome}")
+
+    # 20
     async def the_operator_permits_another_attempt(self, record: StepRecord) -> None:
         ctx, b = self.ctx, self.ctx.b
         await self.name_cells(named=(b,), retry={b.cell_id: self.retry_after})
         await self.open_window(b, record)
-        await self.one_hold(record, b, 3, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
+        await self.one_hold(record, b, 4, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, b, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the move")
         await self.close_windows()
 
-    # 20
+    # 21
     async def a_moved_cell_survives_a_restart_and_backs_up(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
         pod = await asyncio.to_thread(ctx.runtime_pod, c.cell_id)
@@ -498,7 +556,7 @@ class StoreMove:
         await self.close_windows()
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after a backup")
 
-    # 21
+    # 22
     async def the_way_back_keeps_every_later_save(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
         await self.name_cells(back=(c,))
@@ -507,7 +565,7 @@ class StoreMove:
         await self.expect(record, c, mode="file", outcome="CELL_STORE_ROLLED_BACK", stage="after the way back")
         await self.close_windows()
 
-    # 22
+    # 23
     async def the_same_cell_moves_again(self, record: StepRecord) -> None:
         ctx, c = self.ctx, self.ctx.c
         await self.name_cells(named=(c,))
@@ -515,7 +573,7 @@ class StoreMove:
         await self.one_hold(record, c, 2, image=ctx.images.cell_v2, keeps_image=True, action="migrate")
         await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after the second move")
 
-    # 23
+    # 24
     async def the_rows_say_moved_and_nothing_else_ran(self, record: StepRecord) -> None:
         ctx = self.ctx
         # Every window is open and every cell is named: a cell that is in the store must start nothing.
@@ -538,8 +596,8 @@ class StoreMove:
         await self.rollout_runs()
         counts = {tenant.label: len(self.watch.of(tenant)) for tenant in ctx.tenants}
         record.evidence["upgrade_holds"] = counts
-        if counts != {"A": 1, "B": 4, "C": 3}:
-            raise StepFailure(f"the cells went through {counts} upgrade holds, not A 1, B 4 and C 3")
+        if counts != {"A": 1, "B": 5, "C": 3}:
+            raise StepFailure(f"the cells went through {counts} upgrade holds, not A 1, B 5 and C 3")
 
 
 # (number, the proof, the proofs it needs). A step record takes its name from the method.
@@ -550,11 +608,12 @@ PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tupl
     (16, StoreMove.a_named_cell_that_waits_for_the_update_moves_inside_it, (15,)),
     (17, StoreMove.an_update_alone_does_not_repeat_a_failed_move, (15,)),
     (18, StoreMove.a_move_that_stops_halfway_leaves_a_whole_cell, (17,)),
-    (19, StoreMove.the_operator_permits_another_attempt, (18,)),
-    (20, StoreMove.a_moved_cell_survives_a_restart_and_backs_up, (16,)),
-    (21, StoreMove.the_way_back_keeps_every_later_save, (20,)),
-    (22, StoreMove.the_same_cell_moves_again, (21,)),
-    (23, StoreMove.the_rows_say_moved_and_nothing_else_ran, (19, 22)),
+    (19, StoreMove.a_killed_move_leaves_a_whole_cell, (18,)),
+    (20, StoreMove.the_operator_permits_another_attempt, (19,)),
+    (21, StoreMove.a_moved_cell_survives_a_restart_and_backs_up, (16,)),
+    (22, StoreMove.the_way_back_keeps_every_later_save, (21,)),
+    (23, StoreMove.the_same_cell_moves_again, (22,)),
+    (24, StoreMove.the_rows_say_moved_and_nothing_else_ran, (20, 23)),
 ]
 
 

@@ -299,7 +299,7 @@ Dispatch it with `gh workflow run cloud-rehearsal.yml -f mode=store-move`. It ru
 
 Three cells hold pages, a record collection and a plan on an image whose store capability is withheld. cellctl then does each move from the chart values that an operator edits:
 
-- Cell B is named too early. Its attempt fails, it keeps its files, and an open window starts no second attempt. After the update, `storeMigrationRetryAfter` permits one, which stops halfway because two page names differ only by case. The cell must still serve its pages, records and plan, and take a backup. The next permitted attempt succeeds.
+- Cell B is named too early. Its attempt fails, it keeps its files, and an open window starts no second attempt. After the update, `storeMigrationRetryAfter` permits one, which stops halfway because two page names differ only by case. The cell must still serve its pages, records and plan, and take a backup. The node then kills the next permitted attempt while it runs, and the cell must pass the same checks. The attempt after that succeeds.
 - Cell A, the canary, moves inside its own update.
 - Cell C is named while it waits for the update and moves inside it, in one stop. It then restarts, takes a nightly backup, goes back to files, and moves again on the image it runs.
 
