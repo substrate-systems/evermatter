@@ -386,3 +386,36 @@ def test_two_filings_of_one_pooled_original_go_one_after_the_other(vault, browse
         confirmed(browser, vault, f"{filed[1]}.md")
         finish(vault)
         assert not physical.exists()
+
+
+def test_a_closed_folder_is_absent_from_the_reply_and_shown_to_the_person(service, browser):  # noqa: F811
+    """Defect: a reply names or counts a page of a closed folder, or the removal leaves such a page behind unseen."""
+    link = ask(service)
+    never = code(service, "remove_source", source=f"{SOURCES}/Videos/never-there.md")
+    (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Threads\n  - Notes\n", encoding="utf-8")
+
+    plan = ask(service)
+    told = json.dumps(plan)
+    assert COMMENTS not in told and REVIEW not in told
+    assert plan["pages_that_go"]["total"] == link["pages_that_go"]["total"] - 1
+    assert plan["cited_by"] == {"total": 1, "first": [RECORDING]}
+    assert "left out of this answer" in plan["user_summary"] and "left out" not in link["user_summary"]
+    assert COMMENTS in opened(browser, plan)[0]
+
+    (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Videos\n", encoding="utf-8")
+    for named in (FILM, f"evermatter://memory/{FILM_ID}"):
+        assert code(service, "remove_source", source=named) == never == "NOT_FOUND"
+    assert FILM in held(service)
+
+    (service / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Sources/Threads\n  - Notes\n", encoding="utf-8")
+    confirmed(browser, service)
+    finish(service)
+    assert COMMENTS not in held(service) and REVIEW in held(service)
+    reply = ask(service, f"evermatter://memory/{FILM_ID}")
+    assert reply["state"] == "removed" and "left out of this answer" in reply["user_summary"]
+    assert REVIEW not in json.dumps(reply) and reply["name_stays"]["cited_by"]["without_a_reference"] is None
+
+    # A removed file that comes back in a folder that was closed since is not told, and nothing calls it gone unasked.
+    plant(service, {COMMENTS: pages()[COMMENTS]})
+    importer.Importer(service).sweep()
+    assert COMMENTS not in json.dumps(ask(service, f"evermatter://memory/{FILM_ID}"))

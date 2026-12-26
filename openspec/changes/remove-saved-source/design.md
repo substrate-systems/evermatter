@@ -176,6 +176,15 @@ The name of the Source stays in the pages that cite it and in each place whose e
 
 A caller who is not the owner gets the ordinary not-found answer for the old reference.
 
+**Closed folders.** The release gate promises that a folder which `_access.yaml` excludes is absent from every reply, also to the owner. A removal promises that no copy stays. Both hold, because the two promises have different readers:
+
+- The replies of `sources.remove`, which an agent reads, are those of a vault without the closed folder. They name and count nothing in it. A Source whose page lies there is not found.
+- The set never gets smaller. The removal takes each page and file in a closed folder that goes with the Source.
+- The confirmation page lists all of the set, closed folders included. Only the owner sees it, after a fresh sign-in, and a person can only confirm what they see. This is the one place that shows it.
+- While the access file closes any folder, each reply says that it leaves closed folders out. The sentence depends on the access file alone, so it tells nothing of what a folder holds. Without it, "The Source is removed" could be false when a removed file came back in a closed folder.
+
+Two other answers were rejected. To leave the copy in the closed folder breaks the promise of the removal, and nobody would learn of it. To refuse the removal tells the agent that the folder holds something.
+
 ### D8. Left out of the first version
 
 - File-mode vaults and Cloud cells. One function says whether an install offers removal, and what is missing. The operation, the confirmation page and each feature that depends on removal ask it. It says yes on a personal server in store mode that has an owner sign-in. Saving a recording from a link is offered only there.
