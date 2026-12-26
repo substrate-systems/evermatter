@@ -112,6 +112,22 @@ def test_a_save_that_python_made_is_never_a_match() -> None:
     assert (made["matched"], made["different"], made["uncompared"]) == (1, 0, 0)
 
 
+def test_only_the_command_that_made_the_save_gets_credit() -> None:
+    step = {"at": ("change_records/one", 0), "tool": "add_record"}
+    twins = _twins(step, {**step, "routed": "add_record"})
+    for twin in twins:
+        for index, why in enumerate(("args_unported", READS), 1):
+            twin["steps"].append({**twin["steps"][0], "at": ("change_records/one", index), "tool": "manage_memory",
+                                  "routed": "change_records" if why != READS else None, "changed": {}, "claims": False,
+                                  "python_made": why})
+    run = score("open", *twins, "served")
+    assert "change_records" in idle([run])[0]
+    counted = report.build([run], {"candidate": "served", "fixtures": ["open"]})["by_save"]
+    assert counted["add_record"]["engine"] == counted["add_record"]["matched"] == 1
+    assert counted["change_records"]["engine"] == 0
+    assert counted["change_records"]["handed_back"] == counted["change_records"]["preparation"] == 1
+
+
 def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
     # An engine that the lease refuses hands every save back. Python then makes it in both twins, nothing differs, and
     # the run would look clean though it compared nothing.
@@ -184,6 +200,18 @@ def test_waiting_for_the_title_index_does_not_hide_that_one_twin_had_lost_it() -
     lost, both = (_board({"titles_behind": python}, {"titles_behind": True}) for python in (False, True))
     assert (set(lost["classes"]), set(both["classes"])) == ({"title_index:behind"}, set())
     assert "Before 1 of the saves" in report.markdown(both) and "made 1 of these saves" in report.markdown(both)
+
+
+def test_a_delayed_title_build_before_a_read_and_a_wrong_target_are_distinct() -> None:
+    def classes(behind: bool, path: str) -> set[str]:
+        ours = {"tool": "read_page", "expect": "read", "says": "read", "claims": False, "titles_behind": behind,
+                "titles": {"low water": ("Notes/Tides",)}}
+        theirs = {**ours, "titles_behind": False, "titles": {"low water": (path,)}, "python_made": READS}
+        return set(_board(ours, theirs)["classes"])
+
+    assert classes(True, "Notes/Tides") == set()
+    assert classes(False, "Notes/Other") == {"title_index:targets"}
+    assert classes(True, "Notes/Other") == {"title_index:targets"}
 
 
 def test_the_title_index_stays_where_another_writer_left_it_for_the_core_alone() -> None:
@@ -291,6 +319,29 @@ def test_only_the_time_of_a_collection_page_may_differ_in_the_catalogue(signatur
     python, candidate = ({"changed": {**SAVE, entry: (*entry.key, signed, digest)}}
                          for signed, digest in (("a1|7:588", "c3"), (signature, "d4")))
     assert set(_board(python, candidate, columns)["classes"]) == {f"{entry.sink}/{entry.table}.{name}" for name in found}
+
+
+@pytest.mark.parametrize("candidate", ["python", "served"])
+def test_only_filesystem_inode_and_change_time_are_drawn_in_artifact_roles(candidate: str) -> None:
+    page = Address("state:.artifact-role-state.sqlite", "rows", ("pages", "Records/Log/_collection.md"))
+    columns = {(page.sink, page.table): ("section", "key", "payload")}
+
+    def compare_roles(left: list[int], right: list[int], changed: bool = False) -> compare.Verdict:
+        twins = [compare.Twin(columns, {}, declared=entries(candidate)) for _ in range(2)]
+        rows = [{page: (*page.key, json.dumps({"generation": gen, "seen": seen}, separators=(",", ":")))}
+                for gen, seen in ((left, False), (right, changed))]
+        return compare.opened(*twins, *rows)
+
+    first, second = [2, 3, 5, 7, 11], [2, 13, 5, 7, 17]
+    result = compare_roles(first, second)
+    assert not result.diffs and sum(result.declared.values()) == 2
+    assert compare_roles(first, second, changed=True).diffs
+    for index in (0, 2, 3):
+        altered = second.copy()
+        altered[index] += 1
+        assert compare_roles(first, altered).diffs
+    # In a store generation the second number is the size.
+    assert compare_roles(first[:3], second[:3]).diffs
 
 
 def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:

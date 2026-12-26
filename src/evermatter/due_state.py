@@ -117,6 +117,7 @@ from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
     from .structured_collections import CollectionManifest
+    from .vault_store.foreign_commits import SavedRow
 
 log = logging.getLogger(__name__)
 
@@ -2603,14 +2604,14 @@ def refresh_after_writes(
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
 
 
-def refresh_after_rows(vault_root: Path, rows: Iterable[tuple[str, str]], *, points: Any) -> None:
+def refresh_after_rows(vault_root: Path, rows: Iterable[SavedRow], *, points: Any) -> None:
     """Apply the projection delta of each row that the save core committed, best effort as for a page's write.
 
-    A row is its collection's path and its transition. ``points`` is as in `refresh_after_writes`.
+    ``points`` is as in `refresh_after_writes`.
     """
-    for collection, transition in rows:
+    for row in rows:
         try:
-            apply_saved_row(vault_root, collection, transition, points=points)
+            apply_saved_row(vault_root, *row, points=points)
         except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
             log.debug("due-state delta failed for a saved row", exc_info=True)
 
@@ -3950,7 +3951,9 @@ def apply_plan_write_delta(
 @_queued
 @_owner_local
 @canonical_read
-def apply_saved_row(vault_root: Path, collection: str, transition: str) -> dict[str, Any] | None:
+def apply_saved_row(
+    vault_root: Path, collection: str, transition: str, manifest_written: bool,
+) -> dict[str, Any] | None:
     """Fold the row that the save core committed as ``transition`` into ``collection``, its manifest's path.
 
     The core hands over no values, so what the row held before and holds now is read from its versions.
@@ -3966,6 +3969,9 @@ def apply_saved_row(vault_root: Path, collection: str, transition: str) -> dict[
         "SELECT e.item_key, e.row_id, e.version_before, e.version_after FROM audit_effects e "
         "JOIN txns t ON t.txn_id = e.txn_id WHERE t.transition_id = ?", (transition,)).fetchone()
     previous, values = (version and typed_storage.version_values(conn, row, version)[0] for version in versions)
+    if manifest_written:
+        # A revise carries earlier claims across the new schema hash before the row delta applies.
+        apply_manifest_write_delta(vault_root, manifest)
     delta = apply_plan_write_delta if manifest.semantic_profile == "planning" else apply_record_write_delta
     return delta(vault_root, manifest, path=collection, key=key, values=values, previous=previous)
 

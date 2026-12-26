@@ -221,7 +221,11 @@ def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, 
     monkeypatch.setattr(
         due_state, "apply_observation_write_delta", lambda _root, **delta: observed.append((delta["path"], delta["terms"])))
     row = ("Records/Tides/_collection.md", "0" * 24)
-    monkeypatch.setattr(due_state, "apply_saved_row", due_state._queued(lambda _root, *saved: observed.append(saved)))
+    monkeypatch.setattr(
+        due_state, "apply_saved_row",
+        due_state._queued(lambda _root, collection, transition, manifest_written: observed.append(
+            (collection, transition) if not manifest_written else None)),
+    )
     due_state.reconcile(root)  # without a projection the drainer applies nothing
     due_state_queue.start(root)
     try:
