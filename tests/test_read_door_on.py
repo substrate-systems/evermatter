@@ -1237,10 +1237,11 @@ def test_a_recall_that_the_worker_cannot_answer_without_its_earlier_map_is_not_c
     (LATER, EARLIER, {"worker_behind": 1, "same": 0, "differs": 0}),
     (mapped(FOG), mapped(MOORINGS), {"same": 0, "differs": 1}),
 ], ids=["a right reply", "a wrong reply"])
-def test_a_login_that_ends_before_the_second_answer_confirms_nothing(on, recalls, path, engine, first, counts):
+def test_a_login_that_ends_before_the_second_answer_confirms_nothing(on, recalls, caplog, path, engine, first, counts):
     """Catches a right engine that loses its recall for the rest of a release because a login ended while the worker was
-    asked again, and a wrong reply that such an end takes out of the count."""
+    asked again, a wrong reply that such an end takes out of the count, and a refusal that the log calls another reply."""
     assert recalls(engine, first, 401, path=path) == counts
+    assert caplog.text.count("read_door_served_another_reply") == counts["differs"], "a refusal is no other reply"
     assert DOOR.status()["withdrawn"] == {}
 
 

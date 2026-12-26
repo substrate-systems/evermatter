@@ -226,7 +226,7 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 ### Requirement: A command goes back to Python once a served reply is proven wrong
 
-When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no such difference, except a page of a recall that the core's own release check let go. No other result SHALL do so.
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. Python SHALL answer the command from then on if they differ in such a class again at an unmoved store, or if the first pair differed without a move to explain it and the second one differs in what a caller may see. A move explains no such difference, except a page of a recall that the core's own release check let go. A second read in which Python alone refuses a login that it took in the first one confirms nothing. No other result SHALL do so.
 
 #### Scenario: A second read confirms the difference
 
@@ -260,6 +260,12 @@ When a sampled reply differs in a class that forbids a switch, both sides SHALL 
 - **WHEN** the core has served a reply, Python refuses the login when it reads, and both refuse it in the second read
 - **THEN** the pair counts as not compared
 - **AND** Python answers every later read of that command when the core lets that login in again
+
+#### Scenario: A login ends between Python's two answers
+
+- **WHEN** a served reply differs from Python's, and Python refuses the login only in the second read
+- **THEN** the second read confirms nothing, and the core goes on to serve the command
+- **AND** the difference that was found once still counts
 
 ### Requirement: Only clean comparisons of another release or the owner bring a withdrawn command back
 

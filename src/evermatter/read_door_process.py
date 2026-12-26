@@ -659,7 +659,7 @@ class Gate:
             if worker is not None and time.monotonic() - worker.ended > read_door.SETTLE_SECONDS:
                 raise TimeoutError("the ingress counted this read as one the door did not answer")
             DOOR.shadow.keep(reads, tallies, instead_of=None if stands else first)
-            if wrong and not doubted:
+            if wrong and not doubted and not ended_since:
                 # The caller has this reply already. The class names where it differs, and never what it says.
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
             if first is not None:
