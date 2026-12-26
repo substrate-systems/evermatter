@@ -2,7 +2,7 @@
 
 ### Requirement: Refused Records writes are a default attention category
 
-The audit SHALL register a `held_record_writes` category with one finding for each write that a collection refused and kept, until it is finished or discarded. A finding SHALL name the saved copy, the collection, the held reference, the attempted action and the failing field, never a value. The category SHALL join the default union after `collection_view_corrections` and list only what the audience may read. When an input cannot be read, its coverage SHALL be unknown.
+The audit SHALL register a `held_record_writes` category with one finding for each write that a collection refused and kept, until it is finished or discarded. A finding SHALL name the saved copy, the collection, the held reference, the attempted action and the failing field, never a value, and its detail SHALL say how to finish that write. The category SHALL join the default union after `collection_view_corrections` and list only what the audience may read. When an input cannot be read, its coverage SHALL be unknown.
 
 #### Scenario: A refused write appears in the default review
 

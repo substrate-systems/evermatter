@@ -1222,7 +1222,12 @@ def held_write_finding(
     """One write that a collection refused: it names the saved copy and the field at fault, never a value."""
     return AuditFinding(
         category="held_record_writes", severity="warn", path=path,
-        detail=f"A write to this collection was refused and is not in it ({problem}). This page is the saved copy.",
+        # A review row shows this sentence and not the proposed fix, so the step that finishes the write is in it.
+        detail=(
+            f"A write to this collection was refused and is not in it ({problem}). This page is the saved copy. To "
+            f"finish it, repeat the {action} with held='{held_id}' and only the corrected field; a new write without "
+            "it leaves this copy open."
+        ),
         proposed_fix=(
             "Read this page and compare it with the collection's rows. When a row already holds these facts, "
             "discard the copy with a reason. When the correct value is known, repeat the refused action with this "

@@ -1582,6 +1582,7 @@ def test_a_refused_write_waits_in_the_default_review_until_it_is_finished(served
     [listed] = owner(root, "record_memory", action="inspect", collection=CID)["coverage"]["held_refs"]
     assert (listed["held_id"], listed["path"]) == (held, path)
     assert "three" not in json.dumps(reason) and reason["meta"]["attempted_action"] == "append"
+    assert f"repeat the append with held='{held}'" in reason["detail"]  # a review row shows this text only
     until(lambda: (root / path).is_file())
     assert "three" in json.dumps(owner(root, "read_memory", path=path))
 
