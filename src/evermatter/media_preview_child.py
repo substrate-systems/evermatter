@@ -16,24 +16,18 @@ _MAX_VIDEO_PIXELS = 16_000_000
 
 
 def _video_poster(source: BinaryIO, inline_bytes: int) -> bytes:
-    import av
-
+    from . import media_open
     from .video_frames import _encode_jpeg
 
-    def refuse_secondary_open(*_args):
-        raise OSError("preview decoding permits only the original")
-
     codec_options = {"max_pixels": str(_MAX_VIDEO_PIXELS), "threads": "1"}
-    with av.open(
+    with media_open.open_media(
         source,
         options={
             **codec_options,
-            "protocol_whitelist": "none",
             "probesize": str(1024 * 1024),
             "analyzeduration": "1000000",
             "max_probe_packets": "64",
         },
-        io_open=refuse_secondary_open,
     ) as container:
         if not container.streams.video:
             raise ValueError("no video stream")

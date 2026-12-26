@@ -21,6 +21,8 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from . import media_open
+
 log = logging.getLogger(__name__)
 
 #: One iXML chunk is a few kilobytes; a larger one is not a track list.
@@ -158,9 +160,8 @@ def _ixml_tracks(ixml: bytes, family: Mapping[str, Any], channels: int | None) -
 def _container_facts(path: Path) -> tuple[list[dict[str, str]], dict[str, str], float | None]:
     """Each audio stream's tags, the container's tags and the first video stream's frame rate."""
     try:
-        import av
 
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             streams = [dict(stream.metadata) for stream in container.streams.audio]
             rate = next((float(s.average_rate) for s in container.streams.video if s.average_rate), None)
             return streams, dict(container.metadata), rate

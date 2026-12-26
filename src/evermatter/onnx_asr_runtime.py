@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import media_models, runtime_resources
+from . import media_models, media_open, runtime_resources
 from .asr_facts import AsrFacts
 from .embedding_backend import ModelFilesUnavailable
 from .speech_tracks import Track
@@ -40,7 +40,7 @@ def audio_chunks(
     from .speech_tracks import TrackUnavailable
 
     fifo = av.AudioFifo()
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.audio:
             return
         if stream >= len(container.streams.audio):
