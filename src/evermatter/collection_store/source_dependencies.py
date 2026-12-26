@@ -72,6 +72,14 @@ def preparing_acquisition():
     return _ACQUISITION_PHASE.get() == "prepare"
 
 
+def takes_boundary(method):
+    """Whether this record entry point takes the vault boundary itself (`_write_record`), as each direct save does.
+
+    The commit of a request whose inputs were acquired apart does not: its dispatcher holds the boundary for it.
+    """
+    return _ACQUISITION_PHASE.get() is None and method.__name__ in {"append_record", "update_record"}
+
+
 def dispatch_request(server, profile, action, values):
     """Visit the selected facade on the store thread, retaining no checkout during acquisition."""
     from . import preview

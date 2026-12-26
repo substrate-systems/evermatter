@@ -156,6 +156,17 @@ def test_a_save_prepares_before_it_takes_the_boundary(writer, recorder, boundary
     assert boundary.pins == [({}, None), (None, None)]
 
 
+def test_a_save_through_the_command_route_prepares_before_the_boundary_too(
+    served, writer, recorder, boundary,  # noqa: F811
+):
+    with request_scope(recorder), preview.preview_store(served, writer.handle):
+        handled, receipt = preview.dispatch(served, "records", "append", {
+            "collection": CID, "item": {"title": "Harbour follow-up"}, "item_key": FOLLOW_UP, "why": "capture"})
+    assert handled and receipt["outcome"] == "committed"
+    assert saved(writer)
+    assert boundary.prepared == ["free"]
+
+
 @pytest.mark.parametrize("moved", ["store", "mutation", "time"])
 def test_a_preparation_that_the_vault_overtook_is_made_again_under_the_boundary(
     served, writer, recorder, boundary, monkeypatch, moved,  # noqa: F811
