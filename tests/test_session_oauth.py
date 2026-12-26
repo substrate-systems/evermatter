@@ -159,6 +159,7 @@ class FakeRecord:
     expires_at: float | None = None
     generation: str = "fixture-generation"
     family_id: str | None = None
+    scopes_apply: bool = True
 
 
 class FakeAuthority:

@@ -56,8 +56,9 @@ from .governance.principal import (
 logger = logging.getLogger(__name__)
 
 # The scope names stay `exomem:*` (D0): registered clients and stored consents hold them.
-OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", "exomem:write")
-OAUTH_RESOURCE_SCOPES = ("exomem:read", "exomem:write")
+OAUTH_WRITE_SCOPE = "exomem:write"
+OAUTH_AUTHORIZATION_SCOPES = ("offline_access", "exomem:read", OAUTH_WRITE_SCOPE)
+OAUTH_RESOURCE_SCOPES = ("exomem:read", OAUTH_WRITE_SCOPE)
 # A colon is outside the connector transaction ID's URL-safe alphabet.
 _REVIEW_STATE_PREFIX = "kept-save:"
 
@@ -86,6 +87,8 @@ class EvermatterSessionAccessToken(AccessToken):
     # origin through the same store and stale-grace cache. Never serialized.
     _verifier: Any = PrivateAttr(default=None)
     _login_family: str | None = PrivateAttr(default=None)
+    # Whether the person approved this session for writes too (`load_access_token`).
+    _may_write: bool = PrivateAttr(default=True)
 
 
 class SessionStoreUnavailableMiddleware:
@@ -252,6 +255,10 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         )
         verified._verifier = self._session_authority
         verified._login_family = record.family_id
+        # A session that names no scope of this service, or from before they applied, keeps what it could do:
+        # an app may ask for `offline_access` alone, which says nothing about reading or writing.
+        asked = set(OAUTH_RESOURCE_SCOPES).intersection(record.scopes) if record.scopes_apply else ()
+        verified._may_write = not asked or OAUTH_WRITE_SCOPE in asked
         return verified
 
     def _presented_on_mcp_path(self) -> bool:

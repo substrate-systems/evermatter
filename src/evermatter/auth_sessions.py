@@ -359,10 +359,14 @@ class SessionRecord:
     family_id: str | None = None
     revoked_at: float | None = None
     revocation_reason: str | None = None
+    #: Whether the scopes limit what the session may do. An earlier session has no such field and keeps what it had.
+    scopes_apply: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
+        if not self.scopes_apply:
+            del value["scopes_apply"]  # an earlier session keeps its stored shape
         return value
 
     @classmethod
@@ -395,6 +399,7 @@ class SessionRecord:
                     if value.get("revocation_reason") is None
                     else str(value["revocation_reason"])
                 ),
+                scopes_apply=value.get("scopes_apply") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid session record") from error
@@ -456,12 +461,16 @@ class RefreshFamilyRecord:
     revocation_reason: str | None = None
     #: Set only for an `issue_expiring` family; the family is inactive from then on.
     expires_at: float | None = None
+    #: Each access session of the family takes this over from it (`SessionRecord.scopes_apply`).
+    scopes_apply: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["scopes"] = list(self.scopes)
         if self.expires_at is None:
             del value["expires_at"]  # every other family keeps its stored shape
+        if not self.scopes_apply:
+            del value["scopes_apply"]
         return value
 
     @classmethod
@@ -488,6 +497,7 @@ class RefreshFamilyRecord:
                     else str(value["revocation_reason"])
                 ),
                 expires_at=None if value.get("expires_at") is None else float(value["expires_at"]),
+                scopes_apply=value.get("scopes_apply") is True,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError("invalid refresh family record") from error
@@ -1059,6 +1069,7 @@ class SessionAuthority:
                 issued_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                scopes_apply=True,
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1128,6 +1139,7 @@ class SessionAuthority:
                 status="active",
                 expires_at=issued_at + ACCESS_TOKEN_TTL_SECONDS if expires_at is None else expires_at,
                 family_id=family.family_id,
+                scopes_apply=family.scopes_apply,
             )
             created = await self._storage.put_if_absent(
                 session_id,
@@ -1176,6 +1188,7 @@ class SessionAuthority:
                 created_at=float(self.clock()),
                 generation=generation,
                 status="active",
+                scopes_apply=True,
             )
             created = await self._storage.put_if_absent(
                 family_id,
@@ -1237,6 +1250,7 @@ class SessionAuthority:
             generation=generation,
             status="active",
             expires_at=expires_at,
+            scopes_apply=True,
         )
         if not await self._storage.put_if_absent(
             family_id, family.to_dict(), collection=self.refresh_families_collection,
