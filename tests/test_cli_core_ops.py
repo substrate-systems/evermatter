@@ -708,6 +708,29 @@ def test_a_saved_text_stays_on_its_line_for_a_person(result, op, lines, capsys) 
     assert len(out.splitlines()) == lines and "\t" not in out
 
 
+@pytest.mark.parametrize("as_json", (False, True), ids=("text", "json"))
+def test_a_finding_of_the_backup_keeps_its_path_on_one_line(as_json, monkeypatch, tmp_path: Path, capsys) -> None:
+    from evermatter import vault_backup, vault_backup_cli
+
+    outcome = {"state": "ok", "at": None}
+    block = {
+        "state": vault_backup.CONFIGURED, "repository_id": "r", "include_originals": True, "keep": {},
+        "last_backup": outcome, "last_retention": outcome, "last_check": outcome, "last_sampled_restore": outcome,
+        "next_due": dict.fromkeys(("backup", "check", "sampled_restore")), "last_error": None,
+        "findings": [{"activity": "sample", "path": _BROKEN, "code": "C"}],
+    }
+    monkeypatch.setattr(vault_backup_cli, "_vault", lambda _raw: tmp_path)
+    monkeypatch.setattr(vault_backup, "status", lambda *_args, **_more: block)
+
+    assert vault_backup_cli.main(["status", *(["--json"] if as_json else [])]) == 0
+    out = capsys.readouterr().out
+    if as_json:
+        assert json.loads(out)["findings"][0]["path"] == _BROKEN
+    else:
+        assert [line for line in out.splitlines() if "Plan" in line or "other" in line] == [
+            "  finding: sample  Plan 2. [HIGH] other end C"]
+
+
 def test_the_proposal_of_access_rules_keeps_a_folder_name_on_its_line() -> None:
     from evermatter import personalize
 

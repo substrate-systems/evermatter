@@ -4112,7 +4112,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import init as init_module
-    from .cli_ops import OpError
+    from .cli_ops import OpError, one_line
     from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
@@ -4139,12 +4139,12 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     else:
         print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
-        print(f"  {managed_join(f'_Schema/{relative}')}")
+        print(one_line(f"  {managed_join(f'_Schema/{relative}')}"))
     if report["declined"]:
         kept = len(report["declined"])
         print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
-            print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
+            print(one_line(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}"))
     if not report["applied"]:
         print("Re-run with --apply to delete.")
     return 0
