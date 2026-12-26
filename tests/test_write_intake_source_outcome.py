@@ -195,18 +195,23 @@ def test_a_failed_redeem_after_a_part_was_stored_never_stores_that_part_twice(
     assert originals() == stored
 
 
-def test_a_protected_save_reset_to_kept_after_a_part_was_stored_is_not_offered_to_run_again(
-    vault, source_schema, managers, monkeypatch,
+@pytest.mark.parametrize("protected", ["kept so", "by the override"])
+def test_a_refused_redeem_leaves_a_partly_stored_save_as_it_was(
+    vault, source_schema, managers, monkeypatch, protected,
 ):
-    """Defect of a first repair: a refused override returned the row to kept, which hid that a part was stored."""
-    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired", raw_protection=True)
+    """Defect: any refusal returned the row to kept and dropped its partial answer, so the whole batch was offered
+    again and its protected file was stored twice."""
+    override = {"raw_protection": True} if protected == "by the override" else {}
+    ref = _kept_source(vault, source_schema, managers[1], monkeypatch, "fresh", "expired",
+                       **({} if override else {"raw_protection": True}))
     _answering(monkeypatch, 200)
-    assert _redeem(vault, ref, {"files": [{
+    assert _redeem(vault, ref, {**override, "files": [{
         "file_id": "fresh", "file_name": "fresh.txt", "download_url": "https://files.example/fresh"}]}
     )["redeemed"]["state"] == "failed"
     with pytest.raises((OpError, ValueError)):
         _redeem(vault, ref, {"no_such_field": True})
-    assert write_intake.read(vault, ref)["queued_write"]["state"] == "kept"
+    row = write_intake.read(vault, ref)["queued_write"]
+    assert (row["state"], row["error"]["code"]) == ("failed", write_intake.INCOMPLETE_SAVE)
 
     for status in (403, 200):
         _answering(monkeypatch, status)

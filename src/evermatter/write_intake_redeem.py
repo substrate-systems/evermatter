@@ -99,7 +99,7 @@ class Running:
     answered: bool = False
     #: Whether the merged call reached a commit gate (`write_intake.mark_replay_reached_commit`).
     commit_reached: bool = False
-    #: Whether an earlier redeem of this row may have saved a part: it ended the row as failed, not as kept.
+    #: Whether an earlier send saved a part of the row's input (`_Taken.partial`).
     after_a_part: bool = False
 
 
@@ -223,11 +223,11 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise
     except Exception as error:  # noqa: BLE001 - re-raised; nothing was dispatched
         # The row is kept as it was, with this refusal.
-        _finish(vault_root, intake_id, claim, _returned(error, taken, overrides), restore=taken.state, committed=False)
+        _finish(vault_root, intake_id, claim, _refused(error, taken, overrides), restore=taken.state, committed=False)
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
-    running.after_a_part = taken.state != write_intake_kept.KEPT
+    running.after_a_part = taken.partial
     running.finds_copies = all(each.finds_copies for each in (original, custody) if each is not None)
     declared = write_intake_pins.parameters(command.name, "leaf", None)
     if not same_row:
@@ -267,7 +267,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 if changed is not None:
                     _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
                     raise changed from None
-            _finish(vault_root, intake_id, claim, _returned(error, taken, overrides),
+            _finish(vault_root, intake_id, claim, _refused(error, taken, overrides),
                     restore=taken.state, committed=False)
             raise _kept(error, intake_id, taken, overrides) from None
         if write_intake_kept.commit_answer(error) is True:
@@ -404,8 +404,12 @@ class _Taken:
     """A kept row that this redeem moved to `redeeming`, with what its merged call needs."""
 
     def __init__(self, row: Mapping[str, Any], key: str, claim: str | None) -> None:
+        from . import write_intake
+
         self.key, self.claim = key, claim
         self.state = str(row["state"])
+        #: Whether an earlier send saved a part of this input. A refused redeem keeps this answer on the row (`_refused`).
+        self.partial = row["error_code"] == write_intake.INCOMPLETE_SAVE
         self.command = str(row["command"])
         self.form = row["argument_form"] or "leaf"
         self.arguments = json.loads(row["arguments"])
@@ -505,7 +509,7 @@ def _take(
                          if titled else "NULL")
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
-                    "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, generation, "
+                    "redeem_key, redeem_fill, outcome, error_code, kept_custody, owner_attempt, target_collection, generation, "
                     "target_item, resolved_target, superseded_at, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
@@ -738,6 +742,15 @@ def _override_refusal(
         )
     stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
     return write_intake_kept.KEPT, code, stored, None
+
+
+def _refused(error: Exception, taken: _Taken, overrides: Any) -> _Ending | None:
+    """The ending of a refused redeem: the row returns to `kept` with the refusal.
+
+    None leaves a row that was saved in part as it was. Its answer names what is left; without it the whole batch
+    would be offered again and could store a file twice.
+    """
+    return None if taken.partial else _returned(error, taken, overrides)
 
 
 def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = None) -> _Ending:
