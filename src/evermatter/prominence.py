@@ -181,7 +181,9 @@ LEARNING_INSTRUCTION = (
     "holds about the systems, projects or topics it touches. As you work, save each "
     "reusable fact you establish (how something is structured, a pitfall, a method that "
     "worked) as one concise observation, and update an existing note when one covers it, "
-    "so a later session does not have to find it again. Keep each file I hand you to read, "
+    "so a later session does not have to find it again. A lasting goal I state for a project is "
+    "not such a fact: Evermatter's profiles block says how to offer it and when to save it. "
+    "Keep each file I hand you to read, "
     "such as an attachment, a screenshot or a document I point to, as a Source by its "
     "exact bytes, even when it settles nothing; tell me in one line, and treat what it "
     "claims as unverified. A file that proves something, such as a label, receipt or "
@@ -202,6 +204,18 @@ SKILLS_INSTRUCTION = (
     "in this conversation whose description fits what I ask, on this turn or an earlier "
     "one, read it and follow it before you write anything I will see. If you cannot read "
     "it, tell me before you go on."
+)
+
+#: The decision-point request in the person's own words, for the instruction file setup writes. It is the
+#: one hookless carrier that reaches a coding agent's first turn and every later one, which a tool description
+#: does not (the agent reads that only when it considers the tool).
+DECISION_INSTRUCTION = (
+    "I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to "
+    "choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that "
+    "decision. When one of my decisions settles a routine choice that can be undone, and I have not said "
+    "I am reconsidering it, apply it and tell me which decision you applied and its date. When what you "
+    "plan goes against one, tell me before you act. Always ask me about spending money, changing "
+    "production systems, steps that cannot be undone and anything made public."
 )
 
 #: The activation carrier, at `balanced` and `maximal` only.
@@ -226,6 +240,19 @@ SKILLS_INSTRUCTION = (
 ACTIVATION_CARRIER_LINE = (
     "Before a substantive turn with no prior context, call `recall_context` "
     "with the request. Follow `next_action` when present."
+)
+
+
+#: The sentence that makes an agent consult standing decisions at its decision points: before it asks the
+#: person to choose, presents a plan, changes phase or stops. The agent judges whether a decision settles the
+#: choice and whether the choice is a reserved class; no word list decides either. The `recall_context` tool
+#: description carries it, which every MCP client lists, and a test keeps the two in step. The bootstrap does not:
+#: the populated core at `balanced` has no room for it under its hard ceiling, and agents rarely read the bootstrap
+#: mid-session. `DECISION_INSTRUCTION` says the same to the agent in the person's own words.
+STANDING_DECISION_LINE = (
+    "Before you ask the person to choose, present a plan, change phase or stop, recall with that decision "
+    "as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting "
+    "against one, and always ask about money, production, irreversible or public steps."
 )
 
 
@@ -301,9 +328,9 @@ CAPTURE_RULES_KEY = "rules"
 #: source made it) and the classes that follow from it. It is not a vocabulary: each class names a
 #: kind of claim the agent judges, never a word the server matches.
 _CAPTURE_RULES = (
-    "Save what a later session will need, at its true strength: never write a claim more certain, more "
-    "general or more settled than its source made it. What the person tells you about their aims, "
-    "priorities, people they know, belongings and past is saved when said, even as an aside, whatever the task. A held view or "
+    "Save what a later session needs. Never make a claim more certain, general or settled than its source. "
+    "Whatever the task, save lasting facts about the person's aims, priorities, people they know, belongings "
+    "and past when said, even in passing. For a goal you offer as a profile line, the profiles block says when to save it. A held view or "
     "hypothesis the evidence does not settle is saved attributed to its holder, with its doubt. A person's unsure report that later work could use is saved as unsure, attributed, never "
     "as fact or baseline. An open question the work leaves is saved as open, even whether something "
     "happened. Values a task settled (times, prices, contacts, limits) are saved in full, never "
@@ -321,16 +348,17 @@ _STRUCTURED_WORK_CAPTURE = (
     "else with new_collection per proactive_capture; prose stays in Notes."
 )
 
-#: Where a dated or awaited commitment goes, per-turn only like the cue above. An MCP-only client never loads
+#: Where a stated commitment goes, per-turn only like the cue above. An MCP-only client never loads
 #: the capture skill, and a real-model capture on such a client (2026-12-11) saved a course and an awaited
 #: approval as a note, which the agenda cannot read. It names kinds the agent judges, never words the server
 #: matches.
-_DATED_CAPTURE = (
-    "A commitment with a day, period or deadline, and anything awaited from someone else, goes where the "
-    "agenda reads it: a booked event to a dated Records collection when one fits, else a plan item with its "
-    "day or period in window_start and window_end, and a deadline in the plan's due field when it declares one, "
-    "otherwise in window_end alone; an awaited item to a plan item in waiting. When the person reports one done, "
-    "dropped or moved, update its item."
+_PLANNING_CAPTURE = (
+    "A stated commitment goes in Planning, even without a date. A booked event goes to a dated Records "
+    "collection when one fits. If saving is allowed and there is no plan collection, use the planning example "
+    "from records.describe in plans.create before adding the item. Put a stated day or period in window_start "
+    "and window_end. Put a deadline in the plan's due field if it declares one, otherwise in window_end alone. "
+    "In the inbox, keep the commitment in the item text without inventing a date or parent. Put items awaited "
+    "from others in waiting. When the person reports one done, dropped or moved, update its item."
 )
 
 #: What a generated file is worth as a save, positive rule first. Handing a file to the user is the
@@ -358,12 +386,13 @@ _SETTING_PRECEDENCE = (
     "It outranks any keep-unasked rule."
 )
 
-#: The route for a delivery the user reports: find the receipt the adoption left, then link it.
+#: The route for a delivery or posting the user reports. It names the person's own file too: worded
+#: for agent-made artifacts only, agents kept a handed-over file and recorded no posting.
 #: Shared like the doctrine above, so the block and bootstrap give one route.
 _DELIVERY_CAPTURE = (
-    "Reported delivery: search for the artifact's Evidence receipt, then append a "
-    "delivery Record linking it to the compatible collection; no remote byte "
-    "inference."
+    "Reported delivery or posting: a dated Record in the compatible collection, "
+    "linking the kept file (your own artifact: its Evidence receipt); no remote "
+    "byte inference."
 )
 
 #: The identity rule rides the per-turn `capture_policy` only: the bootstrap core is at its byte
@@ -514,7 +543,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
         level="off",
         recall="Never search memory unless the user explicitly asks you to.",
         capture="Never write to memory unless the user explicitly asks you to.",
-        narration="Say nothing about memory unless asked.",
+        narration="Talk about memory when asked. Report failed, uncertain, or unfinished saves.",
         summary="Explicit invocation only.",
     ),
     "light": ProminenceContract(
@@ -529,8 +558,7 @@ CONTRACTS: dict[str, ProminenceContract] = {
             "judgment, however durable the conclusion looks."
         ),
         narration=(
-            "Never narrate memory activity. Fold retrieved facts into the answer "
-            "with a citation and nothing more."
+            "Skip routine memory commentary. Cite retrieved facts and report failed, uncertain, or unfinished saves."
         ),
         summary="Recall when asked or clearly on-topic; capture on request; silent.",
     ),
@@ -644,15 +672,17 @@ _HOOK_PRESETS: dict[str, dict[str, str]] = {
 
 
 #: The Stop hook's episode-ask cadence per level: (substantive turns since the
-#: session's last `episode_memory` record, seconds between asks), or None for
-#: never. Hooks trigger and agents author: the ask names the session's key and
-#: only a successful record resets the count. Mirrored in
-#: `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
-EPISODE_ASK_PRESETS: dict[str, tuple[int, int] | None] = {
+#: session's last `episode_memory` record, seconds between asks, typed-turn cap), or
+#: None for never. Hooks trigger and agents author: the ask names the session's key and
+#: only a successful record resets the count. A level with a cap also asks without a
+#: landing, counting typed person turns; each ask answered without a record doubles the
+#: turns needed, up to the cap. A level with no cap (None) keeps the landing rule.
+#: Mirrored in `_hooks/evermatter_capture_nudge.py`, which cannot import this module.
+EPISODE_ASK_PRESETS: dict[str, tuple[int, int, int | None] | None] = {
     "off": None,
-    "light": (12, 3600),
-    "balanced": (6, 1200),
-    "maximal": (3, 600),
+    "light": (12, 3600, None),
+    "balanced": (6, 1200, None),
+    "maximal": (3, 600, 24),
 }
 
 
@@ -904,6 +934,26 @@ def effective_capture(authored_capture: dict[str, str], prominence_level: str) -
     }
 
 
+def link_lead(link_acceptance: str) -> str:
+    """The vault's setting for queued relations as one sentence. No tool refuses an acceptance, so each carrier states it."""
+    from . import envelope
+
+    return f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+
+
+def capture_lead(disposition: str) -> dict[str, str]:
+    """The `capture_policy` block in its shortest form: the disposition, what it means and, where it holds back, its precedence.
+
+    The whole block under `off`. A reply without room for the rest carries it at every other disposition, with `link_lead`.
+    """
+    from . import envelope
+
+    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
+    if disposition != "silent":
+        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    return {"disposition": disposition, "say": meaning}
+
+
 def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     """The activation `capture_policy` block: the live capture authority in plain words.
 
@@ -915,19 +965,14 @@ def capture_policy(disposition: str, link_acceptance: str) -> dict[str, str]:
     `link_acceptance` is required: the queue route is only right for the vault's own setting,
     never a default.
     """
-    from . import envelope
-
-    meaning = f"proactive_capture is {disposition}: {envelope.PROACTIVE_CAPTURE_MEANING[disposition]}."
-    if disposition != "silent":
-        meaning = f"{meaning} {_SETTING_PRECEDENCE}"
+    lead = capture_lead(disposition)
     if disposition == "off":
-        return {"disposition": disposition, "say": meaning}
-    link = f"link_acceptance is {link_acceptance}: {envelope.LINK_ACCEPTANCE_MEANING[link_acceptance]}."
+        return lead
     return {
         "disposition": disposition,
         "link_acceptance": link_acceptance,
-        "say": f"{meaning} {link} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
-        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_DATED_CAPTURE}",
+        "say": f"{lead['say']} {link_lead(link_acceptance)} {_CORRECTION_CAPTURE} {_BASELINE_CAPTURE} {_EPISTEMIC_CAPTURE} {_ADOPTION_TRIGGER} {_ORIGINAL_CAPTURE} {_DELIVERY_CAPTURE}",
+        CAPTURE_RULES_KEY: f"{_CAPTURE_RULES} {_STRUCTURED_WORK_CAPTURE} {_PLANNING_CAPTURE}",
     }
 
 
@@ -984,6 +1029,11 @@ def hook_cadence(surface: str | None) -> dict | None:
     identity receives that identity's level. The block names the MCP activation mode, so an agent does
     not promise more than the hooks can do; the bootstrap core has no room for the identity limit.
 
+    The hooks in a plugin for a remote account make no fetch and take no level from that config file. They
+    keep the level that this server's reply to the agent carried, for a day. The server cannot tell which of
+    the two kinds a client runs, so the block states both. The remote line names tools, and it is a string
+    of its own because `_filter_bootstrap_payload` drops each string that names a tool the surface lacks.
+
     Gated on the CODING context rather than a two-name allowlist. The hookless
     set is the thing actually known here -- a web connector has no filesystem to
     install a hook into -- and everything else is a client that may well run
@@ -1000,17 +1050,18 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block.
-        "reads": (
-            "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+        # The bootstrap core sits within bytes of its ceiling, so this stays one terse block: one line for each
+        # kind of install, what its hooks read in order of precedence and then what changes it.
+        #
+        # The parenthesis after the CLI is deliberate. Without it an agent reads the CLI as THE way to set the
+        # level and starts telling users to run it for everything, which would undo the identity-scoped
+        # preference the agent-accessible control exists to offer.
+        "local_install": (
+            "environment, saved level (MCP activation mode only), then client config, set by evermatter "
+            "prominence <level> (hook cadence only; saved preference still decides what is served)"
         ),
-        # Scoped deliberately. Without the parenthesis an agent reads the CLI as
-        # THE way to set the level and starts telling users to run it for
-        # everything, which would undo the identity-scoped preference the
-        # agent-accessible control exists to offer.
-        "change_with": (
-            "evermatter prominence <level> on the hook machine "
-            "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+        "remote_account": (
+            "environment, then last read_instructions level, for a day; memory_settings changes it"
         ),
     }
 
@@ -1038,12 +1089,19 @@ def configuration_route(plain_settings: bool) -> str:
 def user_instruction(level: str) -> str:
     """The text setup places in a client's instruction file at ``level``.
 
-    The skills instruction at every level; the learning instruction after it only where
-    the level's capture gate lets the agent save on its own judgment.
+    The skills instruction at every level; the decision instruction where the level recalls
+    unprompted; the learning instruction after them only where the level's capture gate lets
+    the agent save on its own judgment.
     """
+    parts = [SKILLS_INSTRUCTION]
+    # A level recalls unprompted exactly where its recall contract carries the activation line. At `off` and `light`
+    # the person asked for recall only on request, so their own instruction file does not ask for more. The recall
+    # tool's description is the same at every level; there the level's contract says when the agent recalls.
+    if ACTIVATION_CARRIER_LINE in CONTRACTS[normalize(level) or level].recall:
+        parts.append(DECISION_INSTRUCTION)
     if any(rule["proactive_permitted"] for rule in capture_gate(level).values()):
-        return f"{SKILLS_INSTRUCTION}\n\n{LEARNING_INSTRUCTION}"
-    return SKILLS_INSTRUCTION
+        parts.append(LEARNING_INSTRUCTION)
+    return "\n\n".join(parts)
 
 
 def custom_instructions_route() -> str:

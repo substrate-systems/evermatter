@@ -90,6 +90,12 @@ FOLDER_REPLACEMENTS = (
     ),
     ("recall what Evermatter holds about", "read what that folder holds about"),
     ("as one concise observation", "as one concise note in that folder"),
+    # The folder arm has no profiles block, so the goal deferral has nothing to defer to.
+    (
+        "A lasting goal I state for a project is not such a fact: Evermatter's profiles block says how to offer "
+        "it and when to save it. ",
+        "",
+    ),
 )
 
 HISTORY_HEADER = (

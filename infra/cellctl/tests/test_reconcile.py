@@ -11,7 +11,9 @@ import dataclasses
 import json
 import logging
 import time
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
 import asyncpg
 import pytest
@@ -19,11 +21,17 @@ import urllib3.exceptions
 
 from cellctl import alerts, db, reconcile
 from cellctl import decide as decide_module
-from cellctl.capacity import CapacityObservation, LocalCapacityObservation
+from cellctl.capacity import CapacityObservation, LocalCapacityObservation, NodeObservation
 from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
+from cellctl.manifests import (
+    LIVENESS_TIMING,
+    STORAGE_CLASS,
+    ResourceSettings,
+    memory_mib,
+    namespace_name,
+)
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -58,6 +66,11 @@ def _served(cell_id: str = "aaaaaaaaaaaaaaaa", **overrides: object) -> ClusterOb
     )
     defaults.update(overrides)
     return ClusterObservation(**defaults)
+
+
+def roomy_nodes(*names: str) -> dict[str, NodeObservation]:
+    """Nodes whose CPU and memory never limit the places a test counts."""
+    return {name: NodeObservation(name=name, cpu=Decimal(64), memory=Decimal(512 * 1024**3)) for name in names}
 
 
 class FakeClusterGateway:
@@ -1004,7 +1017,7 @@ class _RaisingObserveGateway(FakeClusterGateway):
 
     def capacity_inputs(self, *, csi_driver: str):
         self.capacity_written = True
-        return CapacityObservation(allocatable={"node-1": 10}, attachments_used={"node-1": 2}, non_cell_attachments={"node-1": 0})
+        return CapacityObservation(nodes=roomy_nodes("node-1"), allocatable={"node-1": 10}, attachments_used={"node-1": 2}, non_cell_attachments={"node-1": 0})
 
 
 async def test_one_rows_observe_failure_does_not_abort_the_other_rows_or_capacity(
@@ -1353,6 +1366,7 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
         if BACKUP_RETRY_MINUTES_ANNOTATION in annotations
         else None,
         statefulset_render_digest=annotations.get(RENDER_DIGEST_ANNOTATION),
+        statefulset_liveness_timing=_liveness_timing(statefulset),
         statefulset_render_digest_applied_at=_parse_timestamp(annotations.get(RENDER_DIGEST_APPLIED_AT_ANNOTATION)),
         statefulset_row_generation=int(annotations[ROW_GENERATION_ANNOTATION])
         if ROW_GENERATION_ANNOTATION in annotations
@@ -1380,6 +1394,22 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
     )
     fields.update(overrides)
     return ClusterObservation(**fields)
+
+
+def _liveness_timing(statefulset: dict) -> dict[str, int]:
+    probe = statefulset["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]
+    return {key: probe[key] for key in LIVENESS_TIMING}
+
+
+# A timing that an earlier cellctl rendered: the live object of a cell that has not restarted since.
+EARLIER_LIVENESS_TIMING = {"periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+
+
+def _render_earlier_liveness(cluster: FakeClusterGateway, cell_id: str) -> dict:
+    """Put the earlier timing on the applied StatefulSet and return a copy of its pod template."""
+    template = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]["spec"]["template"]
+    template["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+    return deepcopy(template)
 
 
 async def _converge(connection, cluster: FakeClusterGateway, cell_id: str, now: datetime) -> None:
@@ -2576,7 +2606,7 @@ def _statefulset(cluster: FakeClusterGateway, cell_id: str) -> dict:
 
 
 async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, start: datetime, end: datetime,
-                        step: timedelta = timedelta(minutes=1)) -> None:
+                        step: timedelta = timedelta(minutes=1), **observed) -> None:
     """Passes from `start` to `end`, each reading back what the last applied, the target still not ready."""
     at = start
     while at <= end:
@@ -2584,7 +2614,7 @@ async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, s
         if _statefulset(cluster, cell_id)["metadata"]["annotations"].get("exomem.io/hold") != "upgrade":
             return
         cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False,
-                                                               ready_pod_image=None)
+                                                               ready_pod_image=None, **observed)
         at += step
 
 
@@ -2614,6 +2644,96 @@ async def test_a_target_rebuilding_its_catalogue_keeps_waiting_past_the_readines
         await _pass(connection, cluster, applied + 2 * deadline + timedelta(minutes=1))
         assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
         assert (await db.read_rollout(connection)).last_good_image == IMAGE_B
+    finally:
+        await connection.close()
+
+
+async def test_a_target_restarted_during_its_rebuild_still_completes_the_upgrade(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the restarted process answers nothing for a while and then rebuilds from nothing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        restarted = applied + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline + 5 * minute
+        await _keep_reading(connection, cluster, cell_id, applied + minute, restarted)
+
+        del cluster.target_readiness[cell_id]
+        silent_until = restarted + decide_module.REBUILD_PROGRESS_TOLERANCE - 2 * minute
+        await _keep_reading(connection, cluster, cell_id, restarted + minute, silent_until, target_pod_restarts=1)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        await _keep_reading(connection, cluster, cell_id, silent_until + minute, silent_until + 60 * minute,
+                            target_pod_restarts=1)
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, target_pod_restarts=1)
+        await _pass(connection, cluster, silent_until + 61 * minute)
+        assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
+        rollout = await db.read_rollout(connection)
+        assert (rollout.paused, rollout.last_good_image) == (False, IMAGE_B)
+    finally:
+        await connection.close()
+
+
+async def test_an_upgrade_brings_the_current_liveness_timing_and_a_routine_apply_does_not(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the timing alone never replaces a pod. A target that an earlier cellctl applied
+    # keeps the pod that is rebuilding, and the next target gets the current timing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _set_cell_image(cell_db, IMAGE_B)
+        applied = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+        await _pass(connection, cluster, applied)
+        assert _statefulset(cluster, cell_id)["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_B
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+
+        waiting = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False, ready_pod_image=None)
+        await _pass(connection, cluster, applied + timedelta(minutes=1))
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == waiting
+    finally:
+        await connection.close()
+
+
+async def test_a_storage_raise_replaces_the_pod_by_its_digest_and_a_pass_without_one_keeps_it(
+    cell_db: CellDatabase,
+) -> None:
+    # automate-cloud-releases D10: an unchanged cell keeps the earlier timing for every pass. A raise re-applies the
+    # cell as a digest change, which waits for the cell's window and replaces its pod with either timing.
+    from cellctl.manifests import RENDER_DIGEST_ANNOTATION
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        serving = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _pass(connection, cluster, now)
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == serving
+
+        await _set_storage(cell_db, cell_id, 20)
+        await _pass(connection, cluster, now + timedelta(minutes=1))
+        raised = deepcopy(_statefulset(cluster, cell_id)["spec"]["template"])
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        raised["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+        assert raised != serving  # the earlier timing would not have kept this pod
+        digest = raised["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert digest != serving["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert raised == serving
     finally:
         await connection.close()
 
@@ -2665,7 +2785,7 @@ async def test_a_failed_batch_read_leaves_the_pass_running(cell_db: CellDatabase
         await connection.close()
 
 
-@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "repair-after-publish", "cap"])
+@pytest.mark.parametrize("ending", ["failed-repair", "restarts", "quiet", "published-not-ready", "repair-after-publish", "cap"])
 async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
     # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -2684,9 +2804,10 @@ async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: Ce
         end = past_deadline + timedelta(minutes=1)
         if ending == "failed-repair":
             cluster.target_readiness[cell_id] = _rebuild_answer("idle", "error")
-        elif ending == "restart":
+        elif ending == "restarts":
             cluster.observations[cell_id] = _observed_from_applied(
-                cluster, cell_id, pod_ready=False, ready_pod_image=None, target_pod_restarts=1)
+                cluster, cell_id, pod_ready=False, ready_pod_image=None,
+                target_pod_restarts=decide_module.REBUILD_RESTARTS_TOLERATED + 1)
         elif ending in ("quiet", "published-not-ready", "repair-after-publish"):
             # A target whose catalogue published but stays not ready for another reason is a failed release, even
             # while a targeted repair runs over its ready catalogue.
@@ -2860,7 +2981,7 @@ class _NodesGateway(FakeClusterGateway):
         self.reserved_nodes: set[str] = set()
 
     def capacity_inputs(self, *, csi_driver: str):
-        return CapacityObservation(allocatable=dict(self.allocatable), attachments_used={node: 1 for node in self.allocatable}, reserved_nodes=frozenset(self.reserved_nodes))
+        return CapacityObservation(nodes=roomy_nodes(*self.allocatable), allocatable=dict(self.allocatable), attachments_used={node: 1 for node in self.allocatable}, reserved_nodes=frozenset(self.reserved_nodes))
 
 
 async def test_a_vanished_node_gets_zero_slots_and_a_rejoining_node_its_count_back(cell_db: CellDatabase) -> None:
@@ -2893,6 +3014,99 @@ async def test_a_vanished_node_gets_zero_slots_and_a_rejoining_node_its_count_ba
         assert await slots() == {"node-1": 16, "node-2": 12}
     finally:
         await connection.close()
+
+
+GIB = 1024**3
+_VIEWER, _OTHER = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+
+
+def _viewer_config():
+    return dataclasses.replace(_cluster_config(), media_engine_cell_ids={"images": (_VIEWER,)})
+
+
+def _serving(cell_id: str, node: str, config):
+    from cellctl.capacity import PodReservation, quantity
+
+    resources, _placement = config.workload_for_cell(cell_id)
+    return PodReservation(node=node, cell_id=cell_id, cpu=quantity(resources.cpu_request),
+                          memory=quantity(resources.memory_request))
+
+
+def _places(pods, homes, *, config=None) -> int:
+    """The free and used places of two 8 GiB nodes that hold `pods`."""
+    from cellctl.capacity import NodeCapacity, limit_to_schedulable
+
+    config = config or _viewer_config()
+    committed = frozenset({_VIEWER, _OTHER})
+    observation = CapacityObservation(
+        nodes={name: NodeObservation(name=name, cpu=Decimal(8), memory=Decimal(8 * GIB)) for name in ("node-1", "node-2")},
+        pods=reconcile._as_configured(config, tuple(pods), homes, committed))
+    limited = limit_to_schedulable(
+        {name: NodeCapacity(cell_slots=30, attachments_used=1, limit_known=True) for name in observation.nodes},
+        observation, committed=committed, resources=config.workload_for_cell("")[0],
+        reserve=reconcile._maintenance_reserve(config))
+    return sum(value.cell_slots for value in limited.values())
+
+
+def test_a_stopped_cell_keeps_the_room_that_it_asks_for_again() -> None:
+    """A nightly backup stops its cell. Its raised memory must not be sold meanwhile."""
+    from cellctl.capacity import PodReservation
+
+    config = _viewer_config()
+    homes = {_VIEWER: "node-1", _OTHER: "node-2"}
+    viewer, other = _serving(_VIEWER, "node-1", config), _serving(_OTHER, "node-2", config)
+    jobs = [PodReservation(node=homes[cell], cell_id=cell, cpu=Decimal("0.1"), memory=Decimal(GIB // 4), job=True)
+            for cell in (_VIEWER, _OTHER)]
+    serving = _places([viewer, other], homes)
+    assert _places([other], homes) == serving
+    assert _places([other, jobs[0]], homes) == serving
+    assert _places(jobs, homes) == serving
+    # An unknown home may only lower the count.
+    assert _places([other, jobs[0]], {}) <= serving
+
+
+def test_a_selected_raise_counts_before_the_cell_restarts_with_it() -> None:
+    plain = _cluster_config()
+    running = [_serving(_VIEWER, "node-1", plain), _serving(_OTHER, "node-2", plain)]
+    homes = {_VIEWER: "node-1", _OTHER: "node-2"}
+    raised = [_serving(_VIEWER, "node-1", _viewer_config()), running[1]]
+    assert _places(running, homes) == _places(raised, homes) < _places(running, homes, config=plain)
+
+
+async def test_a_stopped_cell_counts_on_the_node_it_last_ran_on(cell_db: CellDatabase, monkeypatch) -> None:
+    """The row keeps the first node, and a restart on another one does not change it."""
+    from cellctl.capacity import PodReservation
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+
+    class _MovedCell(_NodesGateway):
+        pods: tuple = ()
+
+        def capacity_inputs(self, *, csi_driver: str):
+            return dataclasses.replace(super().capacity_inputs(csi_driver=csi_driver), pods=self.pods)
+
+    cluster = _MovedCell()
+    cluster.allocatable = {"node-1": 16, "node-2": 16}
+    homes = []
+    original = reconcile._as_configured
+    monkeypatch.setattr(reconcile, "_as_configured", lambda config, pods, home_nodes, committed: homes.append(
+        dict(home_nodes)) or original(config, pods, home_nodes, committed))
+    memory = reconcile.LoopMemory()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await connection.execute("UPDATE exomem_cloud_cells SET node = 'node-1' WHERE cell_id = $1", cell_id)
+        await _pass(connection, cluster, now, memory=memory)  # a restarted cellctl has seen no pod yet
+        cluster.pods = (PodReservation(node="node-2", cell_id=cell_id, cpu=Decimal("0.1"), memory=Decimal(GIB)),)
+        await _pass(connection, cluster, now, memory=memory)
+        cluster.pods = ()
+        await _pass(connection, cluster, now, memory=memory)
+        cluster.allocatable = {"node-1": 16}
+        await _pass(connection, cluster, now, memory=memory)
+    finally:
+        await connection.close()
+    assert homes == [{}, {cell_id: "node-2"}, {cell_id: "node-2"}, {}]
 
 
 # --- D4 content-private logging -------------------------------------------------

@@ -82,11 +82,14 @@ def main() -> None:
     capture = load("evermatter_capture_nudge")
     retrieve = load("evermatter_retrieve_nudge")
     key = "ep-" + "0" * 32
+    stop_reasons = {"capture": capture.REMINDER_SHORT, "episode": capture.EPISODE_ASK.replace("{key}", key)}
+    stop_feedback = {name: len(json.dumps(capture.stop_output(reason, feedback=True)))
+                     for name, reason in stop_reasons.items()}
+    stop_blocks = {name: len(json.dumps(capture.stop_output(reason, feedback=False)))
+                   for name, reason in stop_reasons.items()}
     sizes = {
-        "capture check (Stop)": len(json.dumps({"decision": "block", "reason": capture.REMINDER_SHORT})),
-        "episode check (Stop)": len(
-            json.dumps({"decision": "block", "reason": capture.EPISODE_ASK.replace("{key}", key)})
-        ),
+        **{f"{name} feedback (Stop)": size for name, size in stop_feedback.items()},
+        **{f"{name} block (Stop)": size for name, size in stop_blocks.items()},
         "retrieval check (UserPromptSubmit)": len(
             json.dumps(
                 {
@@ -119,12 +122,13 @@ def main() -> None:
     print(f"\nfires in {args.turns} turns, {args.step}s apart (modelled)")
     for level in CADENCE:
         cap, ep, ret = fires(level, args.turns, args.step)
-        stop = cap * sizes["capture check (Stop)"] + ep * sizes["episode check (Stop)"]
+        feedback = cap * stop_feedback["capture"] + ep * stop_feedback["episode"]
+        blocked = cap * stop_blocks["capture"] + ep * stop_blocks["episode"]
         prompt = ret * sizes["retrieval check (UserPromptSubmit)"]
-        print(f"  {level:9} capture={cap:<3} episode={ep:<3} retrieve={ret:<3} stop={stop:>7} B  prompt={prompt:>7} B")
+        print(f"  {level:9} capture={cap:<3} episode={ep:<3} retrieve={ret:<3} "
+              f"feedback={feedback:>7} B  block={blocked:>7} B  prompt={prompt:>7} B")
         # After `shrink-bootstrap`: the retrieval reminder once per session and after a
-        # compaction, plus a pointer on every other prompt at maximal. Every Stop check
-        # is already the short one (`shorten-stop-hook-blocks`), so `stop` stands as is.
+        # compaction, plus a pointer on every other prompt at maximal. Stop delivery stays the same.
         compactions = 1
         prompts = args.turns - args.turns // 10
         full_reminders = 1 + compactions

@@ -67,6 +67,8 @@ def _host_path_refused() -> PackError:
 
 def _vault_zip(root: Path, value: str) -> OpenedSource:
     try:
+        if vault.excluded_path(root, value):
+            raise vault.VaultPathError("NOT_FOUND", vault.missing_path_reason(value))
         path, relative = vault.resolve_under_vault(root, value, must_exist=True, must_be_file=True)
     except vault.VaultPathError as error:
         raise PackError("PACK_SOURCE_NOT_FOUND", f"{value} is no file in the vault ({error.reason}).",

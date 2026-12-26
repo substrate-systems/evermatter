@@ -87,6 +87,12 @@ class DisplayUnit:
     historical: bool = False
     holder: str | None = None
     occurred_at: str | None = None
+    # The unit's own-instance categories, primary first; another instance's entry has no trait here either.
+    categories: tuple[str, ...] = ()
+
+    @property
+    def resolved_categories(self) -> tuple[str, ...]:
+        return self.categories
 
     @property
     def ends(self) -> tuple[End, ...]:
@@ -228,7 +234,7 @@ def display(
 def _is_open(unit: DisplayUnit, index: _EdgeIndex, language: SemanticLanguageRegistry) -> bool:
     return (
         unit.kind is not None
-        and language.has(unit.kind, "closable")
+        and language.unit_has(unit, "closable")
         and not unit.verdict
         and not any(end in index.settled for end in unit.ends)
     )

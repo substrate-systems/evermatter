@@ -3,7 +3,9 @@
 const fs = require('node:fs');
 const {execFileSync} = require('node:child_process');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const git = (...args) => execFileSync('git', args, {cwd: input.root, encoding: 'utf8'}).trimEnd();
+// The whole tree's listing and the largest blob both pass Node's 1 MiB default.
+const maxBuffer = 64 * 1024 * 1024;
+const git = (...args) => execFileSync('git', args, {cwd: input.root, encoding: 'utf8', maxBuffer}).trimEnd();
 const {GitHub, Manifest} = require('release-please');
 require('release-please/build/src/util/logger').setLogger({info() {}, debug() {}, warn() {}, error() {}, trace() {}});
 const pageInfo = {hasNextPage: false, endCursor: null};
@@ -78,7 +80,7 @@ async function transport(url, options = {}) {
     } else if (path.startsWith('git/blobs/')) {
       const sha = path.slice('git/blobs/'.length);
       data = {sha, encoding: 'base64', content: execFileSync('git', ['cat-file', 'blob', sha],
-        {cwd: input.root}).toString('base64')};
+        {cwd: input.root, maxBuffer}).toString('base64')};
     } else if (path.startsWith('commits/')) {
       const sha = path.slice('commits/'.length);
       data = {sha, files: git('diff-tree', '--root', '--no-commit-id', '--name-only', '-r', sha)

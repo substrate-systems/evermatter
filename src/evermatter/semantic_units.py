@@ -54,6 +54,8 @@ _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 _IDENTITY_SCHEMA = "exomem.semantic-unit.identity.v1"
 # This version describes retained parser facts, independently of selected vocabulary.
 STRUCTURAL_FORMAT = 1
+#: The most categories one unit carries. A bound on what one line may claim, not vocabulary.
+MAX_CATEGORIES = 8
 
 #: Governed rich unit-metadata keys this module parses, validates, and projects.
 GOVERNED_UNIT_METADATA_KEYS = semantic_blocks.GOVERNED_UNIT_METADATA_KEYS
@@ -181,11 +183,35 @@ class SemanticUnit:
     quantity_error: str | None = None
     inference_mode: str | None = None
     block_names: tuple[str, ...] = ()
+    # Every authored category as a (raw, authored canonical key) pair in the author's order; the
+    # first is the primary that the scalar `category_*` fields hold. Empty means the primary alone.
+    categories: tuple[tuple[str, str], ...] = ()
+    # The registry-resolved keys of categories 2 and later. `category` holds the primary's, so a
+    # `replace(unit, category=...)` cannot leave a stale primary here.
+    extra_categories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tags", tuple(self.tags))
         object.__setattr__(self, "relations", tuple(self.relations))
         object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
+        categories = tuple((str(raw), str(key)) for raw, key in self.categories) or (
+            (self.category_raw, self.category_key),
+        )
+        object.__setattr__(self, "categories", categories)
+        extra = tuple(self.extra_categories)
+        if len(extra) != len(categories) - 1:
+            extra = tuple(key for _raw, key in categories[1:])
+        object.__setattr__(self, "extra_categories", extra)
+
+    @property
+    def category_keys(self) -> tuple[str, ...]:
+        """The authored canonical key of every category, primary first."""
+        return tuple(key for _raw, key in self.categories)
+
+    @property
+    def resolved_categories(self) -> tuple[str, ...]:
+        """The registry-resolved key of every category, primary first."""
+        return (self.category, *self.extra_categories)
 
     @property
     def line(self) -> int:
@@ -212,6 +238,8 @@ class SemanticUnit:
             "category_raw": self.category_raw,
             "category_key": self.category_key,
             "category": self.category,
+            # Only a unit with several categories gains the list, so a single-category unit's shape is unchanged.
+            **({"categories": list(self.resolved_categories)} if len(self.categories) > 1 else {}),
             "content": self.content,
             "tags": list(self.tags),
             "context": self.context,
@@ -582,6 +610,15 @@ class UnitStructure:
     inference_mode: str | None = None
     block_names: tuple[str, ...] = ()
     end_offset: int = 0
+    # The resolved keys of categories 2 and later; `category` holds the primary's.
+    extra_categories: tuple[str, ...] = ()
+    # The authored canonical keys of categories 2 and later, as `unit.category_key` filters read them.
+    extra_category_keys: tuple[str, ...] = ()
+
+    @property
+    def resolved_categories(self) -> tuple[str, ...]:
+        """The registry-resolved key of every category, primary first."""
+        return (self.category, *self.extra_categories)
 
 
 def _block_match(
@@ -690,6 +727,8 @@ def materialize_structural_unit(
         unit = SemanticUnit(
             form=selected.form, kind=selected.kind, kind_raw=selected.kind, kind_key=selected.kind,
             category_raw=category_raw, category_key=category_key, category=selected.category,
+            # The summary row lists every category only when there are several; else the primary is all.
+            categories=tuple(tuple(pair) for pair in occurrence.get("categories", ())),
             content=content, span=span, source_hash=selected.source_hash, tags=tags,
             context=context, anchor=selected.anchor,
         )
@@ -705,8 +744,8 @@ def materialize_structural_unit(
     if signature != occurrence["identity"]["signature"]:
         raise ValueError("SEMANTIC_STRUCTURE_UNAVAILABLE")
     return replace(
-        unit, category=selected.category, parent_ref=parent_ref,
-        unit_ref=selected.unit_ref, fingerprint=selected.fingerprint,
+        unit, category=selected.category, extra_categories=selected.extra_categories,
+        parent_ref=parent_ref, unit_ref=selected.unit_ref, fingerprint=selected.fingerprint,
     )
 
 
@@ -780,6 +819,8 @@ def structural_summary(candidates: SemanticUnitCandidates) -> dict[str, Any]:
         "compact": [
             {"key": (key := occurrence_key(item.form, item.span, item.source_hash)),
              "category_raw": item.category_raw, "category_key": item.category_key,
+             # Additive: a row without the list carries its primary alone, so STRUCTURAL_FORMAT holds.
+             **({"categories": [list(pair) for pair in item.categories]} if len(item.categories) > 1 else {}),
              "anchor": item.anchor, "line": item.line, "end_line": item.end_line,
              "source_hash": item.source_hash,
              "start_offset": item.span.start_offset, "end_offset": item.span.end_offset,
@@ -821,14 +862,26 @@ def interpret_structural_summary(
         ).resolved,
     )
     rich_rows = {item["line"]: item for item in summary["rich"]}
-    emitted: list[tuple[Mapping[str, Any], str, str, str | None, tuple[SemanticRelation, ...]]] = []
+    emitted: list[tuple[
+        Mapping[str, Any], str, str, str | None, tuple[SemanticRelation, ...],
+        tuple[tuple[str, ...], tuple[str, ...]],
+    ]] = []
+
+    def extras(categories) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The resolved and the authored keys of categories 2 and later."""
+        return _resolved_keys(_extra_category_resolutions(
+            categories, language=language_registry, project=project, page_type=page_type,
+        ), categories), tuple(str(key) for _raw, key in list(categories)[1:])
+
     for block in rich.blocks:
-        raw, key, _ = _rich_category(block, path="", line_by_number={})
+        raw, key, categories, _ = _rich_category(block, path="", line_by_number={})
         category, _ = _selected_category(
             raw, key, form="rich", kind=block.type, explicit="category" in block.metadata,
             language=language_registry, project=project, page_type=page_type,
         )
-        emitted.append((rich_rows[block.line], "rich", block.type, category, tuple(block.relations)))
+        emitted.append((
+            rich_rows[block.line], "rich", block.type, category, tuple(block.relations), extras(categories),
+        ))
     ranges = tuple((block.line, block.end_line) for block in rich.blocks)
     compact_kind = semantic_kinds.compact_kind()
     for item in _outside_rich_ranges(summary["compact"], ranges, line=lambda row: row["line"]):
@@ -836,7 +889,7 @@ def interpret_structural_summary(
             item["category_raw"], item["category_key"], form="compact", kind=compact_kind,
             explicit=True, language=language_registry, project=project, page_type=page_type,
         )
-        emitted.append((item, "compact", compact_kind, category, ()))
+        emitted.append((item, "compact", compact_kind, category, (), extras(item.get("categories", ()))))
     emitted.sort(key=lambda entry: (entry[0]["start_offset"], entry[1]))
     if not definitions_available:
         safe = _core_safe_keys(summary, emitted)
@@ -868,12 +921,16 @@ def interpret_structural_summary(
             check_by=calendar_date(row.get("metadata", {}).get("check_by")),
             block_names=tuple(row.get("block_names", ())),
             end_offset=row["end_offset"],
+            extra_categories=extra_categories,
+            extra_category_keys=extra_category_keys,
             **(
                 governed_row_values(row["metadata"], kind=kind, language=language_registry)
                 if form == "rich" else {}
             ),
         )
-        for (row, form, kind, category, relations), (unit_ref, fingerprint, _) in zip(
+        for (row, form, kind, category, relations, (extra_categories, extra_category_keys)), (
+            unit_ref, fingerprint, _,
+        ) in zip(
             emitted, bindings, strict=True,
         )
     )
@@ -984,7 +1041,7 @@ def _scan_semantic_units(
         key, valid = None, None
         if raw is not None:
             try:
-                key, valid = canonicalize_category(raw), True
+                key, valid = parse_categories(raw)[0][1], True
             except ValueError:
                 valid = False
         rich.append(RichUnitCandidate(heading, span, _source_hash(span.text), raw, key, valid))
@@ -1012,6 +1069,61 @@ def canonicalize_category(raw: str) -> str:
         )
     normalized = unicodedata.normalize("NFKC", category).casefold()
     return _CATEGORY_SEPARATORS_RE.sub("_", normalized).strip("_")
+
+
+class CategoryListError(ValueError):
+    """A list whose every element is a valid category but which breaks a list rule.
+
+    `code` is the diagnostic code and `element` names the offending element: the repeated key,
+    the ninth label, or the 1-based position of an empty element.
+    """
+
+    def __init__(self, code: str, element: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.element = element
+
+
+def parse_categories(raw: str) -> tuple[tuple[str, str], ...]:
+    """Split an authored category list on commas into (raw, canonical key) pairs, primary first.
+
+    One label without a comma is a list of one. An element that breaks the category grammar raises
+    a plain ValueError, as `canonicalize_category` does, so the text stays ordinary Markdown. A list of
+    valid labels raises `CategoryListError` for an empty element, more than `MAX_CATEGORIES`
+    elements, or two elements with the same canonical key.
+    """
+    elements = [element.strip() for element in str(raw or "").split(",")]
+    pairs = tuple((element, canonicalize_category(element)) for element in elements if element)
+    if not pairs and len(elements) == 1:
+        raise ValueError("a category list names no category")
+    if len(pairs) != len(elements):
+        position = next(index for index, element in enumerate(elements, start=1) if not element)
+        raise CategoryListError(
+            "empty_category", str(position),
+            f"category list has an empty element at position {position}: {raw}",
+        )
+    if len(pairs) > MAX_CATEGORIES:
+        extra = pairs[MAX_CATEGORIES][0]
+        raise CategoryListError(
+            "too_many_categories", extra,
+            f"a unit carries at most {MAX_CATEGORIES} categories; {extra!r} is element {MAX_CATEGORIES + 1}",
+        )
+    seen: set[str] = set()
+    for _element, key in pairs:
+        if key in seen:
+            raise CategoryListError("duplicate_category", key, f"category {key!r} is listed twice")
+        seen.add(key)
+    return pairs
+
+
+def render_categories(keys: Iterable[str]) -> str:
+    """The canonical text of a category list, as a compact bracket or a rich `category` row holds it."""
+    return ", ".join(keys)
+
+
+_CATEGORY_LIST_REMEDIATION = (
+    f"List at most {MAX_CATEGORIES} distinct categories separated by single commas, primary first."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1362,18 +1474,28 @@ def parse_semantic_units(
                 explicit="category" in unit.metadata, language=language_registry,
                 project=project, page_type=page_type,
             )
-            resolved_units.append(replace(unit, category=resolved_category))
-            if validate and resolution.status != "registry_invalid":
-                for finding in resolution.findings:
+            extras = _extra_category_resolutions(
+                unit.categories, language=language_registry, project=project, page_type=page_type,
+            )
+            resolved_units.append(replace(
+                unit, category=resolved_category,
+                extra_categories=_resolved_keys(extras, unit.categories),
+            ))
+            if not validate:
+                continue
+            for each in (resolution, *extras):
+                if each.status == "registry_invalid":
+                    continue
+                for finding in each.findings:
                     diagnostic = _registry_diagnostic(
                         finding,
                         path=source_path,
                         unit=unit,
                         namespace="categories",
                         key=(
-                            resolution.definition.key
-                            if resolution.definition is not None
-                            else resolution.resolved or resolution.key
+                            each.definition.key
+                            if each.definition is not None
+                            else each.resolved or each.key
                         ),
                     )
                     (warnings if diagnostic.severity == "warning" else errors).append(
@@ -1421,7 +1543,7 @@ def _rich_unit(
     `language` resolves the verdict; selection-free callers omit it and read the shipped verdicts.
     `relations` resolves the relations a belief unit needs; callers without one read the core.
     """
-    category_raw, category_key, category_error = _rich_category(
+    category_raw, category_key, categories, category_error = _rich_category(
         block, path=path, line_by_number=line_by_number,
     )
     rich_tags, tags_error = _rich_tags(block, path=path, line_by_number=line_by_number)
@@ -1465,6 +1587,7 @@ def _rich_unit(
             if "category" in block.metadata and category_error is None
             else block.type
         ),
+        categories=categories,
         content=block.body,
         tags=rich_tags,
         context=rich_context,
@@ -1507,6 +1630,23 @@ def _selected_category(raw, key, *, form, kind, explicit, language, project, pag
     if form == "rich" and not explicit and resolution.status in {"unregistered", "registry_invalid"}:
         category = kind
     return category, resolution
+
+
+def _extra_category_resolutions(
+    categories: Iterable[tuple[str, str]] | Iterable[list[str]], *, language, project, page_type,
+) -> tuple[semantic_language_registry.LabelResolution, ...]:
+    """How the registry resolves categories 2 and later; only the primary falls back to a rich kind."""
+    return tuple(
+        language.resolve_category(raw, project=project, page_type=page_type)
+        for raw, _key in list(categories)[1:]
+    )
+
+
+def _resolved_keys(resolutions, categories) -> tuple[str, ...]:
+    return tuple(
+        resolution.resolved or key
+        for resolution, (_raw, key) in zip(resolutions, list(categories)[1:], strict=True)
+    )
 
 
 def _registry_diagnostic(
@@ -1693,6 +1833,8 @@ def _semantic_unit_signature(unit: SemanticUnit) -> dict[str, Any]:
         "kind": unit.kind_key,
         "category_raw_nfkc": category_raw_identity,
         "category_key": unit.category_key,
+        # Only a unit with several categories adds the key, so every single-category reference stays as it was.
+        **({"categories": list(unit.category_keys)} if len(unit.categories) > 1 else {}),
         "content": _normalize_authored_text(unit.content),
         "tags": list(unit.tags),
         "context": (
@@ -1834,7 +1976,16 @@ def _parse_compact_units(
             continue
 
         try:
-            category_key = canonicalize_category(label)
+            categories = parse_categories(label)
+        except CategoryListError as error:
+            if validate:
+                errors.append(
+                    _compact_diagnostic(
+                        code=error.code, message=str(error),
+                        remediation=_CATEGORY_LIST_REMEDIATION, path=path, line=line,
+                    )
+                )
+            continue
         except ValueError:
             if validate and _looks_like_malformed_category(label):
                 errors.append(
@@ -1872,9 +2023,10 @@ def _parse_compact_units(
                 kind=kind,
                 kind_raw=kind,
                 kind_key=kind,
-                category_raw=label,
-                category_key=category_key,
-                category=category_key,
+                category_raw=categories[0][0],
+                category_key=categories[0][1],
+                category=categories[0][1],
+                categories=categories,
                 content=content,
                 tags=tags,
                 context=context,
@@ -2004,37 +2156,37 @@ def _rich_category(
     *,
     path: str,
     line_by_number: dict[int, _SourceLine],
-) -> tuple[str, str, SemanticUnitDiagnostic | None]:
+) -> tuple[str, str, tuple[tuple[str, str], ...], SemanticUnitDiagnostic | None]:
+    """The primary's raw text and key, every (raw, key) category pair, and the row's finding.
+
+    A row that does not parse leaves the title-derived category, as a block without the row has.
+    """
     explicit = block.metadata.get("category")
+    title = (block.title, semantic_language_registry.normalize_label(block.title))
     if explicit is None:
-        return (
-            block.title,
-            semantic_language_registry.normalize_label(block.title),
-            None,
-        )
+        return (*title, (title,), None)
     try:
-        return explicit.strip(), canonicalize_category(explicit), None
-    except ValueError:
+        categories = parse_categories(explicit)
+        return (*categories[0], categories, None)
+    except ValueError as error:
         category_line = _find_rich_category_line(block, line_by_number)
         span = _span_for_source_line(category_line) if category_line is not None else None
         raw = category_line.text if category_line is not None else explicit
-        return (
-            block.title,
-            semantic_language_registry.normalize_label(block.title),
-            SemanticUnitDiagnostic(
-                code="invalid_rich_category",
-                message=f"invalid rich semantic-unit category: {explicit}",
-                path=path,
-                span=span,
-                line=category_line.number if category_line is not None else block.line,
-                raw=raw,
-                remediation=(
-                    "Use 1-64 Unicode letters/digits with spaces, underscores, or "
-                    "hyphens, beginning with a letter; the rich block remains available."
-                ),
-                severity="error",
+        listed = isinstance(error, CategoryListError)
+        return (*title, (title,), SemanticUnitDiagnostic(
+            code=error.code if listed else "invalid_rich_category",
+            message=str(error) if listed else f"invalid rich semantic-unit category: {explicit}",
+            path=path,
+            span=span,
+            line=category_line.number if category_line is not None else block.line,
+            raw=raw,
+            remediation=(
+                f"{_CATEGORY_LIST_REMEDIATION} The rich block remains available." if listed else
+                "Use 1-64 Unicode letters/digits with spaces, underscores, or "
+                "hyphens, beginning with a letter; the rich block remains available."
             ),
-    )
+            severity="error",
+        ))
 
 
 def _rich_tags(

@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     held_fs,
     media_bindings,
     media_types,
@@ -109,6 +110,12 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
         lifecycle.assert_not_protected(vault_root, rel_path)
     except lifecycle.LifecycleError as error:
         raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
+
+    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+        raise DeleteDirectoryError("READONLY_PROTECTED", protected)
+    if access.protects_below(vault_root, rel_path):
+        raise DeleteDirectoryError(
+            "READONLY_PROTECTED", "_access.yaml protects a path inside this folder: delete its other files one by one")
 
     # Don't allow deleting the trash itself, or trash subdirs.
     below = managed_split(rel_path)

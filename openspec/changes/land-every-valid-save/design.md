@@ -101,6 +101,8 @@ The busy check gives this refusal only where the snapshot checks run (`write_int
 
 Ruling on the text, open to contest: the spec follows the code. The reason lists the allowed values within `LISTED_BUDGET` and then counts the rest, and it carries the description only while the reason stays within 512 bytes, the public message cap. A longer description stays in the declaration. Cutting the description would show the person half a sentence, and a longer reason would be cut on the way out.
 
+`create-entity` uses the same missing-field refusal for the direct call and before queueing. It can name the active types from the registry selected for the new entity after the registry reader admits that instance. The choice list is optional. If the reader withholds the registry or the lookup fails, give the missing-field refusal without the list. The request already shows which fields the caller must add. Request cancellation still stops the operation.
+
 ### 7. One notice rule
 
 `name-every-failed-save` already names the caller's own registration's failed saves on every owner reply, a read included. This change keeps that rule. Other registrations' failed saves stay where they are today: a count in the diagnostics part of the reply's `unsettled_writes` block, outside the sentence the agent repeats. They never enter a reply's outcome or notice.

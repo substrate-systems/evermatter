@@ -21,7 +21,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TypeVar
 
-from . import request_budget
+from . import access, request_budget
 from .governance import trusted_views
 
 _T = TypeVar("_T")
@@ -155,8 +155,16 @@ class PriorClaims:
             claims._identified[rel] = row is not None and row[4] == "valid"
         return claims
 
-    def names_in(self, folder: str) -> frozenset[str]:
-        """The name keys (`reservation_key`) of the prior paths claimed directly in `folder`."""
+    def names_in(self, folder: str, indexable: Callable[[str], bool] | None = None) -> frozenset[str]:
+        """The name keys (`reservation_key`) of the prior paths claimed directly in `folder`.
+
+        With `indexable`, only those that a page outside every `excluded` folder claims."""
+        if indexable is not None:
+            within = _name_key(folder)
+            return frozenset(
+                leaf + ".md" for key, pages in self._reservations().items()
+                for parent, _, leaf in (key.rpartition("/"),) if parent == within and any(map(indexable, pages))
+            )
         if self._names is None:
             names: dict[str, set[str]] = {}
             for key in self._reservations():
@@ -351,12 +359,13 @@ def reserved_claimants(
 
     None when `own` is one of them: `own` is the current path of a page that moves to `rel`, or of
     each page that one move carries, and a move back into their own lineage takes the path it left.
+    A page in an `excluded` folder claims nothing, like one that is gone: the refusal would tell of it.
     """
     claimants = current(vault_root, newest=newest).reserving(rel)
     owned = {reservation_key(path) for path in ((own,) if isinstance(own, str) else own or ())}
     if not claimants or owned & {reservation_key(path) for path in claimants}:
         return ()
-    return tuple(path for path in claimants if _live(vault_root, path))
+    return tuple(path for path in claimants if not access.refuse_if_excluded(vault_root, path) and _live(vault_root, path))
 
 
 class ReservedPathError(ValueError):
@@ -408,7 +417,7 @@ def reserved_names(vault_root: Path, folder_rel: str) -> frozenset[str]:
 
     `unique_path` folds these keys to NFKC, as it does a candidate's, before it compares them.
     """
-    return current(vault_root).names_in(folder_rel)
+    return current(vault_root).names_in(folder_rel, access.indexable_filter(vault_root)[1])
 
 
 def issues(vault_root: Path) -> list[dict[str, object]]:

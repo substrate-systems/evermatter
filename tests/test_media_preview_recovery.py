@@ -299,7 +299,7 @@ def test_discovery_queues_a_first_companion_after_the_watcher_event_was_missed(v
 
     if sweep == "startup":
         # Keep the worker from consuming the claim so the test can read the durable queue.
-        worker = SimpleNamespace(start=lambda: None, requeue_runtime_blocks=lambda: None, scan_pending=lambda: None)
+        worker = SimpleNamespace(start=lambda: None, requeue_runtime_blocks=lambda: None, scan_pending=lambda stop=None: None)
         monkeypatch.setattr(server_runtime, "_create_media_worker", lambda _vault: worker)
         assert server_runtime._start_media_worker(vault) is worker
     else:

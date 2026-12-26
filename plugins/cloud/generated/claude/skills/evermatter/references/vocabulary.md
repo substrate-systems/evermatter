@@ -4,15 +4,15 @@ Read the current registry before you choose or change vocabulary. A saved regist
 A queued proposal changes nothing. Use the caller's existing authority and the returned result: do not assume
 that every caller can save.
 
-`read_instructions(section='vocabulary')` gives the policy block, and `read_instructions(topic='schema.save')`
+`read_instructions(topic='schema.save')`
 lists the fields of one operation. If the registry is unavailable, report that limitation. Never treat the
 registry as empty.
 
 The `subject` of a `schema.*` operation names a registry, such as `note-types`, `statuses` or `domains`. It is
 not a list of allowed entries. Read the entries with
 `inspect_memory(operation="schema.inspect", arguments={"subject": ...})`. A page type is compiled when its
-`note-types` entry has the note-type role `compiled`. Current structural applicability comes from
-`semantic_authoring.minimum_semantic_unit` in `read_instructions(section='authoring')`.
+`note-types` entry has the note-type role `compiled`. "Exact applicability" in
+[the authoring contract](semantic-authoring.md) says which pages need a semantic unit.
 
 ## Reuse before promotion
 
@@ -36,7 +36,7 @@ category needs no registry write to author it.
 class there before a capture names it. The shipped classes are fixed; a vault overlay only adds.
 
 Counts describe the returned projection and its source. `counts="unavailable"` or an omitted count is unknown,
-not zero. A `read_instructions` summary is not the complete registry. Page through the inspection before you
+not zero. The session reply's summary is not the complete registry. Page through the inspection before you
 conclude that a key is absent.
 
 ## Propose and save
@@ -127,6 +127,18 @@ text names them. Words such as "my position" in a unit's text do not make it a p
 6. Read the preview findings before you save. A trait outside the closed set is refused with `unknown_trait`.
 
 The next turn whose leads reach that page carries the unit in the `positions` block.
+
+## Rules in force
+
+Recall carries a unit as a rule in force only when its category or its kind has the trait `standing`. The shipped
+`decision` and `constraint` categories and kinds have it. A standing unit records a rule that its page holds, whoever
+set it; the page says whose rule it is. A unit that is also a position is served once, in the `positions` block.
+
+1. Capture a settled choice or a limit under a category with the trait: `- [decision] The workshop fires on weekdays only (2026-03-02)`.
+2. Replace a rule by superseding its one claim ([supersession](supersession.md)), so recall serves the new rule with the one it replaced.
+3. To mark a category as holding rules, propose `traits: [standing]` on it through the save steps above.
+
+The next turn whose leads reach that page carries the unit in the `standing_rules` block.
 
 ## Topic carriers
 

@@ -121,6 +121,7 @@ def test_each_variant_forbids_fields_from_other_branches() -> None:
                 ("edit_section", "EditSectionOperation"),
                 ("patch_frontmatter", "PatchFrontmatterOperation"),
                 ("fill_row", "FillRowOperation"),
+                ("revert", "RevertOperation"),
             )
         },
     }

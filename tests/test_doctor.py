@@ -760,6 +760,7 @@ def test_doctor_cli_loads_cwd_dotenv_and_promotes_loaded_legacy_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("EVERMATTER_FOLDER_ENV", str(tmp_path))
     # The loader writes the process environment: have monkeypatch remove what it writes.
     monkeypatch.setenv("EVERMATTER_PROFILE", "removed-below")
     monkeypatch.delenv("EVERMATTER_PROFILE")

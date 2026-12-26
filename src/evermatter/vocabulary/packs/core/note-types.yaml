@@ -24,8 +24,10 @@
 # accepted values), `claim_sections` (the H2 sections that carry the conclusion, lower-cased,
 # in priority order) and `outline` (the headings of a draft scaffold). `required_frontmatter` lists the fields the audit expects on
 # every page of the type; `projects_only` marks a type whose pages store the plural `projects`
-# only; `sink_exempt` marks a type whose pages legitimately gather many candidates; and
-# `trial: true` marks a type whose pages record one bounded trial.
+# only; `sink_exempt` marks a type whose pages legitimately gather many candidates;
+# `trial: true` marks a type whose pages record one bounded trial; and `skill_folder` names
+# the folder in which the typed writer saves each page as an Agent Skills page,
+# `<skill_folder>/<name>/SKILL.md`, with no note-type role.
 schema_version: 1
 registry: note-types
 default_statuses: [active, draft]
@@ -117,17 +119,35 @@ entries:
       outline: *claim_outline
   procedure:
     label: Procedure
-    description: A reusable way of working, with when to use it and when not to.
+    description: A reusable way of working that the owner endorses version by version through approval.
     attributes:
       role: compiled
       folder: Procedures
       sources: optional
       outline: *claim_outline
     guidance: >-
-      Write a `summary` that says when to use the procedure. Add a "Not for"
-      section that says when it does not apply, and one `## Procedure` block
-      for each distinct way of working. Keep each step in the procedure block
-      so that the block reads on its own.
+      Keep a method that agents follow as a skill (a `SKILL.md` page), not as
+      a procedure; a procedure is for a way of working that the owner approves
+      version by version. Write a `summary` that says when to use the procedure.
+      Add a "Not for" section that says when it does not apply, and one
+      `## Procedure` block for each distinct way of working. Keep each step in
+      the procedure block so that the block reads on its own.
+  skill:
+    label: Skill
+    description: A method that any connected assistant is offered and follows when a task fits it.
+    attributes:
+      skill_folder: Skills
+    guidance: >-
+      Save a skill when the person wants a way of working that every assistant
+      should pick up and follow on its own. Put what it does and when to use it
+      in `summary`, which becomes the skill's description. Write the steps
+      as the body; they are kept as written. A `procedure` note records a way of
+      working for reading and approval; only a skill is offered to assistants.
+      To change how a skill is offered, edit its `SKILL.md` with set_fields, one
+      field per call: `disable-model-invocation: true` runs it only when the
+      person names it, `user-invocable: false` keeps it off the person's command
+      list, and both, or the off `status` that a read of the skill names, switch
+      it off. Never write the mode into the description.
   profile:
     label: Profile
     description: The owner's standing preferences, for one domain or for all of them.

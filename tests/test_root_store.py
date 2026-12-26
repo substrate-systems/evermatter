@@ -315,3 +315,21 @@ def test_restricted_generated_listings_omit_withheld_pages_and_count_only_visibl
     assert hidden_stem not in restricted and hidden not in restricted
     assert "(4)" in unrestricted
     assert "(3)" in restricted and "(4)" not in restricted
+
+
+def test_a_page_of_a_root_vault_reads_from_the_store_while_its_projection_lags(stored_root: Path) -> None:
+    """A byte reader that finds the vault by a wrapper folder in the path serves the lagging projection
+    of a vault whose pages sit at the vault root."""
+    writer = preview._BOUND.get()[1]
+    page = "Insights/Flat.md"
+    lagging = b"the projection, which lags\n"
+    committed = b"---\ntitle: Flat\n---\nAn edit that only the store holds.\n"
+    (stored_root / "Insights").mkdir(exist_ok=True)
+    (stored_root / page).write_bytes(lagging)
+    write.commit(
+        writer,
+        write.StoreChange(write.Origin.OUTSIDE_EDITOR, "another writer", puts=(write.PagePut(page, committed),)),
+    )
+
+    assert (stored_root / page).read_bytes() == lagging
+    assert vault_module.read_bytes_without_pinning(stored_root / page, stored_root) == committed

@@ -1042,6 +1042,32 @@ def test_an_opt_in_categorys_ref_can_be_put_down_through_the_review_surface(
     assert _served(vault)["categories"][category] == 1
 
 
+@pytest.mark.parametrize("handle", ["ref", "id"])
+def test_the_handle_of_a_listed_item_decides_the_item_that_the_listing_shows(vault: Path, handle: str) -> None:
+    """Defect: a page's due signal and its other signals share one ref. A decision that named the listed item by its
+    ref dismissed the due signal alone, answered that it was decided, and left the item in the listing."""
+    from evermatter import attention, commands, public_tools, review_ids, writer_lease
+
+    def listed() -> list:
+        return [item for item in attention.attention(vault, limit=0).items if item.ref == due["ref"]]
+
+    category, make = OPT_IN_CASES[1]
+    make(vault)
+    due_state_module.reconcile(vault, today=TODAY)
+    due = next(row for row in due_state_module.served_entries(vault, today=TODAY) if row["category"] == category)
+    (shown,) = listed()
+    assert shown.fingerprint != due["fingerprint"], "the listing must show another signal under the due row's ref"
+    given = shown.ref if handle == "ref" else review_ids.item_id({"ref": shown.ref, "fingerprint": shown.fingerprint})
+
+    _name, arguments = public_tools._decide_review_item(  # noqa: SLF001 - the wire call of the public tool
+        {"review_item": given, "decision": "dismiss", "why": "intentional: a page of its own"}, None)
+    triage = next(command for command in commands.PRODUCT_COMMANDS if command.name == "triage_memory")
+    decided = writer_lease.invoke_command(triage, vault, **arguments)
+
+    assert decided["categories"] == shown.categories
+    assert not listed()
+
+
 @pytest.mark.parametrize(("category", "make"), OPT_IN_CASES, ids=[c for c, _ in OPT_IN_CASES])
 def test_removing_the_opt_in_fallback_fails_this_module(
     vault: Path, category: str, make, monkeypatch: pytest.MonkeyPatch
@@ -1062,6 +1088,8 @@ def test_removing_the_opt_in_fallback_fails_this_module(
     monkeypatch.setattr(
         attention_module, "_item_by_ref_fallback", lambda *a, **k: None
     )
+    # The page's own check answers a ref it published first; this test is about the whole-vault path.
+    monkeypatch.setattr(attention_module, "_item_from_projection", lambda *a, **k: None)
 
     make(vault)
     due_state_module.reconcile(vault, today=TODAY)
@@ -1102,6 +1130,8 @@ def test_the_fallback_does_not_move_a_default_union_items_identity(
     item = _review_surface_item(vault, rel)
     _assert_own_row(item)
 
+    # The page's own check answers a ref it published first; this test is about the whole-vault path.
+    monkeypatch.setattr(attention_module, "_item_from_projection", lambda *a, **k: None)
     with_fallback = attention_module.item_by_ref(vault, item.ref, today=TODAY)
 
     monkeypatch.setattr(

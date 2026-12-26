@@ -628,17 +628,30 @@ def _row_components(root: Path, rels: Iterable[str]) -> list[Any]:
     (``derivation``), so a report made at the commit names them deferred and one made after that drain
     names what it left. A queue that cannot be read leaves them deferred: never a completion unseen.
     """
-    from .. import index_sync
-    from ..collection_store.preview import bound_writer
     from . import derivation
 
+    named = list(dict.fromkeys(rels))
+    return _components(_read_queue(root, lambda conn: derivation.outcome(conn, named)))
+
+
+def _read_queue(root: Path, read: Any) -> Any:
+    """``read`` of the bound writer's connection, or None when the queue cannot be read."""
+    from ..collection_store.preview import bound_writer
+
     writer = bound_writer(Path(root).resolve())
-    state = ("deferred", "store_derivation_unread")
-    if writer is not None:
-        try:
-            state = derivation.outcome(writer.connection, list(dict.fromkeys(rels)))
-        except Exception:  # noqa: BLE001 - an unread queue is reported as such, and the write stands
-            log.debug("the derivation queue could not be read for a report", exc_info=True)
+    if writer is None:
+        return None
+    try:
+        return read(writer.connection)
+    except Exception:  # noqa: BLE001 - an unread queue is reported as such, and the write stands
+        log.debug("the derivation queue could not be read for a report", exc_info=True)
+        return None
+
+
+def _components(state: tuple[str, str] | None) -> list[Any]:
+    from .. import index_sync
+
+    state = state or ("deferred", "store_derivation_unread")
     return [
         index_sync.IndexComponentOutcome(name, *state)
         for name in ("memory_refs", "lexstore", "epistemic_graph")
@@ -658,6 +671,22 @@ def row_report(operation: str, paths: Iterable[str], *, root: Path) -> Any:
     return index_sync.IndexSyncReport(
         operation, requested, requested, tuple(_row_components(root, named)), truncated
     )
+
+
+def row_reports(operation: str, paths: Iterable[str], *, root: Path) -> dict[str, Any]:
+    """``row_report`` of each one of ``paths``, from one read of the derivation queue."""
+    from .. import index_sync
+    from . import derivation
+
+    named = list(dict.fromkeys(paths))
+    states = _read_queue(root, lambda conn: derivation.outcomes(conn, named)) or {}
+    reports = {}
+    for rel in named:
+        requested, truncated = index_sync._bounded_paths([rel])
+        reports[rel] = index_sync.IndexSyncReport(
+            operation, requested, requested, tuple(_components(states.get(rel))), truncated
+        )
+    return reports
 
 
 def _lifecycle_paths(lifecycle: Lifecycle | None) -> list[str]:

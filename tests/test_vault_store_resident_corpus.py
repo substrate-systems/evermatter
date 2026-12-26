@@ -313,6 +313,78 @@ def test_the_corpus_a_commit_advances_equals_a_build_from_nothing(
     assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
 
 
+@pytest.mark.parametrize("linked", [
+    pytest.param(False, id="a-part-derived"), pytest.param(True, id="every-link-derived"),
+])
+def test_the_corpus_that_a_wide_change_advances_equals_a_build_from_nothing(
+    warm, writer, monkeypatch, linked  # noqa: F811
+):
+    """Defect that this guards: a reader that advances the corpus by more pages than a commit's hook derives
+    keeps something from before the change. One commit moves, retitles, edits and deletes pages, while files
+    that the store does not own are added, edited and removed. When every page links into the change, more
+    pages than a patch takes are derived again."""
+    worker_writes(monkeypatch)
+    tides, others = range(semantic_contract._PAGE_DELTA_LIMIT + 6), range(100)
+    hub = f"{KB}/Notes/Tide hub.md"
+
+    def page(name, title, *targets):
+        relations = "".join(f"- supports [[{target}]]\n" for target in targets)
+        return write.PagePut(
+            f"{KB}/Notes/{name}.md",
+            f"---\ntitle: {title}\ntype: insight\nstatus: active\n---\n# {title}\n\n## Relations\n{relations}".encode(),
+        )
+
+    def beside(number):
+        """What a page outside the change names: the hub in one case, else a changed page in one of ten."""
+        return "Tide hub" if linked else f"Tide {number}" if number < 10 else "Note 1"
+
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "the pages", puts=(
+        page("Tide hub", "Tide hub"),
+        *(page(f"Tide {number}", f"Tide {number}", "Tide hub") for number in tides),
+        *(page(f"Buoy {number}", f"Buoy {number}", beside(number)) for number in others),
+    )))
+    semantic_contract.build_corpus_context(warm)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "a wide change",
+        moves=(write.PageMove(hub, f"{KB}/Notes/Tide centre.md"),
+               write.PageMove(f"{KB}/Notes/Tide 0.md", f"{KB}/trash/Tide 0.md")),
+        deletes=(write.PageDelete(f"{KB}/Notes/Tide 1.md"),),
+        puts=tuple(
+            page(f"Tide {number}", f"Tide {number}" if number % 3 else f"Ebb {number}",
+                 "Tide centre", f"Ebb {number - number % 3}")
+            for number in tides if number > 1
+        ),
+    ))
+    keep_file(warm, "Reference/Fresh.md", "---\ntitle: Fresh\n---\n# Fresh\n\nIt names [[Ebb 3]].\n")
+    keep_file(warm, "Reference/Manual.md", "---\ntitle: The other manual\n---\n# The other manual\n")
+    (warm / KB / "Records/Work/view.md").unlink()
+
+    whole, derive = [], semantic_contract._context_from_state_map
+    with monkeypatch.context() as scoped:
+        scoped.setattr(
+            semantic_contract, "_context_from_state_map",
+            lambda *arguments, **keywords: whole.append(arguments) or derive(*arguments, **keywords),
+        )
+        resident, walks = resident_build(warm, monkeypatch)
+        assert bool(whole) is linked, "the change took the other way to derive its links"
+
+    assert walks == 0, "the reader walked the vault, so this proved nothing about the advance"
+    assert resident.as_dict() == full_build(warm, monkeypatch).as_dict()
+    advanced, structural = semantic_contract._CORPUS_CONTEXT_CACHE[semantic_contract._corpus_cache_key(warm)]
+    assert advanced == semantic_contract._corpus_census(warm)
+    with monkeypatch.context() as scoped:
+        scoped.setenv("EVERMATTER_DISABLE_CORPUS_CACHE", "1")
+        cold = semantic_contract._build_corpus_context_with_census(warm)[0]
+    assert structural.pages.keys() == cold.pages.keys()
+    assert len(cold.relation_facts) > len(tides), "the pages hold no relations, so their comparison proved nothing"
+    assert structural.relation_facts == cold.relation_facts
+    assert structural.identity_census == cold.identity_census
+    assert dict(structural.unparsed_titles) == dict(cold.unparsed_titles)
+    assert sorted(structural.resolver_entries) == sorted(cold.resolver_entries)
+    for part in ("full_paths", "kb_stripped", "stems", "titles", "candidates_by_key"):
+        assert getattr(structural, f"resolver_{part}") == getattr(cold, f"resolver_{part}"), part
+
+
 def link_two_rules(root, writer):
     """A relationship-only commit: it links two rules and changes no page's bytes."""
     tide, lamp = f"{KB}/Notes/Tide rule.md", f"{KB}/Notes/Lamp rule.md"
@@ -390,6 +462,44 @@ def test_the_corpus_after_each_other_kind_of_commit_equals_a_build_from_nothing(
         semantic_contract._corpus_cache_key(warm)
     ]
     assert advanced == semantic_contract._corpus_census(warm)
+
+
+def test_a_repeated_read_does_not_walk_the_page_list_of_the_corpus(warm, monkeypatch):  # noqa: F811
+    """Each read borrows the published corpus, so its cost must not grow with the number of pages."""
+    judged = []
+    is_page = semantic_contract._is_page_entry
+    monkeypatch.setattr(semantic_contract, "_is_page_entry", lambda entry: judged.append(entry) or is_page(entry))
+    assert semantic_contract.borrow_link_snapshot(warm)[0] is not None
+    judged.clear()
+    assert semantic_contract.borrow_link_snapshot(warm)[0] is not None
+    assert judged == []
+
+    # The kept answer belongs to that corpus alone: the corpus that a later save publishes is lent in its turn.
+    path = create(warm, "After the first read")
+    assert path in semantic_contract.borrow_published_corpus(warm)._corpus.pages
+
+
+@pytest.mark.parametrize("change", ["recover", "move"])
+def test_a_recovery_or_a_move_derives_only_what_it_changes(warm, monkeypatch, change):  # noqa: F811
+    """Defect that this guards: a writer that asks for the corpus under its own registries misses the warm one, or
+    rebuilds the links of every page for its before and after views, so one page costs as much as the vault."""
+    path = create(warm, "Probe page")
+    if change == "recover":
+        trashed = commands.op_delete(warm, path, confirm=True)["trash_path"]
+    semantic_contract.build_corpus_context(warm)
+    pages = len(semantic_contract.borrow_published_corpus(warm)._corpus.pages)
+    enriched, whole = [], []
+    enrich, derive = semantic_contract.enrich_page_state, semantic_contract._context_from_state_map
+    monkeypatch.setattr(
+        semantic_contract, "enrich_page_state", lambda *a, **k: enriched.append(1) or enrich(*a, **k))
+    monkeypatch.setattr(
+        semantic_contract, "_context_from_state_map", lambda *a, **k: whole.append(1) or derive(*a, **k))
+    if change == "recover":
+        commands.op_recover_from_trash(warm, trashed)
+    else:
+        move(warm, path)
+    assert whole == []
+    assert len(enriched) < pages // 2
 
 
 def test_a_derivation_batch_leaves_the_resident_corpus_current(warm, writer, monkeypatch):  # noqa: F811

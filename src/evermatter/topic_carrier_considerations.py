@@ -18,24 +18,28 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import (
+    access,
     context_catalogue,
     context_refs,
     entity_types,
     lifecycle_statuses,
     note_types,
     project_keys,
+    request_budget,
     source_taxonomy,
     topic_carriers,
     vault,
     vocabulary_notifications,
     vocabulary_resolution,
 )
-from .governance import egress
+from .governance import connector_boundary, egress
+from .governance import policy as governance_policy
 from .governance.policy import DISCLOSURE_MAX
 from .governance.principal import effective_principal
 from .governance.raw_protection import is_owner
@@ -63,8 +67,16 @@ TEXT_CHARS = 160
 COUNT_TTL_SECONDS = 1800.0
 #: Most carrier counts one process keeps; the oldest goes first. A memory bound, not vocabulary.
 COUNT_LIMIT = 512
+#: Wall seconds a save waits for the aggregate guard, which in a store decides every collection view. A guard
+#: that needs longer costs the save its optional offer and is not asked again for that caller until
+#: `COUNT_TTL_SECONDS` pass (`_stopped_before`); explicit review asks it without this limit.
+GUARD_SECONDS = 0.5
 _COUNTS: dict[tuple[str, str], tuple[float, str, Candidate | None, str]] = {}
 _COUNTS_LOCK = threading.Lock()
+#: (vault, caller) -> (when its guard was last stopped by `GUARD_SECONDS`, the state it was stopped under).
+#: It can only withhold an offer: nothing here says that a guard would serve. Bounded by `COUNT_LIMIT`.
+_STOPS: dict[tuple[str, tuple[Any, ...]], tuple[float, tuple[Any, ...]]] = {}
+_STOPS_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,11 +109,83 @@ def bucket(count: int) -> int:
 
 def permitted(vault_root: Path) -> bool:
     """Whether the caller may see considerations: the resolved owner, with no owner-only guard refusing."""
+    return _owner() and _aggregate_served(vault_root)
+
+
+def _owner() -> bool:
     who = effective_principal()
     try:
-        return who.resolved and is_owner(who) and egress.owner_only_aggregate(Path(vault_root)) is None
+        return who.resolved and is_owner(who)
     except (ValueError, OSError):
         return False
+
+
+def _aggregate_served(vault_root: Path, *, check: request_budget.ReadCheckpoint | None = None) -> bool:
+    """Whether the owner-only guard serves this caller. A guard that `check` stopped proved nothing, so it does not."""
+    try:
+        # Bound as well as passed: the decision of one view asks the bound checkpoint.
+        with nullcontext() if check is None else request_budget.checking(check):
+            return egress.owner_only_aggregate(Path(vault_root), checkpoint=check) is None
+    except (ValueError, OSError):
+        return False
+    except request_budget.ReadBudgetExhausted:
+        if check is None:
+            raise
+        if check.budget.remaining() <= 0:
+            # The guard's own limit. A stop by the call's nearer deadline says nothing about the guard's length.
+            _remember_stop(vault_root)
+        return False
+
+
+def _stop_basis(vault_root: Path) -> tuple[tuple[str, tuple[Any, ...]], tuple[Any, ...]] | None:
+    """The caller a stop is kept for and the state it holds under, or None where either cannot be read.
+
+    Callers under one ceiling, purpose and verified session ask the guard one question, whichever login
+    they come by, so they share a stop. Any other caller's guard may decide otherwise and is asked itself.
+    A changed policy, access file, connector configuration or registry asks again.
+    """
+    root, who = Path(vault_root), effective_principal()
+    session = who.verified_authorization_session
+    try:
+        ceiling, *configuration = connector_boundary.admission_identity(root, who)
+        caller = (who.audience_id, ceiling, who.purpose, None if session is None else session.session_id)
+        state = (governance_policy.load(root).fingerprint, access.policy_fingerprint(root), *configuration,
+                 _count_basis(root))
+    except (ValueError, OSError, request_budget.ReadBudgetExhausted):
+        return None
+    return (str(root.resolve()), caller), state
+
+
+def _remember_stop(vault_root: Path) -> None:
+    basis = _stop_basis(vault_root)
+    if basis is None:
+        return
+    key, state = basis
+    with _STOPS_LOCK:
+        _STOPS.pop(key, None)
+        _STOPS[key] = (time.monotonic(), state)
+        while len(_STOPS) > COUNT_LIMIT:
+            _STOPS.pop(next(iter(_STOPS)))
+
+
+def _stopped_before(vault_root: Path) -> bool:
+    """Whether this caller's guard was stopped lately under the present state, so that asking again only waits."""
+    if not _STOPS or (basis := _stop_basis(vault_root)) is None:
+        return False
+    key, state = basis
+    with _STOPS_LOCK:
+        stop = _STOPS.get(key)
+    return stop is not None and stop[1] == state and time.monotonic() - stop[0] < COUNT_TTL_SECONDS
+
+
+def _guard_check() -> request_budget.ReadCheckpoint:
+    """The guard's own short allowance on the write path, inside whatever deadline the call already has.
+
+    A budget of its own, never bound as the call's: a stop is not noted on the call, so the reply stays the same.
+    """
+    return request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=GUARD_SECONDS), parent=request_budget.nearest_checkpoint(),
+    )
 
 
 def _catalogue(vault_root: Path) -> context_catalogue.ContextCatalogue | None:
@@ -282,11 +366,13 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
 
     Asks first whether a notice could be taken at all and skips carriers already declared or
     filed by construction. The remaining counts come from a cache that lasts about a session;
-    the carriers that missed it are counted over one load that leaves out filed entries. Never
-    ranks the vault.
+    the carriers that missed it are counted over one load that leaves out filed entries. The
+    owner-only aggregate guard is asked before a consideration is given, for at most `GUARD_SECONDS`.
+    After that limit stopped it, this caller is offered nothing, and nothing is counted, for a while.
+    Never ranks the vault.
     """
     root = Path(vault_root)
-    if not permitted(root) or not vocabulary_notifications.may_offer(root, FAMILY, SIGNAL):
+    if not _owner() or _stopped_before(root) or not vocabulary_notifications.may_offer(root, FAMILY, SIGNAL):
         return None
     catalogue = _catalogue(root)
     if catalogue is None:
@@ -324,7 +410,9 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
         counted = _cached_counts(root, catalogue, counting, filing) if counting else []
         open_ids = {found.identity: digest for found, digest in counted if found is not None}
         candidates = _without_covered_folders([found for found, _digest in counted if found is not None], open_ids)
-        if not candidates:
+        # The aggregate guard walks every collection view in a bound store, so it is asked last, and only when
+        # there is a consideration to give: nothing counted before it leaves this function.
+        if not candidates or not _aggregate_served(root, check=_guard_check()):
             return None
         return item(root, min(candidates, key=lambda candidate: candidate.rank_key))
     finally:

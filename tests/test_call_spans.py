@@ -7,8 +7,10 @@ spent no time anywhere. Several of these assert on absence for that reason.
 
 from __future__ import annotations
 
+import contextvars
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -121,6 +123,31 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
     assert call_spans.pop_call_spans(token)[0]["fields"]["thread_waits"] >= 1
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux reads a thread's own usage")
+def test_span_separates_memory_reclaim_from_cpu_oversubscription(token) -> None:
+    """CPU alone could not say whether a slow stage faulted its pages in or waited for a CPU."""
+    with call_spans.span("phase.touches_memory"):
+        touched = bytearray(32 * 1024 * 1024)
+        touched[:: 4096] = b"x" * len(touched[:: 4096])
+
+    fields = call_spans.pop_call_spans(token)[0]["fields"]
+    assert fields["thread_minor_faults"] > 0
+    usage = {"thread_user_us", "thread_system_us", "thread_major_faults", "thread_preemptions"}
+    assert usage <= set(fields)
+
+
+def test_a_platform_without_thread_usage_times_spans_by_cpu_alone(token, monkeypatch) -> None:
+    """macOS and Windows count no usage per thread.
+
+    A span there still records instead of failing.
+    """
+    monkeypatch.setattr(call_spans, "_RUSAGE_THREAD", None)
+    with call_spans.span("phase.elsewhere"):
+        pass
+
+    assert set(call_spans.pop_call_spans(token)[0]["fields"]) == {"thread_cpu_us", "process_cpu_us"}
+
+
 def test_a_stage_that_runs_past_the_call_deadline_says_for_how_long(token) -> None:
     """A budget-limited call that still overran could not say which stage kept running."""
     from evermatter import request_budget
@@ -185,7 +212,7 @@ def test_recall_stages_record_cpu_and_counts_when_a_stage_refuses(token, monkeyp
     assert fields["entry_ms"] <= row["ms"] <= fields["entry_ms"] + 2
     counts_and_thread_cpu = {
         key: value for key, value in fields.items()
-        if key not in {call_spans.PROCESS_CPU_US, call_spans.THREAD_WAITS, "entry_ms"}
+        if key not in call_spans.CPU_FIELDS - {call_spans.THREAD_CPU_US} | {"entry_ms"}
     }
     assert counts_and_thread_cpu == {
         "candidates": 6, "thread_cpu_us": 4000,
@@ -292,7 +319,7 @@ def test_a_public_move_attributes_preflight_to_its_existing_command_span(vault, 
     fields = body["fields"]
     assert fields[call_spans.MOVE_PREFLIGHTS] == 1
     assert 0 < fields[call_spans.MOVE_PREFLIGHT_MS] <= body["ms"]
-    assert set(fields) - call_spans.CPU_FIELDS == {
+    assert set(fields) - call_spans.METADATA_FIELDS == {
         call_spans.MOVE_PREFLIGHT_MS, call_spans.MOVE_PREFLIGHTS,
     }
 
@@ -682,6 +709,7 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "post_commit.entity_candidate",
         "post_commit.undeclared_referents",
         "command.write_advice",
+        "write_advice.vocabulary_notice",
         "write_advice.vocabulary_carrier",
         "write_advice.tag_advisory",
         "write_advice.topic_carrier",
@@ -691,6 +719,17 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "advisory.default_sweep",
         "command.body",
         "command.terminal_filter",
+        "activation.agenda.withheld",
+        "activation.agenda.read",
+        "working_set.readiness.identity",
+        "working_set.readiness.anchors",
+        "working_set.readiness.registry",
+        "working_set.readiness.refresh",
+        "working_set.semantic.vectors",
+        "working_set.semantic.encode",
+        "working_set.semantic.bands",
+        "release.policy",
+        "release.floor",
         "egress.cross_check",
         "egress.scrub",
         "spans.overflow",
@@ -836,3 +875,112 @@ def test_the_ledger_refuses_a_path_shaped_field_key_too(token) -> None:
     assert shaped == [
         {"name": "index.memory_refs", "count": 1, "ms": 1.0, "fields": {"paths": 2}}
     ], shaped
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The spans' clock, moved by the test: the intervals below are exact, not measured."""
+    now = [0.0]
+    moved = {name: getattr(time, name) for name in dir(time) if not name.startswith("_")}
+    moved.update(perf_counter=lambda: now[0], monotonic=lambda: now[0])
+    monkeypatch.setattr(call_spans, "time", SimpleNamespace(**moved))
+    return now
+
+
+def test_a_body_reports_the_time_its_top_level_spans_left_uncovered_counting_overlap_once(
+    token, clock
+) -> None:
+    """A lane on another thread overlaps the stage beside it.
+
+    A sum would report too little uncovered time.
+    """
+    clock[0] = 1.0
+    with call_spans.span("command.body", uncovered=True):
+        clock[0] = 2.0
+        # A lane's thread runs in a copy of the body's context, taken before the
+        # stage beside it opens.
+        lane = contextvars.copy_context()
+        with call_spans.span("stage.inline"):
+            clock[0] = 5.0
+
+            def run_lane() -> None:
+                with call_spans.span("stage.lane"):
+                    clock[0] = 7.0
+
+            lane.run(run_lane)
+            clock[0] = 8.0
+        clock[0] = 11.0
+
+    stages = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+    # The body ran 10 s; its two children cover 2..8 together, so 4 s ran outside every span.
+    assert stages["command.body"]["fields"][call_spans.UNSPANNED_MS] == 4000
+    # Only the body reports it: a stage's own remainder would change every stage's ledger fields.
+    assert call_spans.UNSPANNED_MS not in stages["stage.inline"].get("fields", {})
+
+
+def test_a_retried_leaf_reports_each_bodys_outside_time_once(token, clock) -> None:
+    """The dispatcher rereads once on a changed release.
+
+    The second leaf must not subtract the first body again.
+    """
+    for start in (0.0, 10.0):
+        clock[0] = start
+        call_spans.mark("command.leaf_start")
+        clock[0] = start + 1
+        with call_spans.span("command.body"):
+            clock[0] = start + 3
+        clock[0] = start + 4
+        call_spans.record_span_since("command.leaf", "command.leaf_start", outside_body=True)
+
+    stages = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+    assert stages["command.leaf"]["ms"] == 8000
+    assert stages["command.leaf"]["fields"][call_spans.OUTSIDE_BODY_MS] == 4000
+
+
+def test_the_attribution_fields_survive_any_number_of_child_span_names(token, clock) -> None:
+    """An activation records about 85 names; the body and leaf record after the bound fills."""
+    call_spans.mark("command.leaf_start")
+    clock[0] = 1.0
+    with call_spans.span("command.body", uncovered=True):
+        for index in range(call_spans.MAX_NAMES_PER_CALL + 20):
+            with call_spans.span(f"stage.child_{index}"):
+                clock[0] += 0.01
+        clock[0] += 2.0
+    with call_spans.span("command.terminal_filter"):
+        clock[0] += 0.5
+    call_spans.record_span_since("command.leaf", "command.leaf_start", outside_body=True)
+
+    stages = {item["name"]: item for item in call_spans.pop_call_spans(token)}
+    assert "spans.overflow" in stages
+    assert stages["command.body"]["fields"][call_spans.UNSPANNED_MS] == 2000
+    assert stages["command.leaf"]["fields"][call_spans.OUTSIDE_BODY_MS] == 1500
+    assert "command.terminal_filter" in stages
+
+
+def test_a_body_tells_no_children_from_children_it_could_not_count(
+    token, clock, monkeypatch
+) -> None:
+    """Both used to leave `unspanned_ms` absent, so a body with no spans read as fully covered."""
+    with call_spans.span("body.bare", uncovered=True):
+        clock[0] += 3.0
+    monkeypatch.setattr(call_spans, "MAX_CHILD_INTERVALS", 2)
+    with call_spans.span("body.crowded", uncovered=True):
+        for _ in range(3):
+            clock[0] += 1.0
+            with call_spans.span("stage.apart"):
+                clock[0] += 1.0
+    with call_spans.span("body.waited", uncovered=True):
+        clock[0] += 4.0
+        # A wait timed by its caller and recorded as it ends covers the body like a span.
+        call_spans.record_span("stage.wait", 3000.0, covers=True)
+
+    attribution = (call_spans.UNSPANNED_MS, call_spans.UNSPANNED_UNKNOWN)
+    stages = {
+        item["name"]: {
+            key: value for key, value in item.get("fields", {}).items() if key in attribution
+        }
+        for item in call_spans.pop_call_spans(token)
+    }
+    assert stages["body.bare"] == {call_spans.UNSPANNED_MS: 3000}
+    assert stages["body.crowded"] == {call_spans.UNSPANNED_UNKNOWN: 1}
+    assert stages["body.waited"] == {call_spans.UNSPANNED_MS: 1000}

@@ -128,7 +128,7 @@ def _plan_entry(result: PointerPlan, rewriter: LinkRewriter, page: str, entry: s
     if target.outcome is not Outcome.RESOLVED:
         result.left.append(PointerNote(page, INGESTED_INTO, entry, UNRESOLVED_ENTRY))
         return
-    planned = rewriter.new_text(inner, target)
+    planned = rewriter.new_text(inner, target, frontmatter=True)
     if planned is None:
         result.unchanged += 1
         return

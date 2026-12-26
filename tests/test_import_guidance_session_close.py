@@ -15,7 +15,7 @@ from _public_call import public_call
 from import_guidance import checks, session_close, session_score
 from import_guidance.session_close import Case
 
-from evermatter import memory_refs
+from evermatter import memory_refs, workflow_skills
 
 SEED = session_close.suite_dir() / "seeds" / "c01"
 PERSON = "Entities/People/Tavi Brennock.md"
@@ -108,6 +108,8 @@ def test_external_cases_use_adjacent_truth_without_exposing_it_to_actor_staging(
     env = session_close.pinned_env(Arm("test", root), work, external)
     files = session_close.stage_agent_files(Arm("test", root), work, env)
     staged = "\n".join(path.read_text() for path in files.values())
+    # Without the server's release in it, the agent gets a reply that a user with the plugin does not get.
+    assert f"skill_contract: {workflow_skills.skill_contract()}\n" in files["skill"].read_text()
     assert not key_reads and str(case_dir) not in staged and truth["reference"] not in staged
     scoring = True
     runs = tmp_path / "runs.jsonl"

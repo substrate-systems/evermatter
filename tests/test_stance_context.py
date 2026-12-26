@@ -769,8 +769,12 @@ def test_the_terminal_store_stamp_reaches_limits_and_the_summary(stance_vault, m
     assert packet["generation"]["collection_store"] == "unavailable"
     assert any("pages kept in Records" in limit for limit in packet["limits"])
     # The recall summary ends with the vault's name in parentheses (name-the-serving-vault D8).
-    limits = "Memory could not search everything; see limits."
-    assert packet["user_summary"].endswith(f"{limits} {serving_vault.summary_suffix(mark_read_only=True)}")
+    # Recall found nothing with the store closed, so the summary says the search did not finish.
+    unfinished = (
+        "Memory did not finish searching, so it cannot say whether it holds this; see limits. "
+        "Call search_memory with the names or key words in the message before you answer."
+    )
+    assert packet["user_summary"].endswith(f"{unfinished} {serving_vault.summary_suffix(mark_read_only=True)}")
 
 
 def test_canonical_stance_does_not_depend_on_a_status_overlay(stance_vault):

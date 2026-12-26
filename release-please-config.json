@@ -40,6 +40,10 @@
         },
         {
           "type": "generic",
+          "path": "native/read-engine/pyproject.toml"
+        },
+        {
+          "type": "generic",
           "path": "src/evermatter/__init__.py"
         },
         {
@@ -68,5 +72,5 @@
       ]
     }
   },
-  "last-release-sha": "6741c9a04a1c7468c325afa1390618de8c4d3115"
+  "last-release-sha": "daab6ba14d6b9e0787d7c8c7d4c0824e5370f47b"
 }

@@ -27,15 +27,16 @@ from relayout_fixture import (
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relayout_plan import PART_PAGE, full_report, tree_state
 from test_vault_store_migration import vault  # noqa: F401
-from test_vault_store_read_write import stored  # noqa: F401
+from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import restrict_external
 
 from evermatter.cli_ops import OpError
-from evermatter.governance import lifecycle, raw_protection
+from evermatter.governance import lifecycle, raw_protection, receipts
 from evermatter.governance import policy as governance_policy
 from evermatter.governance.principal import library_scope
 from evermatter.relayout import disclosure as disclosure_module
-from evermatter.relayout import plan, preflight
+from evermatter.relayout import path_authority, plan, preflight
+from evermatter.vault_store import projector, write
 
 
 @pytest.fixture
@@ -63,7 +64,7 @@ def paths_of(sample: list[dict]) -> set[str]:
     return {entry["path"] for entry in sample}
 
 
-def test_an_interrupted_governed_deletion_blocks_the_planned_move(plain_vault, capsys, monkeypatch):
+def test_an_interrupted_governed_deletion_blocks_the_planned_move_until_a_reconcile(plain_vault, capsys, monkeypatch):
     from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(plain_vault.parent / "writer-state"))
@@ -79,6 +80,10 @@ def test_an_interrupted_governed_deletion_blocks_the_planned_move(plain_vault, c
     assert {
         "path": source, "new_path": "Insights/withheld.md", "rule": "lifecycle_tombstone", "approval": None,
     } in report["disclosure"]["path_authority"]["changes"]["items"]
+
+    with library_scope():
+        receipts.reconcile(plain_vault)  # the step that the refusal of `--apply` names for this file
+    assert not full_report(capsys, plain_vault)["disclosure"]["path_authority"]["changes"]["items"]
 
 
 def test_a_marked_raw_folder_and_a_marked_orphan_page_keep_their_mark(plain_vault, capsys):
@@ -176,6 +181,98 @@ def test_apply_preflight_names_a_changed_access_tier(renamed_note_vault):
         preflight.require_plan(plan(renamed_note_vault))
 
     assert refused.value.code == "RELAYOUT_DISCLOSURE_CHANGED"
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "inside", "repair"),
+    [
+        (KB, KB.lower(), f"First add the new path of the folder {KB.lower()} inside {KB} to each access rule"),
+        ("sources", "Reference", "This vault stays in its current layout."),
+    ],
+)
+def test_apply_preflight_refuses_a_managed_folder_whose_name_the_new_root_also_uses(
+    renamed_note_vault, monkeypatch, wrapper, inside, repair,
+):
+    """A page that comes back to its old place could then not be told from one at its new place, so nothing would
+    withhold it."""
+    (renamed_note_vault / KB).rename(renamed_note_vault / wrapper)
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", wrapper)
+    page = renamed_note_vault / wrapper / inside / "page.md"
+    page.parent.mkdir()
+    page.write_text("# A page\n")
+
+    with pytest.raises(OpError) as refused:
+        preflight.require_plan(plan(renamed_note_vault))
+
+    assert refused.value.code == "RELAYOUT_PATH_COLLISION"
+    assert f"The managed folder {wrapper} has the name" in str(refused.value) and repair in str(refused.value)
+
+
+def test_retiring_the_notes_hub_cannot_drop_its_scope(renamed_note_vault, capsys):
+    hub = f"{KB}/Notes/index.md"
+    (renamed_note_vault / hub).write_text("# Notes\n\nOwner's navigation.\n", encoding="utf-8")
+    restrict_external(renamed_note_vault, f'paths: ["{hub}"]')
+
+    report = disclosure_of(capsys, renamed_note_vault)
+    assert any(hub in paths_of(scope["leaving_sample"]) for scope in report["scopes"]["items"]["items"])
+    with pytest.raises(OpError, match="Resolve the scope or access changes") as refused:
+        preflight.require_plan(plan(renamed_note_vault))
+    assert refused.value.code == "RELAYOUT_DISCLOSURE_CHANGED"
+
+
+def test_a_class_scoped_hub_keeps_its_notes_folder(stored, writer):  # noqa: F811
+    hub = f"{KB}/Notes/index.md"
+    restrict_external(stored, 'sensitivity: ["health"]')
+    write.commit(writer, put(hub, b"---\nsensitivity: [health]\n---\n\n# Notes\n"))
+    assert not projector.drain(stored, writer)
+
+    planned = plan(stored)
+    assert planned.moved[hub] == "Notes/index.md"
+    assert planned.kept_in_notes == (hub,)
+    assert not planned.retired
+    preflight.require_plan(planned)
+
+
+def test_a_hub_presence_change_checks_the_actual_exact_release_bytes(renamed_note_vault):
+    root = renamed_note_vault
+    hub = f"{KB}/Notes/index.md"
+    dependency = f"{KB}/Notes/Insights/old-name.md"
+    approved = b"# Notes\n"
+    later = b"# Revised notes\n"
+    (root / hub).write_bytes(approved)
+    grant = governance_policy.ReleaseGrant(
+        id="01ARZ3NDEKTSV4RRFFQ69G5FB2",
+        source=f"{KB}/_Governance/grants/hub.yaml",
+        path=hub,
+        ref="exomem://memory/00000000-0000-4000-8000-000000000001",
+        content_hash=hashlib.sha256(approved).hexdigest(),
+        to_audience="external",
+        released_at="2026-01-02T00:00:00Z",
+        why="Release the reviewed navigation page.",
+        bridge_scope="review",
+        bridge_of=(governance_policy.ReleaseDependency(
+            ref="exomem://memory/00000000-0000-4000-8000-000000000002",
+            path=dependency,
+            content_hash=hashlib.sha256((root / dependency).read_bytes()).hexdigest(),
+            restriction_signature="0" * 64,
+        ),),
+        strip_provenance=(),
+    )
+    compiled = governance_policy.Policy(fingerprint="fixture", release_grants=(grant,))
+    tombstones = lifecycle.tombstone_snapshot(root)
+    surviving = {dependency: dependency}
+
+    active = path_authority.compare(root, surviving, (), compiled, tombstones, retired=(hub,))
+    assert [(change.path, change.rule) for change in active.changes] == [(hub, path_authority.EXACT_RELEASE)]
+    (root / hub).write_bytes(later)
+    stale = path_authority.compare(root, surviving, (), compiled, tombstones, retired=(hub,))
+    assert not stale.changes and stale.unresolved is None
+
+    (root / hub).unlink()
+    reactivated = path_authority.compare(root, surviving, (), compiled, tombstones, restored={hub: approved})
+    assert [(change.path, change.rule) for change in reactivated.changes] == [(hub, path_authority.EXACT_RELEASE)]
+    still_stale = path_authority.compare(root, surviving, (), compiled, tombstones, restored={hub: later})
+    assert not still_stale.changes and still_stale.unresolved is None
 
 
 def test_a_scope_that_selects_pages_by_path_loses_the_pages_the_plan_renames(

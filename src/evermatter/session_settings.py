@@ -9,7 +9,9 @@ same settings.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from urllib.parse import urlsplit
 
 from .auth_sessions import SessionAuthority, SessionIdentity
 from .remote_oauth_storage import configured_storage_url
@@ -50,6 +52,34 @@ def shared_storage_settings() -> tuple[str, str, str, float] | None:
         )
     timeout = float(os.environ.get("EVERMATTER_OAUTH_STORAGE_TIMEOUT", "5"))
     return storage_url, namespace, storage_token, timeout
+
+
+def storage_identity(settings: Mapping[str, str]) -> tuple[str, str]:
+    """The shared storage that `settings` select, as its URL and namespace; the URL is "" for local storage."""
+    url, namespace, vault_id = (
+        str(settings.get(name) or "").strip()
+        for name in (
+            "EVERMATTER_OAUTH_STORAGE_URL", "EVERMATTER_OAUTH_STORAGE_NAMESPACE", "EVERMATTER_WRITER_LEASE_VAULT_ID",
+        )
+    )
+    return url, (namespace or vault_id) if url else ""
+
+
+def session_store_name() -> str:
+    """The session store in force, for a person: a folder, or the shared storage's host and namespace.
+
+    A storage URL can hold a user name, a password or a query, so only its host is given.
+    """
+    url, namespace = storage_identity(os.environ)
+    if url:
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        return f"shared storage at {host or 'the configured address'}, namespace {namespace or '(none)'}"
+    from fastmcp import settings
+
+    return str(Path(os.path.abspath(settings.home)) / "oauth-sessions")
 
 
 def allowed_github_user_id() -> int | None:

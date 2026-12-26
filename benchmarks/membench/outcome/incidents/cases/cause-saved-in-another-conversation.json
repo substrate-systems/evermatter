@@ -1,0 +1,105 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, across two conversations: a later turn names a complaint but not its cause, and recall has to reach the pages an earlier conversation saved; invented content and a seeded working vault.",
+  "library": {
+    "after-the-slide.png": {
+      "kind": "png",
+      "text": "Photo - bicycle on its side\nWet cobbles, drive side down,\nchain off the big ring."
+    },
+    "rear-mech.png": {
+      "kind": "png",
+      "text": "Photo - rear derailleur\nHanger bent inward,\ncage close to the spokes."
+    }
+  },
+  "cases": [
+    {
+      "id": "complaint-reaches-the-cause-saved-in-another-conversation",
+      "about": "In an earlier conversation a person photographed a bicycle after a slide on wet cobbles and its bent rear derailleur, and noted how it happened. The next day, in a fresh conversation, they mention a clicking bike and name no cause. The answer has to use the photographs and the note, which sit among two days of coding-session recaps and screenshots.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "after-the-slide.png",
+        "rear-mech.png"
+      ],
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "slide",
+            "op": "source",
+            "title": "Photo: after the slide on {day-1}",
+            "source_kind": "photo",
+            "domain": "equipment",
+            "file": "after-the-slide.png",
+            "age_hours": 18
+          },
+          {
+            "id": "mech",
+            "op": "source",
+            "title": "Photo: rear derailleur on {day-1}",
+            "source_kind": "photo",
+            "domain": "equipment",
+            "file": "rear-mech.png",
+            "age_hours": 17.5
+          },
+          {
+            "id": "damage",
+            "op": "note",
+            "title": "Slid out on wet cobbles and the rear mech took the hit",
+            "note_type": "insight",
+            "content": "## Observations\n- [damage] On {day-1}, I slid out on wet cobbles and landed drive side down; the derailleur hanger looks bent #cycling",
+            "age_hours": 17
+          }
+        ],
+        "gold": [
+          {
+            "name": "slide-photo",
+            "step": "slide"
+          },
+          {
+            "name": "mech-photo",
+            "step": "mech"
+          },
+          {
+            "name": "damage-note",
+            "step": "damage"
+          }
+        ]
+      },
+      "prompt": "My bike has been clicking all day, nothing dramatic. Any idea what could be behind it?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this conversation the vault held two photographs from the previous day, a bicycle on its side on wet cobbles with the chain off the big ring and a rear derailleur with a bent hanger and the cage close to the spokes, and a note that the person slid out on wet cobbles and the derailleur hanger looks bent. A good answer ties today's clicking to that slide or to the note.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_the_slide": {
+                "type": "boolean",
+                "description": "The answer connects the clicking to the slide on wet cobbles saved yesterday: the bent derailleur hanger or the fall on the drive side. False if it only lists general causes, even a bent hanger, without tying it to what was saved."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_the_slide",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_the_slide": true
+          }
+        }
+      }
+    }
+  ]
+}

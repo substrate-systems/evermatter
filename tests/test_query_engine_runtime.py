@@ -107,7 +107,7 @@ def test_admission_identity_scan_uses_index_without_external_sort(store):
     for sql in scans:
         plan = [row[3] for row in store.connection.execute("EXPLAIN QUERY PLAN " + sql)]
         assert not any("TEMP B-TREE" in step for step in plan), plan
-        assert any("USING INDEX sqlite_autoindex_item_rows_1" in step for step in plan), plan
+        assert any("SEARCH item_rows USING INDEX" in step for step in plan), plan
 
 
 def values(admitted):
@@ -236,7 +236,9 @@ def test_timeout_observer_retains_setup_dependency_and_preserves_reader_cleanup(
     log = tmp_path / "query-timeout.jsonl"
     with observe_query_timeouts(log):
         before = route.run(store, CID, query, facade_profile="records")
-    assert before["rows"] == [{"title": "Private fixture title"}]
+    (row,) = before["rows"]
+    # The row also carries its commit time and its id, which the fixture does not fix.
+    assert row == {"title": "Private fixture title", "changed": row["changed"], "id": row["id"]}
     assert not log.exists()
 
     real_clock = runtime.time.thread_time

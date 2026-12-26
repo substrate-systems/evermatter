@@ -4,13 +4,14 @@ name: release schedule
 # schedule as a backstop, so no session waits on a release. It never starts one
 # while a controller run is unfinished, resumes an open cut that no run is working on, and
 # otherwise cuts from the newest main commit with reusable Full evidence (pick-source) when a
-# change since the last release would appear in its changelog.
+# change since the last release would appear in its changelog and the last release is at least
+# RELEASE_MIN_HOURS old (10 by default; 0 turns the hold off; an `urgent` dispatch skips it).
 # The cut controller does the rest: proposal, qualification, merge, tag and publication.
 # The repository variable RELEASE_SCHEDULE set to `off` stops scheduled cuts.
 
 on:
   schedule:
-    # Four times a day; main's Full evidence is at most FULL_EVIDENCE_HOURS old (merge-queue.yml).
+    # Four decision slots a day; RELEASE_MIN_HOURS spaces the cuts themselves (release_cuts.schedule).
     - cron: "20 4,10,16,22 * * *"
   # The evidence callback dispatches this run once a Full run on main has succeeded.
   workflow_dispatch:
@@ -19,6 +20,11 @@ on:
         description: The evidence callback run that dispatched this run; it does not hold the slot
         required: false
         type: string
+      urgent:
+        description: Skip the RELEASE_MIN_HOURS hold; it cuts the newest commit with Full evidence, so dispatch it after the fix's Full run on main passes
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: write
@@ -50,9 +56,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NODE_PATH: ${{ runner.temp }}/release-please/node_modules
           CALLER: ${{ inputs.caller_run }}
+          RELEASE_MIN_HOURS: ${{ vars.RELEASE_MIN_HOURS }}
+          URGENT: ${{ inputs.urgent && 'true' || 'false' }}
         run: |
           set -euo pipefail
-          decision=$(python3 scripts/release_cuts.py schedule --caller "$CALLER")
+          urgent=()
+          if [[ "$URGENT" == true ]]; then urgent=(--urgent); fi
+          decision=$(python3 scripts/release_cuts.py schedule --caller "$CALLER" "${urgent[@]}")
           echo "$decision" | jq .
           {
             echo "### Release schedule"

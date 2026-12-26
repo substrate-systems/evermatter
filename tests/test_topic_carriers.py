@@ -389,7 +389,7 @@ def test_a_request_never_runs_the_tag_fill_and_serves_the_catalogue_stale(
     _legacy(vault)
     scheduled: list[Path] = []
     monkeypatch.setattr(cc, "_managed", lambda: True)
-    monkeypatch.setattr(cc, "_schedule", lambda root, *_arguments: scheduled.append(root))
+    monkeypatch.setattr(cc, "_schedule", lambda root, *_arguments, **_options: scheduled.append(root))
 
     state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp="fresh")
 

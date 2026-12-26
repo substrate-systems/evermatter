@@ -17,7 +17,7 @@ from urllib.parse import unquote
 
 import yaml
 
-from .. import context_refs, memory_refs, request_budget, reserved_paths, state_paths, vault
+from .. import context_refs, layout, memory_refs, request_budget, reserved_paths, state_paths, vault
 from . import (
     authorization_custody,
     authorization_session_authority,
@@ -232,6 +232,11 @@ def _authority(
     return True, trusted_purpose
 
 
+def floored(path: str) -> bool:
+    """Whether `permits` has to ask who reads the item at `path`; for any other path it admits everybody."""
+    return marked(path) or layout.at_former_place(path)
+
+
 def permits(
     root: Path, path: str, who: RequestPrincipal, *,
     snapshot: bytes | None = None, derived: bool = False,
@@ -242,10 +247,19 @@ def permits(
 
     No-byte admission can defer an original release until it establishes its authority
     and binding. Derived pixels require current owner authority and need no bytes.
+    An item at a former place (`layout.at_former_place`) is for the unrestricted owner alone: this floor
+    also decides for a guest of a vault without a policy, whom no scope describes.
     """
-    if not marked(path):
+    if not floored(path):
         return True
     state_paths.note_live_read()  # the live session, the page's binding and the original are read where they lie
+    if layout.at_former_place(path):
+        from . import egress  # imports this module, so it loads on use
+
+        if not egress.unrestricted_content_access(root, who):
+            return False
+        if not marked(path):
+            return True
     owner = is_owner(who)
     # RAW release never approves extracted pixels for another audience.
     if derived and not owner:

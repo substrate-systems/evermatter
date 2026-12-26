@@ -14,8 +14,19 @@ from pathlib import Path
 import httpx2
 import numpy as np
 import pytest
+from mcp.client.auth.exceptions import OAuthFlowError
 
-from evermatter import commands, enroll_speaker, extraction_parts, operation_entries, preserve, speaker_names, speech_attach, voice_embed, voice_profiles
+from evermatter import (
+    commands,
+    enroll_speaker,
+    extraction_parts,
+    operation_entries,
+    preserve,
+    speaker_names,
+    speech_attach,
+    voice_embed,
+    voice_profiles,
+)
 from evermatter.cloud_import_client import CloudImportClientConfig
 from evermatter.speaker_attribution import attribute_clusters
 
@@ -161,6 +172,17 @@ def test_a_cloud_original_is_downloaded_verified_embedded_and_deleted(vault: Pat
 
     assert record["samples"] == 1 and len(copies) == 1
     assert not copies[0].exists() and not copies[0].parent.exists(), "the downloaded copy is deleted after use"
+
+
+def test_a_sign_in_that_breaks_off_refuses_the_enrolment_with_one_clear_error(vault: Path) -> None:
+    def unsigned(_request):
+        raise OAuthFlowError("the browser sign-in did not finish")
+
+    api = httpx2.AsyncClient(transport=httpx2.MockTransport(unsigned))
+    config = CloudImportClientConfig("https://cloud.example/mcp", "https://cloud.example")
+    with pytest.raises(enroll_speaker.EnrollmentError, match="sign-in did not finish"):
+        with enroll_speaker.cloud_original(config, "Evidence/talk.m4a", api=api)():
+            pytest.fail("no recording was fetched")
 
 
 def test_a_page_saved_from_the_cloud_reads_its_part_pages_and_refuses_when_one_is_missing(

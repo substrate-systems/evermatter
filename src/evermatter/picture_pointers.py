@@ -14,6 +14,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import read_door
+
 log = logging.getLogger(__name__)
 
 
@@ -53,7 +55,7 @@ class Pointed(NamedTuple):
 
 class Resolved(NamedTuple):
     """The pages a body's links name for one reader: the vault paths of the unambiguous ones, and for
-    each link that names several pages, those pages."""
+    each link that names several pages, those pages. A replaced page is left out of both."""
 
     paths: list[str]
     ambiguous: list[tuple[str, ...]]
@@ -135,6 +137,7 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
         visible = egress.reader_view(root, purpose=purpose)
         resolver = find.borrow_query_resolver(root, visible)
         if resolver is None:
+            read_door.left_to_record(read_door.COLD_TITLES)
             pointed = Pointed([], False, NOT_READY, 0)
         else:
             resolved = _resolved(root, note, links, resolver=resolver, visible=visible)
@@ -243,8 +246,10 @@ def _released_links(root: Path, body: str, owner: str, budget: Budget) -> tuple[
 
 def _resolved(root: Path, owner: str, links: list[str], *, resolver: Any, visible: Any) -> Resolved:
     """The pages `links` name, resolved over the reader's view; a link that names several pages is listed apart."""
+    from . import source_corrections
     from .vault import AmbiguousWikilinkError, normalize_wikilink
 
+    replaced = source_corrections.silence(root)
     paths: list[str] = []
     ambiguous: list[tuple[str, ...]] = []
     for target in links:
@@ -252,7 +257,8 @@ def _resolved(root: Path, owner: str, links: list[str], *, resolver: Any, visibl
             # Strict, so an ambiguous name raises its own error, which a warning's wording could not tell apart.
             canonical, _warning = normalize_wikilink(target, root, resolver=resolver, strict=True, visible=visible)
         except AmbiguousWikilinkError as error:
-            ambiguous.append(error.candidates)
+            if names := tuple(name for name in error.candidates if not replaced.covers(name)):
+                ambiguous.append(names)
             continue
         except Exception:  # noqa: BLE001 - a link no page carries, or a malformed one, points at nothing; the page stands
             continue
@@ -260,6 +266,6 @@ def _resolved(root: Path, owner: str, links: list[str], *, resolver: Any, visibl
         if not rel:
             continue
         path = rel if rel.endswith(".md") else rel + ".md"
-        if path != owner and path not in paths:
+        if path != owner and path not in paths and not replaced.covers(path):
             paths.append(path)
     return Resolved(paths, ambiguous)

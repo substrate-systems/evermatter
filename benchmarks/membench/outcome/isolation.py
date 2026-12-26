@@ -87,11 +87,22 @@ def server_pins(
     return {**pins, **(arm_env or {})}
 
 
+#: The Claude Code CLI's documented variable for a subscription's long-lived OAuth token (``claude setup-token``).
+OAUTH_TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
 def child_env(
     root: Path, checkout: Path = REPO_ROOT, arm_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    """This process's environment without any inherited Exomem setting, plus the pins and ``arm_env``."""
-    base = {k: v for k, v in os.environ.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
+    """This process's environment without any inherited Exomem setting, plus the pins and ``arm_env``.
+
+    The product's own processes get it, so it leaves out the login that only the actor and the judge need.
+    """
+    base = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(_INHERITED_SETTING_PREFIXES) and k != OAUTH_TOKEN_VARIABLE
+    }
     return {**base, **server_pins(root, checkout, arm_env)}
 
 
@@ -107,6 +118,11 @@ def claude_env() -> tuple[dict[str, str], tuple[str, ...]]:
         {k: v for k, v in floor.items() if not k.startswith(_INHERITED_SETTING_PREFIXES)}
     )
     env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+    # The nested-session strip drops every CLAUDE_CODE_ name, this credential too. A host with no login, such as a
+    # CI runner, signs the subscription in through it, so a subscription run keeps it.
+    token = os.environ.get(OAUTH_TOKEN_VARIABLE)
+    if token and billing.declared() == billing.DEFAULT:
+        env[OAUTH_TOKEN_VARIABLE] = token
     return env, removed
 
 
@@ -119,6 +135,7 @@ def hook_env(root: Path, session: str | None = None) -> dict[str, str]:
     pins = {k: v for k, v in server_pins(root).items() if k.startswith("EVERMATTER_")}
     home = root / "hook-home"
     pins["EVERMATTER_HOOK_HOME"] = str(home / session if session else home)
+    pins["EVERMATTER_CAPTURE_NUDGE_HEADLESS"] = "1"  # the actor is a headless run that stands for a person's session
     return pins
 
 
@@ -235,7 +252,7 @@ def copy_state(source: Path, target: Path) -> None:
     """Replace ``target``'s vault and state with a copy of ``source``'s, once no server holds either.
 
     Used to snapshot a compiled vault, to hand each f37 case its own copy, and to put a vault back
-    before a retry. The interpreter bytecode cache under the state root is left out: it rebuilds itself.
+    before a retry. A state root of an older run may hold a bytecode cache, which is left out.
     """
     deadline = time.monotonic() + SERVER_EXIT_SECONDS
     while server_alive(source) or server_alive(target):

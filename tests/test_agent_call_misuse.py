@@ -19,7 +19,7 @@ from test_collection_store_writer import CID
 from test_records_receipt_names_the_row import _tool, served  # noqa: F401
 
 from evermatter import server as server_module
-from evermatter import write_intake
+from evermatter import write_intake, write_intake_kept
 from evermatter.public_tools import TOOLS
 
 
@@ -45,7 +45,7 @@ def test_a_call_missing_everything_gets_one_refusal_naming_every_required_field(
         assert error["code"] == "MISSING_ARGUMENT", (name, error)
         assert all(f"`{field}`" in error["message"] for field in required), (name, required, error)
         assert "retry" not in error, (name, error)
-        # A refused save whose input is kept leads with "Not saved:" and names its kept reference.
+        # A refused save whose input is kept leads with "Not saved:" and carries its kept reference apart.
         lead = "Not saved:" if "kept" in error else "Nothing was saved"
         assert lead in error["message"], (name, error)
 
@@ -68,8 +68,9 @@ def test_a_single_file_is_pointed_to_files_by_name_and_gets_no_retry(build) -> N
     error = _session(build(), scenario)["error"]
 
     assert "retry" not in error, "a refusal never offers a call for the agent to follow"
-    assert "The nearest field is `files`." in error["message"], error
+    # `save_evidence` also declares `title`, a second close spelling of `file`; the pointer names `files` first.
     assert error["candidates"][0] == "files", error
+    assert all(f"`{name}`" in error["message"] for name in error["candidates"]), "the message names each candidate"
     assert str(HANDLE) not in str(error), "the caller's value is not echoed"
 
 
@@ -195,7 +196,7 @@ def test_a_record_key_is_refused_before_queueing_while_the_store_is_busy(served,
     for case, code in (("well-formed", "ITEM_NOT_FOUND"), ("json text", "STALE_ITEM")):
         error = replies[case]["error"]
         assert error["code"] == code, (case, error)
-        assert "Your input is kept as" in error["message"], (case, error)
+        assert write_intake_kept.INPUT_KEPT in error["message"], (case, error)
 
 
 def test_a_store_row_is_edited_by_the_id_its_add_reply_returned(served) -> None:  # noqa: F811

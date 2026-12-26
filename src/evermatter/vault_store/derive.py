@@ -20,6 +20,7 @@ The owners' builders do the deriving (``lexstore.page_rows``, ``epistemic_graph.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Iterator, Mapping
 from copy import copy
 from dataclasses import dataclass, field, replace
@@ -44,6 +45,7 @@ from .. import (
     semantic_contract,
     semantic_index,
     semantic_units,
+    sensitivity_classes,
     vault,
 )
 from ..find_types import ParsedPage
@@ -262,12 +264,16 @@ class ResolverDelta:
     entries: tuple[tuple[str, str | None], ...]
     deleted: tuple[str, ...]
     #: The catalogue's ``(path, title)`` rows and the resolver over them as the commit leaves them, for
-    #: ``resident_catalogue.remember``. Set when the derivation was given the vault triple that it started from.
+    #: ``resident_catalogue.remember`` or the next batch. Set when the derivation was given the vault triple that it
+    #: started from, or a catalogue.
     catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = field(
         default=None, compare=False, repr=False
     )
     pending_dependencies: frozenset[str] = frozenset()
     name_lookup_work: bool = False
+    #: The seconds of the derivation that no page adds to: the registries, the resolver and the claim rules.
+    #: The registry pass takes them off the cost of a page when it sizes its next piece.
+    fixed_seconds: float = field(default=0.0, compare=False)
 
 
 def derive_paths(
@@ -285,6 +291,7 @@ def derive_paths(
     dependency_revisions: Mapping[str, int] | None = None,
     dependency_limit: int = 32,
     name_walk_step: bool = True,
+    give_way: Callable[[], None] | None = None,
 ) -> ResolverDelta:
     """Derive the rows of the paths that a drain batch names into ``tx``, and return its resolver delta.
 
@@ -304,6 +311,10 @@ def derive_paths(
     ``name_walk_step`` runs the first step of the name walks that the batch's Entities started. A
     retried intent leaves it to the store thread, where a page that keeps failing holds back only
     its own walk and never the Entity's own rows.
+
+    ``give_way``, when given, runs between two pages of the batch and waits for a request in flight
+    (`foreground_priority.give_way`). Only a batch whose transaction holds no lock that another thread
+    waits on may give one: the transaction stays open while it waits.
     """
     return _Derivation(
         tx,
@@ -320,12 +331,13 @@ def derive_paths(
         dependency_revisions=dependency_revisions,
         dependency_limit=dependency_limit,
         name_walk_step=name_walk_step,
+        give_way=give_way,
     ).run()
 
 
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
-    before: tuple | None = None,
+    include_lineage: bool = True, before: tuple | None = None,
     catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
 ) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
@@ -341,25 +353,30 @@ def rederive_pages(
     ``catalogue`` is the delta's catalogue of an earlier derivation in the same transaction and at the
     same ``before``. A batch that derives its pages in pieces gives each piece the one the piece before
     it left, which the resident catalogue cannot hold before the batch commits.
+
+    ``include_lineage=False`` leaves sensitivity lineage as it is, for a caller that derives it later
+    over every page. The lineage step also queues a scope-set row for each page whose classes it moves.
     """
     return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships, before=before, catalogue=catalogue,
+        include_relationships=include_relationships, include_lineage=include_lineage, before=before,
+        catalogue=catalogue,
     ).run()
 
 
 def resume_dependencies(
     tx: Connection, root: Path, before: tuple, cursor: dependency_pass.DependencyPass, *, limit: int,
-    reserve_graph: ReserveGraph | None = None,
+    reserve_graph: ReserveGraph | None = None, give_way: Callable[[], None] | None = None,
 ) -> bool:
     return _Derivation(
         tx, root, written=[], removed=[], refreshed=[], existing=frozenset(),
-        before=before, dependency_limit=limit, reserve_graph=reserve_graph,
+        before=before, dependency_limit=limit, reserve_graph=reserve_graph, give_way=give_way,
     ).resume_dependencies(cursor)
 
 
 def resume_name_mentions(
     tx: Connection, root: Path, before: tuple, keys: list[str], reached: dict[str, tuple[int, str]],
+    give_way: Callable[[], None] | None = None,
 ) -> None:
     """Re-derive one bounded step of the pages that the Entity name walks of ``keys`` move.
 
@@ -367,7 +384,7 @@ def resume_name_mentions(
     step that fails knows how far it went (``name_mention_pass.record_failure``).
     """
     _Derivation(
-        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before,
+        tx, root, written=[], removed=[], refreshed=[], existing=frozenset(), before=before, give_way=give_way,
     ).resume_name_mentions(keys, reached)
 
 
@@ -390,9 +407,13 @@ class _Derivation:
         dependency_revisions: Mapping[str, int] | None = None,
         dependency_limit: int = 32,
         include_relationships: bool = True,
+        include_lineage: bool = True,
         name_walk_step: bool = True,
+        give_way: Callable[[], None] | None = None,
     ) -> None:
+        began = time.monotonic()
         self.tx, self.root, self.existing = tx, root, existing
+        self.give_way = give_way or (lambda: None)
         self.before_triple = before
         self.carried_catalogue = catalogue
         self.prepared_lexical = dict(prepared_lexical or {})
@@ -414,7 +435,9 @@ class _Derivation:
             "store_relationships", "graph_dependency_pass",
         } <= self.projections
         self.links = "inbound_links" in self.projections
+        self.lineage = include_lineage
         self.unit_links = "graph_unit_links" in self.projections
+        self.unit_categories = epistemic_graph.UNIT_CATEGORIES in self.projections
         self.unit_aliases = "store_unit_aliases" in self.projections
         self.unit_names = {block_names.TABLE, block_names.CONFLICTS} <= self.projections
         self.unit_referrer_review = referrer_review.TABLE in self.projections
@@ -447,6 +470,7 @@ class _Derivation:
         # One basis for the commit, so that the registry loads once and not once per page parse.
         self.type_basis = epistemic_graph.producer_type_basis(root)
         self.fragment_landing = _FragmentLanding(tx, root, self.page_bytes, indexed_names=self.unit_names)
+        self.fixed_seconds = time.monotonic() - began
 
     def _replace_scope_set(self, rel: str, raw: bytes | None, page: ParsedPage | None) -> None:
         """Hold the page's scope-set row until the lineage step has derived the classes the row reads."""
@@ -458,21 +482,31 @@ class _Derivation:
         if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
         # The row reads the page's effective classes as this transaction has just derived them.
-        with sensitivity_lineage.reading(self.tx):
+        with sensitivity_lineage.reading(self.tx, self.root):
             for rel, raw, page in rows:
+                self.give_way()
                 scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)
 
     def _write_lineage(self) -> None:
         """The page step: each page's lineage, after the graph rows whose relations it reads."""
         paths = [*self.written, *self.refreshed, *self.removed]
-        if not paths:
+        if not paths or not self.lineage:
             return
+        began = time.monotonic()
+        rules = sensitivity_lineage.claim_rules(self.root)
+        held = frozenset(sensitivity_classes.held_keys(self.root))
+        self.fixed_seconds += time.monotonic() - began
+        removed = frozenset(self.removed)
 
         def source(rel: str) -> bytes | None:
-            found = self.source(rel)
+            # A removed page's file stays on disk until the projector deletes it. Read as the page, it would keep a
+            # moved page from taking its item along. A file that is there and cannot be read raises.
+            found = None if rel in removed else self.source(rel) or read.file_source(self.tx, self.root, rel)
             return None if found is None else found[0]
 
-        sensitivity_lineage.derive_pages(self.tx, self.root, paths, source)
+        sensitivity_lineage.derive_pages(
+            self.tx, self.root, paths, source, rules=rules, held=held, give_way=self.give_way,
+        )
 
     def relayout(self) -> object:
         """The relayout record as this transaction sees it, read once per commit."""
@@ -549,11 +583,13 @@ class _Derivation:
     # ------------------------------------------------------------------ run
 
     def run(self) -> ResolverDelta:
+        began = time.monotonic()
         held = self.carried_catalogue
         if held is None:
             held = resident_catalogue.held(self.root, self.before_triple)
         # The rows and resolver that the catalogue held before this commit: kept ones are read here, never edited.
         before, before_resolver = held if held is not None else (self._resolver_entries(), None)
+        self.fixed_seconds += time.monotonic() - began
         derived = self._write_lexical_and_identity()
         if self.links:
             self._write_inbound()
@@ -564,10 +600,12 @@ class _Derivation:
             tuple(after_entries.items()),
             (*self.removed, *(rel for rel in derived if rel not in after_entries)),
         )
+        began = time.monotonic()
         if before_resolver is None:
             before_resolver = vault.WikilinkResolver.from_entries(self.root, before.items())
+        carries = self.before_triple is not None or self.carried_catalogue is not None
         if (
-            self.before_triple is not None and not self.written and not self.removed
+            carries and not self.written and not self.removed
             and all(rel in before and before[rel] == title for rel, title in delta.entries)
             and not any(rel in before for rel in delta.deleted)
         ):
@@ -577,7 +615,7 @@ class _Derivation:
         else:
             resolver = before_resolver.fork()
             resolver.on_entries_changed(delta.entries, delta.deleted)
-            if self.before_triple is not None:
+            if carries:
                 after_rows = {**before, **dict(delta.entries)}
                 for rel in delta.deleted:
                     after_rows.pop(rel, None)
@@ -595,13 +633,16 @@ class _Derivation:
             type_basis=self.type_basis,
             entity_names=self._entity_names(),
         )
+        self.fixed_seconds += time.monotonic() - began
         if self.unit_referrer_review and self.removed:
             self.tx.execute(
                 "DELETE FROM store_unit_referrer_reviews WHERE source_path IN (SELECT value FROM json_each(?))",
                 (json.dumps(self.removed),),
             )
         for rel in self.removed:
-            epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
+            epistemic_graph.drop_page_graph_rows(
+                self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+            )
         self._write_graph_batch(list(derived), graph, charge=self.metered)
         dependents, linking = self._dependents(before, after_entries, before_resolver, resolver)
         if named := self._name_mention_dependents(graph.entity_names, set(dependents)):
@@ -609,10 +650,12 @@ class _Derivation:
         self._write_graph_batch(dependents, graph, charge=linking, require_live=True)
         if self.stamp_unit_links:
             epistemic_graph.stamp_unit_links_generation(self.tx)
+        self.give_way()
         self._write_lineage()
+        self.give_way()
         self._write_scope_sets()
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
-                       name_lookup_work=self.name_lookup_work)
+                       name_lookup_work=self.name_lookup_work, fixed_seconds=self.fixed_seconds)
 
     def _continuation_inputs(self) -> _GraphInputs:
         held = resident_catalogue.held(self.root, self.before_triple)
@@ -711,6 +754,7 @@ class _Derivation:
                 self._replace_scope_set(rel, None, None)
         derived: dict[str, tuple[str | None, bool]] = {}
         for rel in (*self.written, *self.refreshed):
+            self.give_way()
             found = self.source(rel)
             lexstore.delete_page_rows(self.tx, rel, projections=self.projections)
             if found is None:
@@ -805,6 +849,7 @@ class _Derivation:
                 batch = [rel for rel in batch if not owned[rel] or rel in held]
             pages = []
             for rel in batch:
+                self.give_way()
                 page = self._graph_page(rel)
                 targets = epistemic_graph.fragment_dependency_targets(
                     self.root, graph.resolver, page.dependencies, source_path=rel,
@@ -814,6 +859,7 @@ class _Derivation:
                 epistemic_graph._page_rel(canonical) for _, _, targets in pages for canonical, _ in targets
             })
             for rel, page, targets in pages:
+                self.give_way()
                 self._write_graph(rel, page, graph, targets=targets, charge=rel in charge)
 
     def _write_graph(
@@ -842,11 +888,13 @@ class _Derivation:
         if rows is None:
             if charge and self.reserve_graph is not None:
                 self.reserve_graph(rel, (), True)  # leaves of the deleted rows draw on the reservation
-            epistemic_graph.drop_page_graph_rows(self.tx, rel, unit_links=self.unit_links)
+            epistemic_graph.drop_page_graph_rows(
+                self.tx, rel, unit_links=self.unit_links, unit_categories=self.unit_categories,
+            )
         else:
             epistemic_graph.write_page_graph_rows(
                 self.tx, rows, graph.stamps, derived_columns=self.graph_derived_columns,
-                unit_links=self.unit_links,
+                unit_links=self.unit_links, unit_categories=self.unit_categories,
                 relationship_batches=(
                     self._relationship_edge_batches(rel, page)
                     if self.stored_relationships and page is not None else ()
@@ -986,6 +1034,7 @@ class _Derivation:
         remaining = self.dependency_limit
         metered_dependents: set[str] = set()
         for target in sorted(chunked | stored_only, key=lambda path: (self.dependency_revisions[path], path)):
+            self.give_way()  # the discovery reads linkers per target page
             keys = (
                 epistemic_graph._dependency_changed_keys(self._paths_and_priors({target}), *resolvers)
                 if target not in stored_only else set()

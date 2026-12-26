@@ -21,11 +21,19 @@ off both poll forever if they count.
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from evermatter import deferred_index, epistemic_graph, graph_drain
+from evermatter import (
+    deferred_index,
+    epistemic_graph,
+    graph_drain,
+    graph_sync,
+)
+from evermatter import vault as vault_module
 
 
 @pytest.fixture(autouse=True)
@@ -166,3 +174,131 @@ def test_a_standing_barrier_is_repaired_rather_than_rebuilt(
 
     assert graph_drain._work_once(root) == 1
     assert requested == []
+
+
+def _committed_without_a_sidecar(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> graph_sync.GraphSyncCheckpoint:
+    """A real committed write whose graph never built.
+
+    That is what a first rebuild cancelled at shutdown leaves: the floor and the
+    checkpoint on disk, an acknowledgement nowhere, and no sidecar to hold one.
+    """
+    created = vault / "Knowledge Base/Notes/Insights/first-note.md"
+    page = "---\ntype: insight\nstatus: active\n---\n# First\n\n## Claim\n\nA plain claim.\n"
+    with monkeypatch.context() as patch:
+        patch.setattr(epistemic_graph, "graph_scheduling_enabled", lambda: False)
+        vault_module.batch_atomic_write(
+            [vault_module.PlannedWrite(created, page)], vault_root=vault
+        )
+    checkpoint = graph_sync.read_checkpoint(vault)
+    assert checkpoint is not None
+    assert not epistemic_graph.sidecar_path(vault).exists()
+    assert graph_sync.status(vault)["state"] == "recovery_required"
+    return checkpoint
+
+
+def test_a_checkpoint_with_no_sidecar_reaches_current_without_a_new_write(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service restarts onto a vault whose first rebuild was cancelled.
+
+    Nothing queued, no barrier and no sidecar: every signal the drain acts on
+    was absent, so the graph stayed `recovery_required` until some unrelated
+    write started a rebuild. The real drain thread must finish it unprompted.
+    """
+    _committed_without_a_sidecar(vault, monkeypatch)
+    deferred_index.clear_graph_receipts(
+        vault, deferred_index.snapshot_graph(vault)
+    )  # a restart leaves none of the cancelled flight's receipts
+    assert graph_drain._queue_pending(vault) is False
+    monkeypatch.delenv("EVERMATTER_DISABLE_GRAPH_DRAIN", raising=False)
+    monkeypatch.setattr(graph_drain, "RETRY_SECONDS", 0.05)
+
+    graph_drain.start(vault)
+    deadline = time.monotonic() + 30.0
+    while time.monotonic() < deadline and graph_sync.status(vault)["state"] != "current":
+        time.sleep(0.05)
+
+    assert graph_sync.status(vault)["state"] == "current"
+    assert epistemic_graph.EpistemicGraphIndex(vault).available() is True
+
+
+def test_queued_receipts_do_not_hide_a_missing_sidecar(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Per-path repair reads a missing sidecar as not ready, so the queue never drains."""
+    _committed_without_a_sidecar(vault, monkeypatch)
+    assert graph_drain._queue_pending(vault) is True
+
+    assert graph_drain._work_once(vault) >= 1
+    graph_drain._work_once(vault)
+
+    assert graph_sync.status(vault)["state"] == "current"
+
+
+@pytest.mark.parametrize(
+    ("kind", "lost"),
+    [("pre_floor", graph_sync.floor_path), ("recoverable", graph_sync.checkpoint_path)],
+)
+def test_the_other_recoverable_epochs_with_no_sidecar_are_rebuilt_too(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, kind: str, lost: Any
+) -> None:
+    """A vault from before the floor, or one whose checkpoint was lost, stays stuck the same way.
+
+    Both read `recovery_required` with no sidecar, and nothing else in a running service repairs
+    either. The marker's convergence recovers the checkpoint, then builds.
+    """
+    _committed_without_a_sidecar(vault, monkeypatch)
+    deferred_index.clear_graph_receipts(vault, deferred_index.snapshot_graph(vault))
+    lost(vault).unlink()
+    assert graph_sync.classify_epoch(vault).kind == kind
+    assert graph_sync.status(vault)["state"] == "recovery_required"
+    assert graph_drain._sidecar_missing_debt(vault) is True
+
+    graph_drain._work_once(vault)
+    graph_drain._work_once(vault)
+
+    assert graph_sync.status(vault)["state"] == "current"
+
+
+def test_a_store_mode_vault_has_no_sidecar_debt(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store derives its graph with each commit, and the dreamer waits on this debt forever."""
+    from evermatter.vault_store import mode as store_mode
+
+    _committed_without_a_sidecar(vault, monkeypatch)
+    monkeypatch.setattr(store_mode, "store_mode_for_reads", lambda _root: True)
+
+    assert graph_drain._sidecar_missing_debt(vault) is False
+
+
+def test_no_second_rebuild_is_requested_while_a_first_build_is_running(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first build has no sidecar until it publishes; asking again would repeat it."""
+    _committed_without_a_sidecar(vault, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(graph_sync, "rebuild_in_flight", lambda _root: True)
+        graph_drain._work_once(vault)
+    assert deferred_index.graph_full_rebuild_pending(vault) is None
+
+    graph_drain._work_once(vault)
+
+    assert deferred_index.graph_full_rebuild_pending(vault) is not None
+
+
+def test_no_rebuild_is_requested_past_the_switch_that_stops_graph_work(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The operator's switch stops new graph work, and the drain does not argue with it."""
+    _committed_without_a_sidecar(vault, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setenv("EVERMATTER_DISABLE_GRAPH_SCHEDULING", "1")
+        graph_drain._work_once(vault)
+    assert deferred_index.graph_full_rebuild_pending(vault) is None
+
+    graph_drain._work_once(vault)
+
+    assert deferred_index.graph_full_rebuild_pending(vault) is not None

@@ -1519,7 +1519,7 @@ def test_a_capture_encode_does_not_hold_up_a_passage_query_on_a_concurrent_encod
         finally:
             release.set()
         capture.result()
-    assert [hit["passage_key"] for hit in reply["hits"]] == ["record"], reply
+    assert [hit["passage_key"] for hit in reply.get("hits", [])] == ["record"], reply
     assert shared.admitted_count() == 0
 
 
@@ -1668,6 +1668,28 @@ def test_non_owner_cannot_bypass_passage_authority_with_an_admission_predicate(
     assert public.value.code == internal.value.code == "PASSAGE_AUTHORITY_REQUIRED"
     assert reads == []
     assert len(encoder.texts) == before
+
+
+def test_a_note_type_save_leaves_passage_search_available(vault, passage_tools):
+    """The save's own log write drifts the config census and evicts the publication. Nothing else refilled it, so
+    passage search answered PASSAGE_INDEX_UNAVAILABLE until the next note write."""
+    call, _encoder = passage_tools
+    commands.op_capture_source(
+        vault, schema.load_source_schema(vault), title="Published record", source_kind="session",
+        passages=[{"key": "record", "text": "The lantern burns oil."}],
+    )
+    embeddings.index_incremental(vault)
+    publish_reference(vault)
+    inspected = call("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "note-types"}})
+    saved = call("manage_memory", {"operation": "schema.save", "arguments": {
+        "subject": "note-types", "expected_hash": inspected["content_hash"],
+        "proposal": {"upsert": {"harbour-position": {
+            "label": "Harbour position", "description": "A synthetic position note.",
+            "attributes": {"role": "compiled", "folder": "Notes/Harbour Positions"}}}},
+        "why": "Declare a synthetic vocabulary entry."}})
+    assert "error" not in saved, saved
+    reply = call("search_memory", {"query": "lantern", "options": {"result_level": "passage"}})
+    assert [hit["passage_key"] for hit in reply.get("hits", [])] == ["record"], reply
 
 
 @pytest.mark.parametrize("state", ["cold", "configuration", "generation"])

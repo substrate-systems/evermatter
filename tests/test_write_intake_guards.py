@@ -62,6 +62,24 @@ def test_a_kept_store_row_guard_binds_the_key_past_the_scan_limit(store, monkeyp
     assert found["count"] == current["count"] == 2
 
 
+def test_an_update_whose_values_match_is_not_applied_while_it_deletes_a_field(store):
+    """Defect: a kept update whose values already matched was marked applied although its deletion may not have
+    landed, since a read shows a deleted field and one that holds null alike."""
+    create(store)
+    store.append_record(CID, item={"title": "First", "count": None}, item_key=KEY, why="capture")
+    sent = {"action": "update", "collection": manifest_path(), "item_key": KEY, "changes": {"title": "First"},
+            "why": "Remove the count"}
+
+    def verdict(**more):
+        leaf = sent | more
+        custody = commands.save_custody(_command("record_memory"), leaf)
+        with preview_store(store.root, store.handle), request_scope(local_owner_principal(surface="mcp")):
+            return write_intake_target.check(store.root, custody, leaf)
+
+    assert verdict() == "match"
+    assert verdict(delete_fields=["count"]) == "unknown"
+
+
 @pytest.mark.parametrize("changed_parent", [False, True])
 def test_a_kept_unit_id_cannot_rebind_the_changed_parent(vault, monkeypatch, changed_parent):
     """The observation id survives an unrelated edit, but the parent's kept content hash does not."""
@@ -91,6 +109,8 @@ def test_a_kept_unit_id_cannot_rebind_the_changed_parent(vault, monkeypatch, cha
     if changed_parent:
         assert reply.get("error", {}).get("code") == "KEPT_SAVE_TARGET_CHANGED", reply
         assert "retry" not in reply["error"]
+        # No save superseded the row, and its keep recorded the target that a new edit matches.
+        assert "A new edit that makes the same change replaces it." in reply["error"]["message"]
         assert page.read_text(encoding="utf-8") == current_source
         assert _retained(vault) == (state, attempts, guard)
     else:

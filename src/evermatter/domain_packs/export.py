@@ -28,6 +28,7 @@ from .. import vocabulary as vocabularies
 from ..cli_ops import OpError
 from ..collection_store.connection import CollectionStoreError
 from ..governance import egress
+from ..query_engine import sql_views
 from ..vault_store import read
 from ..vocabulary import registry
 from . import build, collisions, export_checks, source, symbols, yaml_text
@@ -192,7 +193,10 @@ def _collections(root: Path, selected: Sequence[tuple[str, str]]) -> list[_Part]
                         "Use the exact vault path of a readable manifest within the pack's file limit.") from error
     for (_, part_id), (manifest, text) in zip(selected, manifests, strict=True):
         front, body, _block = yaml_text.frontmatter(text, strict=False)
-        found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, dict(front), body, manifest.path, manifest.collection_id, schema=manifest.schema))
+        # Whoever exports, a pack carries no SQL view: install refuses one, and its statement and read set can name
+        # what a collection the pack leaves out holds.
+        front = sql_views.without_sql_views(front)
+        found.append(_Part(part_id, pack_format.KIND_COLLECTION, manifest.title, front, body, manifest.path, manifest.collection_id, schema=manifest.schema))
     return found
 
 

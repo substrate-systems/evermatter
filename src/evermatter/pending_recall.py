@@ -49,11 +49,18 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from . import call_spans, context_refs, derived_receipts, foreground_priority, freshness
+from . import (
+    call_spans,
+    context_refs,
+    derived_receipts,
+    foreground_priority,
+    freshness,
+    session_emission,
+)
 from .find_types import ParsedPage
 
 #: Bound content hydration, while the complete custody footprint stays available.
@@ -92,6 +99,8 @@ _UNREADABLE: Final = object()
 
 _STATE_LOCK = threading.RLock()
 _STATES: dict[str, _VaultState] = {}
+#: Vaults whose pending custody this process has seen. A worker beside a read door keeps the mark in the vault's
+#: shared file instead (`session_emission`): the read engine reads it there, and a restart of the worker keeps it.
 _OBSERVED_CUSTODY: set[str] = set()
 #: Bodies already proven against their receipt, by vault key and path. Every
 #: publication and retirement fences `_STATES` out, and the rehydration after it
@@ -138,9 +147,16 @@ class PendingOverlay:
     snapshot_generation: int
     rows: Mapping[str, PendingRow]
     paths: frozenset[str] = frozenset()
+    #: `PendingVisibilitySnapshot.after_hashes` of the snapshot that gave `paths`.
+    after_hashes: Mapping[str, str | None] = field(default_factory=dict)
+    #: Every path that waits. `paths` leaves out the pages that `releasing` released; this set keeps them.
+    #: Evidence that does not come from the word index (vectors, images, graph edges) must respect this set.
+    #: `find` releases pages only for a search that reads no edge of its hits.
+    waiting: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "paths", self.paths | self.rows.keys())
+        object.__setattr__(self, "waiting", self.waiting or self.paths)
 
     @property
     def servable(self) -> bool:
@@ -154,6 +170,11 @@ class PendingOverlay:
     @property
     def empty(self) -> bool:
         return not self.paths
+
+    @property
+    def released(self) -> frozenset[str]:
+        """The waiting pages that only the word index is proven to hold (`releasing`)."""
+        return self.waiting - self.paths
 
     def covers(self, rel_path: str) -> bool:
         """Whether pending custody owns this canonical identity."""
@@ -175,6 +196,28 @@ class PendingOverlay:
         """`shadow` for a whole path set: one set difference, not a Python loop."""
         return frozenset(rel_paths - self.paths)
 
+    def unproven_pages(self) -> tuple[str, ...]:
+        """The waiting pages that this overlay holds no body for: the only ones that `releasing` can release."""
+        return tuple(
+            path for path, after_hash in self.after_hashes.items()
+            if after_hash is not None and path not in self.rows
+        )
+
+    def releasing(self, indexed: Mapping[str, str | None]) -> PendingOverlay:
+        """This overlay for the word lanes: without the pages whose exact current text the word index holds.
+
+        `indexed` holds the content hash that the request's own catalogue view stores for each path. A page is
+        released when that hash equals the after hash of the page's newest save, so an older waiting save never
+        vouches for it, and a path without a hash stays suppressed. The caller still compares the file with the
+        same view before a hit leaves. A release grants nothing: each admission check still applies.
+        """
+        released = {
+            path for path in self.unproven_pages() if indexed.get(path) == self.after_hashes[path]
+        }
+        if not released:
+            return self
+        return replace(self, paths=frozenset(self.paths - released), waiting=self.waiting)
+
     def page(self, rel_path: str) -> ParsedPage | None:
         """The proven current page for a covered identity; None for a tombstone."""
         row = self.rows.get(rel_path)
@@ -193,9 +236,13 @@ class PendingOverlay:
         return frozenset(row.rel_path for row in self.rows.values() if row.page is None)
 
 
-_EMPTY_OVERLAY: Final = PendingOverlay(
+#: No page waits: also for a request that takes no waiting page into account (`find._request_pending_coverage`).
+EMPTY_OVERLAY: Final = PendingOverlay(
     outcome="ready", failure_code=None, snapshot_generation=0, rows={}
 )
+#: The same for an offline caller whose custody cannot be read. It is not `ready`, so the reply says that saved
+#: pages may be missing.
+UNREADABLE_OVERLAY: Final = replace(EMPTY_OVERLAY, outcome="degraded")
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +272,7 @@ class _VaultState:
     paths: frozenset[str]
     batches: tuple[object, ...]
     hydrated_at: float
+    after_hashes: Mapping[str, str | None]
     #: A footprint-only fallback holds no proven bodies. The next request owes one
     #: re-hydration, which the proven-body memo keeps cheap.
     footprint_only: bool = False
@@ -248,8 +296,8 @@ def _accept_custody_snapshot(
     """Initial absence is compatible; lost observed custody remains unknown."""
     with _STATE_LOCK:
         if snapshot.snapshot_generation or snapshot.paths:
-            _OBSERVED_CUSTODY.add(key)
-        return bool(snapshot.snapshot_generation or snapshot.paths) or key not in _OBSERVED_CUSTODY
+            _note_custody(key)
+        return bool(snapshot.snapshot_generation or snapshot.paths) or not _custody_seen(key)
 
 
 def vault_rel_path(vault_root: Path, path: Path | str) -> str | None:
@@ -728,13 +776,43 @@ def publish(vault_root: Path, receipt: object) -> bool:
         # rehydration reads only what changed. Whether a persistent lane holds
         # an identity is asked of that lane, never cached.
         _STATES.pop(key, None)
-        _OBSERVED_CUSTODY.add(key)
+        _note_custody(key)
     return True
 
 
 # --------------------------------------------------------------------------- #
 # Hydration and the request-time projection
 # --------------------------------------------------------------------------- #
+
+
+def _note_custody(key: str) -> None:
+    """Record, under `_STATE_LOCK`, that pending custody was seen for the vault.
+
+    This process always remembers it; a worker beside a read door also records it in the shared file, so that the read
+    engine and the next worker find it.
+    """
+    _OBSERVED_CUSTODY.add(key)
+    shared = session_emission.shared(key)
+    if shared is not None:
+        shared.note_custody()
+
+
+def _custody_seen(key: str) -> bool:
+    if key in _OBSERVED_CUSTODY:
+        return True
+    shared = session_emission.shared(key)
+    return shared is not None and shared.custody_observed()
+
+
+def custody_observed(vault_root: Path) -> bool:
+    """Whether pending custody has been seen for the vault.
+
+    Once it has, an empty snapshot at generation 0 means custody was lost (``_accept_custody_snapshot``).
+    A worker beside a read door keeps the mark in a file that the engine reads inside its own read window, and
+    that a restart of the worker keeps; the service manager forgets it when the service starts.
+    """
+    with _STATE_LOCK:
+        return _custody_seen(_key(Path(vault_root)))
 
 
 def overlay(vault_root: Path) -> PendingOverlay:
@@ -758,7 +836,7 @@ def overlay(vault_root: Path) -> PendingOverlay:
             outcome=state.outcome,
             failure_code=None if state.outcome == "ready" else "pending_visibility_incomplete",
             snapshot_generation=state.snapshot_generation,
-            rows=dict(state.rows), paths=state.paths,
+            rows=dict(state.rows), paths=state.paths, after_hashes=state.after_hashes,
         )
     try:
         snapshot = derived_receipts.snapshot_pending_visibility(
@@ -768,11 +846,16 @@ def overlay(vault_root: Path) -> PendingOverlay:
             _forget(key)
             return _warming("pending_visibility_unprovable", snapshot.snapshot_generation)
         projection = _project_batches(root, key, snapshot.batches)
-        if not derived_receipts.pending_visibility_snapshot_is_current(
+        if snapshot.outcome == "overflow":
+            # One transaction gave this footprint and no body was read after it, so a save that came since
+            # has spoiled no proof. The next request reuses it for as long as its generation holds.
+            degraded, footprint_only = True, False
+        elif not derived_receipts.pending_visibility_snapshot_is_current(
             root, snapshot.snapshot_generation
         ):
             # One fresh metadata transaction replaces all body proof. Repeating
             # hydration under sustained writes charges the same bodies again.
+            # Its after hashes replace the first ones too: a save can lie between.
             snapshot = derived_receipts.snapshot_pending_visibility(
                 root, limit=PENDING_HYDRATION_LIMIT, footprint_only=True
             )
@@ -782,7 +865,7 @@ def overlay(vault_root: Path) -> PendingOverlay:
             projection = _Projection(rows={}, unprovable=snapshot.paths)
             degraded = footprint_only = True
         else:
-            degraded = snapshot.outcome == "overflow" or bool(projection.unprovable)
+            degraded = bool(projection.unprovable)
             footprint_only = False
     except (OSError, RuntimeError, TypeError, ValueError):
         _forget(key)
@@ -796,13 +879,13 @@ def overlay(vault_root: Path) -> PendingOverlay:
             outcome="degraded" if degraded else "ready",
             rows=projection.rows, paths=snapshot.paths,
             batches=tuple(snapshot.batches), hydrated_at=time.monotonic(),
-            footprint_only=footprint_only,
+            after_hashes=snapshot.after_hashes, footprint_only=footprint_only,
         )
     return PendingOverlay(
         outcome="degraded" if degraded else "ready",
         failure_code="pending_visibility_incomplete" if degraded else None,
         snapshot_generation=snapshot.snapshot_generation,
-        rows=dict(projection.rows), paths=snapshot.paths,
+        rows=dict(projection.rows), paths=snapshot.paths, after_hashes=snapshot.after_hashes,
     )
 
 
@@ -940,7 +1023,8 @@ def reset(vault_root: Path | None = None) -> None:
 
     A restart is exactly this state: no process global survives, and the next
     request hydrates the whole bounded projection from Lane 1's receipts before
-    managed recall may be declared ready.
+    managed recall may be declared ready. The custody mark of a worker beside a read door
+    lives in the vault's shared file and stays: a restart of the worker keeps it.
     """
     with _STATE_LOCK:
         if vault_root is None:

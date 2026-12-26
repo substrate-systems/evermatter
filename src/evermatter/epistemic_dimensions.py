@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import semantic_labels, semantic_units
+from . import semantic_labels, semantic_units, source_corrections
 from .relation_registry import RelationRegistry
 from .semantic_language_registry import SemanticLanguageRegistry
 
@@ -223,6 +223,7 @@ def read_edges(
                     view = epistemic_graph.GraphView(
                         vault_root, conn, keep=egress.edge_view(vault_root, admission),
                         reads_placeholders=False, check=check, governed=governed,
+                        replaced=source_corrections.silence(vault_root),
                     )
                     edges = tuple(epistemic_graph.stored_family_edges(
                         vault_root, conn, pages, lookups, keep=admission, behaviours=behaviours, view=view,
@@ -369,6 +370,7 @@ class StoredUnitDimensions:
                 self.vault_root, active,
                 keep=egress.edge_view(self.vault_root, self.keep), reads_placeholders=False,
                 interpretations=interpretations, governed=governed,
+                replaced=source_corrections.silence(self.vault_root),
             )
             # A caller-owned connection can be reused only while its pinned snapshot remains live.
             if conn is not None and store_read.snapshot_active(identity):

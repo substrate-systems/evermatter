@@ -6,12 +6,12 @@ import datetime as dt
 import json
 import uuid
 from collections import ChainMap
-from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, provenance, records
 from .. import structured_collections as collections
+from ..governance import connector_boundary, egress
 from ..kbdir import managed_join
 from . import (
     link_values,
@@ -47,24 +47,14 @@ class PreparedBulk:
     timeline: dict = field(default_factory=dict)
 
 
-#: A store row may also state its own effective time; an import row takes its write time.
-_STORE_ROW_KEYS = records._BULK_ROW_KEYS | {"effective_at"}
-
-
 def validate(rows, why, source, on_reject):
     from .writer import BULK_UPSERT_MAX_ROWS
 
     records._validate_why(why)
     if on_reject not in {"abort", "skip"} or not isinstance(rows, list | tuple):
         raise collections.CollectionError("INVALID_BULK_ROWS", "rows must be a list and on_reject abort or skip")
-    if not rows:
-        raise collections.CollectionError("BULK_UPSERT_EMPTY", "rows must not be empty")
-    if len(rows) > BULK_UPSERT_MAX_ROWS:
-        raise collections.CollectionError("BULK_UPSERT_TOO_MANY_ROWS",
-            f"a bulk upsert takes at most {BULK_UPSERT_MAX_ROWS} rows per call; split the import "
-            "into batches chained by after_container_hash",
-            {"rows": len(rows), "maximum": BULK_UPSERT_MAX_ROWS,
-             "batches_needed": -(-len(rows) // BULK_UPSERT_MAX_ROWS), "chain_with": "after_container_hash"})
+    if (size := records.bulk_size_refusal(rows, BULK_UPSERT_MAX_ROWS)) is not None:
+        raise size
     if source is not None and type(source) is not str:
         raise collections.CollectionError("INVALID_BULK_ROWS", "source must be a string")
 
@@ -232,14 +222,13 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     for index, raw in enumerate(rows):
         candidate = Candidate(index)
         candidates.append(candidate)
-        if (not isinstance(raw, Mapping) or set(raw) - (records._BULK_ROW_KEYS if settlement else _STORE_ROW_KEYS)
-                or not isinstance(raw.get("item"), Mapping)):
-            candidate.error = records._bulk_reject(index, "INVALID_BULK_ROW",
-                "each row is an object {\"item\": {<field>: <value>}} with optional body, source and effective_at; a source is required on "
-                "the row or once for the batch")
+        shape = records.bulk_row_shape_refusal(
+            index, raw, records._BULK_ROW_KEYS if settlement else records._BULK_STORE_ROW_KEYS)
+        if shape is not None:
+            candidate.error = shape
             continue
         body = raw.get("body")
-        reference = raw["source"] if raw.get("source") is not None else source
+        reference = records.bulk_row_reference(raw, source)
         try:
             candidate.effective = (batch if raw.get("effective_at") is None
                                    else (timeline.stated(raw["effective_at"], now=now), True))
@@ -251,8 +240,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
                     raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY",
                                                       "markdown-log storage cannot represent item bodies")
             if reference is None:
-                candidate.error = records._bulk_reject(index, "SOURCE_REQUIRED",
-                    "a row needs a preserved source reference")
+                candidate.error = records.bulk_source_required(index)
                 continue
             resolved = (settlement.source if settlement is not None else
                         records._resolve_bulk_source(writer.root, reference, writer._operation.allows_file, cache))
@@ -281,7 +269,40 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
     _current(writer, manifest.collection_id, candidates)
     if settlement is not None:
         _keep_unnamed(writer.root, manifest, candidates, unnamed, links)
+        _refuse_hidden_names(writer.root, manifest, candidates)
+    _keep_hidden_references(writer.root, candidates)
     return candidates
+
+
+def _refuse_hidden_names(root, manifest, candidates):
+    """Reject each new row of an import whose page would be named after text that the job's caller does not read in full.
+
+    The rows of an import are the text of a stored file. The rows of a direct bulk write are the caller's own words.
+    """
+    if manifest.storage.strategy == "markdown-log" or manifest.view_mode == summary.SUMMARY:
+        return  # Its rows have no page of their own.
+    hides_part_of = egress.title_hider(root)
+    for candidate in candidates:
+        if (candidate.error is None and candidate.before is None
+                and collections.names_hidden_text(manifest, candidate.values, hides_part_of)):
+            candidate.error = records._bulk_reject(
+                candidate.index, collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+
+
+def _keep_hidden_references(root, candidates):
+    """Reject each row whose replacement puts the marker over a reference that the writer cannot open."""
+    if not egress.caller_restricted(root):
+        return  # The owner's bulk write collects no row text.
+    replaced = [candidate for candidate in candidates if candidate.error is None and candidate.before is not None]
+    overwritten = connector_boundary.overwrites_hidden_references(root, [
+        (egress.reference_text(candidate.prior, candidate.before["body"]),
+         egress.reference_text(candidate.values, candidate.before["body"] if candidate.body is None else candidate.body))
+        for candidate in replaced])
+    for candidate, refused in zip(replaced, overwritten, strict=True):
+        if refused:
+            candidate.error = records._bulk_reject(
+                candidate.index, "WRITE_REFUSED",
+                f"{connector_boundary.HIDDEN_REFERENCE_REFUSAL} {connector_boundary.HIDDEN_REFERENCE_REMEDY}")
 
 
 def _keep_unnamed(root, manifest, candidates, unnamed, links):

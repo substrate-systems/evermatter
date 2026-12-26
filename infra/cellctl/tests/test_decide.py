@@ -15,7 +15,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from cellctl.decide import ReconcileConfig, decide, nightly_backup_due
+from cellctl.cell_readiness import REBUILD_FAILED, REBUILD_PROGRESS
+from cellctl.decide import (
+    REBUILD_PROGRESS_TOLERANCE,
+    REBUILD_RESTARTS_TOLERATED,
+    ReconcileConfig,
+    decide,
+    nightly_backup_due,
+)
 from cellctl.manifests import STORAGE_CLASS
 from cellctl.rollout import select_upgrade_candidates
 from cellctl.state import (
@@ -1158,6 +1165,56 @@ def test_readiness_deadline_is_anchored_to_target_applied_at_not_hold_started_at
         config=ReconcileConfig(upgrade_ready_deadline=timedelta(minutes=5)),
     )
     assert decision.hold_kind == "upgrade"  # still waiting, not restoring
+
+
+def _rebuilding(waited: timedelta, **overrides) -> str | None:
+    """The hold that decide() keeps for a target applied `waited` ago that is not ready."""
+    applied = NOW - waited
+    fields = dict(
+        statefulset_exists=True, statefulset_image=IMAGE_B, statefulset_replicas=1, statefulset_hold_kind="upgrade",
+        statefulset_hold_started_at=applied, statefulset_previous_image=IMAGE_A,
+        statefulset_pre_upgrade_snapshot=ATTEMPT_SNAPSHOT, statefulset_target_applied_at=applied, pod_ready=False,
+        target_pod_restarts=0, target_rebuild_evidence=REBUILD_PROGRESS)
+    decision = decide(row(hold_kind="upgrade", hold_started_at=applied, observed_image=IMAGE_A), rollout(),
+                      obs(**{**fields, **overrides}), now=NOW, cell_image=IMAGE_B, start_upgrade=False, config=CONFIG)
+    # A miss pauses the rollout in the same decision; a wait never does.
+    assert decision.rollout_updates.get("paused", False) is (decision.hold_kind == "restore")
+    return decision.hold_kind
+
+
+def test_one_restart_of_a_rebuilding_target_keeps_it_waiting_once_progress_is_read_again() -> None:
+    # automate-cloud-releases D10: a restarted process rebuilds from nothing, and one restart does not make the
+    # release a failure.
+    assert _rebuilding(timedelta(minutes=90), target_pod_restarts=1) == "upgrade"
+
+
+def test_a_restarted_target_has_the_tolerance_to_show_progress_again() -> None:
+    waited, unread = timedelta(minutes=90), dict(target_pod_restarts=1, target_rebuild_evidence=None)
+    last_seen = NOW - REBUILD_PROGRESS_TOLERANCE
+    assert _rebuilding(waited, statefulset_rebuild_seen_at=last_seen, **unread) == "upgrade"
+    assert _rebuilding(waited, statefulset_rebuild_seen_at=last_seen - timedelta(seconds=1), **unread) == "restore"
+    assert _rebuilding(waited, **unread) == "restore"
+
+
+def test_repeated_restarts_of_a_rebuilding_target_miss_despite_progress() -> None:
+    # A release that crashes at start has restarted more often than this by the readiness deadline.
+    restarts = REBUILD_RESTARTS_TOLERATED + 1
+    assert _rebuilding(PAST_READY_DEADLINE, target_pod_restarts=restarts) == "restore"
+    assert _rebuilding(timedelta(minutes=90), target_pod_restarts=restarts) == "restore"
+
+
+@pytest.mark.parametrize("restarts", [0, 1])
+def test_a_failed_repair_or_the_rebuild_deadline_misses_whatever_the_restarts(restarts: int) -> None:
+    seen = dict(target_pod_restarts=restarts, statefulset_rebuild_seen_at=NOW)
+    assert _rebuilding(timedelta(minutes=90), target_rebuild_evidence=REBUILD_FAILED, **seen) == "restore"
+    assert _rebuilding(CONFIG.upgrade_rebuild_deadline, **seen) == "upgrade"
+    assert _rebuilding(CONFIG.upgrade_rebuild_deadline + timedelta(seconds=1), **seen) == "restore"
+
+
+@pytest.mark.parametrize("evidence", [None, REBUILD_FAILED, REBUILD_PROGRESS])
+def test_before_the_readiness_deadline_no_evidence_or_restart_ends_the_attempt(evidence: str | None) -> None:
+    assert _rebuilding(CONFIG.upgrade_ready_deadline, target_pod_restarts=9,
+                       target_rebuild_evidence=evidence) == "upgrade"
 
 
 def test_upgrade_stall_bound_ends_the_attempt_when_the_target_is_never_applied() -> None:

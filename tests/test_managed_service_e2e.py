@@ -387,6 +387,7 @@ def test_systemd_reaps_old_invocation_before_restarting_supervisor(tmp_path):
         "KB_MCP_DISABLE_MEDIA_EXTRACTION": "1",
         "EVERMATTER_DISABLE_CLIP": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
+        "EVERMATTER_DISABLE_QUERY_LOG": "1",
     }
     command = [
         "systemd-run",

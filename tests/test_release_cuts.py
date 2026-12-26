@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -153,6 +155,8 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     root.mkdir()
     archive = subprocess.check_output(("git", "archive", "HEAD"), cwd=ROOT)
     subprocess.run(("tar", "-xf", "-", "-C", str(root)), input=archive, check=True)
+    # The real releases' origin records name commits that this new repository does not hold.
+    shutil.rmtree(root / cuts.evidence.RELEASE_ORIGINS)
     repository(root)
     git(root, "remote", "add", "origin", str(root))
     monkeypatch.setenv("NODE_PATH", os.environ["RELEASE_PLEASE_NODE_MODULES"])
@@ -212,6 +216,16 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     tampered_instructions = commit(root, "chore: altered generated instructions")
     with pytest.raises(subprocess.CalledProcessError):
         cuts.verify_metadata(source, tampered_instructions)
+    git(root, "checkout", "--quiet", "--detach", head)
+    # A swapped archive with its hash swapped too would be published for good.
+    generated = root / "plugins/cloud/generated"
+    release = json.loads((generated / "release.json").read_text())
+    (generated / "claude.zip").write_bytes((generated / "openai.zip").read_bytes())
+    release["files"]["claude.zip"] = release["files"]["openai.zip"]
+    (generated / "release.json").write_text(json.dumps(release, indent=2, ensure_ascii=False) + "\n")
+    tampered_archive = commit(root, "chore: swapped archive")
+    with pytest.raises(ValueError, match="own build: claude.zip, release.json"):
+        cuts.verify_metadata(source, tampered_archive)
     git(root, "checkout", "--quiet", "--detach", head)
     plugin_manifest = root / "plugins/claude-code/.claude-plugin/plugin.json"
     value = json.loads(plugin_manifest.read_text())
@@ -563,11 +577,11 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
     assert [
         (package["name"], package["version"])
         for package in current_lock["package"]
-        if package["name"] != "exomem"
+        if package["name"] != "evermatter"
     ] == [
         (package["name"], package["version"])
         for package in previous_lock["package"]
-        if package["name"] != "exomem"
+        if package["name"] != "evermatter"
     ]
     assert (
         "selected evidence boundary"
@@ -585,6 +599,22 @@ def test_two_native_cuts_keep_intervening_source_dependencies_and_generated_inst
         proposal["version"],
         {"version": proposal["version"], "reconciliation_commit": reconciled},
     )
+    # A skill change after the release keeps the last archives, and the next cut must still accept that source.
+    generator.write_text(generator.read_text() + "\nA later change.\n")
+    subprocess.run(
+        ("uv", "run", "--frozen", "python", "scripts/refresh-skill-contract.py"),
+        cwd=root,
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=180,
+    )
+    generate(root, tmp_path / "runtime")
+    later = commit(root, "feat: later skill change")
+    assert not git(root, "diff", "--name-only", reconciled, later, "--", "plugins/cloud/generated/release.json")
+    with cuts.reconciliation_tree(later, record, "") as (_, projected):
+        assert projected == git(root, "rev-parse", f"{later}^{{tree}}")
+    git(root, "reset", "--quiet", "--hard", reconciled)
     second_cut = cuts.prepare(reconciled)
     second_branch = second_cut["branch"]
     assert second_cut["source"] == reconciled and second_cut["propose"] is True
@@ -1345,12 +1375,49 @@ def test_a_scheduled_run_counts_changes_from_the_last_release_source(
         return [{"subject": subject} for subject in log if subject.split(":")[0] in released]
 
     monkeypatch.setattr(cuts, "changelog_changes", changes)
+    monkeypatch.setenv("RELEASE_MIN_HOURS", "0")  # this test counts changes; the hold has its own
 
     decision = cuts.schedule()
 
     assert decision["cut"] is cuts_now, decision
     if cuts_now:
         assert decision["source"] == shas["tested"]
+
+
+@pytest.mark.parametrize(
+    ("hours_since_last_release", "urgent", "cuts_now"),
+    [(2, False, False), (2, True, True), (11, False, True)],
+)
+def test_a_release_waits_until_the_last_one_is_min_hours_old(
+    tmp_path, monkeypatch, hours_since_last_release, urgent, cuts_now
+):
+    """Releases at most every RELEASE_MIN_HOURS unless a fix is urgent, though callbacks decide often."""
+    repository(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "source.txt").write_text("source")
+    source = commit(tmp_path, "feat: the last released change")
+    (tmp_path / "reconciliation.txt").write_text("reconciliation")
+    landed = int(time.time() - hours_since_last_release * 3600)
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{landed} +0000")
+    reconciliation = commit(tmp_path, "chore: reconcile published metadata for v1.2.3")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+    (tmp_path / "fix.txt").write_text("fix")
+    tested = commit(tmp_path, "fix: keep a save a restart interrupted")
+    quiet_controller(monkeypatch)
+    monkeypatch.setattr(
+        cuts, "pick_source", lambda: {"source": tested, "main": tested, "evidence_run": "11"}
+    )
+    monkeypatch.setattr(
+        cuts,
+        "predecessor",
+        lambda source_, main: ({"source": source, "reconciliation_commit": reconciliation}, None),
+    )
+    monkeypatch.setattr(cuts, "changelog_changes", lambda start, end: [{"subject": "fix: x"}])
+    monkeypatch.setenv("RELEASE_MIN_HOURS", "10")
+
+    decision = cuts.schedule(urgent=urgent)
+
+    assert decision["cut"] is cuts_now, decision
 
 
 def test_a_scheduled_run_resumes_an_open_cut_that_no_run_is_working_on(monkeypatch):

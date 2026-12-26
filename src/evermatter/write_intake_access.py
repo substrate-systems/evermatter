@@ -51,8 +51,9 @@ _ISSUER_RELEASE_SECONDS = 0.25
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
 # A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
 # made the status-read allowance refuse valid logins' saves. One issuer check of an exact receipt read gets
-# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made.
-# A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
+# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made. So does each
+# check of a list read, the one route to the name of an older failed save. A read of the counts alone and every other
+# check keep `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
@@ -120,10 +121,14 @@ class _IssuerReleaseSlot:
 
 
 class _ReferenceIssuerReservation:
-    """Keep exact lookup and issuer work under one slot through release or refusal."""
+    """Keep exact lookup and issuer work under one slot through release or refusal.
 
-    def __init__(self, slot: _IssuerReleaseSlot) -> None:
+    `patient` gives each of its checks `_ISSUER_ADMISSION_SECONDS`.
+    """
+
+    def __init__(self, slot: _IssuerReleaseSlot, *, patient: bool = False) -> None:
         self.slot = slot
+        self.patient = patient or slot.exact
         self._lock = threading.Lock()
         self._checking = self._closed = False
 
@@ -239,9 +244,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = (reservation if reservation is not None
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
-    # An exact read names a save its sender made, so each of its checks gets `_ISSUER_ADMISSION_SECONDS`.
-    exact_read = exact or reservation is not None and reservation.slot.exact
-    check = _ISSUER_ADMISSION_SECONDS if admission or exact_read else _ISSUER_RELEASE_SECONDS
+    # A read that names saves, exact or a list, gets `_ISSUER_ADMISSION_SECONDS` for each of its checks.
+    patient = exact or reservation is not None and reservation.patient
+    check = _ISSUER_ADMISSION_SECONDS if admission or patient else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
     wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
     seconds = wait + check
@@ -274,7 +279,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     return state
 
 
-def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReservation | None:
+def reserve_receipt_reader(
+    principal: RequestPrincipal, *, patient: bool = False,
+) -> _ReferenceIssuerReservation | None:
     """Claim one slot for all proofs on an authenticated receipt read."""
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login) if login is not None else None
@@ -283,7 +290,7 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
         seconds = min(seconds, budget.remaining())
     if slot is None or not slot.acquire(timeout=seconds):
         return None
-    return _ReferenceIssuerReservation(slot)
+    return _ReferenceIssuerReservation(slot, patient=patient)
 
 
 @contextmanager
@@ -486,43 +493,50 @@ def registration_range(scope: str) -> tuple[str, str] | None:
     return _prefix_range(parts[:_REGISTRATION_PARTS])
 
 
+def _binding_record(row: sqlite3.Row) -> Mapping[str, Any] | None:
+    try:
+        record = json.loads(row["principal"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return record if isinstance(record, Mapping) else None
+
+
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:
     if allowed is None:
         return True
-    try:
-        record = json.loads(row["principal"])
-        return isinstance(record, Mapping) and (
-            (scope := recorded_scope(record)) != _INVALID_SCOPE
-            and (scope in allowed or (prior_login is not None and prior_login(record)))
-        )
-    except (KeyError, TypeError, ValueError):
-        return False
+    record = _binding_record(row)
+    return record is not None and (
+        (scope := recorded_scope(record)) != _INVALID_SCOPE
+        and (scope in allowed or (prior_login is not None and prior_login(record)))
+    )
 
 
 def in_range(row: sqlite3.Row | None, span: tuple[str, str] | None) -> bool:
     """Whether the stored receipt `row` belongs to a scope in the key range `span` (`registration_range`)."""
     if row is None or span is None:
         return False
-    try:
-        record = json.loads(row["principal"])
-    except (KeyError, TypeError, ValueError):
-        return False
-    return isinstance(record, Mapping) and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
+    record = _binding_record(row)
+    return record is not None and (scope := recorded_scope(record)) != _INVALID_SCOPE and span[0] <= scope < span[1]
 
 
 def same_legacy_family(
     conn: sqlite3.Connection, current: Mapping[str, Any], stored: Mapping[str, Any],
 ) -> bool:
     """Compare an issuer-derived alias with the currently verified family."""
-    family = current.get("receipt_family")
-    if (not isinstance(family, str) or stored.get("receipt_family") is not None
-            or not isinstance(_path_value(stored, "origin_session.session_id"), str)
-            or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)
-            or not _scope_schema_exists(conn)):
+    scope = _legacy_scope(current, stored)
+    if scope is None or not _scope_schema_exists(conn):
         return False
     proof = conn.execute("SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ? AND done = 1",
-                         (recorded_scope(stored),)).fetchone()
+                         (scope,)).fetchone()
     return proof is not None and proof[0] == recorded_scope(current)
+
+
+def _legacy_scope(current: Mapping[str, Any], stored: Mapping[str, Any]) -> str | None:
+    if (not isinstance(current.get("receipt_family"), str) or stored.get("receipt_family") is not None
+            or not isinstance(_path_value(stored, "origin_session.session_id"), str)
+            or not all(_path_value(current, field) == _path_value(stored, field) for field in _BINDING_FIELDS)):
+        return None
+    return recorded_scope(stored)
 
 
 def latest_scoped_retry_sequence(
@@ -675,6 +689,32 @@ def exact_lookup_matches(
         return False
     prior_login = None if current is None else lambda stored: same_legacy_family(conn, current, stored)
     return row_matches(row, allowed, prior_login=prior_login)
+
+
+def exact_lookup_matches_many(
+    conn: sqlite3.Connection, rows: Mapping[str, sqlite3.Row], current: Mapping[str, Any] | None, allowed: Scopes,
+) -> set[str]:
+    """Apply exact lookup authority to bounded named rows with one lookup of their legacy proofs."""
+    if allowed is None:
+        return set(rows)
+    matched = set()
+    pending: dict[str, str] = {}
+    for key, row in rows.items():
+        stored = _binding_record(row)
+        if stored is None or (scope := recorded_scope(stored)) == _INVALID_SCOPE:
+            continue
+        if scope in allowed:
+            matched.add(key)
+        elif current is not None and (legacy := _legacy_scope(current, stored)) is not None:
+            pending[key] = legacy
+    if current is None or not pending or not _scope_schema_exists(conn):
+        return matched
+    proven = {row[0] for row in conn.execute(
+        "SELECT access_scope FROM intake_legacy_aliases WHERE family_scope = ? AND done = 1 "
+        "AND access_scope IN (SELECT value FROM json_each(?))",
+        (recorded_scope(current), json.dumps(sorted(set(pending.values())))),
+    )}
+    return matched | {key for key, scope in pending.items() if scope in proven}
 
 
 def indexed(conn: sqlite3.Connection) -> bool:

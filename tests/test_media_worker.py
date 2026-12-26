@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -482,6 +483,9 @@ def test_parent_requeues_changed_binary_after_failure_result(
     assert store.pending_result_count() == 0
     requeued = store.get(claimed.id)
     assert requeued is not None and requeued.state == media_jobs.PENDING and requeued.do_ocr
+    assert store.claim_next() is None  # the job waits out the retry wait before it runs again
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
     fresh = store.claim_next()
     assert fresh is not None and fresh.claim_revision > claimed.claim_revision
 
@@ -530,6 +534,7 @@ def test_parent_keeps_ocr_enqueued_during_deferred_result_completion(
 def test_parent_retires_failed_result_after_foreign_sidecar_change(
     vault, foreign_bytes: bytes | None
 ) -> None:
+    """A failure that meets an edited page must still reach it, or the page claims pending for a failed job."""
     result = _preserve_media_stub(vault, filename="foreign-failure.mp3")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -561,7 +566,12 @@ def test_parent_retires_failed_result_after_foreign_sidecar_change(
     assert store.pending_result_count() == 0
     current = store.get(claimed.id)
     assert current is not None and current.state == media_jobs.FAILED
-    assert current.last_error == "stale media result: sidecar content changed"
+    if foreign_bytes == b"FOREIGN EDIT":
+        page = sidecar.read_text(encoding="utf-8")
+        assert "FOREIGN EDIT" in page
+        assert "processing_state: failed" in page and "decoder failed" in page
+    else:
+        assert current.last_error == media_jobs.STALE_SIDECAR_UNREADABLE
 
 
 @pytest.mark.parametrize("recovery_raises", [False, True])
@@ -1907,9 +1917,11 @@ def test_changed_media_identity_is_automatically_reconciled_without_retry(
     assert frontmatter["binary_sha256"] == hashlib.sha256(replacement).hexdigest()
 
 
-def test_pending_sidecar_edit_during_durable_asr_is_persisted_as_retryable_failure(
+def test_a_pending_page_that_keeps_changing_during_asr_runs_again_then_shows_the_failure(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """An edit during a transcription returns the job and keeps the edit; a page that never stops changing must end
+    in a failure that the page shows, not in an endless loop or a failed job behind a pending page."""
     result = _preserve_media_stub(vault, filename="durable-sidecar-stale.m4a")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -1932,6 +1944,19 @@ def test_pending_sidecar_edit_during_durable_asr_is_persisted_as_retryable_failu
     store.enqueue(
         media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="audio")
     )
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+        # Three earlier hydration returns: they ran nothing, so they must not use up the stale returns.
+        ledger.execute("UPDATE jobs SET returns = 3")
+
+    for _returned in range(media_jobs.STALE_RESULT_RETURNS):
+        assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
+        media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+        [returned] = media_jobs.status(vault)["jobs"]
+        assert returned["state"] == media_jobs.PENDING
+        assert returned["error"] == media_jobs.STALE_SIDECAR_CHANGED
+        assert "extracted_by: pending" in sidecar.read_text(encoding="utf-8")
+        with sqlite3.connect(media_jobs.job_store_path(vault)) as ledger:
+            ledger.execute("UPDATE jobs SET retry_at = NULL")  # the wait before the next claim has passed
 
     assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1) == 0
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
@@ -1939,15 +1964,19 @@ def test_pending_sidecar_edit_during_durable_asr_is_persisted_as_retryable_failu
     [failed] = media_jobs.status(vault)["jobs"]
     assert failed["state"] == media_jobs.FAILED
     assert failed["retryable"] is True
-    assert failed["error"] == "stale media result: sidecar content changed"
-    assert failed["next_action"] == "review the sidecar changes, then retry media processing"
-    assert "USER CANONICAL EDIT" in sidecar.read_text(encoding="utf-8")
-    assert "stale transcript" not in sidecar.read_text(encoding="utf-8")
+    assert failed["error"] == media_jobs.STALE_SIDECAR_CHANGED
+    assert failed["next_action"] == media_jobs.STALE_RESULT_ACTION
+    page = sidecar.read_text(encoding="utf-8")
+    assert page.count("USER CANONICAL EDIT") == media_jobs.STALE_RESULT_RETURNS + 1
+    assert "processing_state: failed" in page and media_jobs.STALE_SIDECAR_CHANGED in page
+    assert "stale transcript" not in page
 
 
-def test_combined_binary_and_sidecar_stale_remains_actionable(
+def test_combined_binary_and_sidecar_stale_returns_the_job(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A result whose original and page both changed under it must run again on both, keeping the edit, and the page
+    must say it waits."""
     result = _preserve_media_stub(vault, filename="combined-stale.m4a")
     binary = vault / result.path
     sidecar = vault / result.sidecar_path
@@ -1976,10 +2005,11 @@ def test_combined_binary_and_sidecar_stale_remains_actionable(
 
     assert store.pending_result_count() == 1
     media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
-    [failed] = media_jobs.status(vault)["jobs"]
-    assert failed["state"] == media_jobs.FAILED
-    assert failed["error"] == "stale media result: sidecar content changed"
-    assert failed["next_action"] == "review the sidecar changes, then retry media processing"
+    [returned] = media_jobs.status(vault)["jobs"]
+    assert returned["state"] == media_jobs.PENDING
+    page = sidecar.read_text(encoding="utf-8")
+    assert "USER CANONICAL EDIT" in page and "stale transcript" not in page
+    assert "processing_state: pending" in page
 
 
 def test_transient_stable_commit_precondition_is_retried_without_repeating_asr(
@@ -2475,10 +2505,12 @@ def test_start_skips_asr_prewarm_when_policy_disables_it(
 
 def test_start_logs_diarization_readiness(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list = []
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda v=None: calls.append(v))
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda v=None, **_kwargs: calls.append(v))
     w = media_worker.MediaWorker(vault, execution_mode="inline")
     w.start()
     try:
+        assert w._readiness_thread is not None
+        w._readiness_thread.join(timeout=10)
         assert calls == [vault]
     finally:
         w.stop()
@@ -4665,7 +4697,7 @@ def test_process_worker_restart_preserves_blocked_job_until_explicit_retry(
     error = "ExtractionUnavailable: install the ASR extra"
     store.mark(job_id, media_jobs.BLOCKED, error)
     monkeypatch.setattr(media_worker.MediaWorker, "_supervise", lambda _self: None)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
 
     worker = media_worker.MediaWorker(vault, execution_mode="process")
     worker.start()
@@ -5899,7 +5931,7 @@ def test_a_camera_raw_parked_for_its_codec_returns_only_once_the_codec_is_instal
     import types
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
     pillow = types.ModuleType("PIL")
     pillow.Image = types.ModuleType("PIL.Image")
@@ -5957,7 +5989,7 @@ def test_a_document_parked_for_a_missing_converter_dependency_returns_only_once_
     import types
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setitem(sys.modules, "mammoth", None)
 
     markitdown = types.ModuleType("markitdown")
@@ -6054,7 +6086,7 @@ def test_a_speech_job_parked_with_no_backend_returns_once_the_onnx_backend_is_fo
     import importlib.util
 
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.delenv("EVERMATTER_ASR_BACKEND", raising=False)
     monkeypatch.setattr(extract, "_mlx_available", lambda: False)
 
@@ -6424,7 +6456,7 @@ def test_a_scanned_pdf_waits_for_ocr_and_is_read_once_ocr_is_on(
     pytest.importorskip("pypdfium2")
     monkeypatch.setenv("EVERMATTER_MEDIA_ENGINES", "documents")
     monkeypatch.setattr(extract, "asr_prewarm_enabled", lambda: False)
-    monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
+    monkeypatch.setattr(extract, "log_diarization_readiness", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(media_worker, "_writer_authority_available", lambda: True)
     result = preserve.preserve_bytes(
         vault,

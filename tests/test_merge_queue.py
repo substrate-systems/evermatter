@@ -587,6 +587,62 @@ def test_frozen_verifier_excludes_pushes_to_merge_queue_branches():
     assert f"{queue.BRANCH_PREFIX}**" in verifier[True]["push"]["branches-ignore"]
 
 
+@pytest.mark.parametrize(
+    ("status", "ended_minutes_ago", "attempt", "reran"),
+    [
+        ("completed", 5, 2, True),
+        ("in_progress", 5, 2, False),
+        # It ended after the queue read the statuses, so its verdict may be there already.
+        ("completed", -1, 2, False),
+        # Its verdict job never works, so only the testing timeout moves the queue on.
+        ("completed", 5, 4, False),
+    ],
+)
+def test_a_queue_run_that_ended_without_a_verdict_is_rerun(monkeypatch, status, ended_minutes_ago, attempt, reran):
+    """A run that ends with no verdict, as when its verdict job fails too, must not leave the queue waiting forever."""
+    ended = (NOW - timedelta(minutes=ended_minutes_ago)).isoformat()
+    page = "https://github.com/owner/repo/actions/runs/7"
+    found = {"id": 7, "status": status, "updated_at": ended, "run_attempt": attempt, "html_url": page}
+    replies = {
+        "actions/workflows/ci.yml/runs?branch=merge-queue/abc-1&per_page=1": {"workflow_runs": [found]},
+        "actions/runs/7": found,
+    }
+    commands, posted = [], []
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "api", lambda path: replies[path])
+    monkeypatch.setattr(queue, "run", lambda *args: commands.append(args))
+    monkeypatch.setattr(queue, "set_status", lambda *args: posted.append(args))
+    testing = _status("pending", f"{queue.TESTING} on main abc with #1 #2")
+    for url in (f"{page.rsplit('/', 2)[0]}/workflows/ci.yml?query=branch%3Amerge-queue/abc-1", page):
+        commands.clear()
+        posted.clear()
+        pulls = [_pull(number, status=replace(testing, target_url=url)) for number in (1, 2)]
+
+        queue.rerun_failed_jobs(pulls, NOW)
+
+        assert bool(commands) is reran
+        assert posted == ([(pull.head, "pending", testing.description, page) for pull in pulls] if reran else [])
+
+
+def test_a_pass_that_reran_a_queue_run_starts_no_second_batch(monkeypatch):
+    """The rerun's members looked timed out to the same pass, so it would have queued them twice."""
+    page = "https://github.com/owner/repo/actions/runs/7"
+    long_ago = datetime.now(timezone.utc) - queue.TESTING_TIMEOUT - timedelta(minutes=1)
+    found = {"id": 7, "status": "completed", "updated_at": long_ago.isoformat(), "run_attempt": 1, "html_url": page}
+    testing = replace(_status("pending", f"{queue.TESTING} on main abc alone"), target_url=page, created=long_ago)
+    commands = []
+    monkeypatch.setattr(queue, "repository", lambda: "owner/repo")
+    monkeypatch.setattr(queue, "api", lambda path: found)
+    monkeypatch.setattr(queue, "run", lambda *args: commands.append(args[:4]))
+    monkeypatch.setattr(queue, "set_status", lambda *args: None)
+    monkeypatch.setattr(queue, "open_pulls", lambda: ("a" * 40, [_pull(1, status=testing)]))
+    monkeypatch.setattr(queue, "main_state", lambda *args: pytest.fail("the pass went on to start a batch"))
+
+    queue.advance()
+
+    assert commands == [("gh", "run", "rerun", "7"), ("gh", "workflow", "run", "merge-queue.yml")]
+
+
 def test_red_mode_reads_each_queued_pull_requests_changed_files_from_git(tmp_path, monkeypatch):
     """Catches a fix for main that is never recognised because its changed files were not read."""
     from dataclasses import replace

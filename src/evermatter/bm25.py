@@ -274,6 +274,49 @@ def token_units(text: str, *, query: bool = False) -> list[TokenUnit]:
     return _scan_units(text, query)
 
 
+class WrittenWord(NamedTuple):
+    """One spaced word, or one whole unspaced run, before stemming.
+
+    `forms` holds the word, then its accent-folded form on the index side when it has one.
+    """
+
+    forms: tuple[str, ...]
+    run: bool
+
+
+@lru_cache(maxsize=16384)
+def _written(stretch: str, query: bool) -> tuple[WrittenWord, ...]:
+    words: list[WrittenWord] = []
+    for token in [stretch.lower()] if stretch.isascii() else _normalized_tokens(stretch):
+        if token.isascii():
+            words.append(WrittenWord((token,), False))
+            continue
+        for part in _scanner()[1].finditer(token):
+            word, run = part.group(), part.lastgroup == "run"
+            folded = None if run or query else _latin_fold(word)
+            words.append(WrittenWord((word,) if folded is None else (word, folded), run))
+    return tuple(words)
+
+
+@lru_cache(maxsize=2)
+def _broken_run(gap: str) -> re.Pattern[str]:
+    continua = text_scripts.continua_character_class()
+    return re.compile(f"([{continua}][{_mark_class()}]*){gap}(?=[{continua}])")
+
+
+def unwrapped(text: str, *, spaced: bool = False) -> str:
+    """`text` with each unspaced run in one piece that a single line break cuts in two: a sign breaks it anywhere.
+
+    `spaced` joins a run across any white space.
+    """
+    return text if text.isascii() else _broken_run(r"\s+" if spaced else r"[ \t]*\r?\n[ \t]*").sub(r"\1", text)
+
+
+def written_words(text: str, *, query: bool = False) -> Iterator[WrittenWord]:
+    """The words of `text` as written: split, case-folded and accent-folded as `token_units` does, never stemmed."""
+    return (word for stretch in _STRETCH_RE.finditer(text) for word in _written(stretch.group(), query))
+
+
 def tokenize(text: str, *, query: bool = False) -> list[str]:
     """The stems of `text`, in order: index side by default, query side on request.
 
@@ -638,7 +681,7 @@ class CorpusPostings:
         found: dict[str, _PostingBuilder] = {}
         for path, document in documents:
             if hits := wanted.intersection(document):
-                page = bisect_left(self._paths, path)
+                page = self._slot(path)
                 for word in hits:
                     _record_posting(found, word, page, document.count(word))
         return self._keep(found, wanted, document_frequency)
@@ -730,7 +773,7 @@ class CorpusPostings:
         corpus_size = len(self._paths)
         candidates = (
             np.arange(corpus_size, dtype=np.intp) if len(paths) == corpus_size else
-            np.fromiter((bisect_left(self._paths, path) for path in paths), dtype=np.intp, count=len(paths))
+            np.fromiter((self._slot(path) for path in paths), dtype=np.intp, count=len(paths))
         )
         dense = len(paths) * 4 >= corpus_size
         size = corpus_size if dense else len(paths)
@@ -801,10 +844,17 @@ class CorpusPostings:
         ranked = selected[np.lexsort((selected, -scores[selected]))[:k]]
         return [(self._paths[slot if dense else candidates[slot]], float(scores[slot])) for slot in ranked]
 
+    def _slot(self, path: str) -> int:
+        """The corpus ID of `path`; refuses a path outside the corpus rather than crediting its neighbour."""
+        page = bisect_left(self._paths, path)
+        if page == len(self._paths) or self._paths[page] != path:
+            raise LookupError(f"{path!r} is not in this corpus")
+        return page
+
     def _candidate_counts(
         self, paths: Sequence[str], postings: Mapping[str, WordPosting],
     ) -> Iterator[tuple[str, int, dict[str, int]]]:
-        rows: dict[int, dict[str, int]] = {bisect_left(self._paths, path): {} for path in paths}
+        rows: dict[int, dict[str, int]] = {self._slot(path): {} for path in paths}
         for word, posting in postings.items():
             if isinstance(posting, tuple):
                 page, frequency = posting
@@ -878,7 +928,7 @@ def _score_few_candidates(
     # Accumulate in query order, including the scalar scorer's initial +0.0.
     contributions[:, 0] += 0.0
     totals = np.add.accumulate(contributions, axis=1)[:, -1]
-    return sorted(zip(paths, map(float, totals)), key=lambda item: (-item[1], item[0]))[:k]
+    return sorted(zip(paths, map(float, totals), strict=True), key=lambda item: (-item[1], item[0]))[:k]
 
 
 def score_token_corpus(

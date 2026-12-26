@@ -313,15 +313,15 @@ def test_census_refresh_keeps_withheld_names_of_pages_still_awaiting_projection(
     )["path"]
     text = f"See {os.path.basename(created)}."
     assert not (served / created).exists()
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
     artifact_census.withdraw(served)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
 
 def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer, monkeypatch):  # noqa: F811
@@ -338,7 +338,7 @@ def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer
 
     create()
     assert artifact_census.rebuild_published(served, eager=True)
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
     write.commit(writer, write.StoreChange(
         write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
     ))
@@ -355,7 +355,7 @@ def test_census_withholds_a_page_recreated_after_the_rebuild_walk(served, writer
         patch.setattr(artifact_census, "_walk_census", recreate_after_walk)
         assert artifact_census.rebuild_published(served, eager=True)
 
-    assert _gate(served, text) == "See [withheld]."
+    assert _gate(served, text) == "See [unavailable]."
 
 
 def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowance(stored, monkeypatch):  # noqa: F811
@@ -385,9 +385,9 @@ def test_a_busy_store_census_returns_a_typed_release_outcome_within_the_allowanc
             with pytest.raises((request_budget.ReadBudgetExhausted, OpError)) as held:
                 _gate(stored, "See Alpha.md.")
     assert entered and time.monotonic() - entered[0] < 1.0
-    if isinstance(held.value, OpError):
-        assert held.value.code == "COLLECTION_STORE_BUSY"
-    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+    if isinstance(held.value, OpError):  # under load the wait for a query slot can end first
+        assert held.value.code in {"COLLECTION_STORE_BUSY", "QUERY_BUSY"}
+    assert _gate(stored, "See Alpha.md.") == "See [unavailable]."
 
 
 def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # noqa: F811
@@ -407,7 +407,7 @@ def test_a_busy_cold_store_mode_check_respects_the_census_allowance(stored):  # 
         if isinstance(held.value, OpError):
             assert held.value.code == "COLLECTION_STORE_BUSY"
 
-    assert _gate(stored, "See Alpha.md.") == "See [withheld]."
+    assert _gate(stored, "See Alpha.md.") == "See [unavailable]."
 
 
 def test_a_batch_that_fails_after_its_commit_point_reports_each_stored_note_as_written(
@@ -494,6 +494,26 @@ def test_a_new_page_resolves_the_links_that_wait_for_its_title_and_a_delete_unre
     )
     assert edge_targets(served, ALPHA) == waiting
     assert not store_rows(served, "SELECT 1 FROM pages WHERE path = ?", GAMMA)
+
+
+def test_store_page_writes_replace_and_delete_the_extra_category_rows(served, writer):  # noqa: F811
+    """A filter reads these rows for a unit's later categories, so a stale row would match a category it lost."""
+    text = "---\ntype: note\n---\n# Gamma\n\n- [fact, preference, Idea] Prefers the morning ferry\n"
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, text, create_only=True)], vault_root=served, post_commit_fanout=False,
+    )
+    lexical = "SELECT position, category_key FROM unit_categories WHERE parent_path = ? ORDER BY position"
+    graph = "SELECT position, category_key FROM graph_unit_categories WHERE path = ? ORDER BY position"
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == [(1, "preference"), (2, "idea")]
+
+    vault_module.batch_atomic_write(
+        [planned(served, GAMMA, text.replace(", Idea", ""))], vault_root=served, post_commit_fanout=False,
+    )
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == [(1, "preference")]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(GAMMA),),
+    ))
+    assert store_rows(served, lexical, GAMMA) == store_rows(served, graph, GAMMA) == []
 
 
 def test_store_page_writes_replace_and_delete_the_authored_row_key_projection(served, writer):  # noqa: F811

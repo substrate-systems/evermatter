@@ -739,7 +739,7 @@ A batch that commits rows SHALL write its counts in its receipt. A batch that co
 - On a store collection of up to 100,000 rows, for a caller who reads every field, the id SHALL resolve with one key-and-version read, filtered by the caller's read decision on each matching row. This includes a caller to whom some rows are withheld. The guards SHALL be the row's item version and the collection snapshot that the caller's query returns.
 - A derived collection, a collection above 100,000 rows, a caller limited to some fields, and a collection the store does not serve SHALL resolve the id through the collection's query, in pages that each fit the response cap.
 
-A row withheld from the caller SHALL be reported exactly as an absent row. A stale id SHALL be refused with the row's current id. The mutation receipt SHALL describe only the edited row.
+A row withheld from the caller SHALL be reported exactly as an absent row. A stale id SHALL be refused with the row's current id, unless "A stale row edit applies when nothing it writes moved" applies it. The mutation receipt SHALL describe only the edited row.
 
 #### Scenario: Editing one row of a 755-row collection
 - **WHEN** a caller edits one field of a row in a 755-row store collection by the id a query returned
@@ -1006,3 +1006,183 @@ Flat structured MCP `query_records` row replies SHALL fit within 32 KiB of UTF-8
 - **WHEN** a caller follows a continuation after a relevant change to the snapshot or its release
 - **THEN** the query applies the existing continuation and governance checks before it releases a row or fragment
 - **AND** a resumed fragment also verifies that the entire released row representation still matches
+
+### Requirement: Records rows state when they last changed
+
+Each row of the queried store collection under a `query_records` reply's `rows`, and the row of a `latest` aggregate, SHALL carry `changed`, the commit time of its last record write. A row that the legacy import carried in, and that no write changed since, SHALL carry the import checkpoint as `changed` with `changed_basis: "at_or_before"`. The store path SHALL read the times with one statement per page, over primary-key or unique-index lookups.
+
+#### Scenario: A legacy row reports an upper bound
+
+- **WHEN** a row came in through the legacy import and was never written since
+- **THEN** it carries the import checkpoint as `changed` with `changed_basis: "at_or_before"`
+
+#### Scenario: A latest aggregate returns a row
+
+- **WHEN** a query asks for `latest:<field>`, so its one row comes back outside the page
+- **THEN** that row carries `changed` as a page row does, or the reply says once that a file collection's ages are unknown
+
+#### Scenario: A query follows a reference
+
+- **WHEN** a `query_records` call selects a field of a referenced row, or totals rows filtered through a reference
+- **THEN** each returned row of the queried collection carries `changed`, and the related row does not
+
+### Requirement: Other replies promise no row age
+
+Outside recall's `records` block, any other reply that shows row values promises no row age and no date-passed note. Examples are a related row that a reference brings in, a Planning row, an exact-title match, the `subject_records` block, a SQL result and a timeline. An exact-title reply with matches SHALL say in its summary that they show no age, and that a query of the row by its key does.
+
+#### Scenario: An exact-title match shows no age
+
+- **WHEN** `query_records` finds a row by its exact title
+- **THEN** the match carries no `changed` and no date-passed note, and the summary says that a query of the row by its key shows its age
+
+### Requirement: Row age is withheld where it cannot be honest
+
+A caller whose field plan withholds any field of the collection SHALL get no `changed`, and the reply SHALL say that ages are shown to readers of whole rows. A caller from whom egress can hold back a link SHALL get `changed: "withheld"`, with no basis and no date-passed note, on each row that does not show a single link value in every field that can hold a link.
+
+#### Scenario: A field-limited reader learns nothing from ages
+
+- **WHEN** a caller whose field plan withholds one field queries a collection, and a twin collection differs only by writes to that field
+- **THEN** both replies carry no `changed` and are equal
+- **AND** a caller from whom egress holds back one row's link gets `changed: "withheld"` and no date-passed note on that row and on a row with no link, and a row whose link it can follow keeps its age
+
+### Requirement: A file collection states once that row ages are unknown
+
+A reply with rows of a file collection SHALL state once that their ages are unknown, and no such row SHALL carry a file modification time.
+
+#### Scenario: A file collection
+
+- **WHEN** a caller queries a file collection
+- **THEN** the reply states once that the rows' ages are unknown, and no row carries an age or a basis
+
+### Requirement: A date that passed since a row last changed is stated
+
+A row under a `query_records` reply's `rows`, and a `latest` row, that carries `changed` SHALL carry a note for each field typed `date` that it shows, when the value is later than the row's last change and earlier than the owner's local today. The note SHALL read "<field> <value> has passed since this row last changed (<last change>)". The rule SHALL read field types and times only, never a field name or a word, and SHALL need no declaration.
+
+#### Scenario: A renewal date passes with no change
+
+- **WHEN** a row's `renews_on` date field holds yesterday's date and the row last changed last month
+- **THEN** the row carries "renews_on <yesterday> has passed since this row last changed (<last month's date>)"
+
+#### Scenario: A date already past when the row was written
+
+- **WHEN** a row's `bought_on` date field holds a date before the row's last change
+- **THEN** the row carries no note for that field
+
+### Requirement: A date-passed note decides nothing
+
+A date-passed note SHALL NOT state that a row renewed, ended or is overdue. A legacy row whose import checkpoint is earlier than the date value SHALL get the note plainly. A legacy row whose checkpoint is not earlier than the value SHALL say that its last change is at or before the checkpoint, and SHALL NOT say whether the date passed since. A collection that declares `dated` SHALL keep the agenda unchanged.
+
+#### Scenario: A legacy row with a proven note
+
+- **WHEN** a legacy row's import checkpoint is earlier than its date value, and that value has passed
+- **THEN** the row carries the date-passed note with no "at or before" qualifier
+
+#### Scenario: A legacy row without proof
+
+- **WHEN** a legacy row's import checkpoint is later than its date value, and that value has passed
+- **THEN** the row says its last change is at or before the checkpoint, and carries no date-passed note
+
+### Requirement: A Records query can repeat the last-write order of recall
+
+A version 1 row query with `order_by: "last_change"` SHALL list store Records by last write transaction descending, then by item key ascending. This order SHALL require uniform release of rows and full access to fields and links. The query SHALL accept a selection and pagination. A change to the order SHALL invalidate the continuation.
+
+#### Scenario: The caller asks for the next page after an edit
+
+- **WHEN** a write to an unselected field moves a row across a page boundary
+- **THEN** the query refuses the old continuation
+
+#### Scenario: The order could disclose a hidden edit
+
+- **WHEN** the caller cannot see every field or a link can be withheld
+- **THEN** the query refuses last-write order and recall does not order rows by last write
+
+### Requirement: Row metadata preserves declared fields
+
+The query SHALL prefix each of `changed`, `changed_basis` and `date_passed` with `row_` until the name is free of declared fields and returned values.
+
+#### Scenario: Two names belong to the collection
+
+- **WHEN** a row with a known age declares both `changed` and `row_changed`
+- **THEN** the query keeps both values and puts the age in `row_row_changed`
+
+### Requirement: A stale row edit applies when nothing it writes moved
+An update by a stale id of a store row SHALL apply to the row's current version when the store keeps exactly one version that the id names, the row was not retracted since that version, and nothing that the edit writes moved since that version. Any other stale update SHALL be refused `STALE_ITEM` with the row's current id and, where the store can tell, the fields that moved. A refused update SHALL write nothing, and SHALL NOT declare a field that `new_fields` names.
+
+#### Scenario: A stale id whose row changed in other fields
+- **WHEN** a caller edits the `title` of a row by an id that a later change to the row's `count` made stale
+- **THEN** the edit applies to the current version
+
+#### Scenario: A stale id whose row changed in the edited field
+- **WHEN** a caller edits the `count` of a row by an id that a later change to the row's `count` made stale
+- **THEN** the edit is refused `STALE_ITEM` with the row's current id and `count` as the moved field, and nothing is written
+
+#### Scenario: A row that was retracted and came back
+- **WHEN** a caller edits a row by an id read before the row was retracted and added again
+- **THEN** the edit is refused `STALE_ITEM`
+
+### Requirement: A stale edit counts every value it writes and every later value as moved
+What a stale edit writes SHALL include the changes of the held candidate that it resumes. A correction that names no field SHALL count as writing the fields of the write it corrects. A field SHALL count as moved when a later version recorded a value of it, whether as its current value, at a past effective time or as a correction. A body that the edit gives SHALL count as moved when it differs between the two versions.
+
+#### Scenario: A held candidate holds a field that moved
+- **WHEN** a held edit of `count` and `title` is resumed by a stale id with a new `title`, and a later change wrote `count`
+- **THEN** the edit is refused `STALE_ITEM` and names `count`, and the later value of `count` stays
+
+#### Scenario: A later change wrote the field at a past effective time
+- **WHEN** a caller records a past value of `count` by a stale id, and a later change recorded another past value of `count`
+- **THEN** the edit is refused `STALE_ITEM`, though the current value of `count` is the same in both versions
+
+### Requirement: A stale edit counts a removed field as written and as moved
+A field that a stale edit removes SHALL count as a field that it writes, also when the held candidate that it resumes carries the removal. A field that a later version removed SHALL count as moved.
+
+#### Scenario: A stale edit removes a field that moved
+- **WHEN** a caller removes `count` from a row by an id that a later change to the row's `count` made stale
+- **THEN** the edit is refused `STALE_ITEM` and names `count`, and the later value of `count` stays
+
+#### Scenario: A later change removed the field that a stale edit sets
+- **WHEN** a caller sets `count` by a stale id, and a later change removed `count` from the row
+- **THEN** the edit is refused `STALE_ITEM` and names `count`, and the row still has no `count`
+
+#### Scenario: A busy save only removes a field that moved
+- **WHEN** the store is busy and a caller sends an update by a stale id that only removes a field that moved
+- **THEN** the save is refused `STALE_ITEM` at the call and is not queued
+
+### Requirement: A busy save checks a stale edit as the commit does
+A busy save SHALL check an update by a stale id as it checks one by the current id. An update that the commit would refuse for its id or for a value SHALL be refused at the call, and an update that the commit would apply SHALL be queued. On a collection that the store serves, this SHALL hold for an update that adds fields with `new_fields`, checked under the fields it adds, unless it resumes a held candidate or declares references.
+
+#### Scenario: A busy save by a stale id carries a value the commit refuses
+- **WHEN** the store is busy and a caller sends an update by a stale id with an undeclared field or a value of the wrong type
+- **THEN** the call is refused as the same update by the current id is, and nothing is queued
+
+#### Scenario: A busy stale edit that adds a field carries a value the commit refuses
+- **WHEN** the store is busy and a caller sends an update by a stale id that adds `colour` with `new_fields` and gives `title` a value of the wrong type
+- **THEN** the call is refused as the commit refuses that value, nothing is queued, and `colour` is not declared
+
+### Requirement: A save that adds fields ends as its row's save ends
+A Records add or update with `new_fields` SHALL check its row, with the values its save writes and under the fields it adds, before it declares them. A row that its save refuses SHALL be refused with that save's code and message, with no field declared. A row that only its commit refuses SHALL end the save as that refusal, with its input kept, never as saved. The same SHALL hold for the window fields that a Planning add or update declares first.
+
+#### Scenario: An add that adds a field carries a value of the wrong type
+- **WHEN** a caller adds a row with `new_fields` naming `colour` and gives `count` a value of the wrong type
+- **THEN** the add is refused as the same add without `colour` is, the input is kept, no row is written, and `colour` is not declared
+
+#### Scenario: An add that adds a field gives it a measured value
+- **WHEN** a caller adds a row with `new_fields` naming `mass` and gives it `{"value": 5, "unit": "g"}`
+- **THEN** the row is saved with `mass` 5 in grams, directly and through the busy intake, as an add of a declared measured field is
+
+#### Scenario: A resumed held candidate that adds a field still carries a refused value
+- **WHEN** a caller resumes a held candidate whose `title` has the wrong type, with `new_fields` naming `colour`
+- **THEN** the resume is refused as the held candidate was, and `colour` is not declared
+
+#### Scenario: An edit that adds a field deletes another
+- **WHEN** a caller edits a row with `new_fields` naming `colour` and `delete_fields` naming a field that the collection does not declare
+- **THEN** the edit is refused as the same edit without `colour` is, and `colour` is not declared
+
+#### Scenario: The row's commit refuses the row after its fields were declared
+- **WHEN** the fields that `new_fields` names commit and the row's own commit then refuses the row
+- **THEN** the save ends refused with that commit's code and its input kept, directly and through the busy intake, and is not reported as saved
+
+### Requirement: An applied stale edit keeps the version its caller named
+The receipt of an update that "A stale row edit applies when nothing it writes moved" applies SHALL carry `named_item_hash`, the version the id names, beside `before_item_hash`, the version the update was applied to. Row history SHALL show both. The reply SHALL carry `applied_to_current` with the stale id and the applied id. An update that adds fields with `new_fields` SHALL carry the same.
+
+#### Scenario: History of an applied stale edit
+- **WHEN** an edit by a stale id applies to the row's current version
+- **THEN** the row's history shows that revision with `named_item_hash` and `before_item_hash`, and they differ

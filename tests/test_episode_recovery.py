@@ -467,10 +467,7 @@ def test_recovery_refuses_l5_excerpt_as_incomplete_page_input(vault: Path) -> No
     assert recovered == {"status": "unavailable", "input_revision": 1}
 
 
-@pytest.mark.parametrize("link", ["Private title", "Secret alias", "Private\u00a0title"])
-def test_recovery_withheld_title_alias_or_unicode_link_does_not_silently_edit_source(
-    vault: Path, warm_managed_cell, link: str
-) -> None:
+def test_recovery_withheld_title_link_does_not_silently_edit_source(vault: Path, warm_managed_cell) -> None:
     _write_source_rule(vault, ceiling=6)
     private = vault / "Knowledge Base" / "Private" / "private-target.md"
     private.parent.mkdir(parents=True, exist_ok=True)
@@ -479,7 +476,7 @@ def test_recovery_withheld_title_alias_or_unicode_link_does_not_silently_edit_so
         "title: Private title\naliases: ['Secret alias']\nstatus: active\n---\n\nPrivate.\n",
         encoding="utf-8",
     )
-    reference = _write_page(vault, f"See [[{link}]].\n")
+    reference = _write_page(vault, "See [[Private title]].\n")
     with request_scope(_owner("client-a")):
         created = _owner_store(vault).create("private-link", reference=reference)
     root = vault / "Knowledge Base" / "_Governance"
@@ -500,6 +497,23 @@ def test_recovery_withheld_title_alias_or_unicode_link_does_not_silently_edit_so
         recovered = _owner_store(vault).recover_input(created["episode_id"])
 
     assert recovered == {"status": "unavailable", "input_revision": 1}
+
+
+@pytest.mark.parametrize("link", ["Secret alias", "Private\u00a0title", "No page has this name"])
+def test_a_page_with_a_link_that_no_page_answers_is_no_input_of_a_restricted_client(vault: Path, link: str) -> None:
+    """No link leads to a page by its alias, or by its title with another space in it. The client's text has a marker
+    in place of each such link, so the page is not the exact input, whatever the vault holds."""
+    _write_source_rule(vault, ceiling=6)
+    private = vault / "Knowledge Base" / "Private" / "private-target.md"
+    private.parent.mkdir(parents=True, exist_ok=True)
+    private.write_text(
+        "---\ntype: source\nexomem_id: 32345678-1234-5678-1234-567812345678\n"
+        "title: Private title\naliases: ['Secret alias']\nstatus: active\n---\n\nPrivate.\n",
+        encoding="utf-8",
+    )
+    reference = _write_page(vault, f"See [[{link}]].\n")
+    with request_scope(_owner("client-a")), pytest.raises(ValueError, match="EPISODE_INPUT_UNAVAILABLE"):
+        _owner_store(vault).create("unanswered-link", reference=reference)
 
 
 def test_recovery_refuses_oversized_page_without_truncating(vault: Path) -> None:
@@ -588,10 +602,12 @@ def test_recovery_refuses_unknown_wikilink_when_current_catalogue_cannot_prove_i
     vault: Path, warm_managed_cell
 ) -> None:
     reference = _write_page(vault, "See [[Unknown title]].\n")
+    with request_scope(_owner("client-a")):
+        # No rule restricts the client yet. One that does refuses the page as an input from the start.
+        created = _owner_store(vault).create("unknown-link", reference=reference)
     _write_source_rule(vault, ceiling=6)
     _warm_prose_catalogue(vault, warm_managed_cell)
     with request_scope(_owner("client-a")):
-        created = _owner_store(vault).create("unknown-link", reference=reference)
         recovered = _owner_store(vault).recover_input(created["episode_id"])
 
     assert recovered == {"status": "unavailable", "input_revision": 1}

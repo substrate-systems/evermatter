@@ -121,7 +121,7 @@ A budgeted audit SHALL obtain fresh authorization for its final report and check
 
 ### Requirement: A Search Ends Its Catalogue Reads At The Request Deadline
 
-As the one exception to bounding only waiting and optional work, the request budget SHALL bound these reads of a search: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, and the dataset value lane between cards. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
+As the one exception to bounding only waiting and optional work, the request budget SHALL bound these reads of a search: its catalogue queries (the lexical ranking, the keyword match and the recall projection), its catalogue row fills with the waits for another request's fill, the dataset value lane between cards, and the statement vector lane. A lane that has not started at the deadline SHALL be skipped and named. Before the deadline every read SHALL answer as it does without a budget.
 
 #### Scenario: An optional lane is skipped at the deadline
 
@@ -131,8 +131,8 @@ As the one exception to bounding only waiting and optional work, the request bud
 
 #### Scenario: A read that began before the deadline runs whole
 
-- **WHEN** a vector lane has started its read before the deadline and the deadline passes during it
-- **THEN** that read finishes, as do the opening and pinning of a snapshot and the readiness proof
+- **WHEN** the deadline passes while the page vector lane reads, while a snapshot is opened or pinned, or during the readiness proof
+- **THEN** that step finishes
 - **AND** a lane that starts after the deadline is skipped
 
 ### Requirement: A Needed Read Cut By The Deadline Ends The Call With A Retry
@@ -164,9 +164,10 @@ Every lane that is not a needed read is optional. When the deadline stops an opt
 #### Scenario: A cut search tells the agent that time ran out
 
 - **WHEN** an optional lane was cut at the deadline
-- **AND** the search also reports a fallback to another method as a failure
+- **AND** the search also reports a fallback to another method as a failure, or that a component is still warming
 - **THEN** the response's notice says that part of the search was skipped to stay within its time limit
 - **AND** it does not say that a search method failed
+- **AND** a notice that saved pages cannot be read, or that recent saves may be missing, still comes before it
 
 ### Requirement: A Cut Search Result Is Never Cached
 
@@ -250,3 +251,85 @@ A writer without a request budget SHALL wait for the lock and then read the cach
 
 - **WHEN** a budgeted write needs a resolver snapshot while another thread holds the resolver lock
 - **THEN** the write resolves through the store or corpus route after at most 100 ms, and its span records that the lock was busy
+
+### Requirement: A recall cut by the budget keeps the context it already checked
+
+When the call deadline stops the final egress guard's recheck of task context, recall SHALL serve the items whose check already passed, checking selected methods before leads in rank order, and SHALL withhold only the rest with a budget reason. A deadline SHALL NOT set a method reset on any path. A version change, missing record or failed admission SHALL still withhold the whole block.
+
+#### Scenario: The deadline arrives during the guard
+
+- **WHEN** the guard has checked the selected method and two of four leads when the call deadline arrives
+- **THEN** the reply serves the method and those two leads, reports the rest as cut by the budget, and does not reset held methods
+
+#### Scenario: A source changed under the guard
+
+- **WHEN** the guard finds a lead's source version changed
+- **THEN** the whole task-context block is withheld as before
+
+### Requirement: A cut recall names its follow-up call
+
+When the request budget cut task context, positions or topic profiles, `next_action` SHALL be `task_refresh` unless a warming index or a method reset outranks it, or the recall found no lead and kept nothing earlier: then it SHALL point at `search_memory`. A `task_refresh` SHALL name the cut blocks and up to three resolved subjects and give a `trigger: task_refresh` call focused on them. A cut refresh SHALL point at `search_memory`, and a character-allowance cut SHALL NOT give `task_refresh`.
+
+#### Scenario: Task context was cut
+
+- **WHEN** the budget skipped task context on a turn that resolved one person
+- **THEN** `next_action.state` is `task_refresh`, it names task context and that person, and its arguments repeat the turn with that person as the focus
+
+#### Scenario: A refresh is cut again
+
+- **WHEN** a `trigger: task_refresh` call is itself cut by the budget
+- **THEN** `next_action` points at `search_memory`, not at another refresh
+
+#### Scenario: A reset outranks the refresh
+
+- **WHEN** the budget cut task context and a held method changed
+- **THEN** `next_action.state` is `method_reset`
+
+### Requirement: Positions follow task context
+
+Recall SHALL build positions directly after task context and before topic profiles and the skills catalogue.
+
+#### Scenario: Profiles run out of time
+
+- **WHEN** topic profiles exhaust the request budget
+- **THEN** positions were already built and are served
+
+### Requirement: The Statement Vector Lane Ends At The Request Deadline
+
+The statement vector lane SHALL ask for the deadline while it waits for its matrix, between its release decisions, after scoring and while it reads the metadata of its hits or the members that serve only this lane. A cell that keeps no matrix SHALL ask between the blocks of its scan. At the deadline the lane SHALL give no candidates, those of decided pages included. The budget SHALL name `vector` as truncated, and no other check SHALL replace that reason or report the lane as failed.
+
+#### Scenario: The deadline passes inside a hybrid search
+
+- **WHEN** the deadline passes in the statement vector lane of a hybrid search at statement level whose word matches are ready
+- **THEN** the word matches answer, each under its own release decision, for a managed and an unmanaged reader alike
+- **AND** the search starts no wider rerun
+- **AND** a mixed search ends with `SEARCH_DEADLINE_REACHED` when its page half still needs a needed read
+
+#### Scenario: The deadline passes inside a search by vectors alone
+
+- **WHEN** the deadline passes in the statement vector lane of a search in vector mode
+- **THEN** for an unmanaged reader the word matches that the search already ranked answer in its place, read from no more parent pages than the reply can show
+- **AND** a managed reader with word matches to read gets `SEARCH_DEADLINE_REACHED`
+
+#### Scenario: A page that the caller may not read
+
+- **WHEN** the deadline passes before the release of a page was decided
+- **THEN** no statement of that page reaches the reply through this lane
+
+#### Scenario: A load outlives the search that asked for it
+
+- **WHEN** a search stops waiting for a matrix load at its deadline, in a cell that keeps its matrix
+- **THEN** the load goes on, once for all searches that want it, and catches up with the changes that it can before it ends
+- **AND** a later search uses it without a new full load, unless more has changed since than a catch-up covers
+
+### Requirement: The Fallback After A Cut Metadata Read Is Bounded
+
+When the deadline ends the read of statement metadata for a reader that then answers from the pages themselves, the search SHALL read, in the order of its ranking, no more parent pages than the caller's result limit, and never for the vector lane's own hits. This holds for a mixed search too, by the limit of the caller. A refusal for another reason SHALL keep its present fallback.
+
+#### Scenario: A category with many statements
+
+- **WHEN** a search by category, or a mixed search, selects more statements than the caller's limit and the deadline ends the read of their metadata
+- **THEN** the search reads at most that many pages
+- **AND** a search by category answers from them
+- **AND** a mixed search answers from them, or ends with `SEARCH_DEADLINE_REACHED` when its page half still needs a needed read
+- **AND** `budget` names the stage that was cut

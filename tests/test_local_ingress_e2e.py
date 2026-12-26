@@ -546,7 +546,7 @@ def test_a_script_reads_the_whole_agenda_from_the_running_service(vault, tmp_pat
                 assert first["complete"] is True, first["unchecked"]
                 assert list(first["counts"]) == list(agenda_census.PARTS)
                 assert first["counts"] == {"today": 1, "waiting": 0, "overdue": 0, "next_days": 1,
-                                           "ended_open": 0, "open": 1}
+                                           "ended_open": 0, "agreed_undated": 0, "open": 1}
                 rows = {row["title"]: row for row in first["rows"]}
                 assert set(rows) == {"Await the quote", "Dentist", "Sweep the yard"}
                 quote = rows["Await the quote"]

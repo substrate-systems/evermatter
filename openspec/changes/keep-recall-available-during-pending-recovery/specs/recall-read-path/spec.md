@@ -17,7 +17,7 @@ Ordinary recall SHALL continue over its admitted retrieval projection and servab
 #### Scenario: Pending coverage is unprovable
 
 - **WHEN** a committed page cannot be hydrated but a complete pending-path footprint remains trustworthy
-- **THEN** ordinary managed retrieval suppresses that page's persistent evidence and serves unaffected eligible results
+- **THEN** ordinary managed retrieval suppresses that page's persistent evidence, unless the word index provably holds its exact current text, and serves unaffected eligible results
 - **AND** it discloses incomplete pending coverage without exposing unreleased paths or counts
 
 #### Scenario: Pending custody is unknown
@@ -27,7 +27,7 @@ Ordinary recall SHALL continue over its admitted retrieval projection and servab
 
 ### Requirement: Published catalogue admission survives strict readiness demotion
 
-After managed warm-up, and during it once this process has made a strict catalogue proof since its warm began, ordinary recall SHALL re-prove a policy-compatible published catalogue even when strict live-projection readiness has been demoted. Catalogue selection SHALL retain one transaction that binds both scope checkpoints, schema, semantic identity, and policy identity. Every catalogue read SHALL use that view, suppress every pending identity, and add only proven pending content. Exact and stale projections SHALL load their paths from that view without walking canonical files. Request admission SHALL NOT promote strict health readiness or escape into another request, vault, thread, or scope. Strict health retrieval readiness (`ready`, `admitted=true`) SHALL stay strict; only the serving status MAY follow a servable lag, after this process has made a strict proof, as `install-readiness` defines.
+After managed warm-up, and during it once this process has made a strict catalogue proof since its warm began, ordinary recall SHALL re-prove a policy-compatible published catalogue even when strict live-projection readiness has been demoted. Catalogue selection SHALL retain one transaction that binds both scope checkpoints, schema, semantic identity, and policy identity. Every catalogue read SHALL use that view, suppress every pending identity that is not released by "A waiting page is served when the word index provably holds its exact current text", and add only proven pending content. Exact and stale projections SHALL load their paths from that view without walking canonical files. Request admission SHALL NOT promote strict health readiness or escape into another request, vault, thread, or scope. Strict health retrieval readiness (`ready`, `admitted=true`) SHALL stay strict; only the serving status MAY follow a servable lag, after this process has made a strict proof, as `install-readiness` defines.
 
 Selection SHALL materialize the evidence needed after the transaction closes. Query encoding, model loading, and reranking SHALL NOT retain the transaction, except the maps activation packet's request read view that `recall-latency-contract` defines: it MAY stay open across that packet's compilation, query encodes included, until compilation ends, which the request budget stops cooperatively, and SHALL close before final evidence checks. Canonical hydration SHALL match selected content hashes or exact request-owned pending evidence. A mismatch SHALL omit affected evidence and disclose incomplete coverage. Catalogue admission SHALL NOT weaken existing generation checks for independent indexes or claim a snapshot across separate stores. Partial results SHALL NOT enter shared result caches. Current disclosure authority and terminal byte checks SHALL remain mandatory.
 
@@ -103,12 +103,12 @@ Selection SHALL materialize the evidence needed after the transaction closes. Qu
 
 ### Requirement: Pending hydration limits reduce coverage without disabling recall
 
-Pending content hydration SHALL remain bounded. A legitimate pending burst beyond that bound SHALL use a complete trustworthy path footprint to suppress pending identities and serve unaffected admitted results. Partial answers SHALL disclose incomplete coverage and SHALL NOT enter shared result caches. Public status SHALL NOT reveal unreleased pending paths or counts.
+Pending content hydration SHALL remain bounded. A legitimate pending burst beyond that bound SHALL use a complete trustworthy path footprint to suppress pending identities that are not released and serve unaffected admitted results. Partial answers SHALL disclose incomplete coverage and SHALL NOT enter shared result caches. Public status SHALL NOT reveal unreleased pending paths or counts.
 
 #### Scenario: A pending burst exceeds content hydration capacity
 
 - **WHEN** pending custody exceeds the content hydration bound and its complete path footprint is valid
-- **THEN** keyword and hybrid recall serve unaffected eligible pages and suppress every pending persistent identity
+- **THEN** keyword and hybrid recall serve unaffected eligible pages and suppress every pending persistent identity that is not released
 - **AND** the response reports incomplete coverage without reading every pending page body
 
 #### Scenario: Pending references cannot prove current identity
@@ -124,7 +124,7 @@ Pending content hydration SHALL remain bounded. A legitimate pending burst beyon
 - **AND** a page with no well-formed identifier owns none, so an ordinary write by reference proceeds
 - **AND** a page holding the requested identifier beside another owner refuses as ambiguous
 - **AND** more such pages than one hydration holds refuse the lookup with the warming outcome
-- **AND** recall keeps suppressing that page's persistent evidence; only exact reference lookups, including the response gate that checks memory references in governed output, read identities
+- **AND** recall keeps suppressing that page's persistent evidence unless the page is released; only exact reference lookups, including the response gate that checks memory references in governed output, read identities
 
 #### Scenario: Concurrent writes invalidate body hydration
 
@@ -136,6 +136,163 @@ Pending content hydration SHALL remain bounded. A legitimate pending burst beyon
 
 - **WHEN** pending custody covers a page that the caller cannot access
 - **THEN** the response reveals no additional page content, identity, path, count, or diagnostic about that page
+
+### Requirement: A waiting page is served when the word index provably holds its exact current text
+
+Recall SHALL release a waiting page to its word lanes when the after hash of its newest active save is not null and equals the page's content hash in the request's retained catalogue view. Older waiting saves SHALL NOT count. The catalogue SHALL write its hash in the transaction that writes the page's word rows, from the same bytes. A released hit SHALL still match the bytes on disk. Without that proof the page SHALL stay suppressed; a time, a size or a generation SHALL NOT replace the hash.
+
+#### Scenario: An imported page is found while the import still indexes
+
+- **WHEN** more saved pages wait than the content hydration bound, and the word index holds the exact current text of one of them
+- **THEN** keyword and hybrid recall return that page for a word in its text
+
+#### Scenario: The word index holds an older text
+
+- **WHEN** a page waits and the word index still holds its text from before the save
+- **THEN** recall returns the page neither for a word of the old text nor for a word that both texts share
+
+#### Scenario: Two saves of one page wait
+
+- **WHEN** the word index holds the text of the older of two waiting saves with different texts
+- **THEN** recall does not return the page
+
+#### Scenario: The newest of two waiting saves is indexed
+
+- **WHEN** two saves of a page with different texts wait, and the word index and the file hold the text of the newer one
+- **THEN** recall returns the page for a word of the newer text
+- **AND** it does not return the page for a word that only the older text holds
+
+#### Scenario: A page was deleted or moved
+
+- **WHEN** a waiting save deleted a page, or moved it to a new path, and the word index still holds the row of the old path
+- **THEN** recall does not return the old path
+- **AND** it returns the new path when the word index holds the exact current text there
+
+#### Scenario: A file changed after its save
+
+- **WHEN** the save and the word index agree and the file on disk holds a newer text
+- **THEN** recall does not serve the page from the indexed text
+
+#### Scenario: The proof is missing
+
+- **WHEN** a waiting page has no row or no stored hash in the word index, its custody cannot be read, or the request has no retained view
+- **THEN** recall suppresses the page's persistent evidence
+
+#### Scenario: Body hydration loses its fence
+
+- **WHEN** a save invalidates body hydration and recall takes a second, path-only footprint
+- **THEN** a release uses only the after hashes of that second footprint
+
+### Requirement: A release covers only the word lanes
+
+Only words, titles, substrings, lexical units, filters, catalogue browse and the hydration of their hits SHALL use a release. Page-vector, image and graph evidence, exact references and redaction SHALL keep the complete pending footprint. The page-vector and image lanes SHALL leave out every waiting page, and the unit-vector lane every released page, before they take their best rows. While custody is active, the response SHALL stay out of shared caches.
+
+#### Scenario: Another index still holds the older text
+
+- **WHEN** a released page's vectors or graph edges come from an older text
+- **THEN** they give the page no rank, score or excerpt
+- **AND** the graph lane finds no other page through such an edge, also when a frame or a part of the page matches
+
+#### Scenario: A released page has a stale unit vector
+
+- **WHEN** a released page has a unit vector of an older text, and other pages have current unit vectors
+- **THEN** the unit lane still returns the units of the other pages
+
+#### Scenario: A page was saved a moment ago
+
+- **WHEN** the overlay holds a waiting page with its current text, and its unit vectors come from that text
+- **THEN** a search by meaning returns its units as it does for a page that does not wait
+
+#### Scenario: A word matches only in an inflected form
+
+- **WHEN** hybrid recall runs for an inflected form of a word that a released page holds
+- **THEN** the stemmed word lane returns the page
+
+#### Scenario: A released hit has no proven reference
+
+- **WHEN** recall returns a released page whose reference mapping is not proven
+- **THEN** the hit carries the page's path and no `ref`, and a hit on one of its units keeps its `unit_ref`
+- **AND** a read by that path returns the page
+
+### Requirement: The mark for waiting pages reveals no withheld page
+
+While custody is active, the response SHALL be marked as one that may miss saved pages, except for a restricted caller. A restricted caller SHALL get no such mark, whatever waits, and also when the word index lags or the list of waiting pages cannot be read. Its search MAY therefore miss a waiting page without saying so.
+
+#### Scenario: Withheld pages wait
+
+- **WHEN** no page, one page or many pages that a restricted caller may not see wait
+- **THEN** the caller's response is the same in each case
+
+#### Scenario: A page that a restricted caller may see waits
+
+- **WHEN** a page that the restricted caller may see waits
+- **THEN** the response carries no mark
+
+### Requirement: Only a search that reads no graph edge uses a release
+
+A search SHALL use a release only when neither the search nor its caller reads a graph edge of its hits. A relation filter, a dimension filter, a dimension group, a pack, the context of a question, a topic brief and related pages SHALL leave every waiting page hidden above the hydration limit. The search for named persons and things SHALL leave released hits out. An unlisted caller SHALL get no released page.
+
+#### Scenario: A page keeps, drops or gains a relation
+
+- **WHEN** more pages wait than the hydration limit, and the newest text of one of them keeps, drops or adds a relation to another page
+- **THEN** each reader of edges gives the same answer before and after the word index takes that text
+- **AND** a negated dimension returns no unit of the other page while the graph holds the relation
+
+#### Scenario: A plain search for the new words
+
+- **WHEN** the word index has taken the newest text of that page
+- **THEN** a plain search for its words returns it, in keyword and in hybrid mode
+
+### Requirement: An offline search says when the waiting list cannot be read
+
+A search without a running service whose list of waiting pages cannot be read SHALL answer from the indexes, SHALL mark the reply as one that may miss saved pages, except for a restricted caller, and SHALL NOT enter shared caches.
+
+#### Scenario: The waiting list is damaged
+
+- **WHEN** the list of waiting pages cannot be read and no service runs
+- **THEN** a search returns its hits with the mark for pages that are still being indexed
+
+### Requirement: A release weakens no privacy rule
+
+A released page SHALL pass every admission check that a page with no custody passes, and SHALL reveal no path, count or reason to a caller who may not see it. Recall SHALL reuse a restricted caller's published verdict for a released page as it does for a page with no custody, and SHALL decide anew only the waiting pages that are not released.
+
+#### Scenario: A private or replaced page waits
+
+- **WHEN** the word index holds the exact current text of a waiting page that the caller may not see, or of a Source that a correction replaced
+- **THEN** recall returns nothing for that page and reveals no path, count or reason
+
+#### Scenario: A restricted caller searches again
+
+- **WHEN** a restricted caller runs a second search while many released pages wait and no row changed
+- **THEN** recall decides no released page again
+
+### Requirement: The proof for waiting pages reads no page
+
+The proof SHALL read and parse no page body, and SHALL cost at most one indexed lookup for each waiting page in one request. Its result SHALL NOT be reused in another request.
+
+#### Scenario: Tens of thousands of pages wait
+
+- **WHEN** 21,000 saved pages wait and a search runs
+- **THEN** the proof looks up the stored hash of each waiting page at most once, and only the files of candidate hits are opened
+
+### Requirement: A search checks only the changes of the waiting list
+
+Recall SHALL read the list of waiting pages from the store again when its generation has moved, and SHALL check only the rows that differ from those that the last whole read checked. Its answer SHALL equal the answer of a process that has just started. While the generation stands still, recall SHALL NOT read a list above the hydration limit again.
+
+#### Scenario: One page is saved while many wait
+
+- **WHEN** more pages wait than the hydration limit and one more is saved between two searches
+- **THEN** the second search checks the rows of that save only, and its list names the new page and its hash
+
+#### Scenario: A checked row changes
+
+- **WHEN** a row that an earlier search checked no longer belongs to its receipt
+- **THEN** the next search checks the row again and refuses with the pending outcome
+
+#### Scenario: A save lands while a long list is read
+
+- **WHEN** more pages wait than the hydration limit and a save commits during the read
+- **THEN** recall reads the list once for this request, and the next request learns of the save
 
 ### Requirement: Optional reference projection preserves admitted material
 

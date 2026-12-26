@@ -78,14 +78,14 @@ OPERATOR_SECRET = "operator-credential-5c1e"
 S1_RELEASED = MIGRATE | {capability.RECORDS_SUMMARY_V1}
 
 
-@pytest.fixture
-def coordinator_url(tmp_path):
+@contextmanager
+def loopback_coordinator(tmp_path, bearer="lease"):
     """The shipped coordinator app on a loopback port, reachable from child processes."""
     # Match host/port listeners so asyncio enables TCP_NODELAY for this socket.
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
     listener.bind(("127.0.0.1", 0))
     server = uvicorn.Server(uvicorn.Config(
-        create_app(database=tmp_path / "coordinator.sqlite", bearer_token="lease", operator_token=OPERATOR_SECRET),
+        create_app(database=tmp_path / "coordinator.sqlite", bearer_token=bearer, operator_token=OPERATOR_SECRET),
         log_level="error", ws="none", lifespan="off", access_log=False))
     thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     thread.start()
@@ -99,6 +99,12 @@ def coordinator_url(tmp_path):
         server.should_exit = True
         thread.join(10)
         listener.close()
+
+
+@pytest.fixture
+def coordinator_url(tmp_path):
+    with loopback_coordinator(tmp_path) as url:
+        yield url
 
 
 @pytest.fixture

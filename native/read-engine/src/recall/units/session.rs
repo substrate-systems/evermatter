@@ -1,0 +1,819 @@
+//! The units that a whole conversation is served, from pages that an index names (`session_units.py`): the stance, the
+//! rules in force, the recorded positions and the profiles each take some of them. A unit stands on its own here: its
+//! words, its dates and its standing, with its page as a reference.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use regex::Regex;
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::fold;
+use crate::json::J;
+use crate::protocol::Reason;
+use crate::read::Reader;
+use crate::recall::{pyjson, Recall};
+use crate::search::pages::Pages;
+use crate::search::query::space;
+use crate::search::{calendar_day, graph, rank};
+use crate::sha256;
+use crate::search::units::{self, Form, Relation, Unit, Vocabulary};
+
+/// `read_engine_recall_units._session`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// The types of the pages that hold compiled notes, and those of a person's profiles.
+    compiled: HashSet<String>,
+    profiles: HashSet<String>,
+    /// Names of pages, endings of names and tags that say a page is a list or an overview (`structurally_placed`).
+    lists: HashSet<String>,
+    broad_endings: Vec<String>,
+    broad_tags: HashSet<String>,
+    /// The folders that only take new text, lower-case.
+    append_only: HashSet<String>,
+    /// The folders that the vault's access file closes to writes, whose pages Python leaves out. Nothing when that file
+    /// hides a folder or could not be read.
+    closed_folders: Option<Vec<String>>,
+    /// Whether each status is one of a page in force. A page without one goes by `""`.
+    live: HashMap<String, bool>,
+    /// Whether a relation of each kind says that its source replaces its target.
+    replaces: HashMap<String, bool>,
+    /// What each known category is served as.
+    categories: HashMap<String, String>,
+    /// Categories that hold only for some projects or types.
+    scoped: HashSet<String>,
+    /// Rows of a unit that a rule of their own governs. Python judges those.
+    governed: HashSet<String>,
+    /// Whether the worker has the graph that knows of a replacement by another page.
+    graph: bool,
+}
+
+/// One admitted unit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub reference: String,
+    pub text: String,
+    /// The title of its page.
+    pub title: String,
+    /// The day that its author gave it, or nothing.
+    pub date: String,
+    /// The kind that its heading opens. None for an observation in one line.
+    pub kind: Option<String>,
+    /// Its categories, the main one first.
+    pub categories: Vec<String>,
+    /// The day by which it asks to be looked at again.
+    check_by: Option<String>,
+    /// Whether its page is in force and no other unit replaced it.
+    live: bool,
+    /// Whether the day on which it ends has come.
+    ended: bool,
+    pub path: String,
+    pub revision: i64,
+}
+
+/// The units that a trait of the registry marks: `read_engine_recall_units._marked`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marked {
+    categories: HashSet<String>,
+    kinds: HashSet<String>,
+    /// Whether every observation in one line is marked.
+    compact: bool,
+    /// Each label under which a page may write one of them, as the index spells it.
+    labels: String,
+}
+
+impl Marked {
+    pub fn is_empty(&self) -> bool {
+        self.categories.is_empty() && self.kinds.is_empty()
+    }
+
+    pub fn holds(&self, line: &Line) -> bool {
+        line.kind.as_ref().map_or(self.compact, |kind| self.kinds.contains(kind))
+            || line.categories.iter().any(|category| self.categories.contains(category))
+    }
+}
+
+/// The units of some pages, and those of them that one of the same page replaced.
+#[derive(Default)]
+pub struct Admitted {
+    pub lines: Vec<Line>,
+    /// A unit and the one that it replaced, by their places in `lines`, in the order of the replaced ones.
+    pub pairs: Vec<(usize, usize)>,
+}
+
+/// What a set of units yields within a bound (`Served`).
+#[derive(Default)]
+pub struct Served {
+    /// Each unit, with the date of its review when that has passed.
+    pub lines: Vec<(Line, Option<String>)>,
+    pub omitted: i64,
+    pub expired: i64,
+}
+
+/// The properties of a page that decide whether its units count.
+pub struct Page {
+    pub path: String,
+    own: serde_json::Map<String, Value>,
+}
+
+impl Page {
+    pub fn is_true(&self, name: &str) -> bool {
+        self.own.get(name) == Some(&Value::Bool(true))
+    }
+
+    /// `vocabulary_resolution.declared_topics`, of which a value may come twice.
+    pub fn declared(&self, name: &str) -> Result<Vec<String>, Reason> {
+        let values = match self.own.get(name) {
+            Some(Value::Array(values)) => values.as_slice(),
+            Some(value @ Value::String(_)) => std::slice::from_ref(value),
+            _ => return Ok(Vec::new()),
+        };
+        let mut declared = Vec::new();
+        for value in values {
+            match value {
+                Value::String(text) => declared.push(text.trim_matches(space).to_owned()),
+                Value::Number(number) if number.is_f64() => return Err(Reason::PageUnported),
+                Value::Number(number) => declared.push(number.to_string()),
+                _ => {}
+            }
+        }
+        declared.retain(|value| !value.is_empty());
+        Ok(declared)
+    }
+
+    /// `activation.normalized_page_type`.
+    fn kind(&self) -> Result<Option<String>, Reason> {
+        match self.own.get("type") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(kind)) => {
+                let kind = fold::casefold(kind.trim_matches(space)).ok_or(Reason::PageUnported)?;
+                Ok(Some(kind).filter(|kind| !kind.is_empty()))
+            }
+            _ => Err(Reason::PageUnported),
+        }
+    }
+}
+
+/// The most rows of marked units that one block reads.
+const MOST_ROWS: i64 = 512;
+
+pub struct Session<'a> {
+    pub reader: &'a Reader<'a>,
+    pub pages: &'a Pages<'a>,
+    pub rules: &'a Rules,
+    pub units: &'a Vocabulary,
+    pub graph: &'a graph::Config,
+    pub today: (u32, u32, u32),
+}
+
+/// A unit and what the units of its page say of it.
+struct Candidate {
+    line: Line,
+    /// Its key in the graph (`epistemic_graph.unit_node_key`) is not needed: a replacement by another page refuses.
+    anchor: String,
+    targets: Vec<String>,
+}
+
+impl<'a> Session<'a> {
+    pub fn new(recall: &'a Recall<'a>, rules: &'a Rules) -> Result<Session<'a>, Reason> {
+        let search = recall.search;
+        Ok(Session {
+            reader: recall.reader,
+            pages: recall.pages,
+            rules,
+            units: search.units(),
+            graph: &search.graph,
+            today: search.day()?,
+        })
+    }
+
+    /// The pages of `paths` that may hold a marked unit, each with its own date. The index only names the page: its
+    /// text says which units it holds.
+    pub fn holding(&self, marked: &Marked, paths: &BTreeSet<&str>) -> Result<BTreeMap<String, String>, Reason> {
+        let conn: &Connection = self.reader.conn;
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
+        let mut statement = conn
+            .prepare_cached(
+                "SELECT count(*), max(u.updated) FROM semantic_units u WHERE u.parent_path = ?1 AND u.in_kb = 1 AND (\
+                 u.category IN (SELECT value FROM json_each(?2)) OR u.kind IN (SELECT value FROM json_each(?2)) OR \
+                 EXISTS (SELECT 1 FROM unit_categories c WHERE c.parent_path = u.parent_path \
+                 AND c.occurrence_key = u.unit_ref AND c.category_key IN (SELECT value FROM json_each(?2))))",
+            )
+            .map_err(lost)?;
+        let mut found = BTreeMap::new();
+        let mut rows = 0;
+        for path in paths {
+            let (count, day): (i64, Option<String>) =
+                statement.query_row((path, &marked.labels), |row| Ok((row.get(0)?, row.get(1)?))).map_err(lost)?;
+            rows += count;
+            if count > 0 {
+                // The day of a page that has none sorts as no day at all.
+                let day = day.filter(|day| day != "0000-00-00");
+                found.insert((*path).to_owned(), day.unwrap_or_default());
+            }
+        }
+        if rows > MOST_ROWS {
+            // Python says so in the block, and which rows it read decides what it serves.
+            return Err(Reason::PageUnported);
+        }
+        Ok(found)
+    }
+
+    /// `session_units.admit`, for every unit of the pages that `accepts` takes.
+    pub fn admit<'p>(
+        &self,
+        paths: impl IntoIterator<Item = &'p String>,
+        accepts: impl Fn(&Page) -> Result<bool, Reason>,
+    ) -> Result<Admitted, Reason> {
+        let mut admitted = Admitted::default();
+        let mut read = Vec::new();
+        for path in paths {
+            let Some(page) = self.page(path)? else { continue };
+            if !accepts(&page)? {
+                continue;
+            }
+            let mut units = self.of(path)?;
+            if units.is_empty() {
+                continue;
+            }
+            let pairs = self.replaced_here(path, &mut units)?;
+            read.push(path);
+            let before = admitted.lines.len();
+            admitted.pairs.extend(pairs.into_iter().map(|(from, to)| (before + from, before + to)));
+            admitted.lines.extend(units.into_iter().map(|unit| unit.line));
+        }
+        self.none_replaced_elsewhere(&read)?;
+        Ok(admitted)
+    }
+
+    /// The page at `path` when it is a compiled note in force that no page replaced (`eligible_compiled`).
+    fn page(&self, path: &str) -> Result<Option<Page>, Reason> {
+        let rules = self.rules;
+        let prefix = &self.reader.state.vault.managed_prefix;
+        let Some(below) = path.strip_prefix(prefix.as_str()) else { return Err(Reason::PageUnported) };
+        let name = below.rsplit('/').next().unwrap_or(below);
+        let lower = name.to_lowercase();
+        let stem = lower.strip_suffix(".md").ok_or(Reason::PageUnported)?;
+        let folder = below.split('/').next().unwrap_or(below);
+        // These names are ASCII, so a name that this build cannot fold is none of them.
+        let among = |names: &HashSet<String>, name: &str| fold::casefold(name).is_some_and(|name| names.contains(&name));
+        let closed = rules.closed_folders.as_ref().ok_or(Reason::PageUnported)?;
+        if closed.iter().any(|folder| below.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
+            return Ok(None);
+        }
+        if among(&rules.lists, name)
+            || among(&rules.append_only, folder)
+            || rules.broad_endings.iter().any(|ending| stem.ends_with(ending.as_str()))
+        {
+            return Ok(None);
+        }
+        let own = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
+        let page = Page { path: path.to_owned(), own };
+        if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page) {
+            return Ok(None);
+        }
+        let status = match page.own.get("status") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(status)) => rank::registry_token(status)?,
+            Some(_) => return Err(Reason::PageUnported),
+        };
+        if !*rules.live.get(&status).ok_or(Reason::PageUnported)? {
+            return Ok(None);
+        }
+        let replaced = match page.own.get("superseded_by") {
+            None | Some(Value::Null | Value::Bool(false)) => false,
+            Some(Value::String(by)) => !by.is_empty(),
+            Some(Value::Array(by)) => !by.is_empty(),
+            Some(_) => return Err(Reason::PageUnported),
+        };
+        Ok((!replaced).then_some(page))
+    }
+
+    /// Python reads a list alone (`activation.structurally_placed`): `tags: hub` makes no hub. Neither does a tag that is
+    /// a number or a day.
+    fn broad(&self, page: &Page) -> bool {
+        let Some(Value::Array(tags)) = page.own.get("tags") else { return false };
+        tags.iter().filter_map(Value::as_str).filter_map(|tag| fold::casefold(tag.trim_matches(space))).any(|tag| {
+            self.rules.broad_tags.contains(tag.trim_start_matches('#'))
+        })
+    }
+
+    /// The units of a page that have an address and no fault.
+    fn of(&self, path: &str) -> Result<Vec<Candidate>, Reason> {
+        let page = units::of_page(self.reader, self.units, path)?.ok_or(Reason::PageUnported)?;
+        if page.units.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (hash, revision) = self.image(path)?;
+        // A page without a reference of its own goes by its path in Python.
+        let parent = page.parent_ref.as_deref().ok_or(Reason::PageUnported)?;
+        let texts = self.texts(path, &hash)?;
+        let mut found: Vec<Candidate> = Vec::new();
+        for unit in &page.units {
+            if page.units.iter().filter(|other| unit.anchor.is_some() && other.anchor == unit.anchor).count() > 1 {
+                // Two units with one name have no address each.
+                return Err(Reason::PageUnported);
+            }
+            let anchor = match &unit.anchor {
+                Some(anchor) => anchor.clone(),
+                None => {
+                    let bound = format!("{}\0{hash}\0{revision}", unit.fingerprint);
+                    format!("unit-{}", sha256::hex_digest(bound.as_bytes()))
+                }
+            };
+            let reference = format!("{parent}#{}", quoted(&anchor));
+            if unit.anchor.is_some() && self.shadowed(path, parent, &anchor, &reference)? {
+                continue;
+            }
+            let (rows, targets) = self.rows(unit)?;
+            let (content, context) = texts.get(&unit.key).ok_or(Reason::PageUnported)?;
+            found.push(Candidate {
+                line: Line {
+                    reference,
+                    text: content.trim_matches(space).to_owned(),
+                    title: self.pages.page(path)?.title.clone(),
+                    date: match rows.as_of {
+                        Some(day) => day,
+                        None => own_time(context.as_deref().unwrap_or_default())?,
+                    },
+                    kind: unit.kind.clone(),
+                    categories: self.categories(unit)?,
+                    check_by: rows.check_by,
+                    live: true,
+                    ended: self.units.ended(&unit.rows, self.today),
+                    path: path.to_owned(),
+                    revision,
+                },
+                anchor,
+                targets,
+            });
+        }
+        Ok(found)
+    }
+
+    /// The bytes that the store holds of the page: their digest, and the revision that wrote them.
+    fn image(&self, path: &str) -> Result<(String, i64), Reason> {
+        self.reader
+            .conn
+            .prepare_cached("SELECT sha256, revision FROM store_pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))))
+            .map_err(self.reader.fail(Reason::PageUnported))
+    }
+
+    /// The text and the context of each unit, by the key of its occurrence.
+    fn texts(&self, path: &str, hash: &str) -> Result<HashMap<String, (String, Option<String>)>, Reason> {
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
+        let mut statement = self
+            .reader
+            .conn
+            .prepare_cached(
+                "SELECT unit_ref, content, context FROM semantic_units \
+                 WHERE parent_path = ? AND parent_source_hash = ? AND parser_version = ?",
+            )
+            .map_err(lost)?;
+        let rows = statement
+            .query_map((path, hash, self.reader.parser_version()), |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))
+            .map_err(lost)?;
+        rows.collect::<Result<_, _>>().map_err(lost)
+    }
+
+    /// Whether an address belongs to a unit that held it before (`unit_anchors.shadowed_refs`).
+    fn shadowed(&self, path: &str, parent: &str, anchor: &str, reference: &str) -> Result<bool, Reason> {
+        let held: Option<(String, Option<String>, String)> = {
+            use rusqlite::OptionalExtension;
+            self.reader
+                .conn
+                .prepare_cached(
+                    "SELECT u.parent_path, u.parent_ref, u.anchor FROM store_unit_aliases a \
+                     JOIN store_unit_ids u ON u.id = a.unit_id WHERE a.old_ref IN (?, ?)",
+                )
+                .and_then(|mut statement| {
+                    statement
+                        .query_row(spellings(reference), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                        .optional()
+                })
+                .map_err(self.reader.fail(Reason::StoreError))?
+        };
+        Ok(held.is_some_and(|(held, by, name)| {
+            held != path || by.is_some_and(|by| rest(&by) != rest(parent)) || name != anchor
+        }))
+    }
+
+    /// The rows of a unit that say when it holds and what it replaces. A row that Python would report refuses.
+    fn rows(&self, unit: &Unit) -> Result<(Rows, Vec<String>), Reason> {
+        if unit.form == Form::Compact {
+            return Ok((Rows::default(), Vec::new()));
+        }
+        if unit.rows.keys().any(|name| self.rules.governed.contains(name)) {
+            return Err(Reason::PageUnported);
+        }
+        let row = |name: &str| match unit.rows.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.trim_matches(space))),
+            Some(_) => Err(Reason::PageUnported),
+        };
+        let date = |name: &str| match row(name)? {
+            Some(text) if text.len() != 10 || calendar_day(text).is_none() => Err(Reason::PageUnported),
+            text => Ok(text.map(str::to_owned)),
+        };
+        let (from, until) = (date("as_of")?, date("until")?);
+        if from.as_ref().zip(until).is_some_and(|(from, until)| until < *from)
+            || !self.units.accepts("as_of", row("as_of_precision")?)
+            || !self.units.accepts("until", row("until_precision")?)
+            || row("context")?.is_some_and(|context| context.is_empty() || context.contains(['\r', '\n', '\u{b}', '\u{c}']))
+            || row("tags")?.is_some_and(|tags| !tags.split(',').all(is_tag))
+        {
+            return Err(Reason::PageUnported);
+        }
+        let mut targets = Vec::new();
+        for Relation { kind, target, has_colon } in &unit.relations {
+            if !has_colon || target.is_empty() {
+                return Err(Reason::PageUnported);
+            }
+            if *self.rules.replaces.get(kind).ok_or(Reason::PageUnported)? {
+                targets.push(target.trim_matches(space).to_owned());
+            }
+        }
+        Ok((Rows { check_by: date("check_by")?, as_of: from }, targets))
+    }
+
+    /// `session_units.served_categories`.
+    fn categories(&self, unit: &Unit) -> Result<Vec<String>, Reason> {
+        let written = match (&unit.kind, unit.rows.get("category")) {
+            (None, _) => unit.categories.iter().map(|(_, key)| (key.clone(), None)).collect(),
+            (Some(_), Some(Value::String(category))) if is_label(category) => vec![(units::label(category)?, None)],
+            (Some(_), Some(_)) => return Err(Reason::PageUnported),
+            (Some(kind), None) => vec![(units::label(&unit.title)?, Some(kind))],
+        };
+        let mut served = Vec::new();
+        for (key, kind) in written {
+            if self.rules.scoped.contains(&key) {
+                return Err(Reason::PageUnported);
+            }
+            // A heading outside the vocabulary goes by the kind of unit that it opens.
+            let category = self.rules.categories.get(&key).or(kind).cloned().unwrap_or(key);
+            if !category.is_empty() {
+                served.push(category);
+            }
+        }
+        Ok(served)
+    }
+
+    /// Mark the units that another unit of the page replaces, and return who replaced whom
+    /// (`working_set_currency.annotate`).
+    fn replaced_here(&self, path: &str, units: &mut [Candidate]) -> Result<Vec<(usize, usize)>, Reason> {
+        let mut replaced: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for (from, to) in self.stored_edges(path)? {
+            let place = |name: &String| units.iter().position(|unit| unit.anchor == *name);
+            if let (Some(from), Some(to)) = (place(&from), place(&to)) {
+                replaced.insert((to, from));
+            }
+        }
+        for (at, unit) in units.iter().enumerate() {
+            for target in &unit.targets {
+                // A name of a page needs the vault's link resolver, and the digest of an unnamed unit its history.
+                let inside = target.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).unwrap_or(target);
+                let named = inside.split('|').next().unwrap_or_default().trim_matches(space);
+                let Some((page, fragment)) = named.rsplit_once('#') else { continue };
+                let fragment = fragment.trim_matches(space);
+                if fragment.is_empty() {
+                    continue;
+                }
+                if !page.trim_matches(space).is_empty() {
+                    return Err(Reason::PageUnported);
+                }
+                let anchor = fragment.strip_prefix('^').unwrap_or(fragment);
+                if anchor.starts_with("unit-") || anchor.contains(['#', '|', ']', '%']) {
+                    return Err(Reason::PageUnported);
+                }
+                let to = units.iter().position(|unit| unit.anchor == anchor).filter(|to| *to != at);
+                replaced.extend(to.map(|to| (to, at)));
+            }
+        }
+        for (to, _) in &replaced {
+            units[*to].line.live = false;
+        }
+        Ok(replaced.into_iter().map(|(to, from)| (from, to)).collect())
+    }
+
+    /// The replacements on one page that the store holds (`relationships.same_page_pairs`).
+    fn stored_edges(&self, path: &str) -> Result<Vec<(String, String)>, Reason> {
+        if !self.reader.has_table("store_relationships")? {
+            return Ok(Vec::new());
+        }
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
+        let mut statement = self
+            .reader
+            .conn
+            .prepare_cached(
+                "SELECT src.anchor, dst.anchor, r.relation_type FROM store_unit_ids src \
+                 JOIN store_relationships r ON r.source_unit_id = src.id \
+                 JOIN store_unit_ids dst ON dst.id = r.target_unit_id AND dst.parent_path = src.parent_path \
+                 WHERE src.parent_path = ? AND r.retired_revision IS NULL \
+                 AND src.parent_ref IS NOT NULL AND dst.parent_ref IS NOT NULL AND src.id != dst.id",
+            )
+            .map_err(lost)?;
+        let rows = statement
+            .query_map([path], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?)))
+            .map_err(lost)?;
+        let mut found = Vec::new();
+        for row in rows {
+            let (from, to, kind) = row.map_err(lost)?;
+            if self.rules.replaces.get(&kind) == Some(&true) {
+                found.push((from, to));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Refuses when another page may replace a unit of these pages: the exact unit is the graph's to say
+    /// (`unit_corrections.replaced_units`).
+    fn none_replaced_elsewhere(&self, paths: &[&String]) -> Result<(), Reason> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if !self.rules.graph {
+            return Err(Reason::PageUnported);
+        }
+        let conn: &Connection = self.reader.conn;
+        let lost = |error| self.reader.fail(Reason::StoreError)(error);
+        for path in paths {
+            let page = format!("file:{path}");
+            let known: Option<String> = {
+                use rusqlite::OptionalExtension;
+                conn.prepare_cached("SELECT source_hash FROM graph_nodes WHERE node_key = ?")
+                    .and_then(|mut statement| statement.query_row([&page], |row| row.get(0)).optional())
+                    .map(Option::flatten)
+                    .map_err(lost)?
+            };
+            if known.as_deref() != Some(self.image(path)?.0.as_str()) {
+                return Err(Reason::GraphBehind);
+            }
+            let mut statement = conn
+                .prepare_cached(
+                    "SELECT DISTINCT source_path, relation_type, raw_relation FROM graph_edges \
+                     WHERE dst_page_key = ? AND origin = 'semantic_relation' AND source_path <> ? \
+                     AND json_extract(metadata, '$.target_fragment') IS NOT NULL",
+                )
+                .map_err(lost)?;
+            type Edge = (String, Option<String>, Option<String>);
+            let edges = statement
+                .query_map((&page, path), |row| -> rusqlite::Result<Edge> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) })
+                .map_err(lost)?;
+            for edge in edges {
+                let (from, kind, raw) = edge.map_err(lost)?;
+                // The meaning of what a page wrote is decided when it is read. A name that no registry has replaces
+                // nothing.
+                let kind = match kind {
+                    None => self.graph.meaning(&raw.unwrap_or_default())?,
+                    kind => kind,
+                };
+                let Some(kind) = kind else { continue };
+                if self.rules.replaces.get(&kind) != Some(&false) && self.pages.speaks(&from)? {
+                    return Err(Reason::PageUnported);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Rules {
+    /// Whether the page is of a type that holds a profile.
+    pub fn profile(&self, page: &Page) -> Result<bool, Reason> {
+        Ok(page.kind()?.is_some_and(|kind| self.profiles.contains(&kind)))
+    }
+
+    /// Whether the page is of a type that holds a person's profile and names no subject.
+    pub fn global_profile(&self, page: &Page) -> Result<bool, Reason> {
+        Ok(self.profile(page)? && page.declared("topics")?.is_empty())
+    }
+
+    /// `positions.framed_elsewhere`: whether the page is read by the stance or by a profile, as such.
+    pub fn framed_elsewhere(&self, page: &Page) -> Result<bool, Reason> {
+        Ok(page.is_true("stance") || self.profile(page)?)
+    }
+}
+
+/// `session_units.current`: a unit in force, with the date of its review when that has passed.
+pub enum Standing {
+    Gone,
+    Ended,
+    Current(Option<String>),
+}
+
+pub fn standing(line: &Line, today: (u32, u32, u32)) -> Standing {
+    if !line.live {
+        Standing::Gone
+    } else if line.ended {
+        Standing::Ended
+    } else {
+        Standing::Current(line.check_by.clone().filter(|day| calendar_day(day).is_some_and(|day| day < today)))
+    }
+}
+
+/// `session_units.serve`: whole lines within `limit`, in the order given.
+pub fn serve(
+    admitted: Vec<Line>,
+    today: (u32, u32, u32),
+    limit: i64,
+    cost: impl Fn(&Line, Option<&str>) -> i64,
+) -> Served {
+    let mut served = Served::default();
+    let mut used = 0;
+    for line in admitted {
+        let due = match standing(&line, today) {
+            Standing::Gone => continue,
+            Standing::Ended => {
+                served.expired += 1;
+                continue;
+            }
+            Standing::Current(due) => due,
+        };
+        let taken = cost(&line, due.as_deref()) + 1;
+        if line.text.is_empty() || used + taken > limit {
+            served.omitted += 1;
+            continue;
+        }
+        used += taken;
+        served.lines.push((line, due));
+    }
+    served
+}
+
+/// A served line as the stance and the profiles show it.
+pub fn item(line: &Line, due: Option<&str>) -> J {
+    let mut item = vec![("ref", J::str(&line.reference)), ("text", J::str(&line.text))];
+    if !line.categories.is_empty() {
+        item.push(("categories", J::Arr(line.categories.iter().map(J::str).collect())));
+    }
+    item.extend(due.map(|day| ("review_due", J::str(day))));
+    J::obj(item)
+}
+
+/// `domain_profiles._digest`: the name of what a block holds.
+pub fn digest(value: &J) -> Result<String, Reason> {
+    let mut digest = sha256::hex_digest(pyjson::sorted_as_written(value)?.as_bytes());
+    digest.truncate(24);
+    Ok(digest)
+}
+
+/// `" ".join(text.split())`.
+pub fn collapsed(text: &str) -> String {
+    text.split(space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+#[derive(Default)]
+struct Rows {
+    check_by: Option<String>,
+    as_of: Option<String>,
+}
+
+/// `working_set_currency._DEADLINE_CUE`: the words before a day on which something is due.
+const DUE: &str =
+    r"(?:\bdue|\bby|\bbefore|\buntil|\btill|\bdeadline|\bexpir\w*|\bno later than)(?:\s+on)?[\s:,-]*$";
+
+/// `working_set_currency.own_time`: the first day that a unit's context names, unless something is due on it.
+fn own_time(context: &str) -> Result<String, Reason> {
+    thread_local! {
+        static PATTERNS: OnceCell<(Regex, Regex)> = const { OnceCell::new() };
+    }
+    let compiled = || {
+        let day = Regex::new(r"[0-9]{4}-[0-9]{2}-[0-9]{2}");
+        let due = Regex::new(&format!("(?i){}", fold::python_pattern(DUE)));
+        (day.expect("a fixed pattern"), due.expect("a fixed pattern"))
+    };
+    let text: String = context.chars().take(512).collect();
+    if text.chars().any(|c| !c.is_ascii() && c.is_numeric()) {
+        return Err(Reason::PageUnported);
+    }
+    PATTERNS.with(|patterns| {
+        let (day, due) = patterns.get_or_init(compiled);
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        let mut from = 0;
+        while let Some(found) = day.find_at(&text, from) {
+            let (before, after) = (&text[..found.start()], &text[found.end()..]);
+            if digit(before.chars().next_back()) || digit(after.chars().next()) {
+                // The pattern may start again within these digits.
+                from = found.start() + 1;
+                continue;
+            }
+            from = found.end();
+            let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
+            if !due.is_match(&fold::caseless(&before[start..])) && calendar_day(found.as_str()).is_some() {
+                return Ok(found.as_str().to_owned());
+            }
+        }
+        Ok(String::new())
+    })
+}
+
+/// `urllib.parse.quote` with no safe character.
+fn quoted(anchor: &str) -> String {
+    let mut out = String::new();
+    for byte in anchor.bytes() {
+        if byte.is_ascii_alphanumeric() || b"_.-~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// A label that `canonicalize_category` accepts, in plain letters.
+fn is_label(written: &str) -> bool {
+    let label = written.trim_matches(space);
+    label.len() <= 64
+        && label.starts_with(|c: char| c.is_ascii_alphabetic())
+        && label.chars().all(|c| c.is_ascii_alphanumeric() || " _-".contains(c))
+}
+
+/// A tag that `_is_valid_tag` accepts, in plain letters.
+fn is_tag(written: &str) -> bool {
+    let tag = written.trim_matches(space);
+    tag.len() <= 64
+        && !tag.is_empty()
+        && tag.split('/').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || "_-/".contains(c))
+}
+
+/// A reference without its scheme (`context_refs.stored`).
+fn rest(reference: &str) -> &str {
+    reference.split_once("://").map_or(reference, |(_, rest)| rest)
+}
+
+/// Both spellings of a reference.
+fn spellings(reference: &str) -> [String; 2] {
+    ["exomem", "evermatter"].map(|scheme| format!("{scheme}://{}", rest(reference)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, check_by: Option<&str>, live: bool, ended: bool) -> Line {
+        Line {
+            reference: format!("ref#{text}"),
+            text: text.to_owned(),
+            title: String::new(),
+            date: String::new(),
+            kind: None,
+            categories: Vec::new(),
+            check_by: check_by.map(str::to_owned),
+            live,
+            ended,
+            path: "Knowledge Base/Notes/a.md".to_owned(),
+            revision: 1,
+        }
+    }
+
+    /// Catches a line cut to fit, one that hides those after it, and a replaced unit that is counted.
+    #[test]
+    fn whole_lines_within_the_bound() {
+        let lines = vec![
+            line("four", Some("2026-01-01"), true, false),
+            line("a line that is too long", None, true, false),
+            line("gone", None, false, false),
+            line("over", None, true, true),
+            line("five", Some("2026-01-02"), true, false),
+        ];
+        let served = serve(lines, (2026, 1, 2), 10, |line, _| line.text.len() as i64);
+        let read: Vec<_> = served.lines.iter().map(|(line, due)| (line.text.as_str(), due.as_deref())).collect();
+        assert_eq!(read, [("four", Some("2026-01-01")), ("five", None)]);
+        assert_eq!((served.omitted, served.expired), (1, 1));
+    }
+
+    /// Catches a rule dated by the day on which something else is due, or by digits that are no day.
+    #[test]
+    fn a_unit_is_dated_by_its_context() {
+        for (context, day) in [
+            ("2026-01-02", "2026-01-02"),
+            ("due on 2026-01-02, said 2026-01-01", "2026-01-01"),
+            ("expires: 2026-01-02", ""),
+            // `re.IGNORECASE` takes a dotless i for an i.
+            ("deadl\u{131}ne 2026-01-02", ""),
+            ("nearby 2026-01-02", "2026-01-02"),
+            ("no later than 2026-01-02", ""),
+            // Python's white space holds the information separators, and its words hold no combining mark.
+            ("due\u{1c}2026-01-02", ""),
+            ("e\u{301}by 2026-01-02", ""),
+            ("expire\u{301} 2026-01-02", "2026-01-02"),
+            ("12026-01-02", ""),
+            ("2026-13-01 2026-02-28", "2026-02-28"),
+        ] {
+            assert_eq!(own_time(context).unwrap(), day, "{context}");
+        }
+        assert_eq!(own_time("\u{663} 2026-01-02"), Err(Reason::PageUnported));
+    }
+
+    /// Catches an address that no longer opens the unit: Python writes every byte outside the plain set as an escape.
+    #[test]
+    fn an_anchor_is_escaped_as_python_does() {
+        assert_eq!(quoted("who is-it_a.b~c/d é"), "who%20is-it_a.b~c%2Fd%20%C3%A9");
+    }
+}

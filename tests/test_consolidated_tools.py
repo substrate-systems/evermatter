@@ -119,6 +119,7 @@ def test_edit_note_discovery_is_one_discriminated_operation(
         "supersede_observation",
         "assess_observation",
         "link_observation",
+        "revert",
     }
     for field in ("edits", "links", "preview", "detail", "unlinked_reason"):
         assert field in schema["properties"]

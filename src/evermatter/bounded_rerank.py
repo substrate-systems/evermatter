@@ -47,9 +47,12 @@ class NotRun:
     marker: Marker
 
 
-def candidate_limit(limit: int, requested: int | None = None) -> int:
-    """How many leading fused candidates a rerank scores for a page of `limit` hits."""
-    return min(3 * limit, requested or MAX_CANDIDATES)
+def candidate_limit(limit: int, requested: int | None = None, *, beyond: int = 0) -> int:
+    """How many leading fused candidates a rerank scores for a page of `limit` hits.
+
+    `beyond` counts the results of that page that the first `3 * limit` places lack (`picture_words`).
+    """
+    return min(3 * limit + beyond, requested or MAX_CANDIDATES)
 
 
 class _Slot:
@@ -108,7 +111,7 @@ def _load() -> None:
         log.info("background reranker load deferred: model compute is busy")
         return
     except Exception as error:  # noqa: BLE001 - a failed load is recorded and reported, never raised
-        log.warning("background reranker load failed: %s", type(error).__name__)
+        log.warning("background reranker load failed: %s: %s", type(error).__name__, error)
         with _LOAD_LOCK:
             _failure = (time.monotonic(), _failure_reason(error), type(error).__name__)
         return

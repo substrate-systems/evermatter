@@ -32,6 +32,7 @@ from . import (
     lexstore,
     originals,
     request_budget,
+    source_corrections,
     vault,
 )
 from .governance import raw_protection
@@ -77,8 +78,8 @@ class Member:
         return entry
 
 
-#: Why a page of an indexed group does not count: the caller may not read it, it no longer holds what the index
-#: says, or it is raw-protected without the binding that proves its original.
+#: Why a page of an indexed group does not count: the caller may not read it or a correction replaced it, it no
+#: longer holds what the index says, or it is raw-protected without the binding that proves its original.
 _WITHHELD, _STALE, _UNPROVEN = "withheld", "stale", "unproven"
 _UNPROVEN_BECAUSE = "a raw-protected page has no matching raw-protection binding, so its original cannot be proven"
 _NO_AUTHORITY = "a fold needs whole-namespace authority over the vault, which this caller lacks"
@@ -86,7 +87,7 @@ _NO_AUTHORITY = "a fold needs whole-namespace authority over the vault, which th
 
 def _member(vault_root: Path, path: str) -> Member | str:
     """The page as the caller may read it, with its original re-hashed, or why it does not count."""
-    if duplicates.withheld(vault_root, path):
+    if source_corrections.silence(vault_root).covers(path) or duplicates.withheld(vault_root, path):
         return _WITHHELD
     payload = duplicates.stored_payload(vault_root, path)
     if payload is None or payload.ref is None:

@@ -33,8 +33,10 @@ _MAX_FIELDS = 5
 _MAX_CLOSE = 3
 
 
-def refusal(name: str, error: Exception, *, tool: WireTool | None, tools: Mapping[str, WireTool]) -> OpError:
-    """The refusal of a call to typed tool `name`, with its input withheld."""
+def refusal(
+    name: str, error: Exception, *, tool: WireTool | None, tools: Mapping[str, WireTool], note_type: object = None
+) -> OpError:
+    """The refusal of a call to typed tool `name`, with its input withheld; `note_type` is the type the call declared."""
     from .cli_ops import OpError
 
     writes = tool is not None and tool.effect == "write"
@@ -63,6 +65,13 @@ def refusal(name: str, error: Exception, *, tool: WireTool | None, tools: Mappin
         sentences.append(f"{names(nested[:_MAX_LISTED])} {'is' if len(nested) == 1 else 'are'} not a field.")
     for first in list(others.values())[:_MAX_LISTED]:
         sentences.append(f"`{_path(first['loc']) or 'the call'}`: {first['msg']}.")
+    if tool.captures:
+        from . import vault_skills
+
+        # A note writer sent the Agent Skills format's own keys, so the caller meant a skill: name how to save one.
+        declared = note_type if isinstance(note_type, str) else None
+        if vault_skills.skill_attempt(unknown, declared) and (route := vault_skills.create_route("public")):
+            sentences.append(route)
 
     # A key missing inside an argument's value (an item of a list) makes that argument invalid; only a missing
     # field of the tool itself is a missing argument.

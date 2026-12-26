@@ -8,8 +8,8 @@ names the packet itself lists.
 `project` is the MCP seam's split of that same packet into `compact` (the
 default) and `full`. Compact keeps one closed list of keys; everything else a
 full reply carries under `diagnostics`. A block that is empty, unavailable or
-unchanged leaves the compact reply; `limits` or `user_summary` say what that
-means for the agent.
+unchanged leaves the compact reply, except the rules in force, which stay in
+every state; `limits` or `user_summary` say what that means for the agent.
 """
 
 from __future__ import annotations
@@ -17,13 +17,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
+
 # --------------------------------------------------------------------------- #
 # Product copy (design decision 3). Never add sentences; never read turn text.
 # --------------------------------------------------------------------------- #
 
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
+_SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
+_SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
+_SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
+_SUMMARY_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show. Use query_records on every list that may hold them; limits says how."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
+_SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
 _SUMMARY_INCOMPLETE = "Memory could not search everything; see limits."
 _SUMMARY_HELD = "What you hold from your earlier recall in this conversation still applies."
 
@@ -47,9 +54,20 @@ _LIMIT_STALE = "Recent changes may not be searchable yet."
 _LIMIT_COLLECTIONS_REACHED = "Records were not searched. <names> may hold rows for this; read them with query_records before relying on this answer."
 _LIMIT_PLANNING_REACHED = "Planning items were not read for <names>."
 _LIMIT_PLANNING_ROUTE = " Use <tool> if the answer depends on current plans."
-_LIMIT_PLANNING_AGENDA = "The agenda shows only the dated and waiting items of <names>."
+_LIMIT_PLANNING_AGENDA = (
+    "The agenda shows only the dated and waiting items of <names>, and up to three agreed follow-ups with no date."
+)
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
+#: For a caller whose words recall also looks up inside rows, so that not only the newest are served.
+_LIMIT_INCOMPLETE_RECORDS_WORDS = _LIMIT_INCOMPLETE_RECORDS.replace("only the newest rows", "only some rows")
+_LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_records before saying that something is not recorded."
+#: What the last limit adds when the lookup of words ran and the cap leaves out a limit on what was not looked up.
+_ALSO_WORDS_UNCHECKED = " Words inside some Records were not checked."
+_ALSO_UNCHECKED = " `limits` has no room for everything that was not checked."
+_LIMIT_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show: before saying that something is not recorded, use query_records on every list that may hold it, with filters on a text field (op icontains, value the word or its start)."
+_LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
+_LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
 _LIMIT_CAP = 4
 
@@ -57,6 +75,7 @@ _LIMIT_CAP = 4
 _BLOCK_NAMES = {
     "skills": "the Records list",
     "positions": "recorded positions",
+    "standing_rules": "rules in force",
     "domain_profiles": "topic profiles",
     "domain_registers": "topic vocabulary",
     "task_context": "the leads for this message",
@@ -76,6 +95,13 @@ _FIT_REASONS = frozenset({"budget", "lane_truncated"})
 _LANE_TRUNCATED = "lane_truncated"
 _LANE_FAILED = "lane_failed"
 _UNAVAILABLE = "unavailable"
+#: The standing-rules reasons that mean an operator turned the check off: the slice, or the block's own budget at 0.
+_RULES_OFF = frozenset({"slice_off", "disabled"})  # nosemgrep: ep-word-set -- closed reasons the block declares.
+#: The gaps of one call. A later call may not have them, so the runtime keeps no packet with one either.
+_GAPS_OF_ONE_CALL = frozenset({  # nosemgrep: ep-word-set -- closed reasons the packet declares.
+    _LANE_FAILED, "task_lookup_unavailable", "task_lookup_budget"})
+#: The states of the text encoder that end by themselves.
+_ENCODER_LATE = frozenset({"warming", "busy"})  # nosemgrep: ep-word-set -- closed states the packet declares.
 #: The entry states of the `records` block (`records_rows`) that carry rows.
 _SERVED_STATES = frozenset({"ready", "partial"})  # nosemgrep: ep-word-set -- closed states the records block declares.
 _UNCHANGED = "unchanged"
@@ -95,6 +121,10 @@ TOP_LEVEL_KEEP = frozenset(
         "limits",
         "next_action",
         "positions",
+        # The rules in force on the turn's leads, in every state: "no rule" and "could not check" differ.
+        "standing_rules",
+        # A resolved task can still leave the person's request ambiguous.
+        "intent_resolution",
         # The owner's dated agenda, which follows `positions`: its counts, rows and what it could not check.
         "agenda",
         "stance",
@@ -109,6 +139,8 @@ TOP_LEVEL_KEEP = frozenset(
         "continuity",
         "served_context_id",
         "capture_policy",
+        # The subjects the owner has quieted: it outranks `capture_policy`, so it must reach the agent beside it.
+        "capture_scopes",
         "episode_due",
         "abstained",
         "abstention",
@@ -132,18 +164,24 @@ TOP_LEVEL_KEEP = frozenset(
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "positions": frozenset({"about", "items"}),
+    "standing_rules": frozenset({"about", "state", "reason", "supersession", "items", "overflow_refs", "omitted"}),
     "stance": frozenset({"items"}),
     "task_context": frozenset({"candidates", "methods"}),
     "turn_slice": frozenset({"description", "items"}),
     "map": frozenset({"description", "items"}),
-    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items"}),
-    "domain_profiles": frozenset({"about", "profiles", "items"}),
+    "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
+    # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
+    # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
+    "domain_profiles": frozenset({
+        "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+    }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
 
 #: Item-list keys inside a kept block whose items the projection reduces.
 _BLOCK_ITEM_LISTS: Mapping[str, tuple[str, ...]] = {
     "positions": ("items",),
+    "standing_rules": ("items",),
     "stance": ("items",),
     "task_context": ("candidates",),
     "turn_slice": ("items",),
@@ -187,9 +225,18 @@ ITEM_KEEP = frozenset(
 )
 
 METHOD_ITEM_KEEP = ITEM_KEEP | frozenset({"approval", "contract", "skill"})
+#: Item keys a block keeps beyond ITEM_KEEP: a rule's page, whether it shares the turn's words, and the rule it replaced.
+_BLOCK_ITEM_KEEP: Mapping[str, frozenset[str]] = {
+    "standing_rules": ITEM_KEEP | frozenset({"page_ref", "shares_turn_terms", "replaced"}),
+    # The route that put a profile in the block, with its floor and, for a caller who sees every line, its score.
+    "domain_profiles": ITEM_KEEP | frozenset({"basis"}),
+}
+#: The blocks whose every state the compact reply keeps, so a client tells "none" from "could not check".
+_EVERY_STATE = frozenset({"standing_rules"})
 #: A task lead also keeps the connections the allowance already charged it with (`context_task.item_line`), so an
-#: agent reading the compact reply sees a fact another page records about the lead, and the count it left out.
-CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated"})
+#: agent reading the compact reply sees a fact another page records about the lead, and the count it left out. A lead
+#: whose page is no longer current keeps that mark and the page that replaced it (`context_task.replacement_marks`).
+CANDIDATE_ITEM_KEEP = ITEM_KEEP | frozenset({"links", "links_omitted", "links_truncated", "current", "successor_ref"})
 #: The fields of a kept link: what the hook's own line shows (title, read handle, reason) and the ended-relation mark.
 LINK_KEEP = frozenset({"title", "target_ref", "why", "history"})
 DUE_ITEM_KEEP = frozenset({"id", "category", "ref", "fingerprint", "due_since", "anchor"})
@@ -236,6 +283,74 @@ def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return leads
 
 
+def found_leads(packet: Mapping[str, Any]) -> bool:
+    """Whether the packet holds a lead for this message, or a block that the reply says is unchanged."""
+    return bool(_leads(packet)) or _any_unchanged(packet)
+
+
+def _found_rows(packet: Mapping[str, Any], *, served: bool = True) -> list[str]:
+    """Titles of the collections beside the leads whose served rows hold words of the message.
+
+    Without ``served``, of those where the words found rows that this reply does not hold: there was no time to read them, or no room.
+    """
+    from . import records_digest
+
+    leads = {place for item in _leads(packet) for place in (item.get("ref"), item.get("path")) if place}
+    names = [_title(entry["collection"]) for entry in _items(packet.get("records"), "entries")
+             if (entry.get("matched") or entry.get("reached_by") == records_digest.WORDS)
+             and bool(entry.get("rows")) is served and isinstance(entry.get("collection"), Mapping)
+             and entry["collection"].get("ref") not in leads]
+    return [name for name in names if name]
+
+
+def _about_unshown(packet: Mapping[str, Any], sentence: str) -> str:
+    """``sentence`` about the words of the message that rows hold and no entry names (`records_digest`), or nothing.
+
+    The lists that it names are examples, so it always says that further lists may hold the words. A word without a
+    known list stands apart, so that it does not seem to stand in the list of another.
+    """
+    generation = packet.get("generation")
+    if not isinstance(generation, Mapping) or "record_words_unshown" not in generation:
+        return ""
+    words, where = generation["record_words_unshown"], generation.get("record_words_unshown_in") or {}
+    apart = [f'"{word}"' for word in words if word not in where]
+    if generation.get("record_words_unshown_more") or not words:
+        apart.append("more words of this message" if words else "words of this message")
+    said = _join_names(apart) if apart else ""
+    if where:
+        lists = ", and ".join(f'"{word}" in {_join_names(where[word])}' for word in words if word in where)
+        also = f" and also {said} (lists not named)," if apart else ""
+        said = f"{lists}, and perhaps in further lists,{also}"
+    return sentence.replace("<words>", said)
+
+
+def without_lists(packet: dict[str, Any]) -> dict[str, Any]:
+    """The finished ``packet`` without the names of the lists that hold such words, for a reply that lacks room."""
+    if not (generation := packet.get("generation")) or not generation.get("record_words_unshown_in"):
+        return packet
+    bare = packet | {"generation": {**generation, "record_words_unshown_in": {}}}
+    for sentence in (_LIMIT_WORDS_UNSHOWN, _SUMMARY_WORDS_UNSHOWN):
+        bare = reworded(bare, sentence, packet, bare)
+    return bare
+
+
+def reworded(reply: dict[str, Any], sentence: str, said: Mapping[str, Any], wanted: Mapping[str, Any]) -> dict[str, Any]:
+    """``reply`` with the ``sentence`` about such words as the packet ``wanted`` says it, where it stands as ``said`` does."""
+    old, new = _about_unshown(said, sentence), _about_unshown(wanted, sentence)
+    return reply | {"user_summary": str(reply.get("user_summary") or "").replace(old, new),
+                    "limits": [limit.replace(old, new) for limit in reply.get("limits") or ()]}
+
+
+def _records_without_room(packet: Mapping[str, Any]) -> bool:
+    """Whether recall looked for words in Records, reached collections, and this reply has no room to name any of them."""
+    if not (packet.get("generation") or {}).get("record_words"):
+        return False
+    block = packet.get("records")
+    if not isinstance(block, Mapping):
+        return {"role": "records", "reason": "budget"} in (packet.get("missing") or [])
+    return bool(block.get("omitted")) and not block.get("entries") and block.get("state") != "skipped"
+
+
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     entries = [e for e in packet.get("missing") or [] if isinstance(e, Mapping)]
     for block in packet.values():
@@ -252,6 +367,14 @@ def _served_collections(packet: Mapping[str, Any]) -> set[str]:
         if entry.get("state") in _SERVED_STATES and isinstance(collection, Mapping) and collection.get("ref"):
             served.add(collection["ref"])
     return served
+
+
+def _served_whole(packet: Mapping[str, Any]) -> list[str]:
+    """Titles of the reached collections, when the `records` block served every row and value of each; else none."""
+    entries = _items(packet.get("records"), "entries")
+    if any(e.get("state") != "ready" or e.get("truncated") is not False or e.get("left_out") for e in entries):
+        return []
+    return [name for name in (_title(entry.get("collection")) for entry in entries) if name]
 
 
 def _collection_names(items: list[Mapping[str, Any]], served: set[str]) -> list[str]:
@@ -288,22 +411,30 @@ def _agenda_plans(packet: Mapping[str, Any]) -> set[str] | None:
     return None
 
 
-def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]:
+def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[frozenset[str], list[str]]:
+    """Every cause that fired, and the sentences of those that fit the cap."""
+    from . import record_word_recall
     from .vault_store.read import PARSER_PASS_LANE
 
     entries = _missing_entries(packet)
     reasons = {str(e.get("reason") or "") for e in entries}
 
     fired = dict.fromkeys(
-        ("out_of_time", "did_not_fit", "unavailable", "profiles_unread", "collections_unavailable", "stale",
-         "collections_reached", "planning_reached", "incomplete_records"),
+        ("out_of_time", "did_not_fit", "unavailable", "rules_off", "profiles_unread", "collections_unavailable", "stale",
+         "collections_reached", "planning_reached", "words_unshown", "words_unchecked", "incomplete_records"),
         False,
     )
     abstained = bool(packet.get("abstained"))
+    budget = packet.get("request_budget")
+    search_cut = False
+    if isinstance(budget, Mapping):
+        stages = (*(budget.get("skipped") or ()), *(budget.get("truncated") or ()))
+        # Older blocks may report a cut without naming the affected stages.
+        search_cut = not stages or any(stage != VOCABULARY_NOTICE_STAGE for stage in stages)
     # `task_lookup_budget`'s producer is the request clock (a deadline refusal or an
     # unaffordable task-units reserve), never the reply's own ceiling.
     fired["out_of_time"] = (
-        isinstance(packet.get("request_budget"), Mapping)
+        search_cut
         or (abstained and "budget" in reasons)
         or "task_lookup_budget" in reasons
     )
@@ -317,7 +448,10 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         if not isinstance(block, Mapping):
             continue
         state = block.get("state") or block.get("reason")
-        if state == _UNAVAILABLE:
+        if state == _UNAVAILABLE and name == "standing_rules" and block.get("reason") in _RULES_OFF:
+            # Turned off by the operator, not unreadable: said in its own words.
+            fired["rules_off"] = True
+        elif state == _UNAVAILABLE:
             unavailable_words.append(_BLOCK_NAMES[name])
     if "task_lookup_unavailable" in reasons:
         unavailable_words.append(_BLOCK_NAMES["task_context"])
@@ -358,8 +492,8 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         _served_collections(packet),
     )
     planning_items = [item for item in slice_items if item.get("collection_profile") == "planning"]
-    # The agenda reads only a plan's dated, waiting and ended items, so a plan it covered keeps a route to the rest,
-    # in words that do not call the items it listed unread.
+    # The agenda serves only a plan's dated, waiting and ended items and three agreed follow-ups, so a plan it
+    # covered keeps a route to the rest, in words that do not call the items it listed unread.
     read_by_agenda = _agenda_plans(packet)
 
     planning_tool = next((item["collection_read_tool"] for item in planning_items if item.get("collection_read_tool")), "")
@@ -377,6 +511,12 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         planning_sentence += _LIMIT_PLANNING_ROUTE.replace("<tool>", planning_tool)
     fired["collections_reached"] = bool(reached)
     fired["planning_reached"] = bool(planning_sentence)
+    # `record_word_recall` says how far the lookup of the message's words inside rows came.
+    looked_up = generation.get("record_words") if isinstance(generation, Mapping) else None
+    unshown = _about_unshown(packet, _LIMIT_WORDS_UNSHOWN)
+    fired["words_unshown"] = bool(unshown)
+    fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or (
+        looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         # A records gap means the reply reached collections whose rows it left out.
@@ -384,6 +524,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         and not fired["collections_reached"]
     )
 
+    whole = [] if any(e.get("role") == "records" for e in entries) else _served_whole(packet)
     sentences = {
         "out_of_time": _LIMIT_OUT_OF_TIME,
         "did_not_fit": _LIMIT_DID_NOT_FIT,
@@ -392,6 +533,7 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
             if unavailable_words
             else _LIMIT_UNAVAILABLE.replace(" (<blocks>)", "")
         ),
+        "rules_off": _LIMIT_RULES_OFF,
         "profiles_unread": _LIMIT_PROFILES_UNREAD,
         "collections_unavailable": _LIMIT_COLLECTIONS_UNAVAILABLE,
         "stale": _LIMIT_STALE,
@@ -399,11 +541,17 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
             _LIMIT_COLLECTIONS_REACHED.replace("<names>", _join_names(reached)) if reached else ""
         ),
         "planning_reached": planning_sentence,
-        "incomplete_records": _LIMIT_INCOMPLETE_RECORDS,
+        "incomplete_records": (
+            _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
+            if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up else _LIMIT_INCOMPLETE_RECORDS
+        ),
+        "words_unshown": unshown,
+        "words_unchecked": _LIMIT_WORDS_UNCHECKED,
     }
     # Order and cap: keep at most four, dropping from the end except that a
     # collection route is always kept when it fired.
-    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "incomplete_records")
+    collection_causes = ("collections_unavailable", "collections_reached", "planning_reached", "words_unshown", "words_unchecked",
+                         "incomplete_records")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
     for cause in (c for c in fired if fired[c] and c in collection_causes and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
@@ -413,14 +561,38 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> list[str]
         else:
             break
         kept.append(cause)
-    return [sentences[cause] for cause in kept]
+    causes = frozenset(cause for cause in fired if fired[cause])
+    # `incomplete_records` only repeats that one of the others fired.
+    if looked_up and (dropped := causes.difference(kept, ("incomplete_records",))):
+        # A reply that is cut to its size drops the sentences of these two causes, so the addition stands with another.
+        last = next(cause for cause in reversed(kept) if cause not in ("did_not_fit", "incomplete_records"))
+        sentences[last] += _ALSO_WORDS_UNCHECKED * ("words_unchecked" in dropped) + _ALSO_UNCHECKED * bool(dropped - {"words_unchecked"})
+    return causes, [sentences[cause] for cause in kept]
 
 
-def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: bool) -> str:
-    abstention = packet.get("abstention")
-    if packet.get("abstained") or isinstance(abstention, Mapping):
+def _abstained(packet: Mapping[str, Any]) -> bool:
+    return bool(packet.get("abstained")) or isinstance(packet.get("abstention"), Mapping)
+
+
+def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], *, empty_turn: bool) -> bool:
+    """Whether recall served and left nothing for this message because it did not search all it should have."""
+    return (
+        ("out_of_time" in fired or "unavailable" in fired)
+        and not (empty_turn or _abstained(packet) or found_leads(packet))
+    )
+
+
+def _user_summary(
+    packet: Mapping[str, Any], fired: frozenset[str], limits: list[str], *, empty_turn: bool, unfinished: bool,
+) -> str:
+    if _abstained(packet):
         # The agenda does not depend on the search, so a recall that abstained still says what the day holds.
-        return _abstained_summary(abstention, limits, empty_turn=empty_turn) + _agenda_line(packet)
+        return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
+    rows = " ".join(sentence.replace("<titles>", _join_names(titles)) for sentence, titles in (
+        (_SUMMARY_ROWS, _found_rows(packet)), (_SUMMARY_ROWS_UNREAD, _found_rows(packet, served=False))) if titles)
+    if unfinished and not rows:
+        # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
+        return _SUMMARY_UNFINISHED + _agenda_line(packet)
 
     leads = _leads(packet)
     if leads:
@@ -434,17 +606,28 @@ def _user_summary(packet: Mapping[str, Any], limits: list[str], *, empty_turn: b
         if any(item.get("collection_profile") != "planning" for item in leads):
             lead = "it" if len(leads) == 1 else "one"
             summary += f" Open {lead} with read_page before relying on it."
+        summary += f" {rows}" if rows else ""
+    elif rows:
+        summary = rows
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
+    elif unshown := _about_unshown(packet, _SUMMARY_WORDS_UNSHOWN):
+        summary = unshown
+    elif _records_without_room(packet):
+        summary = _SUMMARY_RECORDS_WITHOUT_ROOM
     else:
         summary = _SUMMARY_NONE
-    if limits:
+    if fired == {"words_unshown"}:
+        # Everything was searched. Only rows with these words are not shown.
+        unshown = _about_unshown(packet, _SUMMARY_WORDS_UNSHOWN)
+        summary += f" {unshown}" if summary != unshown else ""
+    elif limits:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
 
 
-def _abstained_summary(abstention: Any, limits: list[str], *, empty_turn: bool) -> str:
-    if _LIMIT_OUT_OF_TIME in limits:
+def _abstained_summary(abstention: Any, fired: frozenset[str], *, empty_turn: bool) -> str:
+    if "out_of_time" in fired:
         return _ABSTAINED["out_of_time"]
     reason = str((abstention or {}).get("reason") or "")
     if reason == "unresolved" and empty_turn:
@@ -471,13 +654,33 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
     return any(_block_unchanged(packet.get(name)) for name in _BLOCK_NAMES)
 
 
+def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
+    """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, or the
+    text encoder was not ready. A cut that only the vocabulary notice paid for took nothing that a shadow compares."""
+    generation = packet.get("generation")
+    return (
+        "out_of_time" in fired
+        or isinstance(generation, Mapping) and generation.get("semantic_evidence") in _ENCODER_LATE
+        or any(entry.get("reason") in _GAPS_OF_ONE_CALL for entry in _missing_entries(packet))
+    )
+
+
 def attach(packet: dict[str, Any], *, empty_turn: bool = False) -> None:
-    """Set `user_summary` and `limits` on the final packet, on every door."""
-    from . import serving_vault
+    """Set `user_summary` and `limits` on the final packet, on every door.
+
+    Here the packet shows every cause, so here its `next_action` is brought in line with a search that did not finish.
+    """
+    from . import read_door, read_next_action, serving_vault
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
-    limits = _limits(packet, empty_turn=empty_turn)
-    summary = _user_summary(packet, limits, empty_turn=empty_turn)
+    fired, limits = _limits(packet, empty_turn=empty_turn)
+    if read_door.marking() and _cut_short(packet, fired):
+        read_door.left_to_record(read_door.CUT_SEARCH)
+    unfinished = _found_nothing_unfinished(packet, fired, empty_turn=empty_turn)
+    summary = _user_summary(packet, fired, limits, empty_turn=empty_turn, unfinished=unfinished)
+    if unfinished:
+        read_next_action.attach_unfinished(packet, found_rows=bool(
+            _found_rows(packet) or _found_rows(packet, served=False) or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN)))
     if PARSER_PASS_LANE in (packet.get("degraded") or ()):
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
     # Which vault answered, read at render time; a read-only vault says so, so the person knows where a save would go.
@@ -546,13 +749,13 @@ def _compact_block(name: str, block: Any) -> dict[str, Any] | None:
     if not isinstance(block, Mapping):
         return block if block else None
     state = block.get("state") or block.get("reason")
-    if state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True:
+    if name not in _EVERY_STATE and (state in {"empty", _UNAVAILABLE, _UNCHANGED} or block.get("unchanged") is True):
         return None
     kept = BLOCK_KEEP[name]
     out = {key: value for key, value in block.items() if key in kept}
     for key in _BLOCK_ITEM_LISTS.get(name, ()):
         if key in out:
-            out[key] = _reduce_list(block, key, ITEM_KEEP)
+            out[key] = _reduce_list(block, key, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP))
     if name == "task_context":
         if isinstance(out.get("candidates"), list):
             out["candidates"] = [_reduce_candidate(item) for item in block["candidates"]]
@@ -578,7 +781,7 @@ def _block_diagnostics(name: str, block: Any) -> dict[str, Any] | None:
         if (name, key) == ("task_context", "candidates"):
             dropped = [_dropped_candidate_fields(item) for item in value]
         else:
-            dropped = [_dropped_item_fields(item, ITEM_KEEP) for item in value]
+            dropped = [_dropped_item_fields(item, _BLOCK_ITEM_KEEP.get(name, ITEM_KEEP)) for item in value]
         if any(dropped):
             items[key] = dropped
     if name == "task_context":

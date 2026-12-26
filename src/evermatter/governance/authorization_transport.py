@@ -50,6 +50,7 @@ from . import authorization_sessions, connector_boundary, policy
 from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
+    AuthorizationCallerUnknown,
     AuthorizationContextUnavailable,
     AuthorizationContextUnverified,
     AuthorizationRouteUnclassified,
@@ -706,13 +707,14 @@ def start_exact_observation_worker() -> None:
             _exact_observation_worker = worker
 
 
-def submit_exact_observation(observation: Callable[[], None]) -> None:
-    """Queue receipt diagnostics without keeping the transport or a request worker busy."""
+def submit_exact_observation(observation: Callable[[], None]) -> bool:
+    """Queue diagnostics without keeping the transport or a request worker busy; whether there was room."""
     try:
         _EXACT_OBSERVATIONS.put_nowait(observation)
     except Full:
         # A stalled sink may lose samples, but must never hold a receipt or the event loop.
-        pass
+        return False
+    return True
 
 
 def connector_release_view(
@@ -856,9 +858,7 @@ def release_receipt(
     if fallback is not None and not may_name:
         # The names stay out of a reply whose login the issuer could not confirm. Say so in the log: the person
         # sees only the count, and nothing else would show why a named failure went unnamed.
-        log_event(_call_log, logging.WARNING, "save_notice_names_withheld", fields={
-            "reason": "final_login_check_not_confirmed",
-        })
+        write_intake_notice.log_names_withheld("final_login_check_not_confirmed")
         steps.append(lambda payload: write_intake_notice.without_names(payload, fallback))
     if not steps:
         return result
@@ -1019,7 +1019,9 @@ class AuthorizationSessionMiddleware(Middleware):
                     request_budget.checkpoint()
                 except write_intake._ReceiptCountsUnavailable:
                     phase = "complete"
-                    withheld = _rewrite_payload(result, write_intake.withhold_receipt_counts)
+                    withheld = _rewrite_payload(
+                        result, lambda payload: write_intake.withhold_receipt_counts(payload, delivery),
+                    )
                     if withheld is result:
                         # Without a structured reply to rewrite, withhold the whole status.
                         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
@@ -1032,13 +1034,15 @@ class AuthorizationSessionMiddleware(Middleware):
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:
                         return tool.convert_result(agent_refusal_result(
-                            error_dict(error), error, context.message.name, arguments, arguments, write=True,
+                            error_dict(error), error, context.message.name, arguments, arguments,
+                            write=not delivery.lists_receipts,
                         ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     # The result stays withheld, so the reply names no receipt reference: the release
                     # check that failed is what guards it.
                     tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-                    writes = not (tool.annotations is not None and tool.annotations.read_only_hint)
+                    writes = not (delivery.lists_receipts
+                                  or tool.annotations is not None and tool.annotations.read_only_hint)
                     surface = (capabilities.active_surface(self.surface_descriptor)
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:
@@ -1107,6 +1111,10 @@ class AuthorizationSessionMiddleware(Middleware):
 
     async def _read_content(self, context, call_next, error_type):
         who = principal_module.resolve_mcp_principal()
+        if not who.resolved:
+            # As for a tool call: a resource or a prompt can hold stored content, whatever its own handler checks.
+            unknown = AuthorizationCallerUnknown()
+            raise error_type(f"{unknown.code}: {unknown}")
         try:
             from .. import artifact_recovery
 
@@ -1170,7 +1178,7 @@ def _rewrite_payload(result: ToolResult, rewrite: Callable[[Any], Any]) -> ToolR
     if updated is payload:
         return result
     return ToolResult(
-        content=[block.model_copy(update={"text": json.dumps(updated, ensure_ascii=False)})],
+        content=[block.model_copy(update={"text": json.dumps(updated, ensure_ascii=False, separators=(",", ":"))})],
         structured_content={**structured, "result": updated} if wrapped else updated,
         meta=result.meta,
     )

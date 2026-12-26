@@ -162,3 +162,22 @@ def test_validate_only_honors_expected_hash(vault: Path) -> None:
             today=TODAY,
         )
     assert exc.value.code == "STALE_EDIT"
+
+
+def test_a_failed_commit_still_records_the_write_stages_it_reached(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches span emission only after a successful commit: a failing edit then shows no interval."""
+    from evermatter import call_spans, semantic_writes
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(semantic_writes, "commit_existing", refuse)
+    rel = _make_page(vault, "# Scratch\n\nunique line here\n")
+    handle = call_spans.MCP_CALL_TOKEN.set("failed-edit")
+    try:
+        with pytest.raises(RuntimeError):
+            edit_module.edit(vault, path=rel, why="fail", old_string="unique line here", new_string="x", today=TODAY)
+    finally:
+        spans = call_spans.pop_call_spans("failed-edit")
+        call_spans.MCP_CALL_TOKEN.reset(handle)
+    assert any(span["name"].startswith("preflight.") for span in spans), spans

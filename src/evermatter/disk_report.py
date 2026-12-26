@@ -119,15 +119,22 @@ class SpaceRefusal(OpError):
             log.debug("could not evict for room", exc_info=True)
             return 0
 
-    def explain(self) -> SpaceRefusal:
+    def explain(self, *, defer_coverage: bool = False) -> SpaceRefusal:
         """Read the recorded figures, say whether waiting can help and wake the worker where room may come.
 
         Call it once, where the refusal is answered, with no lock held: it reads the media store and its probe may
         wait on a store that does not answer. Calling it again changes nothing.
+        With deferred coverage, report unknown room and let the existing worker check whether it can help.
         """
         if not self.explained:
             self.explained = True
-            self._say(refusal_facts(self.vault))
+            if defer_coverage and self.vault is not None:
+                from . import media_worker
+
+                facts = RefusalFacts(None, None, None, worker_present=media_worker.eviction_worker_present(self.vault))
+            else:
+                facts = refusal_facts(self.vault)
+            self._say(facts)
             if self.vault is not None and self.wakes_worker:
                 from . import media_worker
 

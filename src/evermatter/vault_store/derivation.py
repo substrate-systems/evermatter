@@ -31,6 +31,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING, TypeVar
@@ -111,8 +112,9 @@ _OWED: dict[Path, float] = {}
 def scope(root: Path) -> Iterator[None]:
     """Let the store's lease check accept derived-row work on ``root`` without the vault boundary.
 
-    Only this module and the two jobs that re-derive rows (``rederive.settle`` and ``scope_pass.settle``) enter it,
-    and each writes derived rows only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
+    Only this module and the store thread's own jobs over derived rows enter it (``rederive``, ``scope_pass``,
+    ``sensitivity_lineage`` and ``text_merge``), and each writes derived rows only: ``write.commit`` refuses inside it,
+    so a canonical commit still needs the boundary.
     """
     token = _SCOPE.set(Path(root).resolve())
     try:
@@ -460,11 +462,31 @@ def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
-        found.update(rel for (rel,) in conn.execute(
-            f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})",
+        found.update(rel for (rel,) in _queue_rows(
+            conn, f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})", tuple(batch),
+        ) or ())
+    return found
+
+
+def outcomes(conn: Connection, paths: list[str]) -> dict[str, tuple[str, str]]:
+    """``outcome`` of each of ``paths`` on its own, in one query per key batch rather than one per path."""
+    found: dict[str, tuple[int, str | None]] = {}
+    for start in range(0, len(paths), read.KEYS_PER_QUERY):
+        batch = paths[start : start + read.KEYS_PER_QUERY]
+        found.update((path, (attempts, code)) for path, attempts, code in conn.execute(
+            "SELECT path, MAX(attempts), MAX(failed_code) FROM store_derivation_queue "
+            f"WHERE path IN ({', '.join('?' * len(batch))}) GROUP BY path",
             batch,
         ))
-    return found
+    return {path: _outcome_of(found.get(path)) for path in paths}
+
+
+def _outcome_of(worst: tuple[int, str | None] | None) -> tuple[str, str]:
+    if worst is None:
+        return "completed", "store_derivation"
+    if worst[0] >= ATTEMPTS:
+        return "failed", f"store_derivation_{worst[1] or FAILED}"
+    return "deferred", "store_derivation_queue"
 
 
 def outcome(conn: Connection, paths: list[str]) -> tuple[str, str]:
@@ -483,11 +505,7 @@ def outcome(conn: Connection, paths: list[str]) -> tuple[str, str]:
         ).fetchone()
         if found is not None and (worst is None or found[0] > worst[0]):
             worst = found
-    if worst is None:
-        return "completed", "store_derivation"
-    if worst[0] >= ATTEMPTS:
-        return "failed", f"store_derivation_{worst[1] or FAILED}"
-    return "deferred", "store_derivation_queue"
+    return _outcome_of(worst)
 
 
 def _queue_rows(conn: Connection, sql: str, parameters: tuple = ()) -> list[tuple] | None:
@@ -546,18 +564,36 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool]) -> bool:
+def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+    """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
+    pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
+    nothing never runs it, so a failed derivation alone leaves the listing ``ready`` until its retry folds the page.
+    """
+    suffix = "/" + file_name
+    rows = _queue_rows(
+        conn,
+        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        (revision, file_name, len(suffix), suffix),
+    )
+    return bool(rows)
+
+
+def caught_up(
+    still_held_back: Callable[[], bool], seconds: float, *, may_progress: Callable[[], bool], root: Path,
+) -> bool:
     """Wait while ``may_progress()`` allows and for at most ``seconds``. Return whether the rows caught up.
 
     The caller holds no store connection while it waits, and ``still_held_back`` opens one only for
     its look. Each drain batch and each recorded failure wakes the wait at once (``_signal``); a
     change that signals nothing, such as a later save that moves a page's intent past the reader's
     revision, is seen at the next look, after a pause that doubles up to ``_LOOK_MOST_SECONDS``. The
-    waiting request lets the store thread run meanwhile, which a foreground request otherwise parks.
+    waiting request lets the store thread of ``root`` run meanwhile, which a foreground request otherwise parks.
     """
     deadline = time.monotonic() + seconds
     pause = _LOOK_FIRST_SECONDS
-    with foreground_priority.awaiting_bulk():
+    with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(root)):
         while True:
             with _DERIVED:
                 turn = _TURNS
@@ -626,9 +662,9 @@ def _bodies(conn: Connection, paths: list[str]) -> Iterator[tuple[str, bytes]]:
 #: the page's path: the ``sha256`` of the bytes that were parsed, and the result. A failed page
 #: stays queued for as long as it fails, and every such check would parse it again, so a result is
 #: kept while the page's bytes stay the same. A page that has not failed drains within moments, so
-#: its parse is not kept: the memory follows the failed pages, never a backlog or a large page that
-#: a reader that never drains would hold. Process memory is right for it: a result is a pure
-#: function of the path and the bytes, and a lost entry costs one parse.
+#: its parse is kept only for a check that asks for it (``keep``), and only while the page waits: the
+#: memory never follows a backlog that a reader that never drains would hold. Process memory is right
+#: for it: a result is a pure function of the path and the bytes, and a lost entry costs one parse.
 _PARSED: dict[str, dict[str, tuple[str, object]]] = {}
 _PARSED_LOCK = threading.Lock()
 #: The most results kept per kind. A failed page is rare and its result small, so this holds a
@@ -644,6 +680,7 @@ def underived_parsed(
     parse: Callable[[str, bytes], _Parsed],
     *,
     failed_only: bool = False,
+    keep: bool = False,
 ) -> dict[str, _Parsed | None]:
     """The pages whose derived rows trail their stored bytes at ``conn``'s snapshot, each with what
     ``parse(path, bytes)`` makes of its stored bytes.
@@ -680,22 +717,27 @@ def underived_parsed(
     same, whatever the number of checks that read it: the result is kept by the page's ``sha256``,
     so a page that changed is parsed anew, and it is dropped when the intent leaves the queue
     (``_forget``). The metadata index supplies the hash without fetching the body. A page that
-    has not failed is parsed on every check, as it drains soon.
+    has not failed is parsed on every check, as it drains soon. ``keep`` keeps its parse as well, for
+    a check that every request repeats while a backlog drains; a check of every page then drops what
+    waits no longer.
     """
     pending = _pending_paths(conn, paths, failed_only=failed_only)
     found: dict[str, _Parsed | None] = dict.fromkeys(pending)
-    failed = [path for path, attempts in pending.items() if attempts]
+    kept_paths = [path for path, attempts in pending.items() if keep or attempts]
     hashes: dict[str, str] = {}
     metadata = trusted_views.source(conn, "store_pages_meta")
-    for start in range(0, len(failed), read.KEYS_PER_QUERY):
-        batch = failed[start : start + read.KEYS_PER_QUERY]
+    for start in range(0, len(kept_paths), read.KEYS_PER_QUERY):
+        batch = kept_paths[start : start + read.KEYS_PER_QUERY]
         marks = ", ".join("?" * len(batch))
         hashes.update(
             conn.execute(f"SELECT path, sha256 FROM {metadata} WHERE path IN ({marks})", batch)
         )
-    to_parse = [path for path, attempts in pending.items() if not attempts]
+    to_parse = [path for path, attempts in pending.items() if not (keep or attempts)]
     with _PARSED_LOCK:
         kept = _PARSED.get(kind, {})
+        if keep and paths is None:
+            for path in kept.keys() - pending.keys():
+                del kept[path]
         for path, digest in hashes.items():
             held = kept.get(path)
             if held is not None and held[0] == digest:
@@ -751,7 +793,8 @@ def figures(conn: Connection) -> dict:
 class Drained:
     """What one drain call did: the batches it committed, the intents that reached ``ATTEMPTS`` in it,
     whether it stopped with intents still due (a refusal, or a failure it could not record), and
-    whether its deadline ended it while intents were still due (``cut``)."""
+    whether its deadline ended it while intents were still due (``cut``). ``catalogue_seconds`` is the
+    time its batches spent folding skill pages into the context catalogue."""
 
     batches: int = 0
     failed: int = 0
@@ -759,6 +802,7 @@ class Drained:
     cut: bool = False
     dependency_batches: int = 0
     name_lookup_work: bool = False
+    catalogue_seconds: float = 0.0
 
 
 def drain(
@@ -799,9 +843,14 @@ def drain(
     root = Path(root)
     result = Drained()
     yielded = taken = False
+    started = time.monotonic()
     kept = math.inf if deadline is None else -math.inf if whole_through is None else whole_through
     with _UNADVANCED_LOCK:
         _OWED.pop(root, None)
+    # A store-thread turn (a deadline, not a stop) waits for a request in flight between two pages of a batch,
+    # one budget for the whole turn. Only a thread inside `foreground()`, as a request's own drain is, never waits;
+    # a write from `background_job()` gives way too.
+    waits = foreground_priority.PassBudget() if deadline is not None and not stopping else None
     with scope(root):
         _advance(root, writer)
         while not result.stopped and (deadline is None or time.monotonic() < deadline):
@@ -827,15 +876,14 @@ def drain(
                     break
                 if not batch:
                     # A request derives only its own intents; the store thread walks the names.
-                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result, cutoff):
+                    if from_revision or not walk_names or not _walk_name_mentions(root, writer, result, cutoff, waits):
                         break
                     if deadline is not None:
                         # One bounded step per stretch: a queued request or a new intent goes first.
                         yielded = True
                         break
                     continue
-                completed = _derive(root, writer, batch, result)
-                _measured(writer, len(batch), time.monotonic() - began, deadline)
+                completed = _derive_measured(root, writer, batch, result, began, deadline, waits)
                 taken = True
                 if deadline is not None and result.name_lookup_work:
                     # The next name batch may have more expensive pages than this one.
@@ -847,13 +895,19 @@ def drain(
                 for intent in batch:
                     if result.stopped or not _batch_limit(writer, deadline):
                         break
-                    began = time.monotonic()
-                    _derive(root, writer, [intent], result)
-                    _measured(writer, 1, time.monotonic() - began, deadline)
+                    _derive_measured(root, writer, [intent], result, time.monotonic(), deadline, waits)
             except connection.CollectionStoreError:
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
+    if result.batches or result.catalogue_seconds:  # A turn that found nothing to do says nothing.
+        log.info("a derivation drain of %d batches took %.2f s, %.2f s of it in the catalogue fold",
+                 result.batches, time.monotonic() - started, result.catalogue_seconds)
+    if result.batches:
+        from .. import working_set_runtime
+
+        # Each committed batch moved the store revision that recall keys on.
+        working_set_runtime.schedule_after_write(root)
     return result
 
 
@@ -876,6 +930,26 @@ def _estimated_pages(writer: CollectionWriter, seconds: float) -> int:
     if page is None:
         return 1
     return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
+
+
+def _derive_measured(
+    root: Path,
+    writer: CollectionWriter,
+    batch: list[_Intent],
+    result: Drained,
+    began: float,
+    deadline: float | None,
+    waits: foreground_priority.PassBudget | None = None,
+) -> bool:
+    """``_derive``, measured from ``began``, less its catalogue fold, whose cost tracks the vault's size and not
+    the batch's pages, and less the time it waited for a request (``waits``): a page costs what it takes to derive."""
+    folding = result.catalogue_seconds
+    waited = 0.0 if waits is None else waits.waited
+    completed = _derive(root, writer, batch, result, waits)
+    if waits is not None:
+        waited = waits.waited - waited
+    _measured(writer, len(batch), time.monotonic() - began - (result.catalogue_seconds - folding) - waited, deadline)
+    return completed
 
 
 def _measured(writer: CollectionWriter, pages: int, seconds: float, deadline: float | None) -> None:
@@ -1006,12 +1080,22 @@ def _revision_fits_a_slice(writer: CollectionWriter, revision: int) -> bool:
     return count <= pages
 
 
-def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained) -> bool:
-    """Derive ``batch`` in one transaction; on failure record it against each intent and return False."""
+def _derive(
+    root: Path, writer: CollectionWriter, batch: list[_Intent], result: Drained,
+    waits: foreground_priority.PassBudget | None = None,
+) -> bool:
+    """Derive ``batch`` in one transaction; on failure record it against each intent and return False.
+
+    With ``waits``, the derivation waits for a request in flight between two of its pages, transaction open.
+    A batch with a metered intent never does: its room reservation holds the allocation lock that an
+    upload waits on, and a wait there would stall the upload behind the recall it gave way to.
+    """
     from . import relationships, write
 
+    metered = {intent.path for intent in batch if intent.metered}
+    give_way = _give_way(root, waits) if waits is not None and not metered else None
     if len(batch) == 1 and batch[0].cursor is not None:
-        return _derive_dependency_pass(root, writer, batch[0], batch[0].cursor, result)
+        return _derive_dependency_pass(root, writer, batch[0], batch[0].cursor, result, give_way)
     started = False
     try:
         # Close the transaction before releasing capacity, including on rollback, as a commit does. A
@@ -1030,7 +1114,6 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                        if intent.operation == DERIVE and intent.path not in stored]
             refreshed = [intent.path for intent in batch if intent.operation == REFRESH]
             before = read.vault_triple(tx, row[1])
-            metered = {intent.path for intent in batch if intent.metered}
             relationship_moves = tuple(intent.path for intent in batch if intent.relationship_move)
             prepared, reserve_graph, settle = allocations.enter_context(write.derived_room(
                 writer, tx, [rel for rel in written if rel in metered],
@@ -1042,11 +1125,13 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
                 metered=frozenset(metered), relationship_moves=frozenset(relationship_moves),
                 dependency_revisions={intent.path: intent.revision for intent in batch},
                 dependency_limit=BATCH_PAGES,
+                give_way=give_way,
                 # An intent that failed before runs alone; its walks step on the store thread instead.
                 name_walk_step=not any(intent.attempts for intent in batch),
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
+            _fold_skills(root, (*written, *removed, *refreshed), result)
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -1071,11 +1156,43 @@ def _derive(root: Path, writer: CollectionWriter, batch: list[_Intent], result: 
     return True
 
 
+def _give_way(root: Path, waits: foreground_priority.PassBudget) -> Callable[[], None]:
+    """The wait for a request in flight that a store-thread turn takes between two pages.
+
+    The turn is a pass of the store thread, so a request that waits on that thread releases it alone.
+    """
+    return partial(foreground_priority.give_way, waits, owner=foreground_priority.store_thread_owner(root))
+
+
+def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
+    """Fold the batch's skill pages into the context catalogue before the batch commits.
+
+    A recall answers from the catalogue and only schedules its whole fold, so a skill would otherwise
+    reach the recall after next. A failed fold raises: the batch fails, and the queue retries it.
+    """
+    from .. import context_catalogue, vault_skills
+
+    skills = [rel for rel in paths if vault_skills.is_skill_file(rel)]
+    if not skills:
+        return
+    began = time.monotonic()
+    try:
+        context_catalogue.fold_paths(root, skills)
+    finally:
+        seconds = time.monotonic() - began
+        result.catalogue_seconds += seconds
+        _note_long("catalogue fold", len(skills), "pages", seconds)
+
+
 def _derive_dependency_pass(
     root: Path, writer: CollectionWriter, intent: _Intent,
-    cursor: dependency_pass.DependencyPass, result: Drained,
+    cursor: dependency_pass.DependencyPass, result: Drained, give_way: Callable[[], None] | None = None,
 ) -> bool:
-    """Commit a cursor and its graph rows together. The page's receipt covers both phases."""
+    """Commit a cursor and its graph rows together. The page's receipt covers both phases.
+
+    ``give_way`` waits for a request in flight between two pages, transaction open, as in `_derive`;
+    a metered continuation holds the allocation lock, so it gets none.
+    """
     from . import write
 
     started = False
@@ -1091,7 +1208,7 @@ def _derive_dependency_pass(
                 writer, tx, [], (), graph_continuation=intent.path if intent.metered else None,
             ))
             completed = derive.resume_dependencies(
-                tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph,
+                tx, root, before, cursor, limit=BATCH_PAGES, reserve_graph=reserve_graph, give_way=give_way,
             )
             settle()
             if completed:
@@ -1120,6 +1237,7 @@ def _derive_dependency_pass(
 
 def _walk_name_mentions(
     root: Path, writer: CollectionWriter, result: Drained, deadline: float | None,
+    waits: foreground_priority.PassBudget | None = None,
 ) -> bool:
     """Run one bounded step of the due Entity name walks in one transaction; whether a step ran.
 
@@ -1134,12 +1252,16 @@ def _walk_name_mentions(
     if not keys or (deadline is not None and began >= deadline):
         return False
     try:
-        return _step_name_walks(root, writer, result, keys)
+        # No allocation lock is held, so a store-thread turn waits for a request between two lookups.
+        return _step_name_walks(root, writer, result, keys, None if waits is None else _give_way(root, waits))
     finally:
         _note_long("name walk step", len(keys), "walks", time.monotonic() - began)
 
 
-def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys: list[str]) -> bool:
+def _step_name_walks(
+    root: Path, writer: CollectionWriter, result: Drained, keys: list[str],
+    give_way: Callable[[], None] | None = None,
+) -> bool:
     """One step of the due name walks ``keys``, in one transaction (``_walk_name_mentions``)."""
     started = False
     reached: dict[str, tuple[int, str]] = {}
@@ -1151,7 +1273,7 @@ def _step_name_walks(root: Path, writer: CollectionWriter, result: Drained, keys
                 result.stopped = True
                 return True
             before = read.vault_triple(tx, mode_row[1])
-            derive.resume_name_mentions(tx, root, before, keys, reached)
+            derive.resume_name_mentions(tx, root, before, keys, reached, give_way=give_way)
             revision = mode_row[1] + 1
             tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision,))
             after = read.vault_triple(tx, revision)

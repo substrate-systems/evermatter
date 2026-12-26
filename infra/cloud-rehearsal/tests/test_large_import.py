@@ -113,6 +113,46 @@ def test_notes_link_to_notes_and_attachments_that_exist(tmp_path):
     assert embeds and embeds <= attachments
 
 
+def test_every_sample_word_is_in_exactly_one_generated_file(tmp_path):
+    held = []
+    for folder in ("notes", "media"):
+        specs = _layout(folder, files=600, seed="s")
+        fixture.write_tree(tmp_path / folder, specs, seed="s", sentinel=fixture.sentinel_phrase("s", folder))
+        held += [(folder, spec.path, spec.sample) for spec in specs if spec.sample]
+    contents = {(path.relative_to(tmp_path).parts[0], path.relative_to(tmp_path / path.relative_to(tmp_path).parts[0]).as_posix()):
+                path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+
+    assert len(held) == 50 and {folder for folder, _, _ in held} == {"notes", "media"}
+    for folder, path, word in held:
+        assert [name for name, data in contents.items() if word.encode() in data] == [(folder, path)]
+
+
+def test_the_samples_cover_every_page_that_holds_text_in_both_folders_and_follow_the_seed():
+    """A page of the import holds 5,000 files: the artifacts by path, then the text files by path."""
+    media = fixture.DEFAULT_FILES // fixture.MEDIA_FILES_DIVISOR
+    chosen = {}
+    for folder, files in (("notes", fixture.DEFAULT_FILES - media), ("media", media)):
+        specs = _layout(folder, files=files, total=64 * MIB, seed="s")
+        artifacts = sorted(spec.path for spec in specs if spec.disposition == FILED_ARTIFACT)
+        texts = sorted(spec.path for spec in specs if spec.disposition == FILED_TEXT)
+        order = artifacts + texts
+        samples = {spec.path for spec in specs if spec.sample}
+        chosen[folder] = samples
+        assert samples <= set(texts)
+        pages = [set(order[start:start + 5000]) for start in range(0, len(order), 5000)]
+        assert all(page & samples for page in pages if page & set(texts))
+        assert samples == {spec.path for spec in _layout(folder, files=files, total=64 * MIB, seed="s") if spec.sample}
+        assert samples != {spec.path for spec in _layout(folder, files=files, total=64 * MIB, seed="t") if spec.sample}
+    assert len(chosen["notes"]) + len(chosen["media"]) == 50
+
+
+def test_a_folder_with_fewer_text_files_than_samples_samples_each_of_them_once():
+    specs = _layout(files=110)
+    texts = [spec for spec in specs if spec.disposition == FILED_TEXT]
+
+    assert sum(1 for spec in specs if spec.sample) == min(len(texts), 45)
+
+
 def test_a_manifest_round_trips_and_reports_its_own_hash(tmp_path):
     entries = [_entry("a.md", FILED_TEXT, b"a"), _entry("b.dat", FILED_ARTIFACT, b"bb")]
     digest = fixture.write_manifest(tmp_path / "m.jsonl", entries)

@@ -7,6 +7,7 @@ labelled lines are the stored turns, so the tests read the lines and the front m
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from pathlib import Path
 
@@ -184,6 +185,152 @@ def test_a_rename_enrols_no_voice_and_points_the_owner_to_enroll_speaker(vault: 
     reply = _rename(vault, relative, {"Speaker A": "Hugo"})
 
     assert "enroll-speaker" in reply["next_action"]
+
+
+def test_swapping_two_speakers_in_one_call_records_both_names(vault: Path) -> None:
+    relative, page = _attached(vault)
+
+    _rename(vault, relative, {"Speaker A": "Speaker B", "Speaker B": "Speaker A"})
+
+    assert _fields(page)["speaker_names"] == [
+        {"name": "Speaker B", "label": "Speaker A", "basis": "person"},
+        {"name": "Speaker A", "label": "Speaker B", "basis": "person"},
+    ]
+
+    _rename(vault, relative, {"Speaker B": "Speaker A", "Speaker A": "Speaker B"})
+
+    assert _fields(page)["speaker_names"] == [
+        {"name": "Speaker A", "label": "Speaker A", "basis": "person"},
+        {"name": "Speaker B", "label": "Speaker B", "basis": "person"},
+    ]
+
+
+def test_a_name_that_a_voice_profile_gave_the_new_lines_itself_still_counts_as_given_by_a_person() -> None:
+    entries = [{"name": "Host", "label": "Host", "basis": "person"}]
+
+    assert speaker_names.with_names(["Host"], entries, "profile-matched") == "human-verified"
+
+
+def test_a_rename_passes_over_an_entry_that_was_edited_by_hand_and_has_no_name() -> None:
+    entries = [{"name": "Host", "label": "Speaker A", "basis": "person"}, {"label": "Speaker B"}]
+
+    assert speaker_names.rename_entries(entries, {"Host": "Guest"}) == [
+        {"name": "Guest", "label": "Speaker A", "basis": "person"},
+        {"label": "Speaker B"},
+    ]
+
+
+def _drop_voice_list(page: Path) -> None:
+    """The header of an older page: labelled lines, and no list of the voices."""
+    text = page.read_text(encoding="utf-8")
+    older = re.sub(r"(?m)^(speakers|speaker_verification): .*\n", "", text)
+    assert older != text and "speakers" not in parse_frontmatter(older)[0]
+    page.write_text(older, encoding="utf-8")
+
+
+def test_a_page_that_lists_no_voices_takes_the_labels_from_its_lines(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 600)
+    segments = [{"start": float(index * 3), "end": float(index * 3 + 2), "text": f"Line {index} of a long talk."} for index in range(40)]
+    turns = [{"start": float(index * 3), "end": float(index * 3 + 2), "label": f"V{index // 30}"} for index in range(40)]
+    relative, page = _attached(vault, turns=turns, segments=segments)
+    _drop_voice_list(page)
+    assert "[Speaker B]" not in page.read_text(encoding="utf-8"), "the second voice stands on part pages alone"
+
+    reply = _rename(vault, relative, {"Speaker B": "Sam"})
+
+    assert reply["outcome"] == "renamed" and reply["speakers"] == ["Speaker A", "Sam"]
+    assert _fields(page)["speakers"] == ["Speaker A", "Sam"]
+    assert _fields(page)["speaker_names"] == [{"name": "Sam", "label": "Speaker B", "basis": "person"}]
+    parts = [extraction_parts.part_path(page, n) for n in range(2, extraction_parts.count_of(_fields(page)) + 1)]
+    texts = "".join(part.read_text(encoding="utf-8") for part in parts)
+    assert "[Speaker B]" not in texts and texts.count("[Sam]") == 10
+
+
+@pytest.mark.parametrize(
+    ("turns", "carried"),
+    [(TURNS, "['Speaker A', 'Speaker B']"), ([], "[]")],
+    ids=["a wrong label", "no labels on any line"],
+)
+def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(vault: Path, turns: list, carried: str) -> None:
+    relative, page = _attached(vault, turns=turns)
+    if turns:
+        _drop_voice_list(page)
+    assert "speakers" not in _fields(page)
+    written = page.read_bytes()
+
+    with pytest.raises(OpError) as refused:
+        _rename(vault, relative, {"Speaker Z": "Mira"})
+
+    assert refused.value.code == "SPEAKER_LABEL_UNKNOWN" and page.read_bytes() == written
+    assert f"it carries {carried}" in str(refused.value)
+
+
+_OLD_VALUES = pytest.mark.parametrize(
+    "old",
+    [
+        "speakers:\n- A\n- B\n",
+        "speakers:\n  - A\n\n  - B\n",
+        "speakers: [A,\n  B\n]\n",
+        "speakers: |\n  A\n\n  B\n",
+    ],
+    ids=["block list", "indented list with a blank line", "flow list over lines", "block scalar"],
+)
+
+
+@_OLD_VALUES
+@pytest.mark.parametrize("rest", ["\n# a note\ntitle: talk\n", ""], ids=["before other lines", "as the last field"])
+def test_setting_a_field_replaces_its_whole_old_value_and_nothing_after_it(old: str, rest: str) -> None:
+    before = f"---\nid: 1\n{old}{rest}---\n\nbody\n"
+
+    after = preserve._set_frontmatter_field(before, "speakers", "[Host]")
+
+    assert after == f"---\nid: 1\nspeakers: [Host]\n{rest}---\n\nbody\n"
+
+
+@_OLD_VALUES
+@pytest.mark.parametrize("rest", ["\n# a note\ntitle: talk\n", ""], ids=["before other lines", "as the last field"])
+def test_removing_a_field_removes_its_whole_value_and_nothing_after_it(old: str, rest: str) -> None:
+    before = f"---\nid: 1\n{old}{rest}---\n\nbody\n"
+
+    assert preserve._remove_frontmatter_fields(before, "speakers".__eq__) == f"---\nid: 1\n{rest}---\n\nbody\n"
+
+
+@pytest.mark.parametrize("old", ["speakers:\n", "speakers: [A]  # who spoke\n", 'speakers: "A"\n'])
+def test_removing_a_field_of_one_line_takes_the_line(old: str) -> None:
+    page = f"---\nid: 1\n{old}title: talk\n---\n\nbody\n".replace("\n", "\r\n")
+
+    after = preserve._remove_frontmatter_fields(page, "speakers".__eq__)
+
+    assert after == "---\nid: 1\ntitle: talk\n---\n\nbody\n".replace("\n", "\r\n")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("one: &x [A]\ntitle: talk\nspeakers: *x\nlast: 1\n", "one: &x [A]\ntitle: talk\nlast: 1\n"),
+        ("speakers:\n- &x A\n- *x\nlast: 1\n", "last: 1\n"),
+        ("one: &x A\nspeakers:\n- B\n- *x\nlast: 1\n", "one: &x A\nlast: 1\n"),
+        ("one: &x A\nlast: *x\nspeakers: [B]\n", "one: &x A\nlast: *x\n"),
+    ],
+    ids=["an alias", "a list that ends in its own alias", "a list that ends in an alias", "an alias elsewhere"],
+)
+def test_removing_a_field_from_a_header_with_aliases_takes_that_field_alone(before: str, after: str) -> None:
+    page = "---\n{}---\n\nbody\n"
+
+    assert preserve._remove_frontmatter_fields(page.format(before), "speakers".__eq__) == page.format(after)
+
+
+def test_a_rename_on_a_page_that_lists_its_voices_one_a_line_leaves_a_header_that_reads(vault: Path) -> None:
+    relative, page = _attached(vault)
+    text = page.read_text(encoding="utf-8")
+    block = text.replace("speakers: [Speaker A, Speaker B]\n", "speakers:\n- Speaker A\n- Speaker B\n")
+    assert block != text
+    page.write_text(block, encoding="utf-8")
+
+    _rename(vault, relative, {"Speaker A": "Host"})
+
+    assert _fields(page)["speakers"] == ["Host", "Speaker B"]
+    assert "\n- Speaker" not in page.read_text(encoding="utf-8")
 
 
 # --- Names carried across a reprocess -----------------------------------------------------------

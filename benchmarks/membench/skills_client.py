@@ -39,6 +39,12 @@ def server_args() -> list[str]:
     return ["-c", INSTRUCTIONLESS_SERVER]
 
 
+def core_skill(arm_root: Path) -> Path:
+    """The core skill as the arm's users have it. Its source lacks the release that packaging writes into it, so a
+    session that presents the source's value gets another reply from the server than a user's session does."""
+    return Path(arm_root) / "plugins" / "claude-code" / "skills" / workflow_skills.CORE_SKILL_NAME
+
+
 def stage_skills(mode: str, arm_root: Path, cwd: Path) -> Path:
     """Install the mode's skills under ``<cwd>/.claude/skills``; return the core skill's SKILL.md.
 
@@ -48,10 +54,9 @@ def stage_skills(mode: str, arm_root: Path, cwd: Path) -> Path:
     """
     skills = cwd / ".claude" / "skills"
     if mode == "deferred-skill":
-        schema = arm_root / "src" / "evermatter" / "_scaffold" / "_Schema"
         target = skills / workflow_skills.CORE_SKILL_NAME
         shutil.rmtree(target, ignore_errors=True)
-        shutil.copytree(schema, target, ignore=shutil.ignore_patterns("project-keys.yaml"))
+        shutil.copytree(core_skill(arm_root), target, ignore=shutil.ignore_patterns("project-keys.yaml"))
         return target / "SKILL.md"
     shutil.rmtree(skills, ignore_errors=True)
     shutil.copytree(arm_root / "plugins" / "claude-code" / "skills", skills)

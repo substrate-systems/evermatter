@@ -587,7 +587,7 @@ def main() -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    env_names = ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP")
+    env_names = ("EVERMATTER_DISABLE_EMBEDDINGS", "EVERMATTER_DISABLE_CLIP", "EVERMATTER_DISABLE_QUERY_LOG")
     previous_env = {name: os.environ.get(name) for name in env_names}
     try:
         for name in env_names:

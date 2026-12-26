@@ -777,7 +777,7 @@ def _read_again_by_the_media_worker(vault: Path, import_id: str, monkeypatch) ->
     from evermatter import extract, media_worker
     from evermatter.ocr_models import OcrReading
 
-    monkeypatch.setattr(extract, "_ocr_png", lambda _png: OcrReading("", ()))
+    monkeypatch.setattr(extract, "_ocr_png", lambda _png, **_options: OcrReading("", ()))
     monkeypatch.setattr(extract, "_has_audio_stream", lambda _path: False)
     texts = {}
     for page, (frontmatter, _text) in source_pages(vault).items():

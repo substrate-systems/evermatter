@@ -22,6 +22,7 @@ from urllib.parse import unquote
 
 from .. import context_refs, find_corpus, memory_refs, note_types, reserved_paths
 from ..kbdir import managed_split
+from ..vault import iter_markdown_links, iter_wikilinks
 from . import membership
 from .policy import Policy, ReleaseGrant
 
@@ -384,9 +385,9 @@ def _string_names_identity(
     """Match exact identities and explicit link targets, never arbitrary prose."""
     if _reference_key(value) in keys and (reference_context or len(value.split()) < 2):
         return True
-    for target in (*_WIKILINK_RE.findall(value), *_MARKDOWN_LINK_RE.findall(value)):
-        if _reference_key(target) in keys:
-            return True
+    links = (*iter_wikilinks(_WIKILINK_RE, value), *iter_markdown_links(_MARKDOWN_LINK_RE, value))
+    if any(_reference_key(link.group(1)) in keys for link in links):
+        return True
     return reference_context and bool(_embedded_identity_spans(value, patterns))
 
 
@@ -876,7 +877,8 @@ def _dependency_snapshot(
         return None
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        scopes = membership.evaluate_snapshot(parsed, policy, content_hash=digest)
+        with membership.excluded_parents_absent(vault_root):
+            scopes = membership.evaluate_snapshot(parsed, policy, content_hash=digest)
     except membership.MembershipUnresolved:
         return None
     try:

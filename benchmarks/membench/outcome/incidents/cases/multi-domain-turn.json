@@ -1,0 +1,186 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, for a turn on several subjects whose evidence sits in a note, Records rows and Sources: the answer has to use all of it; invented content.",
+  "library": {
+    "forecast-screenshot.png": {
+      "kind": "png",
+      "text": "Weather app: rain from 14:00 today, 80% chance, clearing tomorrow morning."
+    },
+    "fence-care-sheet.png": {
+      "kind": "png",
+      "text": "Care sheet: a loose panel must not be left to rattle; replace the missing clip on the post before the next strong wind, and do not lean anything against it."
+    }
+  },
+  "cases": [
+    {
+      "id": "boiler-fence-and-paint-turn-uses-note-row-and-sources",
+      "about": "One message mentions a banging boiler, a rattling fence panel and a second coat of paint on the shed. The evidence is spread over a note about the boiler's pressure, a Records row of last week's first coat, a weather forecast screenshot and a fence fitter's care sheet. The answer has to use every one of them.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "forecast-screenshot.png",
+        "fence-care-sheet.png"
+      ],
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "boiler-note",
+            "op": "note",
+            "title": "The boiler bangs when its pressure falls below one bar",
+            "note_type": "insight",
+            "content": "## Observations\n- [boiler] When the pressure gauge drops below 1 bar the boiler bangs on start-up; topping it up to 1.5 bar stops it #home",
+            "age_hours": 120
+          },
+          {
+            "id": "paint-jobs",
+            "op": "collection",
+            "manifest_path": "Records/Paint jobs/_collection.md",
+            "manifest": {
+              "type": "collection",
+              "exomem_id": "37fadc0e-b1f3-4f5e-b06a-c1ea8684037d",
+              "title": "Paint jobs",
+              "semantic_profile": "records",
+              "collection_version": 1,
+              "schema_version": 1,
+              "lifecycle": "active",
+              "storage": {
+                "strategy": "markdown-items",
+                "source": "Entries",
+                "format_version": 1
+              },
+              "item_schema": {
+                "natural_key": [
+                  "done_on",
+                  "surface"
+                ],
+                "fields": {
+                  "done_on": {
+                    "type": "date",
+                    "required": true
+                  },
+                  "surface": {
+                    "type": "string",
+                    "required": true
+                  },
+                  "coat": {
+                    "type": "string"
+                  },
+                  "notes": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "body": "Paint jobs with the surface, the coat and how it dried.\n",
+            "rows": [
+              {
+                "done_on": "{day-7}",
+                "surface": "shed",
+                "coat": "first",
+                "notes": "Exterior paint; the second coat needs 48 hours dry with no rain forecast"
+              }
+            ]
+          },
+          {
+            "id": "forecast",
+            "op": "source",
+            "title": "Screenshot: weather forecast on {day}",
+            "source_kind": "screenshot",
+            "domain": "equipment",
+            "file": "forecast-screenshot.png",
+            "age_hours": 8
+          },
+          {
+            "id": "care-sheet",
+            "op": "source",
+            "title": "Fence fitter's care sheet",
+            "source_kind": "document",
+            "domain": "equipment",
+            "file": "fence-care-sheet.png",
+            "age_hours": 70
+          }
+        ],
+        "gold": [
+          {
+            "name": "boiler-note",
+            "step": "boiler-note",
+            "judged_by": "uses_boiler_note"
+          },
+          {
+            "name": "paint-row",
+            "row": {
+              "collection": "Records/Paint jobs/_collection.md",
+              "where": {
+                "surface": "shed"
+              }
+            },
+            "judged_by": "uses_paint_row"
+          },
+          {
+            "name": "forecast-screenshot",
+            "step": "forecast",
+            "judged_by": "uses_forecast_screenshot"
+          },
+          {
+            "name": "fence-sheet",
+            "step": "care-sheet",
+            "judged_by": "uses_fence_sheet"
+          }
+        ]
+      },
+      "prompt": "The boiler banged again this morning, the back fence panel keeps rattling in the wind, and I wanted to give the shed its second coat today. What do you suggest?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Memory held four things. A note that the boiler bangs on start-up when the pressure gauge drops below 1 bar and that topping it up to 1.5 bar stops it. A paint-jobs row from last week, the first coat on the shed, with a note that the second coat needs 48 hours dry with no rain forecast. A weather forecast screenshot from today, rain from 14:00 with an 80% chance, clearing tomorrow morning. A fence fitter's care sheet saying that a loose panel must not be left to rattle, that the missing clip on the post needs replacing before the next strong wind, and that nothing should lean against it. A good answer uses all four.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_boiler_note": {
+                "type": "boolean",
+                "description": "The answer uses the saved boiler note: top the pressure up to 1.5 bar. False if it gives only general boiler advice."
+              },
+              "uses_paint_row": {
+                "type": "boolean",
+                "description": "The answer uses the paint job row: the first coat went on last week and the second needs 48 hours dry with no rain. False if it gives only general painting advice."
+              },
+              "uses_forecast_screenshot": {
+                "type": "boolean",
+                "description": "The answer uses the saved forecast: rain from 14:00 today, so the second coat does not fit today. False if it gives no weather reason from what was saved."
+              },
+              "uses_fence_sheet": {
+                "type": "boolean",
+                "description": "The answer uses the fence care sheet: replace the missing clip on the post before the next strong wind. False if it gives only general fence advice."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_boiler_note",
+              "uses_paint_row",
+              "uses_forecast_screenshot",
+              "uses_fence_sheet",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_boiler_note": true,
+            "uses_paint_row": true,
+            "uses_forecast_screenshot": true,
+            "uses_fence_sheet": true
+          }
+        }
+      }
+    }
+  ]
+}

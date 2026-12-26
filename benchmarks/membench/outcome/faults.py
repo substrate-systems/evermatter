@@ -20,6 +20,7 @@ nothing until the same command runs again with room.
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 from collections import defaultdict
@@ -127,6 +128,40 @@ def init_faults(init: dict, *, model: str, exomem: bool) -> list[str]:
         if servers.get("exomem") != "connected":
             faults.append(f"the Exomem MCP server was {servers.get('exomem')!r}, not 'connected'")
     return faults
+
+
+#: The assistant-event ``error`` kinds the Claude Code CLI documents that mean the turn was not served, and whose
+#: cause each is: the provider's (``infrastructure``) or the run's own account with no usage left (``quota``).
+#: The other kinds (authentication, an invalid request, ``unknown``) are the run's own set-up or unexplained.
+SERVICE_ERRORS = {"server_error": "infrastructure", "rate_limit": "quota", "billing_error": "quota"}
+#: The fault classes of a turn that the model provider did not serve.
+UNSERVED = frozenset(SERVICE_ERRORS.values())
+
+
+def service_fault(stdout: str) -> tuple[str, str] | None:
+    """The fault class and error kind of a turn that was not served, from structured events only; None for any other.
+
+    An ``assistant`` event whose ``error`` is a ``SERVICE_ERRORS`` kind, or a ``rate_limit_event`` whose
+    ``rate_limit_info`` status is ``rejected``. The CLI emits ``error`` beside ``message``; the nested shape counts too.
+    """
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        info = event.get("rate_limit_info") if event.get("type") == "rate_limit_event" else None
+        if isinstance(info, dict) and info.get("status") == "rejected":
+            return SERVICE_ERRORS["rate_limit"], "rate_limit"
+        if event.get("type") == "assistant":
+            message = event.get("message")
+            kind = event.get("error") or (
+                message.get("error") if isinstance(message, dict) else None
+            )
+            if kind in SERVICE_ERRORS:
+                return SERVICE_ERRORS[kind], kind
+    return None
 
 
 def with_retries(

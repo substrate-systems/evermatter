@@ -140,7 +140,7 @@ def _refresh(tx: Connection, root: Path, basis: scope_sets.Basis, paths: list[st
         batch = paths[start:start + read.KEYS_PER_QUERY]
         chunk = json.dumps(batch)
         # Read classes and their generations together at the scope pass's snapshot.
-        with sensitivity_lineage.reading(tx, batch if basis.policy.class_scope_ids else None):
+        with sensitivity_lineage.reading(tx, root, batch if basis.policy.class_scope_ids else None):
             for path, sha256, simple, subject, body in tx.execute(_PAGES, (chunk, page_admission.FACTS_VERSION)).fetchall():
                 found.add(path)
                 if simple:

@@ -30,6 +30,7 @@ from . import (
 from .vocabulary.registry import PUBLIC_INSTANCE
 
 if TYPE_CHECKING:
+    from .governance.egress import StoredValuesByView
     from .note_types import Basis
 
 MAX_PLAN_BYTES = 16 * 1024
@@ -282,8 +283,34 @@ class FilterPlan:
         default=None, compare=False, repr=False
     )
 
+    #: Set for a restricted caller (`egress.stored_values_by_view`): gives a stored value with the references marked
+    #: that this caller gets no answer for. A comparison then reads the marked value, never the stored one.
+    by_view: StoredValuesByView | None = dataclasses.field(
+        default=None, compare=False, repr=False
+    )
+
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
+
+    def with_view(self, by_view: StoredValuesByView) -> FilterPlan:
+        """The plan as a restricted caller's: its operands are marked too, since an index compares them with stored text."""
+        def read(operand: Any) -> Any:
+            if isinstance(operand, tuple):
+                return tuple(read(item) for item in operand)
+            if isinstance(operand, TypedScalar) and isinstance(operand.value, str):
+                return dataclasses.replace(operand, value=by_view([operand.value])[0])
+            return operand
+
+        def visit(node: FilterNode) -> FilterNode:
+            if isinstance(node, Predicate):
+                if node.field.name in _MEMBERSHIP_FIELDS:
+                    return node
+                return dataclasses.replace(node, operators=tuple((op, read(operand)) for op, operand in node.operators))
+            if isinstance(node, Not):
+                return Not(visit(node.child))
+            return dataclasses.replace(node, children=tuple(visit(child) for child in node.children))
+
+        return dataclasses.replace(self, root=None if self.root is None else visit(self.root), by_view=by_view)
 
     def with_dimensions(
         self, source: DimensionSource, *, index_expressions: Mapping[str, FilterNode] | None = None,
@@ -458,7 +485,8 @@ def evaluate_filter(
         page = _as_caller_sees(page, plan.position_withheld)
     return (
         _evaluate_node(
-            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions
+            plan.root, page=page, unit=unit, instance=plan.unit_instance, dimensions=plan.dimensions,
+            by_view=plan.by_view,
         )
         is True
     )
@@ -752,7 +780,7 @@ class IndexCandidateAlgebra:
     narrow via page / NOT / unsupported predicates), or ``unsupported`` when no
     positive complete seed exists and recall must fall back to the ordinary
     keyword path.  A ``complete`` result may carry an empty seed set: two exact
-    positive equals that intersect to nothing prove ``definitely_empty`` without
+    positive kind equals that intersect to nothing prove ``definitely_empty`` without
     a scope walk.
     """
 
@@ -793,7 +821,7 @@ def plan_index_candidates(plan: FilterPlan) -> IndexCandidateAlgebra:
 
     Exact positive ``unit.category`` / ``unit.kind`` ``$eq`` and ``$in`` provide
     complete seed clauses.  AND takes the Cartesian product of the branch clauses
-    and intersects each shared axis, leaving page / NOT / unsupported predicates
+    and intersects each shared kind axis, leaving page / NOT / unsupported predicates
     for canonical post-evaluation; OR is complete only when every branch carries
     a complete seed and unions the branch clauses.  A top-level NOT, a page-only
     expression, and an empty plan are unsupported.
@@ -839,7 +867,8 @@ def _analyze_index_node(node: FilterNode | None) -> _Seed:
             if clauses is None:
                 clauses = child_seed.clauses
             else:
-                clauses = _merge_clause_sets(clauses, child_seed.clauses)
+                clauses, wider = _merge_clause_sets(clauses, child_seed.clauses)
+                post = post or wider
         # Keep ``has_seed`` even when contradiction dropped every clause.
         return _Seed(clauses or (), has_seed, post)
     if isinstance(node, AnyOf):
@@ -880,7 +909,11 @@ def _predicate_seed(predicate: Predicate) -> _Seed:
             # $ne / $contains / $exists on the seed field post-evaluate.
             extra = True
             continue
-        positive = values if positive is None else (positive & values)
+        if field == "unit.category":
+            positive, chose = _category_axis(positive, values)
+            extra = extra or chose
+        else:
+            positive = values if positive is None else (positive & values)
     if positive is None:
         return _SEEDLESS
     if field == "unit.category":
@@ -893,25 +926,44 @@ def _predicate_seed(predicate: Predicate) -> _Seed:
 def _merge_clause_sets(
     left: tuple[IndexCandidateClause, ...],
     right: tuple[IndexCandidateClause, ...],
-) -> tuple[IndexCandidateClause, ...]:
+) -> tuple[tuple[IndexCandidateClause, ...], bool]:
+    """The product of two clause sets, and whether any merged clause proposes more units than match."""
     merged: list[IndexCandidateClause] = []
+    wider = False
     for first in left:
         for second in right:
-            clause = _merge_clause(first, second)
+            clause, chose = _merge_clause(first, second)
+            wider = wider or chose
             if clause is not None:
                 merged.append(clause)
-    return _dedupe_clauses(merged)
+    return _dedupe_clauses(merged), wider
 
 
 def _merge_clause(
     left: IndexCandidateClause, right: IndexCandidateClause
-) -> IndexCandidateClause | None:
-    category, category_empty = _merge_axis(left.category_seeds, right.category_seeds)
+) -> tuple[IndexCandidateClause | None, bool]:
+    category, chose = _category_axis(left.category_seeds, right.category_seeds)
     kind, kind_empty = _merge_axis(left.kind_seeds, right.kind_seeds)
-    if category_empty or kind_empty:
+    if kind_empty:
         # A dropped clause is a proven per-clause contradiction.
-        return None
-    return IndexCandidateClause(category, kind)
+        return None, False
+    return IndexCandidateClause(category, kind), chose
+
+
+def _category_axis(
+    left: frozenset[str] | None, right: frozenset[str] | None
+) -> tuple[frozenset[str] | None, bool]:
+    """Two category tests on one unit, as a candidate seed, and whether the exact check must narrow it.
+
+    A unit holds several categories, so `category = a AND category = b` matches a unit filed under both, and
+    disjoint sets are no contradiction (OpenSpec type-units-with-several-categories D5). A matching unit holds a
+    category of each set, so either set proposes every match: the narrower set is exact, else the smaller one.
+    """
+    if left is None or right is None:
+        return (right if left is None else left), False
+    if left <= right or right <= left:
+        return (left if left <= right else right), False
+    return min((left, right), key=lambda axis: (len(axis), sorted(axis))), True
 
 
 def _merge_axis(
@@ -1021,6 +1073,11 @@ INDEX_UNIT_LIST_AXES: Final = frozenset({"unit.tags"})
 #: The unit axis compared as a real date.
 INDEX_UNIT_DATE_AXES: Final = frozenset({"unit.check_by"})
 
+#: The axes whose columns hold text that can name a page.
+_INDEX_TEXT_AXES: Final = (
+    INDEX_PAGE_SCALAR_AXES | INDEX_PAGE_LIST_AXES | INDEX_UNIT_SCALAR_AXES | INDEX_UNIT_LIST_AXES
+)
+
 #: Unit axes `unit_view` always names, so `$exists` on them is a constant. The
 #: view sets `context` even when it is None — absence is not the same as a null
 #: value, and only `verdict` and `check_by` are omitted when absent.
@@ -1047,11 +1104,12 @@ class AxisTest:
     but not as a comparable string", and ``range`` bounds the day column (open
     on both ends it means "carries a real date"). ``lower_op`` / ``upper_op``
     carry the strictness, because a day-scoped bound compares whole days and
-    `$gt` on a day is genuinely `>`, not `>=`.
+    `$gt` on a day is genuinely `>`, not `>=`. ``may_name`` tests that a text
+    has a character that every page reference needs (`_or_may_name`).
     """
 
     axis: str
-    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish"]
+    op: Literal["eq", "ne", "in", "all", "contains", "exists", "range", "nullish", "may_name"]
     values: tuple[str | float, ...] = ()
     present: bool = True
     lower: str | float | None = None
@@ -1214,6 +1272,8 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
     expr, exact, _reasons = _eligibility_expr(projected.root, issues, hidden)
     if issues.fields:
         return EligibilityPlan("unsupported", tuple(sorted(set(issues.fields))))
+    if plan.by_view is not None:
+        expr, exact = _or_may_name(projected.root, expr), False
     return EligibilityPlan(
         "resolvable",
         (),
@@ -1222,6 +1282,29 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
         has_unit_axis=plan.has_unit_predicate,
         inexpressible=tuple(dict.fromkeys(issues.shapes)),
     )
+
+
+def _or_may_name(root: FilterNode | None, expr: EligibilityExpr) -> EligibilityExpr:
+    """`expr`, or a text in a field of the plan that can name a page.
+
+    The columns hold the stored text, and a restricted caller's comparison reads the marked one. The two differ only
+    in a text that names a page, so such a row is always proposed and the evaluator decides it.
+    """
+    if isinstance(expr, EligibilityConst):
+        return expr
+    axes: dict[str, None] = {}
+
+    def visit(node: FilterNode) -> None:
+        if isinstance(node, Predicate):
+            if node.field.name in _INDEX_TEXT_AXES:
+                axes[node.field.name] = None
+        else:
+            for child in (node.child,) if isinstance(node, Not) else node.children:
+                visit(child)
+
+    if root is not None:
+        visit(root)
+    return _fold_any([expr, *(AxisTest(axis, "may_name") for axis in axes)])
 
 
 #: Why one predicate could not be described exactly. Carried out of the walk so
@@ -1618,6 +1701,12 @@ def page_view(page: Any, type_basis: Basis) -> dict[str, Any]:
     ):
         if source_key in frontmatter:
             out[target_key] = frontmatter[source_key]
+    from . import vault_skills
+
+    # The catalogue's type column derives from this view, so a type filter finds a skill page by its implied type
+    # in the index query too; a skill page that declares a type keeps it.
+    if implied := vault_skills.implied_type(rel_path, frontmatter):
+        out["type"] = implied
     # An explicit null or empty declaration still satisfies the existence operator.
     if "project" in frontmatter or "projects" in frontmatter:
         out["project"] = sorted(project_membership.all_projects(frontmatter))
@@ -1695,6 +1784,7 @@ def unit_view(unit: Any, *, instance: str | None = None) -> dict[str, Any]:
         "context": unit.context,
         "form": unit.form,
         "instance": instance,
+        **category_facts(unit),
         **membership_facts(unit),
     }
     verdict = getattr(unit, "verdict", None)
@@ -1709,6 +1799,22 @@ def unit_view(unit: Any, *, instance: str | None = None) -> dict[str, Any]:
         # acquiring an invented day.
         view["check_by"] = parsed.value if parsed is not None else check_by
     return view
+
+
+#: The view keys that hold every category of a unit with several, beside the axis that reads them (D5).
+# nosemgrep: ep-word-set -- the closed filter fields this module defines, not a customer vocabulary
+_CATEGORY_SETS: Final = {"unit.category": "categories", "unit.category_key": "category_keys"}
+
+
+def category_facts(unit: Any) -> dict[str, Any]:
+    """Every category of a unit with several, resolved and authored, primary first; nothing for one.
+
+    `unit.category` and `unit.category_key` predicates read these lists when present, and the scalar otherwise.
+    """
+    resolved = tuple(getattr(unit, "resolved_categories", ()) or ())
+    if len(resolved) < 2:
+        return {}
+    return {"categories": list(resolved), "category_keys": list(unit.category_keys)}
 
 
 def membership_facts(unit: Any, *, occurrence: str | None = None) -> dict[str, Any]:
@@ -2485,6 +2591,7 @@ def _evaluate_node(
     unit: Mapping[str, Any] | None,
     instance: str,
     dimensions: DimensionSource | None,
+    by_view: StoredValuesByView | None = None,
 ) -> bool | None:
     if isinstance(node, Predicate):
         if node.field.namespace == "unit" and unit is None:
@@ -2508,10 +2615,16 @@ def _evaluate_node(
                 elif matched == (operator == "$ne"):
                     return False
             return result
+        if by_view is not None:
+            runtime = (by_view([runtime])[0] if node.field.pointer is None
+                       else by_view.frontmatter(node.field.pointer[0], runtime))
+        several = unit.get(_CATEGORY_SETS.get(node.field.name, ""), ()) if unit is not None else ()
+        if len(several) > 1:
+            return all(_any_category(node.field, several, unit, instance, op, arg) for op, arg in node.operators)
         return all(_evaluate_operator(node.field, runtime, op, arg) for op, arg in node.operators)
     if isinstance(node, AllOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if False in values:
@@ -2519,16 +2632,32 @@ def _evaluate_node(
         return None if None in values else True
     if isinstance(node, AnyOf):
         values = [
-            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions)
+            _evaluate_node(child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view)
             for child in node.children
         ]
         if True in values:
             return True
         return None if None in values else False
     value = _evaluate_node(
-        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions
+        node.child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view
     )
     return None if value is None else not value
+
+
+def _any_category(
+    field: FieldReference, values: Sequence[Any], unit: Mapping[str, Any], instance: str,
+    operator: str, operand: Any,
+) -> bool:
+    """One operator over every category of a unit (D5): `$ne` holds when no category equals the operand, every
+    other operator when some category passes it. `$exists` reads the axis, which a unit always names."""
+    if operator == "$exists":
+        return _evaluate_operator(field, values[0], operator, operand)
+    each = (
+        FOREIGN_ENTRY if field.name in ENTRY_AXES and foreign_entry(field.name, value, unit, instance) else value
+        for value in values
+    )
+    test = all if operator == "$ne" else any
+    return test(_evaluate_operator(field, value, operator, operand) for value in each)
 
 
 def _resolve_runtime_field(

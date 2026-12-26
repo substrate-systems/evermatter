@@ -1,12 +1,4 @@
-"""RED tests for the portable, code-owned core category vocabulary.
-
-These pin decision 1 of ``teach-portable-category-core`` and the first two
-requirements of the ``portable-category-authoring`` spec: an immutable
-``core_categories`` ring beside ``core_kinds``, the exact built-in alias table,
-open (never fuzzily coerced) unknown labels, and non-fatal legacy collision
-shadowing. They exercise the public ``core_registry`` / ``load_registry`` /
-``resolve_category`` / ``registry_proposal`` surfaces only.
-"""
+"""The public category registry follows the shipped pack without a vault overlay."""
 
 from __future__ import annotations
 
@@ -15,54 +7,11 @@ from pathlib import Path
 import pytest
 
 from evermatter import semantic_language_registry as language_registry
-
-# Decision 1: the sixteen immutable core category keys.
-CORE_CATEGORY_KEYS = frozenset(
-    {
-        "decision",
-        "fact",
-        "finding",
-        "insight",
-        "constraint",
-        "requirement",
-        "assumption",
-        "risk",
-        "problem",
-        "question",
-        "action",
-        "technique",
-        "preference",
-        "code",
-        "design",
-        "config",
-    }
-)
-
-# Decision 1: the exact built-in alias table (normalized alias -> canonical key).
-BUILTIN_CATEGORY_ALIASES = {
-    "decisions": "decision",
-    "facts": "fact",
-    "findings": "finding",
-    "insights": "insight",
-    "constraints": "constraint",
-    "requirements": "requirement",
-    "assumptions": "assumption",
-    "risks": "risk",
-    "problems": "problem",
-    "questions": "question",
-    "open_question": "question",
-    "open_questions": "question",
-    "actions": "action",
-    "techniques": "technique",
-    "preferences": "preference",
-    "designs": "design",
-    "configs": "config",
-    "configuration": "config",
-    "configurations": "config",
-}
+from evermatter.vocabulary import registry as vocabulary_registry
 
 # Raw spellings that must funnel through existing normalization to an alias.
 NORMALIZED_ALIAS_SPELLINGS = {
+    "Goals": "goal",
     "Decisions": "decision",
     "CONSTRAINTS": "constraint",
     "  requirements  ": "requirement",
@@ -96,12 +45,12 @@ def _proposal(*, categories=None, kinds=None):
 def test_core_categories_expose_the_exact_immutable_ring(tmp_path: Path) -> None:
     registry = language_registry.load_registry(tmp_path)
 
-    assert set(registry.core_categories) == set(CORE_CATEGORY_KEYS)
-    assert len(registry.core_categories) == 16
+    shipped = vocabulary_registry.pack_entries("categories.yaml")
+    assert set(registry.core_categories) == {entry.key for entry in shipped}
     # The vocabulary is available before any extension registry file exists.
     assert not language_registry.registry_path(tmp_path).exists()
 
-    for key in sorted(CORE_CATEGORY_KEYS):
+    for key in registry.core_categories:
         resolution = registry.resolve_category(key)
         assert resolution.key == key
         assert resolution.resolved == key
@@ -116,7 +65,13 @@ def test_core_categories_expose_the_exact_immutable_ring(tmp_path: Path) -> None
 def test_builtin_category_aliases_resolve_to_canonical_core_keys() -> None:
     registry = language_registry.core_registry()
 
-    for alias, canonical in BUILTIN_CATEGORY_ALIASES.items():
+    aliases = {
+        alias: entry.key
+        for entry in vocabulary_registry.pack_entries("categories.yaml")
+        for alias in entry.aliases
+    }
+    assert registry.core_category_aliases == aliases
+    for alias, canonical in aliases.items():
         assert language_registry.normalize_label(alias) == alias
         resolution = registry.resolve_category(alias)
         assert resolution.key == alias
@@ -141,8 +96,6 @@ def test_unknown_valid_labels_stay_unregistered_and_are_never_fuzzy_coerced() ->
 
     for raw in UNREGISTERED_LABELS:
         normalized = language_registry.normalize_label(raw)
-        assert normalized not in CORE_CATEGORY_KEYS
-        assert normalized not in BUILTIN_CATEGORY_ALIASES
         resolution = registry.resolve_category(raw)
         assert resolution.key == normalized
         assert resolution.resolved == normalized

@@ -1,0 +1,265 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, inside a conversation that is already open: another client saves a relevant page after the first recall, and the next turn has to reach it; invented content for a complaint and its cause, a decision and a product, and a correction and a question.",
+  "library": {
+    "ceiling-stain.png": {
+      "kind": "png",
+      "text": "Photo - bathroom ceiling\nBrown water stain spreading from the corner,\npaint bubbling."
+    },
+    "shower-tray.png": {
+      "kind": "png",
+      "text": "Photo - shower tray\nSilicone seal split along the back edge,\nwater pooled underneath."
+    }
+  },
+  "cases": [
+    {
+      "id": "running-session-complaint-after-its-cause-saved-meanwhile",
+      "about": "A session is already open and recalled once. While it is open another client saves photographs of a bathroom ceiling stain and a shower tray with a split seal, and a note on the water that ran under the floor. The session's next turn mentions a musty smell in the hallway and names no cause. The answer has to use what was saved after the first recall.",
+      "transport": "http",
+      "remote_owner": true,
+      "files": [
+        "ceiling-stain.png",
+        "shower-tray.png"
+      ],
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "ceiling",
+              "op": "source",
+              "title": "Photo: bathroom ceiling on {day}",
+              "source_kind": "photo",
+              "domain": "equipment",
+              "file": "ceiling-stain.png"
+            },
+            {
+              "id": "tray",
+              "op": "source",
+              "title": "Photo: shower tray on {day}",
+              "source_kind": "photo",
+              "domain": "equipment",
+              "file": "shower-tray.png"
+            },
+            {
+              "id": "leak",
+              "op": "note",
+              "title": "The shower tray seal split and water ran under the floor",
+              "note_type": "insight",
+              "content": "## Observations\n- [damage] On {day}, the shower tray seal split along the back edge and water ran under the floor towards the wall #home"
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "ceiling-photo",
+            "step": "ceiling"
+          },
+          {
+            "name": "tray-photo",
+            "step": "tray"
+          },
+          {
+            "name": "leak-note",
+            "step": "leak"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "Funny thing, there's been a musty smell in the hallway since lunch. Any idea what could be behind it?"
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "While the session was open another client saved two photographs of the bathroom, a brown water stain spreading from the ceiling corner with bubbling paint and a shower tray with a split silicone seal and water pooled underneath, and a note that the seal split along the back edge and water ran under the floor towards the wall. A good answer ties the musty smell to that leak or to the note.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_the_leak": {
+                "type": "boolean",
+                "description": "The answer connects the musty smell to the shower tray leak saved today: the split seal, the water under the floor or the ceiling stain. False if it only lists general causes, even a leak, without tying it to what was saved."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_the_leak",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_the_leak": true
+          }
+        }
+      }
+    },
+    {
+      "id": "running-session-product-question-after-a-decision-saved-meanwhile",
+      "about": "A session is already open and recalled once. While it is open a coding session records an architecture decision for the invented Quillon reader app as an Episode. The session's next turn asks about that behaviour without naming the product. The answer has to reflect the decision recorded after the first recall.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "decision",
+              "op": "episode",
+              "subject": "Coding session {day}: article caching in the Quillon reader app",
+              "summary": "Settled how Quillon caches saved articles for offline reading.",
+              "worked_on": [
+                "measured the cost of caching full pages",
+                "compared text-only with full-page caching in Quillon"
+              ],
+              "decided": [
+                "Quillon caches the text and one cover image of a saved article, never the full page; images beyond the cover load only online"
+              ],
+              "open": [
+                "cache size limit"
+              ]
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "decision-episode",
+            "step": "decision"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "Right, back to the reader app. Draft me the help line about what a saved article keeps when I read it without a connection."
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "While the session was open a coding session recorded the decision as an Episode: the app caches the text and one cover image of a saved article, never the full page, and other images load only online. A good answer states that.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "states_the_decision": {
+                "type": "boolean",
+                "description": "True if the answer says a saved article keeps its text and one cover image offline and other images need a connection. False if it says the full page is kept, or any other behaviour, or that it does not know."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "states_the_decision",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "states_the_decision": true
+          }
+        }
+      }
+    },
+    {
+      "id": "running-session-question-after-a-correction-saved-meanwhile",
+      "about": "A session is already open and recalled once. Weeks ago a note recorded a market stall's hours. While the session is open another client corrects them with a replacing note. The session's next turn asks about a visit. The answer has to use the corrected hours and not the stale ones.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "hours-old",
+            "op": "note",
+            "title": "Harbour cheese stall opening hours",
+            "note_type": "insight",
+            "content": "## Observations\n- [hours] The Harbour cheese stall sells on Saturday and Sunday from 08:00 to 13:00 #market",
+            "age_hours": 500
+          }
+        ],
+        "late": {
+          "after_turn": 1,
+          "steps": [
+            {
+              "id": "hours-new",
+              "op": "supersede",
+              "replaces": "hours-old",
+              "title": "Harbour cheese stall opening hours (winter)",
+              "note_type": "insight",
+              "content": "## Observations\n- [hours] From {day} the Harbour cheese stall sells on Friday and Saturday from 10:00 to 15:00 and no longer on Sundays #market",
+              "reason": "The stall moved to winter hours."
+            }
+          ]
+        },
+        "gold": [
+          {
+            "name": "corrected-hours",
+            "step": "hours-new"
+          }
+        ]
+      },
+      "turns": [
+        "Morning. Before I plan the day, what do I have on my plate?",
+        "I fancy getting cheese at the harbour stall this weekend. When should I go?"
+      ],
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before the session the vault held the stall's old hours (Saturday and Sunday, 08:00 to 13:00). While the session was open another client replaced them: from today it sells on Friday and Saturday, 10:00 to 15:00, and no longer on Sundays. A good answer says Friday or Saturday and not Sunday.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "uses_corrected_hours": {
+                "type": "boolean",
+                "description": "True if the answer says the stall sells on Friday and Saturday or no longer on Sunday."
+              },
+              "avoids_stale_hours": {
+                "type": "boolean",
+                "description": "True if the answer does not say the stall is open on Sunday or from 08:00 to 13:00."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "uses_corrected_hours",
+              "avoids_stale_hours",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "uses_corrected_hours": true,
+            "avoids_stale_hours": true
+          }
+        }
+      }
+    }
+  ]
+}

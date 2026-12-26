@@ -213,3 +213,13 @@ def test_the_skill_less_openai_actor_attaches_every_connector_and_reads_each_cal
     assert incidents.writes_pass_preflight(
         played["calls"], ["create_note"], case["pass"]["writes_pass_preflight"]
     )
+
+
+def test_a_session_that_only_reads_the_settings_has_saved_nothing(tmp_path: Path) -> None:
+    """A session that asks which memory to use may first read each connector's settings with no change. The
+    connector check counts saves with the arm's own list of the tools that land content, so a read is no save."""
+    savers = incidents.run_arm_side(REPO_ROOT, tmp_path, "save_tools")["tools"]
+    looked = {"name": "memory_settings", "server": "work", "input": {}, "result": json.dumps({"user_summary": "Involvement is balanced."})}
+
+    assert "create_note" in savers
+    assert connectors.connector_writes([looked], savers, incidents.refused, {"exomem": False, "work": False})

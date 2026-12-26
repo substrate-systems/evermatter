@@ -45,6 +45,7 @@ Task 4.8 evidence: consecutive nightlies [41438992219](https://github.com/Artexi
 Per-step progress accounts for preparation, startup, fixture loading and quiescence, timeability checks, cases, and cleanup.
 Each run completes 174 cases and 1,044 samples; both summaries report no failures and `state: passed`.
 Regression allowances were still unset then; task 4.7 sets them.
+The workflow was removed on 2026-12-24. The comparison now runs by hand only.
 
 Task 4.7 evidence: run [42300881194](https://github.com/Artexis10/exomem/actions/runs/42300881194) dispatched the workflow on `v0.162.0`, so head and base were the same commit.
 It reported no failures and `state: passed`, with 24 cases per gating group.

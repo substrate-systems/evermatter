@@ -44,15 +44,15 @@ def test_note_writes_caller_h1_verbatim_no_duplicate(vault: Path) -> None:
     assert body.lstrip().startswith("# A note about retrieval pipelines")
 
 
-def test_a_project_partitioned_type_refuses_a_projects_list_without_project(vault: Path) -> None:
-    """The type files by the one `project`; a `projects` list never stands in for it."""
+def test_a_project_partitioned_type_refuses_a_projects_list_that_names_no_single_project(vault: Path) -> None:
+    """The type files by the one `project`; a `projects` list stands in for it only when it names exactly one."""
     with pytest.raises(note_module.NoteError) as refused:
         note_module.note(
             vault,
             content="## Findings\n\nThe bench run held its temperature.\n",
             note_type="research-note",
             title="Bench run",
-            projects=["project-alpha"],
+            projects=["project-alpha", "project-beta"],
             status="draft",
             today=TODAY,
         )

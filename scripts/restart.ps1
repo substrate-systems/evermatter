@@ -81,7 +81,15 @@ function Invoke-DoctorGate {
     $vault = Get-DotenvValue "EVERMATTER_VAULT_PATH"
     if ($vault) { $args += @("--vault", $vault) }
     Write-Host "Preflight: evermatter doctor --profile $Profile..."
-    & $VenvPy @args
+    # The doctor reads the .env of the service's own folder when this script starts there, also for a second service. The
+    # setting goes back afterwards: a script that runs in an open session shares that session's environment.
+    $folderBefore = $env:EVERMATTER_FOLDER_ENV
+    $env:EVERMATTER_FOLDER_ENV = $RepoRoot
+    try {
+        & $VenvPy @args
+    } finally {
+        $env:EVERMATTER_FOLDER_ENV = $folderBefore
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Doctor preflight failed for profile '$Profile'. Install the missing extras (for example: uv sync --frozen --extra embeddings) before restarting."
     }

@@ -48,6 +48,8 @@ from . import (
     capture_metadata,
     diarizer_sidecar,
     language_runs,
+    media_open,
+    page_text,
     runtime_resources,
     speech_tracks,
 )
@@ -62,6 +64,7 @@ from .asr_facts import (
     AsrFacts,
 )
 from .capture_metadata import CaptureFacts
+from .env_compat import no_dotenv_autoload
 from .media_types import (
     DOC_READERS as _DOC_READERS,
 )
@@ -74,11 +77,20 @@ from .media_types import (
 from .media_types import (
     media_type_for as _registry_media_type_for,
 )
-from .ocr_facts import OcrFacts, OcrWords
+from .ocr_facts import (
+    LARGER_LIMIT,
+    LIMIT,
+    PAGE_NOTICE,
+    OcrFacts,
+    OcrWords,
+    incomplete_engine,
+    with_incomplete_notice,
+    without_notices,
+)
 from .speech_tracks import Track
 
 if TYPE_CHECKING:
-    from .ocr_models import OcrReading
+    from .ocr_models import OcrReading, ReadingStart
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +124,10 @@ WHISPER_MODEL = os.environ.get("EVERMATTER_WHISPER_MODEL", "large-v3")
 #: What `## Extracted text` holds when an extraction found no text at all.
 NO_TEXT_DETECTED = "(no text detected)"
 
+#: What a transcript holds, at its time, for detected speech that the speech engine gave no sure text for.
+#: It is one segment like any other, so every reader of timed lines takes it.
+UNREAD_SPEECH = "(part not transcribed)"
+
 
 @dataclass
 class ExtractResult:
@@ -139,6 +155,9 @@ class ExtractResult:
     # True when the speech engine heard no speech at all: there was nothing to label, so the missing
     # `+diarized` marker does not say that diarization is unavailable.
     no_speech: bool = False
+    # Why speaker labels that were asked for are missing from `text`, such as the diarizer's own error.
+    # None when the text carries them, when none were asked for and when no speech was heard.
+    diarization_error: str | None = None
 
     @property
     def sidecar_text(self) -> str:
@@ -146,9 +165,13 @@ class ExtractResult:
 
         An empty extraction takes a placeholder, so that it is not read as unfinished. When OCR read
         words and every one fell under the floor, the section that holds them is the record, and the
-        text stays empty.
+        text stays empty. An incomplete reading of a picture opens with the sentence that says so.
         """
         text = self.text.strip()
+        if self.ocr is not None and self.ocr.incomplete:
+            from . import ocr_models
+
+            return with_incomplete_notice(text, self.ocr.incomplete, listed=ocr_models.reads_with_a_list())
         if text or (self.ocr is not None and self.ocr.low_confidence_text):
             return text
         return NO_TEXT_DETECTED
@@ -161,6 +184,20 @@ class ExtractionUnavailable(Exception):
     def missing_module(self) -> str | None:
         """The top-level module whose import failed anywhere in the cause chain, else None."""
         return _missing_module(self)
+
+
+class ModelNameRefused(ExtractionUnavailable):
+    """The working directory holds an entry with the speech model's name, so no engine got it."""
+
+
+def _require_hub_name(model_name: str) -> str:
+    """`model_cache.require_hub_name`, with a refusal that a media job reports as unavailable."""
+    from . import model_cache
+
+    try:
+        return model_cache.require_hub_name(model_name)
+    except model_cache.ModelNameShadowed as refusal:
+        raise ModelNameRefused(str(refusal)) from refusal
 
 
 class UnsupportedLanguage(Exception):
@@ -196,6 +233,10 @@ class TimestampRenderingUnavailable(Exception):
     """ASR succeeded but the required canonical timestamp rendering did not."""
 
 
+class DiarizationUnavailable(Exception):
+    """The diarizer gave no speaker turns; the message says why, for the job that asked for labels."""
+
+
 class MediaMemoryExhausted(MemoryError):
     """A native engine could not allocate memory, such as under the media child's limit."""
 
@@ -216,6 +257,8 @@ class EngineDisabled(Exception):
 class _ResolvedSpeakerLabels:
     labels: dict[str, str]
     profile_matched: bool
+    #: Why no cluster could be compared with the enrolled profiles; None when the comparison ran.
+    unavailable: str | None = None
 
 
 # ---------------- public API ----------------
@@ -250,6 +293,7 @@ def extract_text(
     diarize: bool | None = None,
     tracks: object = None,
     scene_frame: bool = False,
+    reading_start: ReadingStart | None = None,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -269,6 +313,9 @@ def extract_text(
     single_voice}` (`speech_tracks.declaration`). Without it, published fields that the speech
     data maps to a microphone decide; the shipped data maps none, so the file is read as one mix
     from its first audio stream.
+
+    `reading_start` says how the OCR of a picture or a PDF starts and how much time it has
+    (`ocr_models.ReadingStart`). A file that no pass could read within its limits raises `ocr_models.OcrStopped`.
     """
     p = Path(path)
     mt = media_type or media_type_for(p)
@@ -286,12 +333,13 @@ def extract_text(
         if mt == "video":
             result.capture = capture_metadata.read(p, mt)
         return result
+    reading = {} if reading_start is None else {"start": reading_start}
     if mt == "image":
-        result = _ocr_image(p, scene_frame=scene_frame)
+        result = _ocr_image(p, scene_frame=scene_frame, **reading)
         result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "pdf":
-        return _extract_pdf(p)
+        return _extract_pdf(p, **reading)
     # The registry names each document kind's library; each one has its own code here.
     match _DOC_READERS.get(mt):
         case "markitdown":
@@ -412,6 +460,7 @@ def _get_whisper():
         with _WHISPER_LOCK:
             if _WHISPER is not None:
                 return _WHISPER
+            _require_hub_name(WHISPER_MODEL)
             selection = asr_runtime.select_asr_runtime()
             _ensure_cuda_dll_path()
             try:
@@ -427,7 +476,7 @@ def _get_whisper():
 
             def load(chosen: asr_runtime.ASRSelection):
                 return WhisperModel(
-                    WHISPER_MODEL,
+                    _require_hub_name(WHISPER_MODEL),
                     device=chosen.device,
                     compute_type=chosen.compute_type,
                     cpu_threads=runtime_resources.resolve_policy().cpu_threads,
@@ -462,9 +511,6 @@ def asr_prewarm_enabled() -> bool:
     override = os.environ.get("EVERMATTER_ASR_PREWARM")
     if override is not None:
         return _env_flag("EVERMATTER_ASR_PREWARM")
-    legacy_enable = os.environ.get("EVERMATTER_ENABLE_ASR_PREWARM")
-    if legacy_enable is not None:
-        return _env_flag("EVERMATTER_ENABLE_ASR_PREWARM")
     return False
 
 
@@ -592,6 +638,65 @@ def _primed(segments: Iterable):
     return itertools.chain((first,), iterator)
 
 
+def _resuming_pipeline(model, max_passes: int):
+    """faster-whisper's batched pipeline, which also reads on where the model asks for it.
+
+    The model ends a window in two ways. It closes the window, which says that no speech follows, or it
+    leaves the window open, which asks for another read from its last finished line. The library's
+    sequential decoder does that read; its batched pipeline drops the request, and the words are lost.
+    A closed window is never read again: asked about silence, the model writes stock phrases.
+    Speech that gives no sure text carries `UNREAD_SPEECH` at its time.
+    """
+    import numpy as np
+    from faster_whisper import BatchedInferencePipeline
+    from faster_whisper.vad import VadOptions
+
+    class Resuming(BatchedInferencePipeline):
+        def generate_segment_batched(self, features, tokenizer, options):
+            encoded, self._answers = super().generate_segment_batched(features, tokenizer, options)
+            return encoded, self._answers
+
+        def forward(self, features, tokenizer, windows, options):
+            # The voice-activity detection keeps this much audio after speech, so a shorter open end holds no word.
+            padding = VadOptions().speech_pad_ms / 1000
+            transcript: list[list[dict]] = [[] for _ in windows]
+            reads = list(zip(transcript, windows, features, strict=True))
+            for reread in range(max_passes):
+                windows = [window for _lines, window, _mel in reads]
+                heard = super().forward(np.stack([mel for *_, mel in reads]), tokenizer, windows, options)
+                again = []
+                for (lines, window, mel), found, answer in zip(reads, heard, self._answers, strict=True):
+                    start, end = window["offset"], window["offset"] + window["duration"]
+                    unread = {**found[-1], "text": UNREAD_SPEECH, "start": start, "end": end, "tokens": []}
+                    # A wrong doubt about a second read costs a mark and a wrong trust costs an invented line, so the
+                    # engine's silence threshold decides alone here, without the confidence that it also asks for.
+                    doubted = reread and answer["no_speech_prob"] > options.no_speech_threshold
+                    if doubted or not any(line["text"].strip() for line in found):
+                        lines.append(unread)
+                        continue
+                    lines.extend(found)
+                    stop = found[-1]["end"]
+                    # The library leaves out what the model wrote after its last finished line, so a token left out
+                    # is the only sign of an open window that its public methods give.
+                    kept = [token for line in found for token in line["tokens"]]
+                    if kept != answer["tokens"][: len(kept)]:
+                        raise RuntimeError("faster-whisper changed its tokens, so an open window cannot be told from a closed one")
+                    if len(kept) == len(answer["tokens"]) or end - stop <= padding:
+                        continue
+                    if reread == max_passes - 1 or stop <= start:
+                        lines.append({**unread, "start": stop})
+                        continue
+                    frames = round((stop - start) * self.model.frames_per_second)
+                    rest = np.pad(mel[..., frames:], [(0, 0)] * (mel.ndim - 1) + [(0, frames)])
+                    again.append((lines, {"offset": stop, "duration": end - stop}, rest))
+                reads = again
+                if not reads:
+                    break
+            return transcript
+
+    return Resuming(model)
+
+
 def _start_decoding(
     model,
     policy: dict,
@@ -614,14 +719,12 @@ def _start_decoding(
     because they are speech already; the segments keep their place in the whole recording.
     """
     if _runs_on_cuda(model):
-        from faster_whisper import BatchedInferencePipeline
-
         batched = policy["batched"]
         options = dict(batched["options"])
         if clips is not None:
             options.update(vad_filter=False, clip_timestamps=[{"start": start, "end": end} for start, end in clips])
         try:
-            segments, info = BatchedInferencePipeline(model).transcribe(
+            segments, info = _resuming_pipeline(model, batched["max_passes"]).transcribe(
                 audio,
                 language=language,
                 multilingual=multilingual,
@@ -844,8 +947,7 @@ class _MlxSegment:
 class MlxWhisperBackend:
     """mlx-whisper on Apple Silicon (Metal GPU) — what accelerates ASR on a Mac, since
     faster-whisper/CTranslate2 has no Metal path. Audio is decoded via PyAV (the shared
-    16 kHz whisper timebase) when faster-whisper is present, else the file path is handed
-    to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
+    16 kHz whisper timebase). MLX caches the model in memory after the first load."""
 
     @staticmethod
     def _require_mlx():
@@ -857,13 +959,11 @@ class MlxWhisperBackend:
 
     @staticmethod
     def _load_audio(path: Path):
-        """16 kHz mono float32 array via PyAV when available (no ffmpeg, shared timebase);
-        else the path string, which mlx-whisper decodes itself (via ffmpeg)."""
+        """The speech model's samples through the shared decoder; mlx-whisper's own loader is never given a path."""
         try:
-            from faster_whisper.audio import decode_audio
-        except ImportError:
-            return str(path)
-        return decode_audio(str(path), sampling_rate=16000)
+            return _decode_audio_float32(path)
+        except ImportError as e:
+            raise ExtractionUnavailable(f"PyAV not installed: {e}") from e
 
     def transcribe(
         self,
@@ -879,11 +979,13 @@ class MlxWhisperBackend:
         if multilingual or languages:
             raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
         # A track needs its own stream or channel, which mlx-whisper's loader cannot select.
         audio = self._load_audio(path) if track is None else _decode_audio_float32(path, track)
-        result = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_WHISPER_MODEL, **options)
+        model = _require_hub_name(MLX_WHISPER_MODEL)
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=model, **options)
         if report is not None:
             report.language = result.get("language")
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
@@ -893,6 +995,7 @@ class MlxWhisperBackend:
         import numpy as np
 
         mlx_whisper = self._require_mlx()
+        _require_hub_name(MLX_WHISPER_MODEL)
         # A 1 s silent buffer forces the download + model load into MLX's in-memory cache
         # (public API only — no reliance on mlx-whisper internals), so the first real job
         # isn't a cold start.
@@ -953,14 +1056,16 @@ def get_transcriber() -> TranscriptionBackend:
     return FasterWhisperBackend()
 
 
-def log_diarization_readiness(vault_root: Path | None = None) -> None:
+def log_diarization_readiness(vault_root: Path | None = None, *, check_embedder: bool = False) -> None:
     """One boot-time log line saying whether diarization can actually run.
 
     Diarization soft-fails by design (a broken stack degrades to plain transcripts), so
     without this line a missing sidecar venv / HF token / profile store is invisible in
     the output. WARNING when the flag is on but a prerequisite is missing, else INFO.
-    Token presence is reported as a boolean — the value never enters the log. Never
-    raises (same contract as `prewarm`).
+    Token presence is reported as a boolean — the value never enters the log. With
+    `check_embedder` and profiles enrolled, it imports the voice embedder in a throwaway
+    interpreter (`voice_embed.import_failure`), which takes seconds. Never raises (same
+    contract as `prewarm`).
     """
     try:
         from . import voice_embed, voice_profiles
@@ -977,20 +1082,29 @@ def log_diarization_readiness(vault_root: Path | None = None) -> None:
                 )
             )
         # The voice embedder is the `diarization` extra's `speechbrain`; without it every
-        # cluster stays anonymous even with voiceprints enrolled, and `voice_embed` only
-        # logs that once per call, so name the gap here at boot.
-        voice_embedder = voice_embed.installed()
+        # recording records attribution as unavailable even with voiceprints enrolled, so name
+        # the gap here at boot. Only an actual import proves it: an installed speechbrain whose
+        # torchaudio was built for another CUDA version than torch fails at import. The import
+        # check costs a throwaway interpreter, so it runs only when the embedder is needed.
+        embedder_failure: str | None = None
+        voice_embedder: bool | str
+        if enabled and names and (check_embedder or not voice_embed.installed()):
+            # Starts no interpreter when speechbrain is absent.
+            embedder_failure = voice_embed.import_failure()
+            voice_embedder = embedder_failure is None
+        else:
+            voice_embedder = "unchecked" if voice_embed.installed() else False
         line = (
             f"diarization readiness: enabled={enabled} sidecar_venv={sidecar_venv} "
             f"hf_token={hf_token} voice_embedder={voice_embedder} profiles={len(names)}"
         )
         if names:
             line += f" ({', '.join(names)})"
-        if enabled and names and not voice_embedder:
-            line += "; named attribution disabled: install the 'diarization' extra"
+        if embedder_failure is not None:
+            line += f"; named attribution disabled: the voice embedder does not import: {embedder_failure}"
         level = (
             logging.WARNING
-            if enabled and (not (sidecar_venv and hf_token) or (names and not voice_embedder))
+            if enabled and (not (sidecar_venv and hf_token) or embedder_failure is not None)
             else logging.INFO
         )
         log.log(level, "%s", line)
@@ -1095,8 +1209,9 @@ def _transcribe(
         path, vault_root=vault_root, report=report, **choice.engine_arguments()
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
-    asr = _asr_facts(report, choice)
+    asr = _asr_facts(report, choice, seg_list)
     diarize = _diarize_enabled() if diarize is None else diarize
+    unlabelled: str | None = None  # why the labels asked for are missing
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
     # If it is unavailable or fails, publish the transcript without speaker labels.
@@ -1112,11 +1227,16 @@ def _transcribe(
                 )
             else:
                 labeled = _diarize(path, seg_list, vault_root=vault_root)
-        except Exception:  # noqa: BLE001 — diarization must never break extraction
+        except DiarizationUnavailable as exc:  # `_run_diarization` logged it
+            labeled, unlabelled = None, str(exc)
+        except Exception as exc:  # noqa: BLE001 — diarization must never break extraction
             log.warning(
                 "diarization failed for %s; using plain transcript", path.name, exc_info=True
             )
-            labeled = None
+            labeled, unlabelled = None, f"{type(exc).__name__}: {exc}"
+        else:
+            if labeled is None:
+                unlabelled = "the diarizer found no speaker turns"
         if labeled is not None:
             if len(labeled) == 3:
                 text, speakers, speaker_verification = labeled
@@ -1136,6 +1256,7 @@ def _transcribe(
                     "timed diarized rendering unavailable for %s; using timed plain transcript",
                     path.name,
                 )
+                unlabelled = "the labelled transcript could not be rendered with times"
             else:
                 return ExtractResult(
                     text=text,
@@ -1180,6 +1301,7 @@ def _transcribe(
                     engine=f"{engine}+timed",
                     speaker_verification="unavailable" if diarize else None,
                     asr=asr,
+                    diarization_error=unlabelled,
                 )
             if timestamps:
                 raise TimestampRenderingUnavailable(
@@ -1202,6 +1324,7 @@ def _transcribe(
         speaker_verification="unavailable" if diarize else None,
         asr=asr,
         no_speech=not seg_list,
+        diarization_error=unlabelled if seg_list else None,
     )
 
 
@@ -1227,6 +1350,8 @@ def _diarize_track(path: Path, track: Track, sample_rate: int) -> list[tuple[flo
             audio = Path(scratch) / "track.wav"
             speech_tracks.export_wav(path, track, audio, sample_rate)
             return _run_diarization(audio)
+    except DiarizationUnavailable:
+        return None  # `_run_diarization` logged why
     except Exception:  # noqa: BLE001 - diarisation must never break extraction (Soft-Fail Degradation)
         log.warning("diarization failed for track %s of %s; its turns keep the track name", track.key, path.name, exc_info=True)
         return None
@@ -1311,7 +1436,7 @@ def _transcribe_tracks(
     facts = _merged_facts(reports)
     facts.tracks_policy = data["revision"]
     facts.tracks_skipped = "; ".join(skipped) or None
-    asr = _asr_facts(facts, choice)
+    asr = _asr_facts(facts, choice, merged)
     engine_label = f"{engine}+tracks"
     labelled = label_transcript(
         merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
@@ -1361,10 +1486,16 @@ def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
     return facts
 
 
-def _asr_facts(report: AsrFacts, choice: LanguageChoice) -> AsrFacts | None:
-    """The engine's report plus where the language came from; None when the engine reported nothing."""
+def _asr_facts(report: AsrFacts, choice: LanguageChoice, lines: Iterable[TranscriptionSegment]) -> AsrFacts | None:
+    """The engine's report plus where the language came from and how many of the transcript's `lines` are marks.
+
+    None when the engine reported nothing.
+    """
     if not report.reported:
         return None
+    marks = sum(line.text == UNREAD_SPEECH for line in lines)
+    # Only the batched decode marks, so no mark after another decode is an unknown count, not zero.
+    report.unread_stretches = marks if marks or report.decoding == DECODING_BATCHED else None
     report.language_source = choice.source
     report.language_requested = choice.pin
     report.language_mode = LANGUAGE_MODE_MULTILINGUAL if choice.multilingual else LANGUAGE_MODE_SINGLE
@@ -1437,9 +1568,7 @@ def _diarizer_timeout(path: Path) -> float:
             pass
     duration = 0.0
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             if container.duration:  # AV_TIME_BASE microseconds
                 duration = float(container.duration) / 1_000_000.0
     except Exception:  # noqa: BLE001 — can't probe → use the floor
@@ -1447,21 +1576,15 @@ def _diarizer_timeout(path: Path) -> float:
     return max(900.0, duration * 6.0)
 
 
-def _is_nvidia_wheel_bin(p: str) -> bool:
-    """True for a `…/nvidia/<pkg>/bin` dir — the cu12 wheel bins `_ensure_cuda_dll_path` prepends."""
-    q = p.replace("\\", "/").lower().rstrip("/")
-    return "/nvidia/" in q and q.endswith("/bin")
-
-
 def _diarizer_child_env() -> dict[str, str]:
     """Env for the sidecar subprocess.
 
-    Merge the parent env (a Windows child needs SystemRoot/PATH) and quiet HF. Device policy from
-    `EVERMATTER_DIARIZE_DEVICE` (cpu | cuda | auto, default auto): `cpu` forces CUDA off; otherwise the
-    GPU stays visible but the main venv's cu12 nvidia wheel bin dirs are stripped from PATH so they
-    can't shadow the sidecar's bundled cu130 CUDA/cuDNN (the CLIP/cuDNN shadow class of bug).
+    Merge the parent env (a Windows child needs SystemRoot/PATH) and quiet HF. The sidecar runs its own
+    torch with its own CUDA and cuDNN, so no `PATH` or `LD_LIBRARY_PATH` entry of this environment's
+    packages reaches it (`asr_runtime.other_environment_child_env`). Device policy from
+    `EVERMATTER_DIARIZE_DEVICE` (cpu | cuda | auto, default auto): `cpu` forces CUDA off.
     """
-    env = {**os.environ, "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
+    env = {**asr_runtime.other_environment_child_env(), "HF_HUB_DISABLE_PROGRESS_BARS": "1"}
     pref = os.environ.get("EVERMATTER_DIARIZE_DEVICE")
     if pref is None or not pref.strip():
         # No explicit override → follow the compute mode: CPU unless performance, so a
@@ -1474,20 +1597,18 @@ def _diarizer_child_env() -> dict[str, str]:
         pref = pref.strip().lower()
     if pref == "cpu":
         env["CUDA_VISIBLE_DEVICES"] = ""
-        return env
-    cleaned = [p for p in env.get("PATH", "").split(os.pathsep) if not _is_nvidia_wheel_bin(p)]
-    env["PATH"] = os.pathsep.join(cleaned)
     return env
 
 
-def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
-    """Run diarization in the isolated CPU-torch sidecar subprocess → `[(start, end, raw_label), …]`.
+def _run_diarization(path: Path) -> list[tuple[float, float, str]]:
+    """Run diarization in the isolated sidecar subprocess → `[(start, end, raw_label), …]`.
 
-    Soft-fail: returns None on ANY failure (sidecar venv absent, spawn error, nonzero exit, timeout,
-    or unparseable output) so `_transcribe` falls back to the plain transcript. Never raises. The
-    subprocess inherits this process's env — so `HUGGINGFACE_TOKEN` / `EVERMATTER_DIARIZE_MODEL` flow
-    through — with CUDA forced off and HF progress bars silenced. The result crosses the boundary as
-    a JSON out-file (not stdout, which pyannote/lightning/tqdm can pollute).
+    Soft-fail: on ANY failure (sidecar venv absent, spawn error, nonzero exit, timeout, or
+    unparseable output) it logs and raises `DiarizationUnavailable` with the reason, so
+    `_transcribe` falls back to the plain transcript and a job that asked for labels can say why.
+    The subprocess inherits this process's env — so `HUGGINGFACE_TOKEN` / `EVERMATTER_DIARIZE_MODEL`
+    flow through — less this environment's own library paths, with HF progress bars silenced. The
+    result crosses the boundary as a JSON out-file (not stdout, which pyannote/lightning/tqdm can pollute).
     """
     py = _diarizer_sidecar_python()
     if py is None:
@@ -1495,7 +1616,7 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
             "EVERMATTER_DIARIZE is set but the diarizer sidecar venv is not provisioned "
             "(scripts/setup-diarizer.ps1); using plain transcript"
         )
-        return None
+        raise DiarizationUnavailable("the diarizer sidecar is not installed")
     out_fd, out_name = tempfile.mkstemp(prefix="kb_diar_", suffix=".json")
     os.close(out_fd)
     out_path = Path(out_name)
@@ -1510,29 +1631,29 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
                 timeout=_diarizer_timeout(path),
                 env=_diarizer_child_env(),
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             log.warning("diarizer sidecar timed out for %s; using plain transcript", path.name)
-            return None
-        except Exception:  # noqa: BLE001 — spawn failure must soft-fail, not crash extraction
+            raise DiarizationUnavailable(f"the diarizer sidecar timed out after {exc.timeout:.0f} s") from exc
+        except Exception as exc:  # noqa: BLE001 — spawn failure must soft-fail, not crash extraction
             log.warning(
                 "diarizer sidecar spawn failed for %s; using plain transcript",
                 path.name,
                 exc_info=True,
             )
-            return None
+            raise DiarizationUnavailable(f"the diarizer sidecar did not start: {type(exc).__name__}: {exc}") from exc
         if proc.returncode != 0:
             tail = ((proc.stderr or "").strip().splitlines() or [""])[-1]
             log.warning("diarizer sidecar exited %s for %s: %s", proc.returncode, path.name, tail)
-            return None
+            raise DiarizationUnavailable(f"the diarizer sidecar exited {proc.returncode}: {tail}")
         try:
             turns = json.loads(out_path.read_text(encoding="utf-8"))["turns"]
             return [(float(t["start"]), float(t["end"]), str(t["label"])) for t in turns]
-        except Exception:  # noqa: BLE001 — missing/garbled output must soft-fail to plain ASR
+        except Exception as exc:  # noqa: BLE001 — missing/garbled output must soft-fail to plain ASR
             log.warning(
                 "diarizer sidecar produced no parseable turns for %s; using plain transcript",
                 path.name,
             )
-            return None
+            raise DiarizationUnavailable("the diarizer sidecar wrote no readable speaker turns") from exc
     finally:
         try:
             out_path.unlink()
@@ -1546,12 +1667,14 @@ def _resolve_named_labels(
     """Resolve raw diarization labels → enrolled speaker names, or None to stay anonymous.
 
     Optional named-attribution layer over the anonymous turns (default-OFF, soft-fail). When
-    ≥1 voice profile is enrolled AND voice embedding is available, each raw cluster's spans are
-    ECAPA-embedded into a centroid and matched against the profiles by cosine
-    (`speaker_attribution.attribute_clusters`). Returns labels plus explicit match provenance:
-    a matched cluster gets the profile name and the rest get stable `Speaker A/B…` (by first
-    onset). Returns None — falling through to today's anonymous output — when there are no
-    profiles, the embedder is unavailable, or anything fails. Never raises.
+    ≥1 voice profile is enrolled, each raw cluster's spans are ECAPA-embedded into a centroid and
+    matched against the profiles by cosine (`speaker_attribution.attribute_clusters`). Returns
+    labels plus explicit match provenance: a matched cluster gets the profile name and the rest
+    get stable `Speaker A/B…` (by first onset). Returns None — today's anonymous output — when
+    there are no profiles or a cluster has no span long enough to embed. When the embedder
+    cannot load, read the audio or embed, or anything else fails, returns no labels with the
+    reason in `unavailable`: nothing was compared, so the result must not read as anonymous.
+    Never raises.
     """
     try:
         from . import vault, voice_embed, voice_profiles
@@ -1572,24 +1695,23 @@ def _resolve_named_labels(
             spans_by_label.setdefault(raw, []).append((t_start, t_end))
             first_onset[raw] = min(first_onset.get(raw, float("inf")), t_start)
 
-        # NOTE: embeds per cluster (each call decodes the file once). A load-once
-        # embed_clusters() is a tracked follow-up — acceptable here since diarization is
-        # opt-in and runs off the request path in the async media worker.
-        centroids: dict[str, object] = {}
-        for raw, spans in spans_by_label.items():
-            vec = voice_embed.embed_spans(path, spans)
-            if vec is None:
-                return None  # embed soft-fail → wholly anonymous (never partially name)
-            centroids[raw] = vec
+        try:
+            centroids = voice_embed.embed_clusters(path, spans_by_label)
+        except voice_embed.EmbedderUnavailable as exc:
+            log.warning("speaker attribution unavailable for %s: %s", path.name, exc, exc_info=True)
+            return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=str(exc))
+        if any(vec is None for vec in centroids.values()):
+            return None  # a cluster too short to embed → wholly anonymous (never partially name)
 
         attributions = attribute_clusters(centroids, first_onset, profiles)
         return _ResolvedSpeakerLabels(
             labels={raw: attr.label for raw, attr in attributions.items()},
             profile_matched=any(attr.matched_profile is not None for attr in attributions.values()),
         )
-    except Exception:  # noqa: BLE001 — attribution must never break extraction
-        log.warning("named speaker attribution failed; using anonymous diarization", exc_info=True)
-        return None
+    except Exception as exc:  # noqa: BLE001 — attribution must never break extraction
+        # Nothing was compared, so anonymous would claim that no profile matched.
+        log.warning("speaker attribution unavailable for %s", path.name, exc_info=True)
+        return _ResolvedSpeakerLabels(labels={}, profile_matched=False, unavailable=type(exc).__name__)
 
 
 def _diarize(
@@ -1607,8 +1729,9 @@ def _diarize(
     (`_resolve_named_labels`), matched clusters render with the enrolled name instead; everything
     else (no profiles / soft-fail) is byte-identical to the anonymous output. Returns
     `(labeled_text, speakers, speaker_verification)` where `speakers` is the structured turn
-    list and verification comes from resolver provenance, or None on soft-fail (no diarization
-    output / no segments) so the caller uses the plain transcript.
+    list and verification comes from resolver provenance, or None when the diarizer found no turns
+    or there are no segments, so the caller uses the plain transcript. Raises
+    `DiarizationUnavailable` when the diarizer cannot run.
     """
     turns = _run_diarization(path)
     if not turns or not seg_list:
@@ -1617,8 +1740,13 @@ def _diarize(
     # Optional named layer: raw cluster label → enrolled name (or None → stay anonymous).
     resolved = _resolve_named_labels(path, turns, vault_root=vault_root)
     if isinstance(resolved, _ResolvedSpeakerLabels):
-        resolved_labels = resolved.labels
-        verification = "profile-matched" if resolved.profile_matched else "anonymous"
+        # Unavailable keeps the anonymous labels in the text: the turns are still real.
+        resolved_labels = resolved.labels or None
+        verification = (
+            "unavailable"
+            if resolved.unavailable is not None
+            else "profile-matched" if resolved.profile_matched else "anonymous"
+        )
     else:
         # Compatibility for monkeypatched/private callers that return the historical
         # mapping. A non-empty resolver result explicitly means the named layer ran.
@@ -1646,9 +1774,7 @@ def _has_audio_stream(path: Path) -> bool:
     """True if the container has an audio stream. On any probing error, assume yes
     (let Whisper try) rather than wrongly skipping a transcribable file."""
     try:
-        import av
-
-        with av.open(str(path)) as container:
+        with media_open.open_media(path) as container:
             return any(s.type == "audio" for s in container.streams)
     except Exception:  # noqa: BLE001 — can't probe → don't pre-empt Whisper
         return True
@@ -1703,23 +1829,26 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
+def _ocr_png(source: Path, *, combined: bool = True, **options: ReadingStart) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass.
+
+    `options` may hold the `start` of a picture.
+    """
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source, combined=combined)
+        return ocr_models.read_image(cmd, source, combined=combined, **options)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
 
-def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
+def _ocr_image(path: Path, *, scene_frame: bool = False, start: ReadingStart | None = None) -> ExtractResult:
     from . import image_codecs, ocr_models, ocr_second_reader
 
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         try:
             image = image_codecs.open_image(path)
@@ -1737,9 +1866,10 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
             upright = img.size
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
-        reading = _ocr_png(source)
-        # The second reader reads the PNG that Tesseract read, so it runs before the file goes.
-        second = ocr_second_reader.read_again(
+        reading = _ocr_png(source) if start is None else _ocr_png(source, start=start)
+        # The second reader reads the PNG that Tesseract read, so it runs before the file goes. Its thresholds were
+        # set on the whole always-read pass, so an incomplete reading gets none.
+        second = None if reading.incomplete else ocr_second_reader.read_again(
             reading, source, tesseract_cmd=resolve_tesseract_cmd(), scene_frame=scene_frame
         )
     # Words under the confidence floor stay in the sidecar, outside the text every search reads.
@@ -1756,6 +1886,7 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip()),
         # A second reader's text has no boxes, so Tesseract's words do not describe the searched text.
         words=None if replaced or scene_frame else _boxed_words(reading, text, upright),
+        incomplete=reading.incomplete,
     )
     return ExtractResult(
         text=text,
@@ -1809,7 +1940,9 @@ def leading_pages(text: str, count: int) -> tuple[str, ...]:
     """The text of pages 1 to `count` of a PDF extraction, read back from its `page_marker` lines.
 
     A page that held no text has no marker and reads as "". Text with no marker at all reads as page 1.
+    The lines that say a reading was stopped are no page's text.
     """
+    text = without_notices(text)
     pages = [""] * count
     marks: list[re.Match[str]] = []
     for mark in _PAGE_MARKER_LINE.finditer(text):
@@ -1824,7 +1957,7 @@ def leading_pages(text: str, count: int) -> tuple[str, ...]:
     return tuple(pages)
 
 
-def _extract_pdf(path: Path) -> ExtractResult:
+def _extract_pdf(path: Path, *, start: ReadingStart | None = None) -> ExtractResult:
     try:
         import pypdfium2 as pdfium
     except ImportError as e:
@@ -1836,6 +1969,9 @@ def _extract_pdf(path: Path) -> ExtractResult:
     ocr_pages = 0
     scanned_pages = 0
     refused_pages: list[int] = []
+    stopped_pages: list[int] = []
+    unreadable: ocr_models.OcrFailed | None = None
+    pages_lost = 0
     unread_pages: list[int] = []
     no_engine: ExtractionUnavailable | None = None
     # PDFium answers a failed allocation of its own by aborting the process, which the media worker
@@ -1851,7 +1987,8 @@ def _extract_pdf(path: Path) -> ExtractResult:
             raise
         return _extract_damaged_pdf(path, refusal)
     with doc:
-        for number in range(1, len(doc) + 1):
+        page_count = len(doc)
+        for number in range(1, page_count + 1):
             page = doc[number - 1]
             try:
                 page_text = pdf_page_text(page)
@@ -1859,21 +1996,27 @@ def _extract_pdf(path: Path) -> ExtractResult:
                     # Scanned/image-only page → rasterize and OCR it.
                     scanned_pages += 1
                     try:
-                        ocr_text = _ocr_pdf_page(page)
-                    except ocr_models.OcrFailed:
-                        # Tesseract refused this page's image for a reason other than memory: the page
-                        # is damaged, so it stays unread and the rest of the document completes.
-                        refused_pages.append(number)
-                        ocr_text = ""
+                        ocr_text, stopped = _ocr_pdf_page(page) if start is None else _ocr_pdf_page(page, start)
+                    except ocr_models.OcrFailed as failure:
+                        # Tesseract refused this page's image for a reason other than memory, or no pass over it
+                        # ended within its limit: the page stays unread and the rest of the document completes.
+                        ocr_text, stopped = "", isinstance(failure, ocr_models.OcrStopped)
+                        if not stopped:
+                            refused_pages.append(number)
+                        unreadable = failure if stopped else unreadable or failure
+                        pages_lost += 1
                     except ExtractionUnavailable as missing:
                         # No OCR engine can read the page (no Tesseract binary, say): it stays unread, as it
                         # does when OCR is switched off, and the pages with a text layer are still stored.
                         unread_pages.append(number)
                         no_engine = no_engine or missing
-                        ocr_text = ""
+                        ocr_text, stopped = "", False
                     if ocr_text:
                         page_text = ocr_text
                         ocr_pages += 1
+                    if stopped:
+                        stopped_pages.append(number)
+                        page_text = f"{PAGE_NOTICE}\n{ocr_text}".rstrip()
             finally:
                 page.close()
             if page_text:
@@ -1884,14 +2027,24 @@ def _extract_pdf(path: Path) -> ExtractResult:
     if not parts and no_engine is not None:
         # The same wait as for a switched-off engine: no page was read, and installing OCR reads them.
         raise no_engine
+    if unreadable is not None and pages_lost == page_count:
+        # Completing now would store "no text" for a document of which no page could be read.
+        raise unreadable
     if ocr_pages:
         warnings.append(f"{ocr_pages} scanned page(s) recovered via OCR")
     if unread_pages:
         warnings.append(f"OCR is unavailable for scanned page(s) {', '.join(map(str, unread_pages))}; they are not in the text")
     if refused_pages:
         warnings.append(f"OCR refused scanned page(s) {', '.join(map(str, refused_pages))}; they are not in the text")
-    engine = "pdfium+tesseract" if ocr_pages else "pdfium"
-    return ExtractResult(text="\n\n".join(parts).strip(), media_type="pdf", engine=engine, warnings=warnings)
+    if stopped_pages:
+        warnings.append(f"the reading of page {', '.join(map(str, stopped_pages))} was stopped before its end")
+    engine = "pdfium+tesseract" if ocr_pages or stopped_pages else "pdfium"
+    text = "\n\n".join(parts).strip()
+    if stopped_pages:
+        # Nothing stores the warnings, so the text and the label say it as well.
+        cause = LIMIT if start is None or start.factor == 1 else LARGER_LIMIT
+        text, engine = with_incomplete_notice(text, cause, stopped_pages), incomplete_engine(engine)
+    return ExtractResult(text=text, media_type="pdf", engine=engine, warnings=warnings)
 
 
 def _extract_damaged_pdf(path: Path, refusal: Exception) -> ExtractResult:
@@ -1924,9 +2077,15 @@ def _extract_document(path: Path, media_type: str) -> ExtractResult:
 
     Runs fully local — plugins disabled, no cloud/LLM. PDF deliberately does NOT route
     here: markitdown's PDF path is weaker than PDFium + our scanned-page OCR fallback.
+    A web page whose body is not text, such as one kept in a compressed format, has no text.
     """
+    if media_type == "html":
+        with path.open("rb") as stream:
+            if not page_text.is_text(stream.read(page_text.HEAD_BYTES)):
+                return ExtractResult(text="", media_type=media_type, engine="markitdown")
     try:
-        from markitdown import FileConversionException, MarkItDown, MissingDependencyException
+        with no_dotenv_autoload():
+            from markitdown import FileConversionException, MarkItDown, MissingDependencyException
     except ImportError as e:
         raise ExtractionUnavailable(f"markitdown not installed: {e}") from e
     try:
@@ -2237,19 +2396,19 @@ def _render_pdf_page(page):
         bitmap.close()
 
 
-def _ocr_pdf_page(page) -> str:
-    """Rasterize a PDF page to an image and OCR it.
+def _ocr_pdf_page(page, start: ReadingStart | None = None) -> tuple[str, bool]:
+    """Rasterize a PDF page to an image and OCR it: its text, and whether a pass over it was stopped.
 
     A deployment whose OCR engine is switched off reads only the text layer, so it gets "". A render or
     OCR failure propagates, so that a page lost to a resource failure ends the extraction as a memory
     stop or a failure and never as a stored extraction that lacks the page. `_extract_pdf` alone
-    skips a page that Tesseract refuses as damaged (`OcrFailed`).
+    skips a page that Tesseract refuses as damaged or that no pass could read within its limit (`OcrFailed`).
     """
-    from . import media_engines
+    from . import media_engines, ocr_models
 
     if not media_engines.stage_enabled("image"):
-        return ""
-    with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
+        return "", False
+    with ocr_models.working_folder() as tmp:
         source = Path(tmp) / "page.png"
         with _render_pdf_page(page) as image:
             _save_png_for_ocr(image, source, dpi=_PDF_OCR_DPI)
@@ -2260,4 +2419,5 @@ def _ocr_pdf_page(page) -> str:
         page.close()
         # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
         # on pictures, stays off here: a scanned page keeps routing by its detected script.
-        return _ocr_png(source, combined=False).text
+        reading = _ocr_png(source, combined=False) if start is None else _ocr_png(source, combined=False, start=start)
+        return reading.text, reading.incomplete is not None

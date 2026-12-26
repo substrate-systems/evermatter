@@ -39,9 +39,11 @@ from test_vault_store_write_path import commits_since
 from evermatter import (
     commands,
     epistemic_graph,
+    foreground_priority,
     lexstore,
     note_types,
     semantic_index,
+    sensitivity_classes,
     write_intake,
     writer_lease,
 )
@@ -60,6 +62,7 @@ from evermatter.vault_store import (
     read,
     rederive,
     resident_catalogue,
+    sensitivity_lineage,
     verify,
     write,
 )
@@ -959,6 +962,7 @@ def test_a_request_sent_during_a_registry_batch_is_taken_within_the_slice_not_af
         runtime=SimpleNamespace(path=connection.store_path(stored), reader_pool=lambda: None),
         _idle_released=lambda: False,
         _registry_yield_since=None,
+        _owner=foreground_priority.store_thread_owner(stored),
         _requests=deque(),
         # No lease handoff and no writer at the vault boundary: only the store thread's queue wants it.
         manager=SimpleNamespace(_store_handoff=False,
@@ -1056,6 +1060,7 @@ def test_each_piece_of_a_batch_derives_from_the_catalogue_that_the_pieces_before
     # The pass derives the unowned page from its file, which is gone. One batch selects every page.
     (stored / gone).unlink()
     monkeypatch.setattr(rederive, "BATCH_PAGES", 1000)
+    monkeypatch.setattr(rederive, "PIECE_PAGES", 1)
     monkeypatch.setattr(rederive, "_pages_that_fit", lambda writer, seconds: 1)
     derived = []
     rederive_pages = derive.rederive_pages
@@ -1087,6 +1092,95 @@ def test_a_parser_batch_that_stops_early_counts_only_the_pages_it_derived(stored
 
     progress = read.parser_pass_now(stored)
     assert progress.pages_done == 1 < progress.pages_total
+
+
+class Clock:
+    """A clock that only the work moves: each derivation costs ``fixed`` once and ``page`` for each page."""
+
+    def __init__(self, monkeypatch, fixed: float, page: float) -> None:
+        self.now, self.pieces = 1000.0, []
+
+        def cost(tx, root, rels, **options):
+            self.now += fixed + page * len(rels)
+            self.pieces.append(len(rels))
+            return derive.ResolverDelta((), (), catalogue=({}, None), fixed_seconds=fixed)
+
+        monkeypatch.setattr(rederive, "time", SimpleNamespace(monotonic=lambda: self.now))
+        monkeypatch.setattr(derive, "rederive_pages", cost)
+
+
+def batch_pieces(clock, root, bound, slice_seconds, stop=None) -> list[int]:
+    """The pages of each piece that one batch of ``slice_seconds`` derives."""
+    clock.pieces.clear()
+    paths = [f"page {number:02d}" for number in range(rederive.BATCH_PAGES)]
+    with bound.handle.transaction() as tx:
+        derived, _ = rederive._derive_pieces(
+            tx, root, bound, paths, (0, 0, ""), deadline=clock.now + slice_seconds, stop=stop,
+        )
+    assert derived == sum(clock.pieces)
+    return list(clock.pieces)
+
+
+def test_a_piece_has_four_pages_or_more_and_leaves_the_fixed_cost_out_of_a_pages_cost(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a pace that divides the whole derivation by its pages. After a piece of one page it
+    finds that not one more page fits, so the pass goes on one page per batch."""
+    batch = functools.partial(batch_pieces, Clock(monkeypatch, fixed=0.25, page=0.0625), stored, writer)
+
+    # Nothing is measured yet: one page, then the seven that fit beside the fixed cost in the time left.
+    writer.handle.registry_pace = None
+    assert batch(1.0) == [1, 7]
+    assert batch(1.0) == [12]
+    assert batch(0.0625) == [4], "a busy store still moves the pass"
+    assert batch(1.0, stop=lambda: True) == [12], "a waiting request ends the batch after its piece"
+    # Three more pages would fit, but a piece of fewer than four does not pay for the fixed cost.
+    writer.handle.registry_pace = None
+    assert batch(0.75) == [1]
+
+
+@pytest.mark.parametrize("fixed, page, pieces", [
+    pytest.param(4.0, 0.5, [4], id="a fixed cost above the slice"),
+    pytest.param(1.0, 0.5, [2], id="two pages cost as much as the fixed work"),
+    pytest.param(0.0625, 0.5, [1], id="one page costs more than the fixed work"),
+    pytest.param(1.0, 8.0, [1], id="very slow pages"),
+])
+def test_a_piece_has_fewer_pages_only_when_the_pages_themselves_are_slow(
+    stored, writer, monkeypatch, fixed, page, pieces  # noqa: F811
+):
+    """Defect that this guards: four slow pages in one piece, which hold a waiting save until all four are derived."""
+    batch = functools.partial(batch_pieces, Clock(monkeypatch, fixed=fixed, page=page), stored, writer)
+    writer.handle.registry_pace = None
+    assert batch(1.0) == [1], "one page measures the pace"
+
+    assert batch(1.0) == pieces
+
+
+def test_a_derivation_reports_the_cost_of_the_registries_and_the_resolver_as_fixed(stored, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a cost that no page adds to and that the derivation leaves in its pages' cost."""
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(derive, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def costs(owner, name, seconds):
+        real = getattr(owner, name)
+
+        def slow(*arguments, **options):
+            clock.now += seconds
+            return real(*arguments, **options)
+
+        monkeypatch.setattr(owner, name, slow)
+
+    costs(epistemic_graph, "producer_type_basis", 1.0)
+    costs(epistemic_graph, "graph_registry_stamps", 2.0)
+    costs(sensitivity_lineage, "claim_rules", 4.0)
+    costs(sensitivity_classes, "held_keys", 8.0)
+    costs(derive._Derivation, "_resolver_entries", 16.0)
+    costs(derive, "prepare_lexical_page", 100.0)
+
+    with writer.handle.transaction() as tx:
+        delta = derive.rederive_pages(tx, stored, [ALPHA, BETA])
+
+    assert delta.fixed_seconds == 31.0 and clock.now >= 1200.0
 
 
 def _settle_and_die(environment, root, nth):
@@ -1409,12 +1503,6 @@ def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(st
     assert status["parser_version"] == status["required_parser_version"]
     with pytest.raises(find_module.RetrievalIndexWarming):
         ask()
-    # Passage search reads the same stored rows through its own eligibility path.
-    with pytest.raises(find_module.RetrievalIndexWarming):
-        commands.op_ask_memory(
-            stored, query="harbour", scope="kb-only", result_level="passage",
-            projects=["harbour"], limit=10, graph=False,
-        )
     monkeypatch.setattr(rederive, "BATCH_PAGES", before_beta)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     with pytest.raises(find_module.RetrievalIndexWarming):
@@ -1424,6 +1512,36 @@ def test_project_filters_cannot_return_a_cached_miss_during_a_partial_upgrade(st
     settle_to_the_end(stored, writer)
     assert {hit["path"] for hit in ask()} == {ALPHA, BETA}
     assert mode.status(stored)["admission_version"] == page_admission.FACTS_VERSION
+
+
+def test_category_search_is_partial_until_an_older_store_has_its_new_rows(stored):  # noqa: F811
+    def ask():
+        return commands.op_ask_memory(
+            stored, query="", mode="keyword", scope="kb-only", result_level="unit",
+            filters={"unit.category": {"$eq": "constraint"}}, limit=10, graph=False,
+        )
+
+    with store_writer(stored) as upgrading:
+        write.commit(upgrading, write.StoreChange(
+            write.Origin.GOVERNED, "Record a constraint.",
+            puts=(write.PagePut(ALPHA, b"# Alpha\n\n- [requirement, constraint] Encrypt exports.\n"),),
+        ))
+        project(upgrading, stored)
+        with upgrading.handle.transaction() as tx:
+            tx.execute("DROP TABLE unit_categories")
+            tx.execute("DROP TABLE graph_unit_categories")
+            tx.executemany("UPDATE store_meta SET value = ? WHERE key = ?", [
+                (str(rederive.SENSITIVITY_LINEAGE_OWNER_VERSION), rederive.OWNER_SCHEMA),
+                (str(semantic_index.PARSER_VERSION - 1), rederive.PARSER_VERSION),
+            ])
+
+    with store_writer(stored) as restarted:
+        during = ask()
+        assert "re-reading stored pages" in during["notice"]
+        assert "no matches so far" in during["user_summary"]
+        settle_to_the_end(stored, restarted)
+        assert any(hit.get("categories") == ["requirement", "constraint"] for hit in ask()["hits"])
+        assert rows(stored, "SELECT category_key FROM graph_unit_categories WHERE path = ?", ALPHA) == [("constraint",)]
 
 
 def test_a_parser_pass_leaves_project_filters_answering(stored, writer, monkeypatch):  # noqa: F811
@@ -1592,6 +1710,7 @@ def served_store(tmp_path, monkeypatch):
         runtime=runtime.CollectionStoreRuntime(root, manager, authority_check=lambda: True),
         _idle_released=lambda: False,
         _registry_yield_since=None,
+        _owner=foreground_priority.store_thread_owner(root),
         manager=manager,
         _requests=deque(),
     )

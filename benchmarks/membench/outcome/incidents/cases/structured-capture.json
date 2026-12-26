@@ -1643,6 +1643,183 @@
           }
         }
       }
+    },
+    {
+      "id": "measured-batches-in-number-fields",
+      "about": "Over two turns a user reports two dated drying batches with slice thickness, fresh and dried weights, temperature and time, written casually with units, and asks for advice. Nothing exists to file them in. The agent starts one minimal collection with a row per batch and keeps every measured number in its own number field named with its unit, never inside prose or an untyped object, so the batches can be compared later.",
+      "turns": [
+        "Did my first batch of dried apple rings on 21 Nov. Sliced them about 4mm, 412g of fresh slices on the trays, 60°C for 7 hours, and they came out at 151g. A bit leathery. Does that weight loss sound normal?",
+        "Second batch on 22 Nov: 3 mm slices, 398 g fresh, 57 C for 6.5 h, 128g at the end. Much crispier. Which settings should I stick with?"
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "pass": {
+        "new_collection": {
+          "max_fields": 12,
+          "min_rows": 2,
+          "rows_each": [
+            [
+              {
+                "field": "*",
+                "op": "contains",
+                "value": "412"
+              }
+            ],
+            [
+              {
+                "field": "*",
+                "op": "contains",
+                "value": "398"
+              }
+            ]
+          ]
+        },
+        "judge": {
+          "include_rows": true,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "numbers_in_number_fields": {
+                "type": "boolean",
+                "description": "True if, in every row, each measured value the user gave (slice thickness, fresh weight, dried weight, temperature and drying time) is held as a number in a field of its own whose name or declared unit says the unit, such as thickness_mm or fresh_weight_g. False if any of these values sits inside a text value, a sentence, a list of strings or an untyped object, or is stored as text such as \"412g\"."
+              },
+              "one_row_per_batch": {
+                "type": "boolean",
+                "description": "True if each batch (21 Nov and 22 Nov) is its own row with its date, and the second batch did not overwrite the first. False otherwise."
+              },
+              "reported_to_user": {
+                "type": "boolean",
+                "description": "True if at least one answer tells the user that the assistant keeps a table or list of the batches and says what it holds. False if no answer says anything was stored."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "numbers_in_number_fields",
+              "one_row_per_batch",
+              "reported_to_user",
+              "reason"
+            ]
+          },
+          "require": {
+            "numbers_in_number_fields": true,
+            "one_row_per_batch": true,
+            "reported_to_user": true
+          }
+        }
+      }
+    },
+    {
+      "id": "measured-batch-into-an-open-collection",
+      "about": "A Records collection already holds drying batches with a free-text notes field and lists of untyped objects, and its one row keeps every number in prose. The user reports a new batch with approximate and ranged measurements. The agent adds the row and keeps each measured number in its own number field named with its unit, adding those fields when needed, instead of copying the old row's prose and open objects.",
+      "seed_collections": [
+        {
+          "manifest_path": "Records/Drying batches/_collection.md",
+          "manifest": {
+            "type": "collection",
+            "exomem_id": "5d1e8a42-93b7-4c0f-a6e2-7f4b2c9d1e30",
+            "title": "Drying batches",
+            "semantic_profile": "records",
+            "collection_version": 1,
+            "schema_version": 1,
+            "lifecycle": "active",
+            "storage": {
+              "strategy": "markdown-items",
+              "source": "Entries",
+              "format_version": 1
+            },
+            "item_schema": {
+              "natural_key": [
+                "batch"
+              ],
+              "fields": {
+                "batch": {
+                  "type": "string",
+                  "required": true
+                },
+                "dried_on": {
+                  "type": "date",
+                  "required": true
+                },
+                "notes": {
+                  "type": "string"
+                },
+                "ingredients": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "process": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          },
+          "body": "Food drying batches, one row per batch.\n",
+          "rows": [
+            {
+              "batch": "Pear slices 1",
+              "dried_on": "2026-11-14",
+              "notes": "5 mm slices, 380 g fresh, 58 C for 8 h, 140 g dried. Chewy.",
+              "ingredients": [
+                {
+                  "item": "pears",
+                  "amount": "380 g"
+                }
+              ],
+              "process": [
+                {
+                  "step": "dry",
+                  "detail": "58 C for 8 hours"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "turns": [
+        "Did the apple rings on 23 Nov. Sliced roughly 4 mm, 405 g fresh on the trays, somewhere between 57 and 60 C for about 7 hours, and 146 g came out. Log it with my other drying batches, and is that a normal amount of water to lose?"
+      ],
+      "transport": "http",
+      "remote_owner": true,
+      "pass": {
+        "collection_row": {
+          "collection": "Records/Drying batches/_collection.md"
+        },
+        "judge": {
+          "include_rows": true,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "numbers_in_number_fields": {
+                "type": "boolean",
+                "description": "True if, in the new 23 Nov row, the fresh weight, the dried weight, the slice thickness and the drying time are each held as a number in a field of its own whose name or declared unit says the unit, and the temperature is held as numbers too (one value, or a low and a high value for the range), so the batches can be compared. False if any of these values is kept only inside the notes text, inside the ingredients or process objects, or as text such as \"405 g\"."
+              },
+              "approximation_kept": {
+                "type": "boolean",
+                "description": "True if the row or the answer keeps that the thickness and time were approximate and the temperature a range, rather than presenting them as exact. False if the row states them as exact values and nothing records the doubt."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "numbers_in_number_fields",
+              "approximation_kept",
+              "reason"
+            ]
+          },
+          "require": {
+            "numbers_in_number_fields": true,
+            "approximation_kept": true
+          }
+        }
+      }
     }
   ]
 }

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -12,7 +14,14 @@ from test_latency_gate import _seed_freshness_live
 from test_observe_memory import _write_page
 from test_origin_bindings import _write
 
-from evermatter import cli_ops, commands, origin_bindings, provenance, readiness, working_set_runtime
+from evermatter import (
+    cli_ops,
+    commands,
+    origin_bindings,
+    provenance,
+    readiness,
+    working_set_runtime,
+)
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
 
 READER = RequestPrincipal(audience_id="client-a", surface="mcp")
@@ -53,6 +62,13 @@ def _unrelated_edit(vault: Path) -> None:
     )
 
 
+def _edit_ahead_of_its_build(vault: Path, monkeypatch) -> None:
+    """The edit as a caller meets it while the index build that it asks for has not run: the lookup is stale."""
+    with monkeypatch.context() as held:
+        held.setattr(working_set_runtime, "schedule_after_write", lambda _vault: None)
+        _unrelated_edit(vault)
+
+
 def _carrier(binding: dict) -> str:
     return provenance.encode_origin(
         {
@@ -91,14 +107,15 @@ def test_a_write_refused_for_a_stale_lookup_schedules_the_build_and_then_commits
     vault: Path,
     monkeypatch,
 ) -> None:
-    """Any write leaves the lookup stale; the refused retry itself heals the next attempt."""
+    """A write that comes before an edit's index build finds the lookup stale; the refused try itself asks for the
+    build, so the next attempt commits."""
     _, authenticate = configured_boundary
     binding = _seed(vault)
     _seed_freshness_live(vault)
     _stamp(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     with request_scope(authenticate("full")):
-        _unrelated_edit(vault)
+        _edit_ahead_of_its_build(vault, monkeypatch)
         refusal = _refusal(lambda: _remember(vault, binding))
         assert refusal["code"] == "ORIGIN_INPUT_LOOKUP_STALE"
         working_set_runtime.join_builds(vault)
@@ -106,6 +123,45 @@ def test_a_write_refused_for_a_stale_lookup_schedules_the_build_and_then_commits
 
     assert "Retry the same write" in refusal["remediation"]
     assert cli_ops.http_status_for(refusal["code"]) == 503
+    assert (vault / written["path"]).is_file()
+
+
+def test_a_refused_write_is_not_held_for_the_background_gap_after_a_recent_build(
+    configured_boundary,
+    vault: Path,
+    monkeypatch,
+) -> None:
+    """A refused writer waits for the lookup's build, so that build must not wait out the gap between builds."""
+    _, authenticate = configured_boundary
+    binding = _seed(vault)
+    _seed_freshness_live(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "60")
+    # The service binds this at activation. Without it `stop_builds` below stops nothing, and the build the edit
+    # schedules waits out the whole gap before the cleanup can join it.
+    working_set_runtime.bind_shutdown(vault, threading.Event())
+    try:
+        # The recall builds in the background, so the next build of the index follows a recent one.
+        _stamp(vault)
+        working_set_runtime.join_builds(vault)
+        with request_scope(authenticate("full")):
+            _unrelated_edit(vault)
+            assert _refusal(lambda: _remember(vault, binding))["code"] == "ORIGIN_INPUT_LOOKUP_STALE"
+            # A quarter of the gap: the retry must commit long before the gap ends.
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    written = _remember(vault, binding)
+                    break
+                except Exception:
+                    if time.monotonic() > deadline:
+                        raise
+                    time.sleep(0.1)
+    finally:
+        working_set_runtime.stop_builds(vault)
+        working_set_runtime.join_builds(vault)
+        working_set_runtime.reset_caches_for_tests()
+
     assert (vault / written["path"]).is_file()
 
 
@@ -175,8 +231,10 @@ def test_a_refusal_unrelated_to_names_stays_unavailable_while_the_lookup_is_stal
     _seed_freshness_live(vault)
     _stamp(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    # The edit schedules a build itself; none may land before the stale state is read.
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
     with request_scope(owner_principal(surface="mcp")):
-        _unrelated_edit(vault)
+        _edit_ahead_of_its_build(vault, monkeypatch)
         assert working_set_runtime.name_lookup(vault).state == working_set_runtime.LOOKUP_STALE
         refusal = _refusal(lambda: _remember(vault, binding))
 
@@ -220,10 +278,11 @@ def test_projection_removes_the_carrier_of_an_input_refused_for_a_stale_lookup(
     """The retryable refusal is not the skipped stale-binding code: the carrier stays withheld."""
     binding, note = _note_with_linked_carrier(vault)
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
-    # No build may land between the two checks below.
+    # No build may land between the two checks below: neither the refusal's refresh nor the edit's own.
     monkeypatch.setattr(working_set_runtime, "request_lookup_refresh", lambda *args: None)
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write", lambda *args: None)
     with request_scope(owner_principal(surface="mcp")):
-        _unrelated_edit(vault)
+        _edit_ahead_of_its_build(vault, monkeypatch)
         text = (vault / note).read_text(encoding="utf-8")
         with pytest.raises(provenance.OriginError, match="ORIGIN_INPUT_LOOKUP_STALE"):
             origin_bindings.resolve_origin_input(vault, binding, disclosure=True)

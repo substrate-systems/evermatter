@@ -195,7 +195,7 @@ def test_summary_reports_expectation_mismatch_as_gate_limit() -> None:
 # ------------------------------------------------------- injection ladder
 
 
-def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
+def test_injection_cli_rung_and_degradation(monkeypatch) -> None:
     # These drivers run the wired hook the way a client does -- through
     # `bash -c` against a `#!/bin/sh` wrapper. Windows registers the same
     # `bash ~/.claude/hooks/<w>.sh` command and has no shell to honour it,
@@ -203,6 +203,8 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
     require_posix_executable_scripts()
     workdir = make_workdir("inject")
     try:
+        home = create_hook_home("claude", base=workdir)
+        injection_ladder.lift_time_limits(home)
         state_root = workdir / "external-state"
         monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(state_root))
         seeded = injection_ladder.build_seeded_vault(workdir)
@@ -215,7 +217,7 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
         seeded.env["EVERMATTER_STATE_ROOT"] = str(state_root)
         # Happy path: CLI rung reachable -> stub block cites corpus content.
         happy = injection_ladder.run_injection(
-            claude_home, seeded, state_home=workdir / "state-happy"
+            home, seeded, state_home=workdir / "state-happy"
         )
         assert happy.fired, happy.raw_stdout
         assert happy.result_kind == "injected", happy.raw_stdout
@@ -231,7 +233,7 @@ def test_injection_cli_rung_and_degradation(claude_home, monkeypatch) -> None:
         # the hook resolves via shutil.which — evermatter_retrieve_nudge.py:295)
         # -> reminder-only floor, never an error.
         degraded = injection_ladder.run_injection(
-            claude_home, seeded, state_home=workdir / "state-degraded", break_cli=True
+            home, seeded, state_home=workdir / "state-degraded", break_cli=True
         )
         assert degraded.fired
         assert degraded.result_kind == "reminder_floor"

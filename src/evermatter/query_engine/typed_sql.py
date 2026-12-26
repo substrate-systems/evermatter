@@ -10,7 +10,7 @@ from ..collection_store import title_fold
 from ..collection_store.query_indexes import ProjectionPlan
 from ..query_compat import match
 from . import ir
-from .ordered_seeks import Seek
+from .ordered_seeks import Seek, compile_seeks
 from .runtime import QueryError
 from .scalars import LINK_TAG, STRING_TAG, ScalarValueError, parse_instant, scalar_key
 
@@ -88,6 +88,9 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
     candidates = [(name, [((key.field, key.fold), key.direction) for key in index.keys] + [(("item_key", None), "asc")])
                   for name, index in zip(plan.index_names, plan.indexes, strict=True)]
     candidates.append((f"sqlite_autoindex_{plan.table_name}_1", [(("item_key", None), "asc")]))
+    # The first index in the order serves an unbounded read, unless a later one proves the interval: an index on
+    # (artist, time) bounds "where artist, newest first" where an index on time alone walks every row.
+    ordered = None
     for name, physical in candidates:
         if [(path, direction) for path, direction in physical if path not in equal] != [
             (path, direction) for path, direction in order if path not in equal
@@ -97,6 +100,7 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
                 leaf.op not in {"eq", ir.FOLDED_EQ, "gt", "gte", "lt", "lte", "between"}  # nosemgrep: ep-word-membership -- The query IR fixes its comparison operators.
                 for leaf in leaves):
             return name, False
+        ordered = ordered or name
         by_path = {}
         for leaf in leaves:
             by_path.setdefault((leaf.field.path, fold_of(leaf)), []).append("eq" if leaf.op == ir.FOLDED_EQ else leaf.op)
@@ -104,11 +108,13 @@ def _index_proof(query: ir.Query, plan: ProjectionPlan) -> tuple[str | None, boo
         for path, _ in physical:
             operations = by_path.pop(path, [])
             if operations and interval_ended:
-                return name, False
+                break
             if operations != ["eq"]:
                 interval_ended = True
-        return name, not by_path
-    return None, False
+        else:
+            if not by_path:
+                return name, True
+    return ordered, False
 
 
 def compile_rows(query: ir.Query, projection: ProjectionPlan, *, as_of: str,
@@ -121,6 +127,16 @@ def compile_rows(query: ir.Query, projection: ProjectionPlan, *, as_of: str,
     """
     from ..collection_store.native_projections import NativeProjectionPlan
 
+    if query.order_by.last_change:
+        instant = _validate_shape(query, projection, as_of, after)
+        if after is not None and (len(after) != 2 or type(after[0]) is not int or type(after[1]) is not str):
+            raise QueryError("QUERY_VALUE_INVALID", "continuation does not match last_change order")
+        terms = (("p.updated_txn", "DESC"), ("p.item_key", "ASC"))
+        blocks = tuple(((column,), direction) for column, direction in terms)
+        paths = tuple(field.path for field in query.select.fields)
+        seeks = tuple(compile_seeks(blocks, after, {}, {}))
+        return CompiledRows("1", (), ",".join(f"{column} {direction}" for column, direction in terms),
+                            terms, paths, (*paths, ir.ITEM_KEY_FIELD), False, None, True, instant.isoformat(), seeks)
     if isinstance(projection, NativeProjectionPlan):
         from .native_sql import compile_rows as compile_native
 

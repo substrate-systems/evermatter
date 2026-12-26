@@ -20,13 +20,33 @@ A read-only invocation routed to a collection store, such as a Records, Planning
 
 #### Scenario: A save over the caller's connection is still running
 
-- **WHEN** a save that the owner sent over one login, or its later replay, runs on the store thread or waits for it
+- **WHEN** a save that the owner sent over one login runs on the store thread or waits for it
 - **AND** the owner queries the collection that the save writes over the same login, from that chat or another
 - **THEN** the query waits for the save, within the query's deadline, and returns rows that hold it
 - **WHEN** the save outlasts the query's deadline
-- **THEN** the query answers `QUERY_BUSY`, never `COLLECTION_STORE_BUSY`, and says that a save from this login, which may be another chat's or a queued save being replayed, is still running
+- **THEN** the query answers `QUERY_BUSY`, never `COLLECTION_STORE_BUSY`, and says that a save from this login, which may be another chat's, is still running
 - **WHEN** the owner's acquisition downloads an original beside the store thread instead of a save
 - **THEN** the query answers from the last commit without waiting for the download
+
+#### Scenario: A queued save is replayed on the store thread
+
+- **WHEN** the write intake replays a queued save of the owner's login on the store thread or waits for it
+- **AND** the owner queries the collection that the save writes over the same login, from any chat
+- **THEN** the query answers from the last commit without waiting for the replay
+- **AND** a save that the same login sent directly, still running, keeps holding the query as in the scenario above
+
+#### Scenario: A save whose caller left with an open receipt is still running
+
+- **WHEN** a save of the owner's login outlasts its caller's wait, so the caller leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING`, with an open receipt or without one, and the save keeps running on the store thread
+- **AND** the owner queries the collection that the save writes over the same login
+- **THEN** the query waits for the save, as in the scenario above, until the save ends or the query's deadline passes
+- **AND** task 6.1 lifts that wait for an open-receipt save once the reply's block names it
+
+#### Scenario: A background filer's save is still running
+
+- **WHEN** the import filer or a link acquisition files a save for the owner's login on the store thread, whether or not the filing names the queried collection
+- **AND** the owner queries a collection over the same login
+- **THEN** the query answers from the last commit without waiting for the filing
 
 #### Scenario: Derivation lags
 

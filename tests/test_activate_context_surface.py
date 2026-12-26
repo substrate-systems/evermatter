@@ -654,11 +654,13 @@ def test_the_server_instructions_stay_within_the_900_character_bound() -> None:
 
 
 def test_every_key_of_a_real_packet_is_classified(activation_vault):
-    """The compact projection's classification runs on a real assembled packet,
-    not only the fixture in test_recall_summary."""
+    """Check the assembled packet with the capture scope that a default vault omits."""
+    from test_capture_scopes import HEALTH_ADVISORY, write_domains
     from test_recall_summary import ITEM_DIAGNOSTICS, TOP_LEVEL_DIAGNOSTICS
 
+    write_domains(activation_vault, **HEALTH_ADVISORY)
     packet = commands.op_activate_context(activation_vault, turn=TURN)
+    assert {"capture_policy", "capture_scopes"} <= packet.keys()
     bad = [
         key for key in packet
         if key not in recall_summary.TOP_LEVEL_KEEP and key not in TOP_LEVEL_DIAGNOSTICS

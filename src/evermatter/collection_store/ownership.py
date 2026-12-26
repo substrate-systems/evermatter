@@ -89,6 +89,9 @@ class TitleIndex:
     #: Records collections by the vault's title key (NFC and case-folded as a page title is): (id, manifest path, title).
     #: SQL matches by `casefold` above; a pack's collision check reads this one, which follows how the vault names a page.
     records: Mapping[str, tuple[tuple[str, str, str], ...]] = field(default_factory=lambda: MappingProxyType({}))
+    #: Each Records collection's top-level link fields by collection id, from the same parse, so routing can tell a
+    #: query that shows a link value before its read starts (`runtime.records_snapshot_exit`).
+    records_links: Mapping[str, frozenset[str]] = field(default_factory=lambda: MappingProxyType({}))
 
 
 # These keys identify the canonical snapshot, including a replica newly adopted at the same head.
@@ -109,6 +112,16 @@ class Proof:
     def titled_records(self, title):
         """Records collections by exact title from the declarations that this proof already parsed."""
         return () if self.titles is None else self.titles.records.get(vault.title_key(title), ())
+
+    def unadmitted_titled(self, title) -> tuple[dict, ...]:
+        """The entries that carry ``title`` but are not admitted, as while a create or an import has not finished."""
+        if self.titles is None or len(self.admitted) == len(self.entries):
+            return ()
+        key = vault.title_key(title)
+        carried = {row[0] for row, name in zip(self.titles.revisions, self.titles.names, strict=True)
+                   if vault.title_key(name) == key}
+        return tuple(entry for entry in self.entries
+                     if entry["collection_id"] in carried - self.admitted)
 
     def titles_at(self, conn, *, check) -> TitleIndex | None:
         """The title index of this reader's declarations, including after a row-only commit."""
@@ -134,6 +147,10 @@ class Proof:
 
     def selected(self, root, selector):
         return None if self.marker is None else authority.selected_entry(root, self.marker, selector)
+
+    def records_link_fields(self, collection_id) -> frozenset[str] | None:
+        """The top-level link fields of the Records collection this proof parsed; None when it parsed no such one."""
+        return None if self.titles is None else self.titles.records_links.get(collection_id)
 
     def owner(self, root, path, *, ancestors=False):
         if self.marker is None:
@@ -219,7 +236,7 @@ def _bounded_rows(candidates, check):
 
 def _declarations(root, sid, rows, revisions, generation, planning_values, *, check=None):
     entries, declarations = [], []
-    names, matches, records = [], {}, {}
+    names, matches, records, records_links = [], {}, {}, {}
     # Ownership is caller-independent; vocabulary admission can itself require this unfinished proof.
     for cid, path, source, layout, _digest, text in rows:
         if check is not None:
@@ -233,6 +250,7 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         matches.setdefault(manifest.title.casefold(), []).append(cid)
         if manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name:
             records.setdefault(vault.title_key(manifest.title), []).append((cid, path, manifest.title))
+            records_links[cid] = frozenset(link.path[0] for link in collections.declared_links(manifest.schema))
         # Row saves advance the manifest's audit head without changing namespace ownership.
         declarations.append((cid, path, source, layout, manifest.semantic_profile))
     marker = authority.parse_marker(root, json.dumps({
@@ -241,7 +259,8 @@ def _declarations(root, sid, rows, revisions, generation, planning_values, *, ch
         "generation": generation}, "collections": entries,
     }), check=check)
     titles = TitleIndex(tuple(names), MappingProxyType({title: tuple(ids) for title, ids in matches.items()}), revisions,
-                        MappingProxyType({key: tuple(found) for key, found in records.items()}))
+                        MappingProxyType({key: tuple(found) for key, found in records.items()}),
+                        MappingProxyType(records_links))
     return marker, tuple(declarations), titles
 
 
@@ -663,6 +682,22 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
                 scope.finish()
         finally:
             _READ.reset(token)
+
+
+@contextmanager
+def outside_read_scope():
+    """Run a dispatched call as a request of its own, without the enclosing call's ownership read scope.
+
+    A call that holds no writer boundary and dispatches its own keyed writes (`commands.invocation_dispatches_write`)
+    reads ownership once, at its own preflight. A collection that one of its writes creates is not in that proof, so
+    each dispatched call proves ownership afresh, as a direct call does.
+    """
+    token = _READ.set(None)
+    try:
+        with state_paths.outside_resolution_scope():
+            yield
+    finally:
+        _READ.reset(token)
 
 
 def fresh_proof(root):

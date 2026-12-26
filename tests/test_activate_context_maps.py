@@ -35,7 +35,9 @@ from evermatter import (
     lexstore,
     project_keys,
     prominence,
+    read_door,
     read_next_action,
+    working_set,
     working_set_runtime,
 )
 from evermatter.governance import egress, principal
@@ -295,11 +297,8 @@ def _topic_titles(packet: dict) -> set[str]:
     return {item["title"] for item in packet["map"]["items"] if item["kind"] == "topic"}
 
 
-def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuilds_it(
-    vault: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A vault write must not make the owner's activation wait for a rebuild: it serves the map it built before,
-    marked stale with the index generation it was built from, and the next activation after the pass sees the edit."""
+def _current(vault: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """An activation of a managed vault whose owner's map is held and current."""
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
     _world(vault, with_w=True)
@@ -313,10 +312,23 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
             break
     assert warm["map"]["stale"] is False and "index_stale" not in warm["generation"]
     assert "Harbour" in _topic_titles(warm)
+    return warm
 
+
+def _relabel(vault: Path) -> None:
+    """A write that makes the held map an earlier one."""
     taxonomy = vault / "Knowledge Base/_Schema/source-taxonomy.yaml"
     taxonomy.write_text(taxonomy.read_text(encoding="utf-8").replace("label: Harbour,", "label: Quayside,"), encoding="utf-8")
     freshness.on_files_changed(vault, [taxonomy])
+
+
+def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuilds_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A vault write must not make the owner's activation wait for a rebuild: it serves the map it built before,
+    marked stale with the index generation it was built from, and the next activation after the pass sees the edit."""
+    warm = _current(vault, monkeypatch)
+    _relabel(vault)
     stale = _activate(vault, max_chars=8000)
     assert _topic_titles(stale) == _topic_titles(warm)
     assert stale["map"]["stale"] is True and stale["generation"]["index_stale"] is True
@@ -331,6 +343,54 @@ def test_an_owner_is_served_the_earlier_map_stale_until_a_background_pass_rebuil
             break
     assert "Quayside" in _topic_titles(fresh) and "Harbour" not in _topic_titles(fresh)
     assert "index_stale" not in fresh["generation"]
+
+
+def _compared(root: Path, how: bytes) -> tuple[dict, bool]:
+    """An activation that the service asks for itself, to compare two readers, and whether it marks an earlier map."""
+    marks: list[str] = []
+    left, again = read_door._LEFT.set(marks), read_door._AGAIN.set(how)
+    try:
+        packet = _activate(root, max_chars=8000)
+    finally:
+        read_door._AGAIN.reset(again)
+        read_door._LEFT.reset(left)
+    return packet, read_door.mark({"kind": read_door.BEHIND}) in marks
+
+
+@pytest.mark.parametrize("in_time", [True, False], ids=["builds a map", "has no time to"])
+def test_the_second_read_of_a_comparison_takes_no_earlier_map_and_changes_nothing_for_callers(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, in_time: bool,
+) -> None:
+    """Catches a reader that is judged by the map of before a save, a second read that says nothing of such a map when
+    it had no time for another, and a comparison that builds, forgets or schedules something for the next caller."""
+    _current(vault, monkeypatch)
+    jobs: list[str | None] = []
+    monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda _root, **how: jobs.append(how.get("label")))
+    current, behind = _compared(vault, b"again")
+    assert behind is current["map"]["stale"], "a current map is no earlier one"
+    _relabel(vault)
+    earlier, behind = _compared(vault, b"again")
+    assert behind and "Harbour" in _topic_titles(earlier)
+
+    def held() -> tuple:
+        states = (context_views._OWNER_MAPS, context_views._ASKERS, context_views._DUE.get(vault.absolute(), {}))
+        return *(list(state.items()) for state in states), jobs.count("owner map")
+
+    before = held()
+    assert before[2] and before[3], "control: a caller that meets the earlier map has the next one built"
+    if not in_time:
+        build = context_views._world
+
+        def out_of_time(*args, bounded: bool = False, **options):
+            if bounded:
+                raise working_set.BudgetExhausted("working_set.map_entries")
+            return build(*args, **options)
+
+        monkeypatch.setattr(context_views, "_world", out_of_time)
+    found, behind = _compared(vault, b"anew")
+    assert behind is not in_time
+    assert ("Quayside" if in_time else "Harbour") in _topic_titles(found)
+    assert held() == before
 
 
 @pytest.mark.parametrize("restricted", [False, True])

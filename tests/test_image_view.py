@@ -19,7 +19,7 @@ from test_upload_endpoint import _ASGIClient
 from evermatter import commands, download_links, server, server_transfer
 
 # Runs in CI's frame-codecs step, the job that installs the pixel decoders.
-pytestmark = pytest.mark.frame_codecs
+pytestmark = [pytest.mark.frame_codecs, pytest.mark.usefixtures("lineage_read_time")]
 pytest.importorskip("PIL")
 
 
@@ -80,6 +80,178 @@ def _call(mcp, operation: dict):
 
     with request_scope(owner_principal(surface="mcp")):
         return asyncio.run(mcp.call_tool(*public_call("read_media", {"operation": operation}), run_middleware=True))
+
+
+def _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim, *, title="Panel"):
+    from evermatter import client_artifacts
+
+    path = tmp_path / "panel.png"
+    path.write_bytes(data)
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda *a, **kw: client_artifacts.StagedArtifact(
+        "panel", path, len(data), hashlib.sha256(data).hexdigest(), "image/png", "panel.png",
+    ))
+    result = commands.op_capture_source(
+        vault, source_schema, title=title, source_kind="session", derivative=claim,
+        files=[{"download_url": "https://example.invalid/panel", "file_id": "panel"}],
+    )
+    [stored] = result["files"]
+    assert stored["outcome"] != "failed", stored
+    assert (vault / stored["stored_path"]).read_bytes() == data
+    assert "verdict" not in json.dumps(result)
+    return stored
+
+
+def _panel(vault, path, left):
+    shown = commands.op_read_media(
+        vault, media="image", path=path, max_side="original", region=[left, 0, 0.5, 1],
+    )
+    [view] = shown.structured_content["images"]
+    return base64.b64decode(shown.content[1].data), view["derivative"]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_identical_crops_keep_two_recipes_and_a_retry_keeps_the_first_filing(
+    vault, source_schema, tmp_path, monkeypatch,
+):
+    """Two boxes of a flat image encode to the same PNG. A file-only lookup loses the second citation."""
+    from evermatter import preserve, source_imports, transcript_links
+    from evermatter import vault as pages
+    from evermatter.governance import egress
+
+    original = _flat_png(80, 40)
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="panel.png", content_stream=io.BytesIO(original), text="Two panels.",
+    )
+    data, left = _panel(vault, parent.path, 0)
+    other, right = _panel(vault, parent.path, 0.5)
+    assert data == other
+
+    def save(claim, **kwargs):
+        return _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim, **kwargs)
+
+    plain, first, second = save(None), save(left), save(right)
+    assert len({plain["page"], first["page"], second["page"]}) == 3
+    # A revoked parent cannot earn a fresh citation, even with cached proof. A retry keeps its old filing.
+    allowed = egress.release_allows_download
+    monkeypatch.setattr(egress, "release_allows_download", lambda root, path, **kw:
+                        path != parent.path and allowed(root, path, **kw))
+    assert save(left)["page"] == first["page"]
+    denied = save(left, title="Another filing")
+    assert (vault / parent.path).read_bytes() == original
+    receipts = [json.loads(p.read_bytes()) for p in source_imports.receipt_root(vault).glob("*.json")]
+    assert {r["page"] for r in receipts} == {first["page"], second["page"], denied["page"]}
+    for receipt in receipts:
+        claim = receipt["derivative"]
+        fields = pages.parse_frontmatter((vault / receipt["page"]).read_text())[0]
+        assert "derivative" not in fields
+        if receipt["page"] == denied["page"]:
+            assert claim == {**left, "verdict": "declared"} and not fields.get("sources")
+        else:
+            assert claim["verdict"] == "verified" and claim["decoder"]
+            assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+
+
+@pytest.mark.usefixtures("owner_scope")
+def test_a_parent_citation_cannot_reveal_which_encoding_matched(vault, source_schema, tmp_path, monkeypatch):
+    from evermatter import preserve, source_imports, transcript_links
+    from evermatter import vault as pages
+
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="sample.png", content_stream=io.BytesIO(_flat_png(80, 40)),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    for payload in (data, _noise_png(40, 40)):
+        result = _save_panel(vault, source_schema, tmp_path, monkeypatch, payload, claim)
+        fields = pages.parse_frontmatter((vault / result["page"]).read_text())[0]
+        assert fields["sources"] == [transcript_links.link_to(parent.sidecar_path)]
+    records = [json.loads(p.read_bytes()) for p in source_imports.receipt_root(vault).glob("*.json")]
+    assert {r["derivative"]["verdict"] for r in records} == {"verified", "declared"}
+
+
+@pytest.mark.usefixtures("owner_scope")
+@pytest.mark.parametrize("reason", ["changed", "missing", "timeout"])
+def test_unavailable_parent_keeps_the_file_without_confirming_a_claim(
+    vault, source_schema, tmp_path, monkeypatch, reason,
+):
+    from evermatter import artifact_recovery, preserve, source_imports
+    from evermatter import vault as pages
+
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="sample.png", content_stream=io.BytesIO(_flat_png(80, 40)),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    if reason == "changed":
+        (vault / parent.path).write_bytes(_noise_png(80, 40))
+    elif reason == "missing":
+        (vault / parent.path).unlink()
+    else:
+        # Only the optional parent read times out. The new file still has its whole save budget.
+        stage = artifact_recovery.stage
+
+        def delayed(root, path, *args, **kwargs):
+            if path == parent.path:
+                raise TimeoutError
+            return stage(root, path, *args, **kwargs)
+
+        monkeypatch.setattr(artifact_recovery, "stage", delayed)
+    result = _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+    [receipt] = source_imports.receipt_root(vault).glob("*.json")
+    assert json.loads(receipt.read_bytes())["derivative"] == {**claim, "verdict": "declared"}
+    assert not pages.parse_frontmatter((vault / result["page"]).read_text())[0].get("sources")
+
+
+@pytest.mark.usefixtures("owner_scope")
+@pytest.mark.parametrize(("rebind", "interrupt"), [(False, False), (True, False), (False, True)],
+                         ids=["revoked", "rebound", "recovered"])
+def test_parent_changes_during_publication(vault, source_schema, tmp_path, monkeypatch, rebind, interrupt):
+    from evermatter import preserve, source_imports
+    from evermatter import vault as pages
+    from evermatter.governance import egress
+
+    class Interrupted(BaseException):
+        pass
+
+    original = _flat_png(80, 40)
+    expected_parent = _noise_png(80, 40) if rebind else original
+    parent = preserve.preserve(
+        vault, scope="Test", category="photo", filename="panels.png", content_stream=io.BytesIO(original),
+        text="Two panels.",
+    )
+    data, claim = _panel(vault, parent.path, 0)
+    changed = False
+    allowed = egress.release_allows_download
+    after = pages._after_batch_destination_published
+
+    def release(root, path, **kwargs):
+        return (rebind or not changed or path != parent.path) and allowed(root, path, **kwargs)
+
+    def change_after_receipt(path):
+        nonlocal changed
+        after(path)
+        if not changed and path.parent == source_imports.receipt_root(vault):
+            assert json.loads(path.read_bytes())["derivative"]["verdict"] == "verified"
+            changed = True
+            if rebind:
+                (vault / parent.path).write_bytes(expected_parent)
+            if interrupt:
+                raise Interrupted
+
+    monkeypatch.setattr(egress, "release_allows_download", release)
+    monkeypatch.setattr(pages, "_after_batch_destination_published", change_after_receipt)
+    if interrupt:
+        with pytest.raises(Interrupted):
+            _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+
+    saved = _save_panel(vault, source_schema, tmp_path, monkeypatch, data, claim)
+    assert changed
+    [receipt_path] = source_imports.receipt_root(vault).glob("*.json")
+    receipt = json.loads(receipt_path.read_bytes())
+    assert receipt["page"] == saved["page"]
+    assert receipt["derivative"] == {**claim, "verdict": "declared"}
+    assert not pages.parse_frontmatter((vault / saved["page"]).read_text())[0].get("sources")
+    assert (vault / parent.path).read_bytes() == expected_parent
 
 
 def test_agent_sees_a_preserved_photo_upright_and_downscaled(served, vault):
@@ -303,6 +475,32 @@ def test_download_link_is_short_and_serves_the_exact_original(served, vault):
     stale = client.get(url.replace(grant, ("A" if grant[0] != "A" else "B") + grant[1:]))
     assert stale.status_code == 404
     assert stale.json()["code"] == "DOWNLOAD_LINK_EXPIRED"
+
+
+@pytest.mark.parametrize("name", ["IMG_0004.heic", "IMG_0004.jpg"])
+def test_a_photo_that_waits_for_a_newer_library_says_so_and_downloads_exactly(served, vault, libheif, name):
+    """Defect: the view calls a saved iPhone photo damaged, or asks for an extra that would not help."""
+    from evermatter.governance.principal import owner_principal, request_scope
+
+    mcp, client = served
+    original = (SAMPLES / "ocr-eng.heic").read_bytes()
+    libheif("1.23.6")
+    path = _upload(client, name, original, "image/heic")
+    assert (vault / path).read_bytes() == original
+
+    refused = json.dumps(_call(mcp, {"kind": "image", "path": path}).structured_content)
+    assert "IMAGE_TYPE_NOT_SHOWN_YET" in refused
+    said, diagnostics = refused.split("Diagnostics:", 1)
+    assert "he photo is saved, but this version of Evermatter cannot show photos of this type yet." in said
+    assert "libheif" not in said and "install" not in said
+    assert "needs libheif 1.23.7 or newer" in diagnostics
+    with request_scope(owner_principal(surface="mcp")):
+        handoff = commands.op_transfer_artifact(vault, operation="download", artifact=path)
+    assert client.get(handoff["deliveries"]["https"]["url"]).content == original
+
+    libheif("1.23.7")
+    [shown] = _call(mcp, {"kind": "image", "path": path}).structured_content["images"]
+    assert shown["path"] == path
 
 
 def test_a_full_signed_grant_still_downloads_from_a_process_without_short_links(served, vault, monkeypatch):
@@ -603,6 +801,7 @@ def test_a_view_over_the_clients_image_limit_is_shrunk_and_links_the_original(se
     assert shown["shrunk_to_fit"] is True and max(shown["shown_pixels"]) < 600
     assert len(result.content[1].data) <= limit
     assert shown["original_link"].startswith("https://archive.example/download?grant=")
+    assert 0 < shown["original_link_valid_for_seconds"] <= 900
 
 
 def test_a_view_longer_than_the_clients_pixel_limit_is_shrunk_and_links_the_original(served, monkeypatch):
@@ -1048,7 +1247,7 @@ def test_every_tile_call_for_claude_code_fits_its_measured_limits(served, vault)
         line = json.dumps({
             "content": [block.model_dump(mode="json", by_alias=True, exclude_none=True) for block in result.content],
             "structuredContent": meta,
-        })
+        }, ensure_ascii=False).encode()
         assert len(line) < line_limit
         for entry, block in zip(meta["images"], result.content[1:], strict=True):
             assert block.mime_type == "image/png" and len(base64.b64decode(block.data)) <= reencoded_above
@@ -1086,7 +1285,7 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
     ceiling and dropped its connection."""
     from types import SimpleNamespace
 
-    from evermatter import commands, image_view
+    from evermatter import commands, image_view, record_page
 
     call_bytes = 8_000_000
     tiles = [(column, 0) for column in range(5)]
@@ -1095,23 +1294,25 @@ def test_readings_in_a_call_s_entries_leave_tiles_out_so_the_whole_reply_stays_w
         for tile in tiles
     ]
     # Quotes and backslashes weigh more in the text block, which holds the entry's JSON as an escaped string.
-    entries = [{"tile": list(tile), "readings": ['"\\' * 200_000]} for tile in tiles]
-    result = image_view.Shown(items, [], None, (image_view.SkippedTile((9, 9), (0, 0, 1, 1), 5, False),))
+    entries = [{"tile": list(tile), "readings": ['"\\ü' * 150_000]} for tile in tiles]
+    result = image_view.Shown(items, [], "time", (image_view.SkippedTile((9, 9), (0, 0, 1, 1), 5, False),))
 
     fitted, kept = commands._fit_reply_text(result, entries, call_bytes)  # noqa: SLF001 - the reply fit has no other door
 
     assert 1 <= len(kept) < len(tiles) and len(fitted.images) == len(kept)
     # The reply as the client receives it: the text block and the structured content, serialized together.
     sent = json.dumps({
-        "content": [{"type": "text", "text": json.dumps({"images": kept})}], "structuredContent": {"images": kept},
-    })
+        "content": [{"type": "text", "text": json.dumps({"images": kept}, ensure_ascii=False)}],
+        "structuredContent": {"images": kept},
+    }, ensure_ascii=False).encode()
     assert sum(image_view.wire_bytes(item.data) for item in fitted.images) + len(sent) < call_bytes
     # The left-out tiles come back in request order, before the one that was already left out.
     assert [skipped.tile for skipped in fitted.tiles_not_shown] == tiles[len(kept):] + [(9, 9)]
-    assert fitted.not_shown_reason == "size"
-    # A call with no readings to carry keeps every tile it filled.
-    bare = [{"tile": list(tile)} for tile in tiles[:3]]
-    whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, call_bytes)  # noqa: SLF001
+    assert fitted.not_shown_reason == "size_and_time"
+    # Empty readings must not displace a tile when the images fit exactly in what the wrapper leaves.
+    bare = [{"tile": list(tile), "readings": []} for tile in tiles[:3]]
+    exact = sum(image_view.wire_bytes(item.data) for item in items[:3]) + record_page.wrapper_reserve()
+    whole, same = commands._fit_reply_text(image_view.Shown(items[:3], []), bare, exact)  # noqa: SLF001
     assert len(whole.images) == 3 and same == bare
 
     # A third image fits before the two copies of the serving vault are counted.
@@ -1170,7 +1371,77 @@ def test_an_original_scale_refusal_past_one_call_offers_the_link_a_tile_reply_of
 
     assert refused["code"] == "IMAGE_NEEDS_TILES"
     assert "https://archive.example/download?grant=" in refused["message"]
+    assert "valid for" in refused["message"]
     assert reply.structured_content["original_link"].startswith("https://archive.example/download?grant=")
+    assert 0 < reply.structured_content["original_link_valid_for_seconds"] <= 900
     # No row measures this client: the reply may not promise the model sees the PNG as sent.
     note = reply.structured_content["note"]
     assert "lossless PNG" in note and "may re-encode" in note and "download_files(pages=" in note
+
+
+def _lossless_jpeg(width: int, height: int) -> bytes:
+    """A gray gradient as a lossless JPEG (SOF3, predictor 1), which Pillow reads and cannot write."""
+
+    def segment(marker: int, body: bytes) -> bytes:
+        return bytes([0xFF, marker]) + (len(body) + 2).to_bytes(2, "big") + body
+
+    def gray(x: int, y: int) -> int:
+        return (x // 9 + y // 11) % 256
+
+    bits = []
+    for y in range(height):
+        for x in range(width):
+            before = gray(x - 1, y) if x else gray(0, y - 1) if y else 128
+            step = gray(x, y) - before
+            size = abs(step).bit_length()
+            # Each size has a four-bit code; a negative step is stored as its one's complement.
+            bits.append(f"{size:04b}" + (f"{step if step > 0 else step + (1 << size) - 1:0{size}b}" if size else ""))
+    stream = "".join(bits)
+    stream += "1" * (-len(stream) % 8)
+    scan = int(stream, 2).to_bytes(len(stream) // 8, "big").replace(b"\xff", b"\xff\x00")
+    frame = bytes([8]) + height.to_bytes(2, "big") + width.to_bytes(2, "big") + bytes([1, 1, 0x11, 0])
+    codes = bytes([0, 0, 0, 0, 9] + [0] * 12 + list(range(9)))
+    return (b"\xff\xd8" + segment(0xC3, frame) + segment(0xC4, codes) + segment(0xDA, bytes([1, 1, 0, 1, 0, 0]))
+            + scan + b"\xff\xd9")
+
+
+@pytest.mark.parametrize("kind", [".avif", ".bmp", ".gif", ".heic", ".jpg", ".png", ".tif", ".webp", "lossless.jpg"])
+def test_every_picture_type_is_read_at_a_reduced_size(tmp_path, libheif, kind):
+    """The two readers that ask for a smaller decode give the whole picture, or say that they cannot read it."""
+    from PIL import Image
+
+    from evermatter import capture_match, image_view
+
+    path = tmp_path / f"picture{Path(kind).suffix or kind}"
+    if kind == ".heic":
+        path.write_bytes((Path(__file__).parent / "fixtures/media-samples/ocr-eng.heic").read_bytes())
+    elif kind == "lossless.jpg":
+        path.write_bytes(_lossless_jpeg(800, 600))
+    else:
+        Image.linear_gradient("L").resize((800, 600)).convert("RGB").save(path)
+    whole = image_view.Region(0.0, 0.0, 1.0, 1.0)
+    large = 50_000_000
+
+    def view(region):
+        request = image_view.ViewRequest(
+            side=100, region=region, inline_bytes=large, inline_side=4000, call_bytes=large, tile_side=1000)
+        done = image_view._render(io.BytesIO(path.read_bytes()), path.suffix, request)
+        [part] = done.parts
+        return done.original, part.pixels
+
+    def match():
+        gray = capture_match._upright_gray(capture_match.Location(path, path.suffix))
+        gray.load()
+        return gray.size
+
+    outcomes = []
+    for read in (lambda: view(None), lambda: view(whole), match):
+        try:
+            outcomes.append(read())
+        except OSError:  # Pillow's own answer for a picture that it does not decode
+            assert kind == "lossless.jpg"
+    if kind not in {"lossless.jpg", ".heic"}:
+        assert [outcome[0] for outcome in outcomes[:2]] == [(800, 600)] * 2
+        assert [max(outcome[1]) for outcome in outcomes[:2]] == [100, 100]
+        assert outcomes[2][0] * 3 == outcomes[2][1] * 4
+    assert kind == "lossless.jpg" or len(outcomes) == 3

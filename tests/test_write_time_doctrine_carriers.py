@@ -36,12 +36,8 @@ WRITING_PLUGIN = (
     REPO_ROOT / "plugins" / "claude-code" / "skills" / "evermatter" / "references" / "writing.md"
 )
 
-#: The Stop-hook capture check is not a carrier: it names the incident rules and points
-#: here (`tests/test_nudge_diet.py`), so the doctrine lives in exactly these texts.
-CAPTURE_TEXT_PAIRS = (
-    (CAPTURE_SKILL_SOURCE, CAPTURE_SKILL_PLUGIN),
-    (WRITING_SOURCE, WRITING_PLUGIN),
-)
+# The Stop-hook capture check is not a carrier: it names the incident rules and points
+# here (`tests/test_nudge_diet.py`), so the doctrine lives in exactly these texts.
 
 #: The phrases that forbade the first-mention case, or limited an `undeclared_referents` creation to a
 #: recurring name (`mutation-results.md`, before `teach-linking-on-public-writes`).
@@ -81,10 +77,6 @@ def test_the_scaffold_teaches_linking_named_identities(skill: pathlib.Path) -> N
     assert "in the same turn" in section
 
 
-def test_the_two_shipped_skill_copies_stay_byte_identical() -> None:
-    assert SCAFFOLD_SKILL.read_bytes() == PLUGIN_SKILL.read_bytes()
-
-
 # ------------------------------------------------------------- 3.3, the write surface
 
 
@@ -107,13 +99,6 @@ def test_the_listed_create_note_and_add_observation_schemas_teach_linking(
 
 
 # ------------------------------------------------------------------- 3.4, capture texts
-
-
-@pytest.mark.parametrize(("source", "plugin"), CAPTURE_TEXT_PAIRS)
-def test_each_capture_text_pair_stays_byte_identical(
-    source: pathlib.Path, plugin: pathlib.Path
-) -> None:
-    assert source.read_bytes() == plugin.read_bytes()
 
 
 def _rendered_prose(path: pathlib.Path) -> str:

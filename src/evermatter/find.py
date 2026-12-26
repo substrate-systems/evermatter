@@ -10,6 +10,7 @@ Cached in-process between calls: keyed by file path, invalidated by mtime.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from inspect import signature as inspect_signature
 from itertools import islice
 from pathlib import Path
@@ -52,6 +53,7 @@ from . import (
     request_budget,
     runtime_resources,
     semantic_units,
+    source_corrections,
     source_custody,
     structured_filters,
     unit_rows,
@@ -60,6 +62,7 @@ from . import (
 from . import ranking_config as _ranking_config
 from .find_types import (
     LENT_FRAME,
+    LENT_PATH,
     LENT_TEXT,
     FindTimings,
     Hit,
@@ -67,10 +70,13 @@ from .find_types import (
     SemanticUnitHit,
 )
 from .governance import policy as governance_policy
-from .kbdir import managed_root, managed_split, managed_splitter
+from .governance import raw_protection
+from .kbdir import managed_form, managed_root, managed_split, managed_splitter, stays_in_vault
 from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
+    from . import pending_recall
+    from .lexstore import KeywordGroup
     from .vault import WikilinkResolver
 
 log = logging.getLogger(__name__)
@@ -143,6 +149,9 @@ PARTIAL_DIMENSION_SCAN = "dimension_scan_bound"
 # result, so a match past the stop ranks after every active hit: it matters only when the released
 # result holds fewer active units than the caller's limit (`settle_partial_coverage`).
 KEYWORD_SCAN_BOUND = "keyword_scan_bound"
+# An exact filter admitted statements that have no current vector, such as one saved a moment ago. They
+# were matched by their words alone, so one that says the same in other words may be missing.
+STATEMENTS_WITHOUT_VECTOR = "statements_without_vector"
 # A unit search whose candidate window could not be proved complete: one name for the degraded lane, the
 # counter and the optional-read stage a deadline cut there reports.
 _CANDIDATE_WINDOW_LANE = "semantic_units_candidate_window"
@@ -747,7 +756,8 @@ class FreshnessSnapshot:
         """Stable request-local ordinary-recall path projection.
 
         Vector and visual KNN must receive this set before scoring: filtering a
-        ranked raw Records window afterwards can starve admitted pages.  A live
+        ranked raw Records window afterwards can starve admitted pages.  So must a
+        replaced Source, which no lane may rank, whoever asks. A live
         freshness registry supplies it without a walk; CLI/cold callers rebuild
         the same projection from the human-owned Markdown files.
         """
@@ -759,8 +769,15 @@ class FreshnessSnapshot:
                 cached = self._recall_paths[scope]
             # One request has one pending custody, so the shadowed set is
             # built once per scope rather than once per consumer.
-            visible = self._visible_recall_paths[scope] = self._with_pending(cached)
+            visible = self._visible_recall_paths[scope] = self._with_pending(
+                _speaking_paths(self._root, scope, cached)
+            )
         return visible
+
+    @property
+    def released_paths(self) -> frozenset[str]:
+        """The waiting pages that the word lanes may use. Their unit vectors can hold an older text."""
+        return frozenset() if self._pending is None else self._pending.released
 
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
         """Recall paths the catalogue's checkpoint-proved projection admitted, else none.
@@ -863,14 +880,17 @@ class FreshnessSnapshot:
                 path: page.emitted_parent
                 for path in paths if (page := resolve(path)) is not None
             }
-        # Parent authority does not depend on existence: an ordinary orphan stays
-        # visible, while a missing protected parent cannot authorize its child.
+        # Parent authority does not depend on existence, or the answer would tell that a hidden parent is there. A
+        # parent that this caller may not see counts as absent, so its child stays, as an ordinary orphan does. A
+        # protected name is judged without its page, so such a parent refuses its child, present or missing.
         admits_parent = admit_path if named is None else named({
             parent for path in paths if (parent := parents.get(path)) is not None
         }).__contains__
+        hides = isinstance(admit_path, CallerAdmission)
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admits_parent(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent)
+                 or (hides and not raw_protection.floored(parent)))
         }
 
     def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
@@ -922,10 +942,12 @@ class FreshnessSnapshot:
         admitted = self._pending_recall_paths
         if admitted is None:
             # All scopes share admission membership; selected hydration checks later drift.
+            replaced = source_corrections.silence(self._root)
             admitted = self._pending_recall_paths = frozenset(
                 rel_path
                 for rel_path in pending.current_paths()
-                if recall_policy.is_recall_candidate(self._root, self._root / rel_path)
+                if not replaced.covers(rel_path)
+                and recall_policy.is_recall_candidate(self._root, self._root / rel_path)
             )
         shadowed = pending.shadow_set(projected)
         return shadowed | admitted if admitted else shadowed
@@ -1103,46 +1125,6 @@ class FreshnessSnapshot:
                 raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
 
 
-class _EmptyPendingCoverage:
-    """The no-custody projection an offline caller proceeds under.
-
-    Structurally identical to a ready, empty overlay: it shadows nothing, merges
-    nothing, and leaves every existing lane exactly as it was.
-    """
-
-    ready = True
-    servable = True
-    empty = True
-    rows: dict[str, Any] = {}
-
-    @staticmethod
-    def covers(_rel_path: str) -> bool:
-        return False
-
-    @staticmethod
-    def shadow(rel_paths: Iterable[str]) -> list[str]:
-        return list(rel_paths)
-
-    @staticmethod
-    def page(_rel_path: str) -> ParsedPage | None:
-        return None
-
-    @staticmethod
-    def current_pages() -> tuple:
-        return ()
-
-    @staticmethod
-    def current_paths() -> frozenset[str]:
-        return frozenset()
-
-    @staticmethod
-    def tombstoned_paths() -> frozenset[str]:
-        return frozenset()
-
-
-_EMPTY_PENDING_COVERAGE = _EmptyPendingCoverage()
-
-
 def _relative_to_root(raw_paths: Iterable[str], root: Path) -> set[str]:
     """The vault-relative POSIX spelling of each path under `root`; any other path is dropped.
 
@@ -1201,6 +1183,27 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
     return find_corpus.corpus_paths(vault_root, scope, disk)
 
 
+#: The last recall projection of each vault and scope without its replaced Sources, with what it came from.
+_SPEAKING_PATHS: dict[tuple[Path, str], tuple[frozenset[str], source_corrections.Silence, frozenset[str]]] = {}
+
+
+def _speaking_paths(vault_root: Path, scope: str, projected: frozenset[str]) -> frozenset[str]:
+    """`projected` without the replaced Sources, built once per projection and set of receipts.
+
+    `projected` itself keeps them: it is what the indexes hold and count, which a receipt never changes.
+    """
+    replaced = source_corrections.silence(vault_root)
+    if not replaced:
+        return projected
+    key = vault_root, scope
+    known = _SPEAKING_PATHS.get(key)
+    if known is not None and known[0] is projected and known[1] is replaced:
+        return known[2]
+    speaking = replaced.without(projected)
+    _SPEAKING_PATHS[key] = projected, replaced, speaking
+    return speaking
+
+
 def _kb_missing(vault_root: Path) -> bool:
     """Whether the managed root folder is missing: a store-mode vault holds its pages in the
     store, so it needs no folder.
@@ -1221,14 +1224,20 @@ def _resolve_page(
     receipt proved, never from an unproven re-read: the overlay's page is the
     only one whose after hash was checked against the receipt. Recall admission
     runs here, at request time, so a pending page inherits no earlier disclosure
-    decision and a pending tombstone hydrates as absence.
+    decision and a pending tombstone hydrates as absence. A replaced Source
+    hydrates as absence too, and loses the answer no evidence: its own id decides
+    here, also while the path that the receipt's id names is behind.
     """
     target = vault_root / rel
-    if not recall_policy.is_recall_candidate(vault_root, target):
+    replaced = source_corrections.silence(vault_root)
+    if replaced.covers(rel) or not recall_policy.is_recall_candidate(vault_root, target):
         return None
     if pending is not None and pending.covers(rel):
-        return pending.page(rel)
+        page = pending.page(rel)
+        return None if page is None or replaced.covers_page(page) else page
     page = _CACHE.get(target, vault_root)
+    if page is not None and replaced.covers_page(page):
+        return None
     from . import lexstore
 
     view = catalog_view or lexstore._admitted_catalog_view(vault_root)
@@ -1414,6 +1423,7 @@ def _freshness_key(
         from . import embeddings, recall_migration
 
         parts.append((".embeddings.sqlite", embeddings.EmbeddingIndex.cache_token(vault_root)))
+        parts.append(("statement_vectors", embeddings.EmbeddingIndex.unit_cache_token(vault_root)))
         parts.append((".clip.sqlite", embeddings.ClipIndex.cache_token(vault_root)))
         # A build the vector lane reads changes the answer without a write to
         # the serving sidecar; its answers are never cached, so naming it is
@@ -1546,7 +1556,17 @@ def _validated_find_limit(
     return limit
 
 
-def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindTimings | None):
+def _request_pending_coverage(
+    vault_root: Path, *, managed: bool, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
+    """The waiting pages of this request. A store-mode request has none, and an offline caller whose custody cannot
+    be read goes on without them."""
+    from . import pending_recall
+
+    # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
+    # receipt that file mode left behind names bytes the store has since replaced (D9).
+    if find_corpus.store_serves(vault_root):
+        return pending_recall.EMPTY_OVERLAY
     with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
         pending = freshness.recall_pending_coverage(vault_root)
         if not pending.servable:
@@ -1556,8 +1576,39 @@ def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindT
                 raise RetrievalIndexWarming(
                     site="pending_visibility_incomplete", status="temporarily_unavailable",
                 )
-            pending = _EMPTY_PENDING_COVERAGE
+            pending = pending_recall.UNREADABLE_OVERLAY
         return pending
+
+
+#: Set while the caller of a search walks the graph from its hits (`graph_walk_follows`).
+_GRAPH_WALK_FOLLOWS: ContextVar[bool] = ContextVar("evermatter_find_graph_walk_follows", default=False)
+
+
+@contextmanager
+def graph_walk_follows() -> Iterator[None]:
+    """The caller walks the graph from the hits of the searches made inside, so those release no waiting page."""
+    token = _GRAPH_WALK_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _GRAPH_WALK_FOLLOWS.reset(token)
+
+
+def _released_to_words(
+    pending: pending_recall.PendingOverlay, view: Any | None, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
+    """`pending` without the waiting pages whose exact current text the request's own catalogue view holds.
+
+    The proof reads two stored hashes and no page (`PendingOverlay.releasing`). A request without a retained
+    view has no proof, so it keeps every waiting page suppressed. The proof covers the page's text alone: the
+    graph can still hold the edges of an older text, or none yet. So only `find` calls this, and only for a
+    search that reads no edge of its hits.
+    """
+    if view is None or pending.ready:
+        return pending
+    with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
+        view.capture_page_hashes(pending.unproven_pages())
+        return pending.releasing(view.page_hashes)
 
 
 def _with_catalog_scope(function):
@@ -1571,6 +1622,7 @@ def _with_catalog_scope(function):
         # A store-mode request reads one store revision: the parse cache, the corpus and the
         # admission checks all join this snapshot instead of opening one per page.
         with (
+            source_corrections.one_request(),
             lexstore.admitted_catalog_scope(vault_root),
             store_read.request_snapshot(vault_root),
             lexstore.store_catalogue_scope(vault_root),
@@ -1768,6 +1820,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    released_out: set[str] | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
     _cache_probe: bool = False,
@@ -1802,12 +1855,18 @@ def find(
     appends `PARTIAL_DIMENSION_SCAN` here. No lane failed, so the result is
     cached with the marker and a cache hit reports it again. A stopped keyword
     scan appends `KEYWORD_SCAN_BOUND` instead, which the caller settles on its
-    released hits with `settle_partial_coverage`.
+    released hits with `settle_partial_coverage`. `STATEMENTS_WITHOUT_VECTOR`
+    says that the filter admitted statements that only their words could match.
 
     `dimension_groups_out`: optional caller-owned list. When the filter asks for
     dimension groups (`structured_filters.requested_groups`) and the search
     returns units, it receives one `dimension_display.GroupRequest` for the
     selected units, which `dimension_display.group_hits` turns into the groups.
+
+    `released_out`: optional caller-owned set. A caller that passes it reads no graph
+    edge of a page in it. Then a search without a relation or dimension filter also finds
+    the waiting pages whose current text only the word index is proven to hold, and adds
+    their paths here. Without it, such pages stay hidden while they wait.
 
     `scope` controls the walk root:
     - "kb" (default): only the managed root. Compiled material + sources.
@@ -2189,7 +2248,7 @@ def find(
         filter_plan, dimension_check = _managed_dimension_plan(
             filter_plan, dimension_lookups, result_level=result_level, stored=lexstore.store_catalogue()
         )
-    filter_plan = _withhold_positions(vault_root, filter_plan)
+    filter_plan = _read_by_view(vault_root, _withhold_positions(vault_root, filter_plan))
     if filter_plan.root is not None and (managed_runtime or filter_plan.index_dimensions):
         # A managed reader refuses a field no index can evaluate, and refuses it
         # HERE — before the freshness key, the hot cache, any catalogue query or
@@ -2215,8 +2274,9 @@ def find(
     reads_semantics = (
         effective_result_level != "page" or requested_plan.has_unit_predicate or bool(query.strip())
     )
-    if lexstore.store_catalogue() and (reads_projects or reads_semantics):
-        refuse_stale_store_rows(vault_root, reads_projects=reads_projects, reads_semantics=reads_semantics)
+    refuse_stale_store_rows(
+        vault_root, reads_projects=reads_projects, reads_semantics=reads_semantics
+    )
     # A filter that names `unit.dimension` at its top level asks for that dimension's group. The
     # groups' display behaviours read edges from the same graph read as membership.
     group_keys: tuple[str, ...] = ()
@@ -2247,6 +2307,15 @@ def find(
         types = projects = tags = speakers = file_types = exclude_file_types = None
         updated_after = updated_before = None
         recency_days = None
+
+    if (
+        released_out is not None and not _cache_probe and not _GRAPH_WALK_FOLLOWS.get()
+        and not relations and not relation_of and dimension_lookups is None
+    ):
+        # From here `pending` suppresses what the word index cannot answer for. Vectors, images, the
+        # graph lane, the notice and the caches read `pending.waiting`, which holds every waiting page.
+        pending = _released_to_words(pending, catalog_view, timings)
+        released_out.update(pending.released)
 
     # One freshness snapshot + one parsed-page memo per request: every
     # consumer below (relation filter, hot cache, BM25, resolver, auto-widen, boost passes)
@@ -2333,7 +2402,7 @@ def find(
             if (incomplete or lagging) and _RECALL_PROJECTION_STALE_COMPONENT not in degraded:
                 degraded.append(_RECALL_PROJECTION_STALE_COMPONENT)
 
-    pending_active = not pending.empty or not pending.ready
+    pending_active = bool(pending.waiting) or not pending.ready
     if pending_active:
         # Disclose pending omissions through the existing envelope. Appending
         # to `degraded` also keeps
@@ -2387,6 +2456,7 @@ def find(
                 prefer_active,
                 resolved_config,
                 _origin_view(vault_root),
+                source_corrections.silence(vault_root),
             )
             unit_cache_key = (unit_request_key, unit_fresh)
             with _span(timings, "cache_lookup", source=find_types.SOURCE_CACHE):
@@ -2541,9 +2611,34 @@ def find(
     # A pending overlay is deliberately uncacheable: its rows retire as soon
     # as the persistent lanes publish, and an entry keyed only by the
     # persistent projections would outlive that retirement.
+    @cache
+    def _release() -> Callable[[str], bool] | None:
+        """Says which pages a restricted caller may see; None for any other caller."""
+        from .governance import egress
+
+        return egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+
+    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
+    pictures_only = face_restriction is not None or structured_filters.requires_one_of(
+        filter_plan, "page.file_type", media_types.VISUAL_KINDS
+    )
+    # Pictures take turns by the words they hold, so a page that release withholds later must neither count nor
+    # take a turn (`picture_words.by_turns`). None when release withholds nothing from this caller.
+    picture_release: Callable[[str], bool] | None = None
+    if pictures_only and mode == "hybrid" and query_norm:
+        from . import picture_words
+        from .governance import egress
+
+        if picture_words.enabled() and (admit_path is not None or egress.gate_state(vault_root)[1]):
+            picture_release = egress.page_release_filter(vault_root)
+
     cache_size = (
         0
-        if prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
+        if (prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
+            or picture_release is not None  # the order is this caller's own
+            # What a restricted caller may see decides whether BM25 answers and which pages count as a parent, so
+            # its answer is its own.
+            or _release() is not None)
         else _find_cache_size()
     )
     cache_key: tuple | None = None
@@ -2589,6 +2684,7 @@ def find(
             snapshot.projection_is_lagging("vault") if widen_outside_kb else False,
             resolved_config,
             _origin_view(vault_root),
+            source_corrections.silence(vault_root),
         )
         with _span(timings, "freshness"):
             fresh = _freshness_key(
@@ -2747,6 +2843,7 @@ def find(
                 query_vector_provider=_query_vector,
                 prepared_queries=_prepared_queries,
                 parent_reads=unit_reads,
+                page_cap=limit,
                 _defer_hydration=True,
                 _candidate_window=mixed_unit_window,
             )
@@ -2943,12 +3040,18 @@ def find(
     # Only the caller's own filters size the candidate pool. Admission narrows
     # what every lane ranks; it never deepens the pool (`collect_candidates`).
     filtered = eligible_paths is not None
-    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
-    media_restricted = filtered and (face_restriction is not None or structured_filters.requires_one_of(
-        filter_plan, "page.file_type", media_types.VISUAL_KINDS
-    ))
+    media_restricted = filtered and pictures_only
     if admitted_paths is not None:
         eligible_paths = admitted_paths if eligible_paths is None else eligible_paths & admitted_paths
+
+    recall = _KeywordRecall(
+        # Hybrid search ranks the same question by BM25 before it falls back to a keyword search.
+        bm25_depth=0 if mode == "hybrid" else max(
+            limit * resolved_config.candidate_multiplier, resolved_config.candidate_floor
+        ),
+        status_basis=status_basis if prefer_active else None,
+        release=_release,
+    )
 
     # Empty queries always degrade to keyword behavior — there's no signal
     # to embed or score with, just "give me recent stuff that matches the
@@ -2959,6 +3062,7 @@ def find(
                 vault_root,
                 query_norm=query_norm,
                 type_basis=type_basis,
+                recall=recall,
                 types=types,
                 projects=projects,
                 tags=tags,
@@ -3005,6 +3109,7 @@ def find(
                 prefer_active=prefer_active,
                 status_basis=status_basis,
                 type_basis=type_basis,
+                recall=recall,
                 prefer_used=prefer_used,
                 config=resolved_config,
                 timings=timings,
@@ -3015,6 +3120,7 @@ def find(
                 eligible_paths=eligible_paths,
                 filtered=filtered,
                 media_restricted=media_restricted,
+                picture_release=picture_release,
                 admitted_paths=admitted_paths,
                 recall_scope="kb" if scope == "kb-only" else "vault",
                 retrieval_trace=retrieval_trace,
@@ -3091,6 +3197,8 @@ def find(
                     primary_ranks
                     if mixed_plan is not None else None
                 ),
+                answered_by=recall.answered_by,
+                linked=recall.linked,
             )
         if mode == "keyword" or not query_norm:
             _set_rerank_timing_profile(
@@ -3289,7 +3397,8 @@ def find(
         ):
             with _FIND_CACHE_LOCK:
                 _FIND_CACHE[cache_key] = (copy.deepcopy(hits), _dependency(), tuple(partial_coverage))
-                if cache_checkpoints is not None:
+                # The delta proof reads only the literal match, so it cannot carry any other answer forward.
+                if cache_checkpoints is not None and not recall.answered_by:
                     _FIND_CACHE_CHECKPOINTS[cache_key] = cache_checkpoints
                 else:
                     _FIND_CACHE_CHECKPOINTS.pop(cache_key, None)
@@ -3368,6 +3477,7 @@ def _eligible_unit_records(
 
     from . import semantic_index
 
+    replaced = source_corrections.silence(vault_root)
     eligible: dict[str, tuple[ParsedPage, Any, int]] = {}
     for path in walk:
         if path.name.lower() in _NAVIGATION_BASENAMES:
@@ -3375,7 +3485,7 @@ def _eligible_unit_records(
         if not recall_policy.is_recall_candidate(vault_root, path):
             continue
         page = _CACHE.get(path, vault_root)
-        if page is None or not _passes_filters(
+        if page is None or replaced.covers_page(page) or not _passes_filters(
             page,
             vault_root=vault_root,
             types=None,
@@ -3428,6 +3538,14 @@ def _withhold_positions(
     if allowed is None:
         return plan
     return plan.with_position_gate(lambda original: not allowed(original))
+
+
+def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> structured_filters.FilterPlan:
+    """`plan` made to compare a restricted caller's operands with marked values, never with the stored text."""
+    from .governance import egress
+
+    by_view = None if plan.root is None else egress.stored_values_by_view(vault_root)
+    return plan if by_view is None else plan.with_view(by_view)
 
 
 def _origin_view(vault_root: Path) -> bool:
@@ -3630,8 +3748,15 @@ def _select_indexed_unit_records(
     vault_root: Path, indexed: list[Any], *, plan: structured_filters.FilterPlan,
     scope: str, freshness_key: tuple | None, stale_out: list[str] | None = None,
     parent_reads: UnitParentReads | None = None, recall_checkpoint: Any | None = None,
-    type_basis: note_types.Basis | None = None, stage: str = "search",
+    type_basis: note_types.Basis | None = None, stage: str = "search", raise_deadline: bool = False,
+    keep_unchanged: bool = False,
 ) -> dict[str, tuple[Any, Any, int]]:
+    """The current records of `indexed`, from their stored metadata or, unmanaged, from their pages.
+
+    With `raise_deadline` the caller decides what a read that the deadline stopped falls back to.
+    With `keep_unchanged` a hit read from an older image of its page is still current when the page
+    holds the statement as it was, by the fingerprint of its authored state.
+    """
     if not indexed:
         return {}
     try:
@@ -3640,12 +3765,12 @@ def _select_indexed_unit_records(
             freshness_key=freshness_key, plan=plan, recall_checkpoint=recall_checkpoint,
             type_basis=type_basis, stage=stage,
         )
-    except (RetrievalIndexWarming, structured_filters.FilterError):
-        if _managed_reader():
+    except (RetrievalIndexWarming, structured_filters.FilterError) as error:
+        if _managed_reader() or (raise_deadline and isinstance(error, SearchDeadlineReached)):
             raise
         # Kept after a deadline refusal too: it reads only the found hits' parents, a bounded read.
         return _hydrate_indexed_unit_records(
-            vault_root, indexed, plan=plan, stale_out=stale_out, parent_reads=parent_reads,
+            vault_root, _outside_navigation(indexed), plan=plan, stale_out=stale_out, parent_reads=parent_reads,
             type_basis=type_basis,
         )
     records = {}
@@ -3661,6 +3786,9 @@ def _select_indexed_unit_records(
             continue
         if (hit.parent_generation, hit.parent_source_hash, hit.parser_version) != (
             candidate.parent_generation, candidate.parent_source_hash, candidate.parser_version,
+        ) and not (
+            keep_unchanged and hit.fingerprint and hit.fingerprint == candidate.fingerprint
+            and hit.parser_version == candidate.parser_version
         ):
             if stale_out is not None:
                 stale_out.append(hit.unit_ref)
@@ -3686,8 +3814,9 @@ def _finish_unit_candidates(
     @call_spans.measure_ms(call_spans.HYDRATION_MS)
     def parent_read(candidate):
         path = candidate.parent_path
+        # Raising marks the catalog incomplete, which also covers a check that could not read its store.
         if (not recall_policy.is_recall_candidate(vault_root, vault_root / path)
-                or not egress.quick_page_visible(vault_root, path)):
+                or egress.page_visibility(vault_root, path) is not egress.PageVisibility.VISIBLE):
             raise ValueError("SEMANTIC_PARENT_UNAVAILABLE")
         read = reads.parents.get(path)
         if read is None or not read.current_for(candidate.parent_generation):
@@ -3769,8 +3898,9 @@ def _finish_unit_candidates(
                 raise ValueError("SEMANTIC_PARENT_UNAVAILABLE")
             read, by_ref = current
             unit = by_ref.get(candidate.unit_ref)
+            # A change to any category is a change (D11), so the whole list is compared.
             if (unit is None or unit.fingerprint != candidate.fingerprint
-                    or (unit.category, unit.kind) != (candidate.category, candidate.kind)):
+                    or (unit.resolved_categories, unit.kind) != (candidate.resolved_categories, candidate.kind)):
                 raise ValueError("SEMANTIC_UNIT_CHANGED")
             verified = _semantic_unit_hit(
                 read.page, unit, bm25_rank=candidate.bm25_rank, bm25_score=candidate.bm25_score,
@@ -3849,6 +3979,8 @@ def _read_unit_parent_unmeasured(vault_root: Path, parent_path: str) -> _UnitPar
     page = _CACHE.get(vault_root / parent_path, vault_root)
     if page is None:
         return _UnitParent(page=None)
+    if source_corrections.silence(vault_root).covers_page(page):
+        return None
     if not _passes_filters(
         page,
         vault_root=vault_root,
@@ -3867,6 +3999,11 @@ def _read_unit_parent_unmeasured(vault_root: Path, parent_path: str) -> _UnitPar
         log.warning("semantic-unit candidate hydration failed for %s: %s", parent_path, error)
         return _UnitParent(page=None)
     return _UnitParent(page=page, state=state, neutral=neutral)
+
+
+def _outside_navigation(indexed):
+    """The hits outside navigation pages, which hold no search hit (`_unit_metadata_records` skips them too)."""
+    return [hit for hit in indexed if hit.parent_path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES]
 
 
 def _hydrate_indexed_unit_records(
@@ -3927,9 +4064,13 @@ def _hydrate_indexed_unit_records(
                 parents[path] = None
                 continue
             # A shared body read grants no continuing disclosure or definition authority.
-            if not recall_policy.is_recall_candidate(
-                vault_root, vault_root / path
-            ) or not egress.quick_page_visible(vault_root, path):
+            if not recall_policy.is_recall_candidate(vault_root, vault_root / path):
+                parents[path] = None
+                continue
+            visibility = egress.page_visibility(vault_root, path)
+            if visibility is not egress.PageVisibility.VISIBLE:
+                if visibility is egress.PageVisibility.UNAVAILABLE and catalog_view is not None:
+                    catalog_view.incomplete = True
                 parents[path] = None
                 continue
             if read.state.definitions is None or not read.state.definitions.current(vault_root):
@@ -4031,6 +4172,11 @@ def _unit_rank_score(
     return raw_score * penalty if raw_score >= 0 else raw_score / penalty
 
 
+def _several(categories: Sequence[str]) -> list[str]:
+    """A unit's categories as a hit lists them: all of them when there are several, else none (D2)."""
+    return list(categories) if len(categories) > 1 else []
+
+
 def _semantic_unit_hit(
     page: ParsedPage | _UnitCandidate,
     unit: Any,
@@ -4051,6 +4197,7 @@ def _semantic_unit_hit(
         category_raw=unit.category_raw,
         category_key=unit.category_key,
         category=unit.category,
+        categories=_several(getattr(unit, "resolved_categories", ())),
         kind=unit.kind,
         content=unit.content,
         excerpt=_unit_excerpt(unit.content),
@@ -4114,8 +4261,6 @@ def _vector_unit_candidates(
             degraded_out.append("embeddings")
         return [], {"status": "warming", "reason": "model_warming", "model": model_name}, "kb"
     if request_budget.skipped_at_deadline("vector"):
-        # As the page vector lane (`find_candidates.collect_candidates`): with time left the lane runs whole,
-        # its matrix load included, and only a call already past its deadline leaves it out.
         return [], {"status": "unavailable", "reason": "request_budget", "model": model_name}, "kb"
     from . import recall_migration
 
@@ -4179,6 +4324,8 @@ def _vector_unit_candidates(
             },
         }
         return hits, profile, embeddings.index_scope()
+    except request_budget.StageCut:
+        return [], {"status": "unavailable", "reason": "request_budget", "model": model_name}, "kb"
     except ImportError as error:
         log.info("semantic-unit vector search unavailable (%s); using lexical ranking", error)
         return (
@@ -4232,6 +4379,26 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
         _raise_catalog_outcome(unavailable.readiness, "semantic_units")
 
 
+class _VectorLaneCut(Exception):
+    """The deadline ended the statement vector lane of `_find_semantic_units`, or came before it."""
+
+
+def _parents_within(indexed: list[Any], query: str, pages: int, *, ranks: bool) -> list[Any]:
+    """The rows of the first `pages` parents of `indexed`, in the order the search ranks them.
+
+    An exact filter's rows come newest first. With `ranks`, the words order them as the final ranking does,
+    and a row that no word matches, which that ranking leaves out, brings no page.
+    """
+    if ranks and all(hit.lexical_score is None for hit in indexed):
+        scores = _python_unit_scores({hit.unit_ref: (None, hit, 0) for hit in indexed}, query)
+        indexed = sorted(
+            (hit for hit in indexed if hit.unit_ref in scores),
+            key=lambda hit: (-scores[hit.unit_ref], hit.parent_path),
+        )
+    kept = set(list(dict.fromkeys(hit.parent_path for hit in indexed))[:pages])
+    return [hit for hit in indexed if hit.parent_path in kept]
+
+
 def _released_parents(
     vault_root: Path, snapshot: FreshnessSnapshot, scope: str, keep: Callable[[str], bool] | None, parents: set[str],
 ) -> set[str] | None:
@@ -4249,7 +4416,7 @@ def _released_parents(
     cut = store_read.page_cut(vault_root, "released_pages")
     if cut is None:
         return snapshot._published_admitted_paths(scope, keep, parents)
-    return store_read.cut_admitted(vault_root, cut, parents, keep)
+    return store_read.cut_admitted(vault_root, cut, parents, keep, unit_parents=True)
 
 
 def _find_semantic_units(
@@ -4278,12 +4445,17 @@ def _find_semantic_units(
     status_basis: lifecycle_statuses.Basis | None = None,
     type_basis: note_types.Basis | None = None,
     parent_reads: UnitParentReads | None = None,
+    page_cap: int | None = None,
     _defer_hydration: bool = False,
     _candidate_window: _UnitCandidateWindow | None = None,
     _dimension_window: int | None = None,
     _dimension_parents: set[str] | None = None,
 ) -> list[SemanticUnitHit]:
-    """Rank current, exactly eligible units through lexical and vector lanes."""
+    """Rank current, exactly eligible units through lexical and vector lanes.
+
+    `page_cap` is the caller's result limit where `limit` is None: it bounds only the pages that stand in
+    for a metadata read that the deadline ended.
+    """
     from . import lexstore
 
     def proposed_parents() -> set[str]:
@@ -4310,7 +4482,7 @@ def _find_semantic_units(
             prepared_queries=prepared_queries, recall_checkpoint=recall_checkpoint, repair=repair,
             max_catalog_candidates=max_catalog_candidates, truncated_out=truncated_out,
             status_basis=status_basis, type_basis=type_basis, parent_reads=parent_reads,
-            _defer_hydration=_defer_hydration,
+            page_cap=page_cap, _defer_hydration=_defer_hydration,
             _candidate_window=_candidate_window, _dimension_window=window * 2,
             _dimension_parents=parents,
         )
@@ -4318,20 +4490,50 @@ def _find_semantic_units(
     def finish(hits):
         # An exact scan stopped at its bound: no lane failed, but the result may lack matches past it.
         marker = PARTIAL_DIMENSION_SCAN if partial else KEYWORD_SCAN_BOUND if keyword_stopped else None
-        if marker is not None and partial_coverage_out is not None and marker not in partial_coverage_out:
-            partial_coverage_out.append(marker)
+        for reached in (marker, STATEMENTS_WITHOUT_VECTOR if unscored else None):
+            if reached is not None and partial_coverage_out is not None and reached not in partial_coverage_out:
+                partial_coverage_out.append(reached)
         if _candidate_window is not None:
             _candidate_window.exhausted = candidate_window_exhausted
         return hits if _defer_hydration else _finish_unit_candidates(
             vault_root, hits, parent_reads=parent_reads, failed_out=failed_out,
         )
 
-    def select(indexed, *, stale_out=None):
+    # Set once the deadline ended a read that this search answers without: it then reads no wider.
+    cut = False
+    # The statements of an exact filter that the vector lane ranked the others without.
+    unscored: set[str] = set()
+
+    def metadata_records(indexed, *, stale_out=None, keep_unchanged=False):
         return _select_indexed_unit_records(
             vault_root, indexed, plan=plan, scope=scope, freshness_key=snapshot.for_scope(scope),
             stale_out=stale_out, parent_reads=parent_reads, recall_checkpoint=recall_checkpoint,
-            type_basis=type_basis, stage="semantic_units",
+            type_basis=type_basis, stage="semantic_units", raise_deadline=True,
+            keep_unchanged=keep_unchanged,
         )
+
+    def select(indexed):
+        nonlocal cut
+        try:
+            return metadata_records(indexed)
+        except SearchDeadlineReached:
+            if _managed_reader():
+                raise
+        cut = True
+        indexed = _outside_navigation(indexed)
+        pages = limit if page_cap is None else page_cap
+        if pages is not None:
+            indexed = _parents_within(indexed, query, pages, ranks=mode != "keyword")
+        return _hydrate_indexed_unit_records(
+            vault_root, indexed, plan=plan, parent_reads=parent_reads, type_basis=type_basis,
+        )
+
+    def select_vector(hits, stale_out):
+        if request_budget.cut_at_deadline("vector"):
+            raise _VectorLaneCut
+        # Only an exact filter knows which statements lack a vector, so only it can keep the rest of an edited
+        # page and say what is missing.
+        return metadata_records(hits, stale_out=stale_out, keep_unchanged=exact_eligibility)
 
     def dimension_rows(
         text: str, *, k: int, rank_query: bool = False, literal_all: bool = False, whole_pages: bool = False,
@@ -4478,7 +4680,7 @@ def _find_semantic_units(
                         _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                     indexed = list(catalog_result.value or [])
                     records = select(indexed)
-                    if len(records) >= requested_limit or len(indexed) < prefix_size:
+                    if cut or len(records) >= requested_limit or len(indexed) < prefix_size:
                         break
                     if (
                         max_catalog_candidates is not None
@@ -4616,15 +4818,15 @@ def _find_semantic_units(
         else:
             keyword_stopped = lexical_capped
         if not records:
-            if candidate_window_exhausted and pushed_dimensions and limit is not None:
+            if candidate_window_exhausted and pushed_dimensions and limit is not None and not cut:
                 return widen()
             return finish([])
-        tokens = query.lower().split()
+        needles = find_results.literal_needles(query.lower())
         ordered = sorted(
             (
                 record
                 for record in records.values()
-                if all(token in record[1].content.lower() for token in tokens)
+                if all(needle in record[1].content.lower() for needle in needles)
             ),
             key=lambda record: (
                 record[0].updated or "0000-00-00",
@@ -4644,7 +4846,7 @@ def _find_semantic_units(
         if prefer_active:
             ordered.sort(key=lambda record: superseded[id(record)])
         short = limit is None or sum(not superseded[id(record)] for record in ordered[:limit]) < limit
-        if candidate_window_exhausted and pushed_dimensions and limit is not None and short:
+        if candidate_window_exhausted and pushed_dimensions and limit is not None and short and not cut:
             # Recency is the final order, so only a short or superseded prefix needs more rows.
             return widen()
         selected = ordered if limit is None else ordered[:limit]
@@ -4664,130 +4866,160 @@ def _find_semantic_units(
     vector_records: dict[str, tuple[Any, Any, int]] = {}
     vector_selected: set[str] = set()
     vector_stale: list[str] = []
+    # Whether an exact filter admits statements that have no vector, such as one saved a moment ago.
+    vectors_missing = False
     vector_profile: dict[str, Any] = {
         "status": "non_applicable",
         "reason": "requested_mode_keyword",
     }
     if mode in {"hybrid", "vector"}:
-        vector_allowed_refs: set[str] | None = None
-        if exact_eligibility:
-            # The allow-set is branch-correlated and bounded: it pushes the same
-            # DNF clauses down so only rows satisfying a real `(category AND
-            # kind)` branch are admitted — never the giant all-unit query under a
-            # flattened cross-product filter.
-            vector_allowed_refs = {row.unit_ref for row in indexed or ()}
-        vector_candidate_limit = (
-            len(vector_allowed_refs) if vector_allowed_refs is not None else window + 1
-        )
-        vector_parent_paths = snapshot.recall_paths(scope)
-        if allowed_parent_paths is not None:
-            vector_parent_paths = vector_parent_paths & allowed_parent_paths
-        # A dimension's members when the vector lane ranks them alone, else its newest members.
-        member_refs: set[str] | None = None
-        newest_members: list[Any] | None = None
-        members_capped = False
-        if pushed_dimensions:
-            _dimension_parents = proposed_parents()
-            vector_parent_paths = vector_parent_paths & _dimension_parents
-            # With more proposed parents than the bound, an exact member read would follow the dimension's
-            # size, so the lane ranks the parents' units first and reads members only if those fall short.
-            if len(vector_parent_paths) <= bound:
-                # The store checks each proposed unit exactly, so the vector lane can rank the members alone.
-                members, members_capped = newest_members_read()
-                if not members_capped:
-                    member_refs = {row.unit_ref for row in members}
-                    vector_parent_paths = vector_parent_paths & {row.parent_path for row in members}
-                else:
-                    newest_members = members
-        if vector_allowed_refs is not None:
-            # Public refs are per-reader meanings; their parents bound the rows read.
-            vector_parent_paths = vector_parent_paths & {row.parent_path for row in indexed or ()}
+        # A page that the overlay holds stays: each of its rows is compared with its current text.
+        released_only = snapshot.released_paths
+        before_lane = partial, candidate_window_exhausted
+        try:
+            # A catalogue read in here serves this lane alone, so the deadline ends the lane and not the search.
+            with _optional_lane("vector"):
+                vector_allowed_refs: set[str] | None = None
+                if exact_eligibility:
+                    # The allow-set is branch-correlated and bounded: it pushes the same
+                    # DNF clauses down so only rows satisfying a real `(category AND
+                    # kind)` branch are admitted — never the giant all-unit query under a
+                    # flattened cross-product filter.
+                    # The lane never ranks the units of a released page, so their absence is no gap.
+                    vector_allowed_refs = {
+                        row.unit_ref for row in indexed or () if row.parent_path not in released_only
+                    }
+                vector_candidate_limit = (
+                    len(vector_allowed_refs) if vector_allowed_refs is not None else window + 1
+                )
+                vector_parent_paths = snapshot.recall_paths(scope) - released_only
+                if allowed_parent_paths is not None:
+                    vector_parent_paths = vector_parent_paths & allowed_parent_paths
+                # A dimension's members when the vector lane ranks them alone, else its newest members.
+                member_refs: set[str] | None = None
+                newest_members: list[Any] | None = None
+                members_capped = False
+                if pushed_dimensions:
+                    if request_budget.skipped_at_deadline("vector"):
+                        raise _VectorLaneCut
+                    _dimension_parents = proposed_parents()
+                    vector_parent_paths = vector_parent_paths & _dimension_parents
+                    # With more proposed parents than the bound, an exact member read would follow the dimension's
+                    # size, so the lane ranks the parents' units first and reads members only if those fall short.
+                    if len(vector_parent_paths) <= bound:
+                        # The store checks each proposed unit exactly, so the vector lane can rank the members alone.
+                        members, members_capped = newest_members_read()
+                        if not members_capped:
+                            member_refs = {row.unit_ref for row in members}
+                            vector_parent_paths = vector_parent_paths & {row.parent_path for row in members}
+                        else:
+                            newest_members = members
+                if vector_allowed_refs is not None:
+                    # Public refs are per-reader meanings; their parents bound the rows read.
+                    vector_parent_paths = vector_parent_paths & {row.parent_path for row in indexed or ()}
 
-        def vector_read(allowed_refs: set[str] | None):
-            return _vector_unit_candidates(
-                vault_root,
-                query=query,
-                candidate_limit=vector_candidate_limit,
-                allowed_unit_refs=allowed_refs,
-                allowed_parent_paths=vector_parent_paths,
-                released_parent_paths=released_parent_paths,
-                degraded_out=degraded_out,
-                failed_out=failed_out,
-                timings=timings,
-                query_vector_provider=query_vector_provider,
-                prepared_queries=prepared_queries,
-            )
+                def vector_read(allowed_refs: set[str] | None):
+                    read = _vector_unit_candidates(
+                        vault_root,
+                        query=query,
+                        candidate_limit=vector_candidate_limit,
+                        allowed_unit_refs=allowed_refs,
+                        allowed_parent_paths=vector_parent_paths,
+                        released_parent_paths=released_parent_paths,
+                        degraded_out=degraded_out,
+                        failed_out=failed_out,
+                        timings=timings,
+                        query_vector_provider=query_vector_provider,
+                        prepared_queries=prepared_queries,
+                    )
+                    if read[1].get("reason") == "request_budget":
+                        raise _VectorLaneCut
+                    return read
 
-        vector_hits, vector_profile, _indexed_scope = vector_read(
-            vector_allowed_refs if member_refs is None else member_refs
-        )
-        vector_capped = False
-        if pushed_dimensions and member_refs is None and len(vector_hits) > window:
-            fresh = [hit for hit in vector_hits[:window] if hit.unit_ref not in vector_selected]
-            vector_records.update(select(fresh, stale_out=vector_stale))
-            vector_selected.update(hit.unit_ref for hit in fresh)
-            if len(records.keys() | vector_records.keys()) < requested_limit and not vector_stale:
-                # Other units of the proposed parents crowd out the members: rank the newest members.
-                vector_capped = True
-                if newest_members is None:
-                    newest_members, members_capped = newest_members_read()
-                crowded = vector_hits[:window]
-                vector_parent_paths = vector_parent_paths & {row.parent_path for row in newest_members}
-                vector_hits, vector_profile, _indexed_scope = vector_read({row.unit_ref for row in newest_members})
-                seen = {hit.unit_ref for hit in vector_hits[:window]}
-                vector_hits = [*vector_hits[:window], *(hit for hit in crowded if hit.unit_ref not in seen)]
-                # The lane ranked only the members among the newest proposed rows.
-                partial = partial or members_capped
-        if (
-            vector_allowed_refs is not None
-            and {hit.unit_ref for hit in vector_hits} != vector_allowed_refs
-        ):
-            # A partial embedding window cannot prove an exact filtered miss:
-            # an omitted exact ref may be the first one to survive canonical
-            # page/unit post-filters. Fall back to the complete catalog seed.
-            vector_hits = []
+                vector_hits, vector_profile, _indexed_scope = vector_read(
+                    vector_allowed_refs if member_refs is None else member_refs
+                )
+                vector_capped = False
+                if pushed_dimensions and member_refs is None and len(vector_hits) > window:
+                    fresh = [hit for hit in vector_hits[:window] if hit.unit_ref not in vector_selected]
+                    vector_records.update(select_vector(fresh, vector_stale))
+                    vector_selected.update(hit.unit_ref for hit in fresh)
+                    if len(records.keys() | vector_records.keys()) < requested_limit and not vector_stale:
+                        # Other units of the proposed parents crowd out the members: rank the newest members.
+                        vector_capped = True
+                        if newest_members is None:
+                            newest_members, members_capped = newest_members_read()
+                        crowded = vector_hits[:window]
+                        vector_parent_paths = vector_parent_paths & {row.parent_path for row in newest_members}
+                        vector_hits, vector_profile, _indexed_scope = vector_read({row.unit_ref for row in newest_members})
+                        seen = {hit.unit_ref for hit in vector_hits[:window]}
+                        vector_hits = [*vector_hits[:window], *(hit for hit in crowded if hit.unit_ref not in seen)]
+                        # The lane ranked only the members among the newest proposed rows.
+                        partial = partial or members_capped
+                vectors_missing = (
+                    vector_allowed_refs is not None
+                    and {hit.unit_ref for hit in vector_hits} != vector_allowed_refs
+                )
+                # The catalogue holds each admitted statement, so none is lost while one has a vector: this lane
+                # ranks those that have one, and the others keep the rank of their words (`borrowed`).
+                if vectors_missing and not vector_hits:
+                    vector_profile = {
+                        "status": "failed",
+                        "reason": "incomplete_exact_candidates",
+                        "model": vector_profile.get("model", recall_space.recall_model()),
+                    }
+                    _record_degradation("vector")
+                    if failed_out is not None and "vector" not in failed_out:
+                        failed_out.append("vector")
+                elif vector_allowed_refs is None and not vector_capped and len(vector_hits) > window:
+                    candidate_window_exhausted = True
+                    vector_hits = vector_hits[:window]
+                if vector_hits:
+                    stale_vector_refs = list(vector_stale)
+                    vector_records.update(select_vector(
+                        [hit for hit in vector_hits if hit.unit_ref not in vector_selected], stale_vector_refs,
+                    ))
+                    if stale_vector_refs and vector_allowed_refs is not None:
+                        # An older image of the page gave these vectors, so their statements count as without one.
+                        vectors_missing = True
+                        vector_hits = [hit for hit in vector_hits if hit.unit_ref in vector_records]
+                    if stale_vector_refs and (vector_allowed_refs is None or not vector_hits):
+                        vector_hits = []
+                        vector_profile = {
+                            "status": "failed",
+                            "reason": "stale_candidates",
+                            "model": vector_profile.get("model", recall_space.recall_model()),
+                        }
+                        _record_degradation("vector")
+                        if failed_out is not None and "vector" not in failed_out:
+                            failed_out.append("vector")
+                    if member_refs is not None and member_refs <= {hit.unit_ref for hit in vector_hits}:
+                        # The vector lane returned every member, so the lexical scan's stop left none out.
+                        partial = False
+        except (SearchDeadlineReached, _VectorLaneCut):
+            cut = True
+            vector_hits, vector_records = [], {}
+            partial, candidate_window_exhausted = before_lane
             vector_profile = {
-                "status": "failed",
-                "reason": "incomplete_exact_candidates",
-                "model": vector_profile.get("model", recall_space.recall_model()),
+                "status": "unavailable", "reason": "request_budget", "model": recall_space.recall_model(),
             }
-            _record_degradation("vector")
-            if failed_out is not None and "vector" not in failed_out:
-                failed_out.append("vector")
-        elif vector_allowed_refs is None and not vector_capped and len(vector_hits) > window:
-            candidate_window_exhausted = True
-            vector_hits = vector_hits[:window]
-    if vector_hits:
-        stale_vector_refs = list(vector_stale)
-        vector_records.update(select(
-            [hit for hit in vector_hits if hit.unit_ref not in vector_selected], stale_out=stale_vector_refs,
-        ))
         records.update(vector_records)
-        if stale_vector_refs:
-            vector_hits = []
-            vector_profile = {
-                "status": "failed",
-                "reason": "stale_candidates",
-                "model": vector_profile.get("model", recall_space.recall_model()),
-            }
-            _record_degradation("vector")
-            if failed_out is not None and "vector" not in failed_out:
-                failed_out.append("vector")
-        if member_refs is not None and member_refs <= {hit.unit_ref for hit in vector_hits}:
-            # The vector lane returned every member, so the lexical scan's stop left none out.
-            partial = False
 
     # Pure vector mode keeps lexical rows cold unless the vector lane could not
     # produce a trustworthy ranking. This avoids reparsing the same candidate
     # parents twice while preserving the deterministic lexical fallback.
-    if mode == "vector" and not vector_hits:
-        # The lexical rows stand in for the vector lane, with their scan's bound.
+    if mode == "vector" and (vectors_missing or not vector_hits):
+        # The lexical rows stand in for the vector lane, or for the vectors that it lacks, with their scan's bound.
         partial = partial or lexical_capped
         if indexed:
             records.update(select(indexed))
+    if vectors_missing and vector_hits:
+        unscored = records.keys() - {hit.unit_ref for hit in vector_hits}
+    if unscored:
+        vector_profile = {**vector_profile, "coverage": "incomplete"}
 
     if not records:
-        if candidate_window_exhausted and pushed_dimensions and limit is not None:
+        if candidate_window_exhausted and pushed_dimensions and limit is not None and not cut:
             return widen()
         if candidate_window_exhausted and _candidate_window is None and failed_out is not None:
             failed_out.append(_CANDIDATE_WINDOW_LANE)
@@ -4872,11 +5104,24 @@ def _find_semantic_units(
     vector_ranking = _raw_ranking(vector_scores)
     vector_rank = {unit_ref: rank for rank, unit_ref in enumerate(vector_ranking, 1)}
     raw_fused_score_by_ref: dict[str, float] = {}
+    # A missing measurement is not a zero: a statement without a vector takes the rank of its words for the
+    # vector lane too. A common word counts as well: it can be the topic that all these statements share.
+    borrowed = {ref: rank for ref, rank in lexical_rank.items() if ref in unscored}
+    # Each statement's place and word place where the two orders are merged without a common score.
+    place_by_ref: dict[str, tuple[int, int]] = {}
 
     if not vector_ranking:
         final_ranking = _preferred_ranking(scores)
     elif mode == "vector" or not lexical_ranking:
         final_ranking = _preferred_ranking(vector_scores)
+        if borrowed:
+            # On one place the better word match goes first.
+            word_place = {ref: place for place, ref in enumerate(_preferred_ranking(scores), 1)}
+            place_by_ref = {
+                ref: (place, word_place.get(ref, len(records) + 1)) for place, ref in enumerate(final_ranking, 1)
+            }
+            place_by_ref.update((ref, (word_place[ref], word_place[ref])) for ref in borrowed)
+            final_ranking = sorted(place_by_ref, key=place_by_ref.__getitem__)
     else:
         from . import fusion
 
@@ -4887,10 +5132,12 @@ def _find_semantic_units(
             k=config.rrf_k,
         )
         raw_fused_score_by_ref = dict(fused)
+        for ref, rank in borrowed.items():
+            raw_fused_score_by_ref[ref] += weights[0] / (config.rrf_k + rank)
         final_ranking = [
             unit_ref
             for unit_ref, _fused_score in sorted(
-                fused,
+                raw_fused_score_by_ref.items(),
                 key=lambda item: (
                     -_unit_rank_score(
                         item[1],
@@ -4917,7 +5164,7 @@ def _find_semantic_units(
 
     if limit is not None:
         final_ranking = final_ranking[:limit]
-    if candidate_window_exhausted and pushed_dimensions and limit is not None and len(final_ranking) < limit:
+    if candidate_window_exhausted and pushed_dimensions and limit is not None and len(final_ranking) < limit and not cut:
         return widen()
     if (candidate_window_exhausted and _candidate_window is None
             and (limit is None or len(final_ranking) < limit)):
@@ -4925,6 +5172,8 @@ def _find_semantic_units(
             failed_out.append(_CANDIDATE_WINDOW_LANE)
         _record_degradation(_CANDIDATE_WINDOW_LANE)
     vector_succeeded = bool(vector_ranking)
+    # Vector mode reads the words where they stand in for the vectors, for all statements or for some.
+    lexical_used = mode != "vector" or not vector_succeeded or bool(unscored)
     if retrieval_trace is not None:
         intent_weights = config.intent_weights(find_policy.classify_intent(query))
         retrieval_trace.record_unit_ranked(
@@ -4937,22 +5186,22 @@ def _find_semantic_units(
             vector_profile=vector_profile,
             final_ranking=final_ranking,
             raw_fused_score_by_ref=raw_fused_score_by_ref,
+            borrowed_rank=borrowed,
+            place_by_ref=place_by_ref,
             weights=(intent_weights[0], intent_weights[1]),
             rrf_k=config.rrf_k,
             prefer_active=prefer_active,
             status_basis=status_basis,
             superseded_penalty=config.superseded_penalty,
-            lexical_used=(mode != "vector" or not vector_succeeded),
+            lexical_used=lexical_used,
             vector_used=vector_succeeded,
         )
     return finish([
         _semantic_unit_hit(
             records[unit_ref][0],
             records[unit_ref][1],
-            bm25_rank=(
-                lexical_rank.get(unit_ref) if mode != "vector" or not vector_succeeded else None
-            ),
-            bm25_score=(scores.get(unit_ref) if mode != "vector" or not vector_succeeded else None),
+            bm25_rank=lexical_rank.get(unit_ref) if lexical_used else None,
+            bm25_score=scores.get(unit_ref) if lexical_used else None,
             vector_rank=vector_rank.get(unit_ref),
             vector_score=vector_scores.get(unit_ref),
         )
@@ -5051,6 +5300,21 @@ def _merge_mixed_hits(
     return merged
 
 
+def _matched_unit(unit: SemanticUnitHit | semantic_units.SemanticUnit) -> dict[str, Any]:
+    """The same page match from a verified hit or a freshly read parent."""
+    if isinstance(unit, SemanticUnitHit):
+        categories = unit.categories
+        anchor, span, excerpt = unit.source_anchor, unit.source_span, unit.excerpt
+    else:
+        categories = _several(unit.resolved_categories)
+        anchor, span, excerpt = unit.anchor, _unit_span(unit), _unit_excerpt(unit.content)
+    return {
+        "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
+        "category_key": unit.category_key, **({"categories": categories} if categories else {}),
+        "kind": unit.kind, "anchor": anchor, "span": span, "excerpt": excerpt,
+    }
+
+
 def _annotate_matched_units(
     vault_root: Path,
     hits: list[Hit],
@@ -5073,11 +5337,7 @@ def _annotate_matched_units(
                 catalog_view=catalog_view,
             )
             matched = [unit for unit in verified if unit.snapshot_hash == hit.snapshot_hash]
-            hit.matched_units = [{
-                "unit_ref": unit.unit_ref, "form": unit.form, "category": unit.category,
-                "category_key": unit.category_key, "kind": unit.kind, "anchor": unit.source_anchor,
-                "span": unit.source_span, "excerpt": unit.excerpt,
-            } for unit in matched[:_MATCHED_UNITS_CAP]]
+            hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
             hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
         return
     if catalog_view is not None and parent_reads is None:
@@ -5143,19 +5403,7 @@ def _annotate_matched_units(
                 unit=structured_filters.unit_view(unit, instance=state.instance_id),
             )
         ]
-        hit.matched_units = [
-            {
-                "unit_ref": unit.unit_ref,
-                "form": unit.form,
-                "category": unit.category,
-                "category_key": unit.category_key,
-                "kind": unit.kind,
-                "anchor": unit.anchor,
-                "span": _unit_span(unit),
-                "excerpt": _unit_excerpt(unit.content),
-            }
-            for unit in matched[:_MATCHED_UNITS_CAP]
-        ]
+        hit.matched_units = [_matched_unit(unit) for unit in matched[:_MATCHED_UNITS_CAP]]
         hit.matched_units_truncated = max(0, len(matched) - _MATCHED_UNITS_CAP)
 
 
@@ -5196,6 +5444,9 @@ def _eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for page in pages.values():
@@ -5203,7 +5454,8 @@ def _eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if not _indexable(page):
             continue
-        emitted = pages.get(page.emitted_parent, page) if page.emitted_parent else page
+        parent = page.emitted_parent
+        emitted = pages.get(parent, page) if parent and not (hides is not None and hides(parent)) else page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
             continue
@@ -5276,6 +5528,8 @@ RETRIEVAL_WARMING_SITES = (
     # A page named by title or short id under a request budget, before the title resolver is ready
     # (`page_names.PageTitlesWarming`): the request may not build it from every page.
     "page_names",
+    # A `skill://` address read before the list of vault skills is built (`skills_extension.SkillListWarming`).
+    "skill_list",
 )
 
 
@@ -5408,8 +5662,9 @@ def reading_within_budget() -> Iterator[None]:
     Before the deadline every read answers as it would without this scope, lock waits included. At the
     deadline a catalogue read stops: a lane that ranks without it is cut and named on the budget, and a
     read that the answer needs ends the search (`_deadline_refusal`). Without a bound budget nothing
-    changes. Reads that begin before the deadline and are not catalogue queries run whole, such as a
-    vector lane's matrix load, and the opening and pinning of snapshots.
+    changes. The statement vector lane stops too (`_vector_unit_candidates`). Other reads that begin before
+    the deadline run whole, such as the page vector lane's matrix load, and the opening and pinning of
+    snapshots.
     """
     from . import lexstore
 
@@ -5497,8 +5752,12 @@ def _validate_store_relation_filter(
     from .governance import egress
 
     anchor = epistemic_graph._page_rel(anchor) if anchor else None
-    if anchor and not egress.quick_page_visible(root, anchor):
-        return
+    if anchor:
+        visibility = egress.page_visibility(root, anchor)
+        if visibility is egress.PageVisibility.UNAVAILABLE:
+            raise RetrievalIndexWarming(site="relation_graph", status="temporarily_unavailable")
+        if visibility is not egress.PageVisibility.VISIBLE:
+            return
     interpretations = semantic_index.Interpretations(root)
     page = _resolve_page(root, anchor) if anchor else None
     if page is not None:
@@ -5569,11 +5828,14 @@ def _resolve_relation_filter(
 
     if relation_of:
         relation_of = epistemic_graph._page_rel(relation_of)
-        visible = (
-            anchor_visible(relation_of)
-            if anchor_visible is not None
-            else egress.quick_page_visible(vault_root, relation_of)
-        )
+        if anchor_visible is not None:
+            visible = anchor_visible(relation_of)
+        else:
+            visibility = egress.page_visibility(vault_root, relation_of)
+            # An anchor whose check could not run has unknown relations, not none.
+            if visibility is egress.PageVisibility.UNAVAILABLE:
+                raise RetrievalIndexWarming(site="relation_graph", status="temporarily_unavailable")
+            visible = visibility is egress.PageVisibility.VISIBLE
         if not visible:
             return frozenset(), {}, ()
     graph_index = epistemic_graph.EpistemicGraphIndex(vault_root)
@@ -5884,6 +6146,10 @@ def _group_request(
             ),
             holder=holder,
             occurred_at=getattr(hit, "occurred_at", None),
+            categories=tuple(
+                str(category) for category in (view.get("categories") or (view.get("category"),))
+                if category and not structured_filters.foreign_entry("unit.category", category, view, instance)
+            ),
         )
         units[hit.unit_ref] = (unit, dimensions({"path": path}, view, own_kind=own_kind) & wanted)
     definitions = language.label_definitions(semantic_labels.DIMENSIONS, include_deprecated=True)
@@ -6183,9 +6449,13 @@ def _reusable_eligible_filter_paths(
     part of the plan's identity (`FilterPlan.to_dict`), and the values it serves follow inputs the
     proof does not name.
     """
-    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and the
-    # cache key does not carry the gate, so a gated plan neither reads nor fills the cache.
-    if plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None:
+    from .governance import egress
+
+    # A plan gated for a caller who may not see positions answers differently from the same plan ungated, and so does
+    # one asked by a caller from whom a page can be hidden. The cache key carries neither, so such a plan neither reads
+    # nor fills the cache.
+    if (plan.has_unit_predicate or plan.position_withheld or plan.dimensions is not None
+            or plan.by_view is not None or egress.hidden_parents(vault_root) is not None):
         return _managed_eligible_filter_paths(vault_root, scope=scope, plan=plan, snapshot=snapshot)
     proof = _eligibility_proof(vault_root, scope, snapshot)
     if proof is None:
@@ -6355,9 +6625,13 @@ def _managed_page_metadata(
                                     # `lexstore._OCCURRENCE_COLUMNS` order; the stored page date the index keeps.
                                     page.updated or lexstore.UNDATED,
                                 )
+                                hit = lexstore._unit_hit(row, selected_unit, None)
                                 unit_view = structured_filters.unit_view(raw, instance=state.instance_id)
-                                unit_view.update(category=selected_unit.category, kind=selected_unit.kind)
-                                values.append((lexstore._unit_hit(row, selected_unit, None), parent, unit_view, key))
+                                unit_view.update(
+                                    category=selected_unit.category, kind=selected_unit.kind,
+                                    **structured_filters.category_facts(hit),
+                                )
+                                values.append((hit, parent, unit_view, key))
                             occurrences = tuple(values)
                 except (RetrievalIndexWarming, ValueError, OSError, KeyError, TypeError):
                     if include_units or include_occurrences:
@@ -6390,10 +6664,15 @@ def _emission_rule(
     One rule for the eligibility pass and both browse routes. A navigation page, or a page that the
     caller may not see, is dropped. A child is reported as its emitted parent when that parent has a
     view and is a recall candidate, else as itself; the page it is reported as must be visible too.
+    A parent that the caller may not see counts as absent.
     `proven` holds the paths that the catalogue's projection already admitted for recall; the
     symlink and access walk runs only for the others, once per path, in one
     `recall_policy.admitted_among` batch over the rows of `metadata`, which applies the access policy.
     """
+
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
 
     def viewed(rel: str | None) -> bool:
         row = metadata.get(rel) if rel is not None else None
@@ -6413,7 +6692,8 @@ def _emission_rule(
         if rel.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES or not visible(rel):
             return None
         parent = metadata[rel].parent
-        emitted = parent if viewed(parent) and recall_admitted(parent) else rel
+        shown = viewed(parent) and recall_admitted(parent) and not (hides is not None and hides(parent))
+        emitted = parent if shown else rel
         return emitted if visible(emitted) else None
 
     return emitted_as
@@ -6574,6 +6854,9 @@ def _indexed_eligible_filter_paths(
             exclude_file_types=None,
         )
 
+    from .governance import egress
+
+    hides = egress.hidden_parents(vault_root)
     eligibility_by_emitted_path: dict[str, bool] = {}
     eligible: set[str] = set()
     for rel_path in candidate_parent_paths:
@@ -6584,8 +6867,10 @@ def _indexed_eligible_filter_paths(
         # scene-frame child whose match is emitted as its parent video.
         if page is None or not _indexable(page):
             continue
+        parent = page.emitted_parent
         emitted = (
-            _resolve_page(vault_root, page.emitted_parent, pending) if page.emitted_parent else None
+            _resolve_page(vault_root, parent, pending)
+            if parent and not (hides is not None and hides(parent)) else None
         ) or page
         if page.part_of and emitted is page:
             # A part is its Source's text, never a memory of its own.
@@ -6941,6 +7226,7 @@ def _window_order(
         else _window_chunks(vault_root, window, scope=scope, size=size, freshness_key=freshness_key)
     )
     plan = window.plan
+    replaced = source_corrections.silence(vault_root)
     for emitted_rows, children in chunks:
         groups: dict[str, list[Any]] = {}
         for emitted in emitted_rows:
@@ -6950,6 +7236,7 @@ def _window_order(
                 row
                 for row in candidates
                 if (members is None or row.path in members) and (row.own or row.via_parent)
+                and not replaced.covers(row.path)
             ]
             if candidates:
                 groups[emitted.path] = candidates
@@ -7032,10 +7319,19 @@ def _find_managed_browse(
     follows the limit. `eligible_paths` then holds only the relation and admission set; a window
     that cannot answer exactly resolves the plan and takes the exhaustive route.
     """
+    from . import lexstore
+
     type_basis = type_basis or note_types.Basis(vault_root)
+    plan = None if window is None else window.plan
     common = dict(
         limit=limit,
         pending=pending,
+        plan=plan,
+        # An eligible set names pages by their rows (a relation, a person, an admission or a plan resolved before
+        # this call), and a unit is no part of the page's own fields: neither can be asked of the page itself.
+        page_decides=lexstore.store_rows_serve(vault_root)
+        and eligible_paths is None
+        and (plan is None or not (plan.has_unit_predicate or plan.index_dimensions)),
         types=types,
         projects=projects,
         tags=tags,
@@ -7082,6 +7378,8 @@ def _find_managed_browse(
         if eligible_paths - candidates - parents:
             raise RetrievalIndexWarming(site="browse_ordering_incomplete")
         candidates &= eligible_paths
+    if replaced := source_corrections.silence(vault_root):
+        candidates = set(replaced.without(candidates))
     metadata = _managed_page_metadata(
         vault_root,
         candidates,
@@ -7137,6 +7435,8 @@ def _browse_hits(
     *,
     limit: int,
     filtered: bool,
+    plan: structured_filters.FilterPlan | None,
+    page_decides: bool,
     pending: Any | None,
     types: list[str] | None,
     projects: list[str] | None,
@@ -7148,7 +7448,16 @@ def _browse_hits(
     select_pages: Callable[[list[str]], set[str]] | None,
     type_basis: note_types.Basis,
 ) -> list[Hit]:
-    """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration."""
+    """Hydrate the first `limit` emitted pages of `order`, refilling from it after a failed hydration.
+
+    A store-mode commit stores a page before its catalogue rows follow, so `order` can hold an older date or filter
+    value of a page that was just saved. With `page_decides` the page itself then answers: it takes the place of its
+    current date, and it is left out when it is gone or no longer passes `plan`. Everything else that disagrees with
+    its row still refuses: a page that joined, left or lost the page it is reported as, and every page of a request
+    whose filters the page alone cannot answer.
+    """
+    from . import lexstore
+
     emitted_pages = iter(order)
     if select_pages is not None:
         # Preserve the original lane limit and freeze mixed identities before
@@ -7164,24 +7473,29 @@ def _browse_hits(
         return pages[path]
 
     hits: list[Hit] = []
+    moved = False
     for emitted in emitted_pages:
+        if moved:
+            # A page that moved down can belong after pages that `order` still holds.
+            row_key = _browse_order_key(emitted.path, emitted.metadata[emitted.path].updated)
+            if sum(_browse_order_key(hit.path, hit.updated) >= row_key for hit in hits) >= limit:
+                break
         candidate = resolve(emitted.first)
         page = candidate if emitted.first == emitted.path else resolve(emitted.path)
         if candidate is None or page is None:
-            from . import lexstore
-
             view = lexstore._admitted_catalog_view(vault_root)
             if view is not None:
                 view.incomplete = True
                 continue
+            if page_decides and emitted.first == emitted.path:
+                continue
             raise RetrievalIndexWarming(site="browse_snapshot_unavailable")
         for current in (candidate, page):
             expected = emitted.metadata[current.rel_path]
-            if (
-                _browse_order_key(current.rel_path, current.updated)
-                != _browse_order_key(current.rel_path, expected.updated)
-                or current.emitted_parent != expected.parent
-            ):
+            dated = _browse_order_key(current.rel_path, current.updated) == _browse_order_key(
+                current.rel_path, expected.updated
+            )
+            if current.emitted_parent != expected.parent or not (dated or page_decides):
                 raise RetrievalIndexWarming(site="browse_ordering_stale")
         if not _passes_filters(
             page, type_basis=type_basis,
@@ -7195,13 +7509,17 @@ def _browse_hits(
         ):
             # The maintained eligibility query has already applied these
             # predicates. A disagreement means its proof no longer holds.
-            if filtered:
+            if filtered and not page_decides:
                 raise RetrievalIndexWarming(site="browse_eligibility_stale")
+            continue
+        if page_decides and plan is not None and not structured_filters.page_matches(
+            plan, page=structured_filters.page_view(page, type_basis)
+        ):
             continue
         frame = None if emitted.frame is None else emitted.metadata[emitted.frame]
         hit = Hit(
             path=page.rel_path,
-            type=page.page_type,
+            type=page.listed_type,
             scope=page.scope_under(type_basis),
             title=page.title,
             updated=page.updated,
@@ -7223,9 +7541,14 @@ def _browse_hits(
             # Named by path from the catalogue row: the frame's own page is not read for this.
             hit.lend_path(emitted.frame, LENT_FRAME)
         hits.append(hit)
-        if len(hits) >= limit:
+        moved = moved or _browse_order_key(page.rel_path, page.updated) != _browse_order_key(
+            page.rel_path, emitted.metadata[page.rel_path].updated
+        )
+        if len(hits) >= limit and not moved:
             break
-    return hits
+    if moved:
+        hits.sort(key=lambda hit: _browse_order_key(hit.path, hit.updated), reverse=True)
+    return hits[:limit]
 
 
 def _listed_part(vault_root: Path, page: ParsedPage) -> bool:
@@ -7255,16 +7578,16 @@ def _transcript_match(
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
     from . import transcript_passages
 
-    targets = _listed_sources(page)
+    targets = _listed_sources(vault_root, page)
     targets.extend(find_results.wikilink_targets(page.search_body))
     return transcript_passages.cites_path(targets, source_path)
 
 
-def _listed_sources(page: ParsedPage) -> list[str]:
-    """The links that `page` lists in its source fields, as written (`epistemic_graph.source_fields`)."""
+def _listed_sources(vault_root: Path, page: ParsedPage) -> list[str]:
+    """The pages that `page` lists in its source fields (`epistemic_graph.source_fields`)."""
     from . import epistemic_graph
 
-    return epistemic_graph.source_links(page.frontmatter)
+    return epistemic_graph.source_link_paths(vault_root, page.frontmatter)
 
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
@@ -7377,7 +7700,7 @@ def _keyword_hit(
 ) -> Hit:
     """The keyword result projection, including its parent-first frame fallback."""
     hit = Hit(
-        path=page.rel_path, type=page.page_type, scope=page.scope_under(type_basis), title=page.title,
+        path=page.rel_path, type=page.listed_type, scope=page.scope_under(type_basis), title=page.title,
         updated=page.updated, excerpt=excerpt, media_type=page.media_type, media_file=page.media_file,
         capture_date_source=page.capture_date_source_under(type_basis), label=page.picture_label,
         status=page.status, superseded_by=page.superseded_by,
@@ -7405,18 +7728,330 @@ def _keyword_hit(
     return hit
 
 
+@dataclass(frozen=True, slots=True)
+class _KeywordRecall:
+    """What a keyword search answers beyond its literal matches, decided once for the request."""
+
+    #: How many pages BM25 ranks when no page holds the query literally; 0 keeps the search literal.
+    bm25_depth: int = 0
+    #: Says whether a successor is current; None leaves a superseded page in place (a search of history).
+    status_basis: lifecycle_statuses.Basis | None = None
+    #: Gives a restricted caller's release, and None for any other caller.
+    release: Callable[[], Callable[[str], bool] | None] = lambda: None
+    #: The steps that shaped the answer, "bm25" and "successor". Either one reads more than the literal
+    #: match, so the cache never carries such an answer past a changed page, and a trace names the lane.
+    answered_by: set[str] = field(default_factory=set)
+    #: The successors that no lane matched, each with the superseded page that it stands for.
+    linked: dict[str, str] = field(default_factory=dict)
+
+    def visible(self, rel_path: str) -> bool:
+        keep = self.release()
+        return keep is None or keep(rel_path)
+
+    def parent_of(self, page: ParsedPage) -> str | None:
+        """The parent that `page` is emitted under. One that the caller may not see counts as absent."""
+        parent = page.emitted_parent
+        return parent if parent and self.visible(parent) else None
+
+
+class _KeywordReader:
+    """One keyword search's canonical page reads, and the hit that a selected group gives."""
+
+    def __init__(
+        self, vault_root: Path, *, query_norm: str, type_basis: note_types.Basis, pending: Any | None,
+        pages: dict[str, ParsedPage | None], keeps: Callable[[ParsedPage], bool],
+    ) -> None:
+        from . import lexstore
+
+        self.vault_root = vault_root
+        self.query_norm = query_norm
+        self.keeps = keeps
+        self._type_basis = type_basis
+        self._pending = pending
+        self._pages = pages
+        self._view = lexstore._admitted_catalog_view(vault_root)
+
+    def page(self, path: str) -> ParsedPage | None:
+        if path not in self._pages:
+            self._pages[path] = _resolve_page(self.vault_root, path, self._pending, catalog_view=self._view)
+        return self._pages[path]
+
+    def linked_page(self, path: str) -> ParsedPage | None:
+        """The page that a link names. A link to no page is no lost evidence, so it leaves the answer complete."""
+        if self._view is not None and not (self._pending is not None and self._pending.covers(path)):
+            self._view.capture_page_hashes([path])
+            if not self._view.page_hashes.get(path):
+                return None
+        return self.page(path)
+
+    def stable(self, paths: list[str]) -> list[str]:
+        """`paths` without the pages whose committed change the index does not hold yet."""
+        return paths if self._pending is None else self._pending.shadow(paths)
+
+    def _proved(self, path: str, expected: str | None) -> ParsedPage | None:
+        page = self.page(path)
+        if page is None or page.snapshot_hash != expected:
+            self._lose_evidence()
+            return None
+        return page
+
+    def _lose_evidence(self) -> None:
+        if self._view is not None:
+            self._view.incomplete = True
+
+    def hit(
+        self, group: KeywordGroup, ranked: Mapping[str, int], linked: Mapping[str, str]
+    ) -> Hit | None:
+        """The hit of `group`. `ranked` holds the rank of each group that BM25 gave, and `linked` the
+        superseded page of each added successor; neither needs to hold the query literally."""
+        if self._view is not None:
+            self._view.page_hashes.update(group.hashes)
+        page = self._proved(group.path, group.hashes[group.path])
+        if page is None:
+            return None
+        source = self._proved(group.source_path, group.hashes[group.source_path])
+        if source is None or (source.part_of and not _listed_part(self.vault_root, source)):
+            return None
+        excerpt = _make_excerpt(source, self.query_norm)
+        literal = excerpt is not None
+        if not literal and (group.path in ranked or group.path in linked):
+            excerpt = _stem_anchored_excerpt(source, find_policy.question_words(self.query_norm) or self.query_norm)
+        if excerpt is None or not self.keeps(page):
+            self._lose_evidence()
+            return None
+        child = source.rel_path != page.rel_path
+        hit = _keyword_hit(
+            self.vault_root, page, self.query_norm, excerpt,
+            type_basis=self._type_basis,
+            scene_frame=source.media_file if child else None,
+            scene_frame_ts=source.frame_ts if child else None,
+            part_match=_part_match(self.vault_root, page, source, self.query_norm),
+        )
+        hit.bm25_rank = ranked.get(group.path)
+        if not literal:
+            hit.match_kind = "partial" if group.path in ranked else "successor"
+            if group.path not in ranked:
+                # The limit may cut the superseded page itself, so the release step decides its path here.
+                hit.successor_of = linked[group.path]
+                hit.lend_path(hit.successor_of, LENT_PATH)
+        # The cache check reads the hit's own page too, at the hash the group proved.
+        hit.evidence_sources[page.rel_path] = group.hashes[page.rel_path]
+        hit.lend(source)
+        if hit.scene_frame is None and group.frame_path is not None:
+            frame = self._proved(group.frame_path, group.hashes[group.frame_path])
+            if frame is None:
+                return None
+            hit.scene_frame, hit.scene_frame_ts = frame.media_file, frame.frame_ts
+            hit.lend(frame, LENT_FRAME)
+        return hit
+
+
+def _page_group(page: ParsedPage, source: ParsedPage) -> KeywordGroup:
+    from . import lexstore
+
+    return lexstore.KeywordGroup(
+        page.rel_path, source.rel_path, None,
+        {page.rel_path: page.snapshot_hash, source.rel_path: source.snapshot_hash},
+        tuple(page.superseded_by),
+    )
+
+
+def _beyond_literal(
+    reader: _KeywordReader, groups: list[KeywordGroup], recall: _KeywordRecall, *,
+    scope: str, limit: int, eligible_paths: set[str] | None, admitted_paths: AbstractSet[str] | None,
+    freshness_key: tuple | None, repair: bool, failed_out: list[str] | None, timings: FindTimings | None,
+) -> tuple[list[KeywordGroup], dict[str, int]]:
+    """The groups a keyword search answers with, cut to `limit`, and the rank of each group that BM25 gave.
+
+    BM25 ranks the question's content words only when the caller may see no literal match, so a literal
+    lookup keeps its result, its order and its cost. The current successor of a superseded page then goes
+    directly ahead of it; for an exact lookup, only when it holds the query itself. Both run before the
+    cut, and only over pages the caller may see: a withheld page neither holds back the BM25 answer nor
+    leads to a successor.
+    """
+    ranked: dict[str, int] = {}
+    # A match in a withheld child gives its parent's page nothing that the caller may read.
+    if recall.bm25_depth and not any(
+        recall.visible(group.path) and recall.visible(group.source_path) for group in groups
+    ):
+        words = find_policy.question_words(reader.query_norm)
+        if words:
+            recall.answered_by.add("bm25")
+            answer = _bm25_groups(
+                reader, words, recall, scope=scope, limit=limit, allowed_paths=eligible_paths,
+                admitted_paths=admitted_paths, freshness_key=freshness_key, repair=repair,
+                failed_out=failed_out, timings=timings,
+            )
+            ranked.update({group.path: rank for rank, group in enumerate(answer, start=1)})
+            # A withheld literal match stays, last, for the notice its policy may allow.
+            groups = [*answer, *(group for group in groups if group.path not in ranked)]
+    if recall.status_basis is None or not any(
+        group.superseded_by and recall.visible(group.path) for group in groups
+    ):
+        return groups[:limit], ranked
+
+    recall.answered_by.add("successor")
+    matched = {group.path: group for group in groups}
+    exact = find_policy.exact_lookup(reader.query_norm)
+
+    def visible(path: str) -> bool:
+        return (admitted_paths is None or path in admitted_paths) and recall.visible(path)
+
+    # One resident resolver for the whole search, borrowed and never built: a search must not walk the vault for
+    # each superseded hit. Without one, a link is read as the path it writes.
+    resolver = borrow_query_resolver(reader.vault_root, visible, schedule_rebuild=False)
+
+    def may_answer(page: ParsedPage) -> bool:
+        path = page.rel_path
+        in_scope = path in eligible_paths if eligible_paths is not None else (
+            scope == "vault" or managed_split(path) is not None
+        )
+        # The literal groups may end at the limit, so a successor outside them can still hold the query.
+        asked_for = not exact or path in matched or _make_excerpt(page, reader.query_norm) is not None
+        return (
+            in_scope and asked_for and path.rsplit("/", 1)[-1].lower() not in _NAVIGATION_BASENAMES
+            and reader.keeps(page)
+        )
+
+    ordered: dict[str, KeywordGroup] = {}
+    for group in groups:
+        if len(ordered) >= limit:
+            break
+        if group.superseded_by and recall.visible(group.path):
+            successor = _current_successor(
+                reader, group.superseded_by, status_basis=recall.status_basis, visible=visible, resolver=resolver,
+            )
+            if successor is not None and successor.rel_path not in ordered and may_answer(successor):
+                # A literal group whose match came from a child the caller may not see must not speak for it.
+                literal = matched.get(successor.rel_path)
+                if literal is None or (literal.source_path != successor.rel_path and not visible(literal.source_path)):
+                    recall.linked[successor.rel_path] = group.path
+                    matched[successor.rel_path] = _page_group(successor, successor)
+                ordered[successor.rel_path] = matched[successor.rel_path]
+        ordered.setdefault(group.path, group)
+    return list(ordered.values())[:limit], ranked
+
+
+def successor_link_paths(
+    vault_root: Path, link: str, *, resolver: Any | None, visible: Callable[[str], bool] | None,
+) -> tuple[str, ...]:
+    """The vault paths that one `superseded_by` link may name, best first.
+
+    With a resident `resolver`, the vault's own link rule reads the link, so every spelling that a writer or
+    `audit_fix` puts there names its page: a path from the vault's root or the managed folder, or the shortest
+    unique name. Without one, the link is read as the path it writes, from the vault's root or the managed folder.
+    """
+    from . import context_pack, vault
+
+    if resolver is not None:
+        # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
+        canonical, unresolved = vault.normalize_wikilink(
+            link, vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
+        )
+        return () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
+    target = context_pack._wikilink_target(link)
+    path = target if target.endswith(".md") else f"{target}.md"
+    return tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+
+
+def _current_successor(
+    reader: _KeywordReader, links: Sequence[str], *, status_basis: lifecycle_statuses.Basis,
+    visible: Callable[[str], bool], resolver: Any | None,
+) -> ParsedPage | None:
+    """The current page at the end of a superseded page's links, or None.
+
+    It follows the first link of each page, as `evolution` does, read by `successor_link_paths`. A page that
+    `visible` refuses reads as a link to nothing, so the chain never crosses it or shows that it exists.
+    """
+    page: ParsedPage | None = None
+    seen: set[str] = set()
+    while links:
+        written = successor_link_paths(reader.vault_root, links[0], resolver=resolver, visible=visible)
+        page = next(
+            (found for path in written if visible(path) and (found := reader.linked_page(path)) is not None), None,
+        )
+        if page is None or page.rel_path in seen:
+            return None
+        seen.add(page.rel_path)
+        links = page.superseded_by
+    if page is None:
+        return None
+    status = status_basis.classify(page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter)
+    return page if status.lifecycle_class is not None and status.carryable else None
+
+
+def _bm25_groups(
+    reader: _KeywordReader, words: str, recall: _KeywordRecall, *, scope: str, limit: int,
+    allowed_paths: AbstractSet[str] | None, admitted_paths: AbstractSet[str] | None,
+    freshness_key: tuple | None, repair: bool, failed_out: list[str] | None, timings: FindTimings | None,
+) -> list[KeywordGroup]:
+    """The first `limit` pages that BM25 ranks for `words`, each frame or part under its parent's page.
+
+    Release is decided for ranked pages only, never for the whole scope. Withheld pages fill places in
+    the ranking, so it runs again at twice the depth until the caller may see `recall.bm25_depth` of its
+    pages, the answer is full or the ranking ends.
+    """
+    from . import lexstore
+
+    stage = _nested_name(timings, "bm25")
+    groups: dict[str, KeywordGroup] = {}
+    judged: set[str] = set()
+    depth, seen = recall.bm25_depth, 0
+    while True:
+        try:
+            with _span(timings, stage):
+                ranking = find_candidates.bm25_lane(
+                    reader.vault_root, words, k=depth, scope=scope, freshness=freshness_key,
+                    allowed_paths=None if allowed_paths is None else set(allowed_paths),
+                    admitted_paths=None if admitted_paths is None else set(admitted_paths),
+                    repair=repair, timings=timings, stage=stage,
+                )
+        except lexstore.CatalogUnavailable as error:
+            _raise_catalog_outcome(error.readiness, "bm25")
+        except cli_ops.OpError:
+            raise
+        except Exception as error:  # noqa: BLE001 - the answer so far stands, marked as degraded
+            log.warning("BM25 search failed: %s; the keyword search answers without it", error)
+            _record_degradation("bm25")
+            if timings is not None:
+                timings.error(stage, error)
+            if failed_out is not None:
+                failed_out.append("bm25")
+            break
+        for path in reader.stable([path for path, _score in ranking if path not in judged]):
+            if len(groups) >= limit or seen >= recall.bm25_depth:
+                break
+            judged.add(path)
+            if not recall.visible(path) or (source := reader.page(path)) is None:
+                continue
+            seen += 1
+            if path.rsplit("/", 1)[-1].lower() in _NAVIGATION_BASENAMES:
+                continue
+            parent = reader.page(shown) if (shown := recall.parent_of(source)) else None
+            if source.part_of and (parent is None or not _listed_part(reader.vault_root, source)):
+                # A part is its Source's text, never a memory of its own; a leftover is no text of it.
+                continue
+            page = parent or source
+            if page.rel_path not in groups and reader.keeps(page):
+                groups[page.rel_path] = _page_group(page, source)
+        if len(groups) >= limit or seen >= recall.bm25_depth or len(ranking) < depth:
+            break
+        depth *= 2
+    return list(groups.values())
+
+
 def _find_managed_keyword(
-    vault_root: Path, *, query_norm: str, scope: str, limit: int, type_basis: note_types.Basis,
-    allowed_paths: set[str] | None, freshness_key: tuple | None, pending: Any | None,
-    pending_paths: frozenset[str] | None, types: list[str] | None, projects: list[str] | None,
-    tags: list[str] | None, speakers: list[str] | None, file_types: list[str] | None,
-    exclude_file_types: list[str] | None,
-    page_memo: dict[str, ParsedPage | None] | None = None,
-    select_pages: Callable[[list[str]], set[str]] | None = None,
+    reader: _KeywordReader, recall: _KeywordRecall, *, scope: str, limit: int,
+    eligible_paths: set[str] | None, admitted_paths: set[str] | None, freshness_key: tuple | None,
+    pending: Any | None, pending_paths: frozenset[str] | None, failed_out: list[str] | None,
+    timings: FindTimings | None, select_pages: Callable[[list[str]], set[str]] | None = None,
 ) -> list[Hit]:
     """Fix emitted groups in SQL, then verify only the selected canonical evidence."""
     from . import lexstore
+    from .governance import egress
 
+    vault_root, query_norm = reader.vault_root, reader.query_norm
+    allowed_paths = eligible_paths if eligible_paths is not None else admitted_paths
     pending_rows = []
     if pending is not None:
         order = {row.rel_path: index for index, row in enumerate(pending.current_pages())}
@@ -7425,7 +8060,7 @@ def _find_managed_keyword(
             # These keys transport held parser facts, not caller-configured vocabulary.
             pending_rows.append({
                 "path": path,
-                "parent": page.emitted_parent if page is not None else None,
+                "parent": recall.parent_of(page) if page is not None else None,
                 "updated": page.updated if page is not None else None,
                 "hash": page.snapshot_hash if page is not None else None,
                 "media_file": page.media_file if page is not None else None,
@@ -7442,66 +8077,32 @@ def _find_managed_keyword(
                     and _make_excerpt(page, query_norm) is not None
                 ),
             })
-    result = lexstore.search_keyword_groups_result(
-        vault_root, query_norm, scope=scope, freshness=freshness_key, limit=limit,
-        allowed_paths=allowed_paths, pending_rows=pending_rows,
-    )
-    if not result.readiness.complete:
-        _raise_catalog_outcome(result.readiness, "keyword")
-    view = lexstore._admitted_catalog_view(vault_root)
-    pages: dict[str, ParsedPage | None] = page_memo if page_memo is not None else {}
 
-    def resolve(path: str, expected: str) -> ParsedPage | None:
-        if path not in pages:
-            pages[path] = _resolve_page(vault_root, path, pending, catalog_view=view)
-        page = pages[path]
-        if page is None or page.snapshot_hash != expected:
-            if view is not None:
-                view.incomplete = True
-            return None
-        return page
-
-    groups = list(result.value or ())
-    selected_paths = select_pages([group.path for group in groups]) if select_pages is not None else None
-    hits = []
-    for group in groups:
-        if selected_paths is not None and group.path not in selected_paths:
-            continue
-        if view is not None:
-            view.page_hashes.update(group.hashes)
-        page = resolve(group.path, group.hashes[group.path])
-        if page is None:
-            continue
-        source = resolve(group.source_path, group.hashes[group.source_path])
-        if source is None or (source.part_of and not _listed_part(vault_root, source)):
-            continue
-        excerpt = _make_excerpt(source, query_norm)
-        if excerpt is None or not _passes_filters(
-            page, type_basis=type_basis, vault_root=vault_root, types=types, projects=projects, tags=tags,
-            speakers=speakers, file_types=file_types, exclude_file_types=exclude_file_types,
-        ):
-            if view is not None:
-                view.incomplete = True
-            continue
-        child = source.rel_path != page.rel_path
-        hit = _keyword_hit(
-            vault_root, page, query_norm, excerpt,
-            type_basis=type_basis,
-            scene_frame=source.media_file if child else None,
-            scene_frame_ts=source.frame_ts if child else None,
-            part_match=_part_match(vault_root, page, source, query_norm),
+    def ranked_groups(depth: int) -> list[KeywordGroup]:
+        result = lexstore.search_keyword_groups_result(
+            vault_root, query_norm, scope=scope, freshness=freshness_key, limit=depth,
+            allowed_paths=allowed_paths, pending_rows=pending_rows, hides_parent=egress.hidden_parents(vault_root),
         )
-        # The cache check reads the hit's own page too, at the hash the group proved.
-        hit.evidence_sources[page.rel_path] = group.hashes[page.rel_path]
-        hit.lend(source)
-        if hit.scene_frame is None and group.frame_path is not None:
-            frame = resolve(group.frame_path, group.hashes[group.frame_path])
-            if frame is None:
-                continue
-            hit.scene_frame, hit.scene_frame_ts = frame.media_file, frame.frame_ts
-            hit.lend(frame, LENT_FRAME)
-        hits.append(hit)
-    return hits
+        if not result.readiness.complete:
+            _raise_catalog_outcome(result.readiness, "keyword")
+        return list(result.value or ())
+
+    groups = [
+        replace(group, superseded_by=tuple(page.superseded_by))
+        if pending is not None and (page := pending.page(group.path)) is not None else group
+        for group in source_corrections.silence(vault_root).refill(
+            ranked_groups, limit, lambda group: (group.path, group.source_path)
+        )
+    ]
+    groups, ranked = _beyond_literal(
+        reader, groups, recall, scope=scope, limit=limit, eligible_paths=eligible_paths,
+        admitted_paths=admitted_paths, freshness_key=freshness_key, repair=False,
+        failed_out=failed_out, timings=timings,
+    )
+    if select_pages is not None:
+        selected_paths = select_pages([group.path for group in groups])
+        groups = [group for group in groups if group.path in selected_paths]
+    return [hit for group in groups if (hit := reader.hit(group, ranked, recall.linked)) is not None]
 
 
 def _find_keyword(
@@ -7509,6 +8110,7 @@ def _find_keyword(
     *,
     query_norm: str,
     type_basis: note_types.Basis,
+    recall: _KeywordRecall,
     types: list[str] | None,
     projects: list[str] | None,
     tags: list[str] | None,
@@ -7542,19 +8144,22 @@ def _find_keyword(
     # A store-mode vault's rows are the request's snapshot, so both arms read
     # them as the managed runtime does, whatever the caller.
     reads_catalogue = _managed_browse_reader() or lexstore.store_rows_serve(vault_root)
+    reader = _KeywordReader(
+        vault_root, query_norm=query_norm, type_basis=type_basis, pending=pending,
+        pages=page_memo if page_memo is not None else {},
+        keeps=partial(
+            _passes_filters, type_basis=type_basis, vault_root=vault_root, types=types, projects=projects,
+            tags=tags, speakers=speakers, file_types=file_types, exclude_file_types=exclude_file_types,
+        ),
+    )
     if query_norm and reads_catalogue:
         # The documented Python backend retains its exhaustive rollback path.
         if lexstore.backend() != "python":
             _mark_source(timings, "keyword", find_types.SOURCE_INDEX)
             return _find_managed_keyword(
-                vault_root, query_norm=query_norm, scope=scope, limit=limit,
-                type_basis=type_basis,
-                allowed_paths=eligible_paths if eligible_paths is not None else admitted_paths,
-                freshness_key=freshness_key, pending=pending, pending_paths=pending_paths,
-                types=types, projects=projects, tags=tags, speakers=speakers,
-                file_types=file_types, exclude_file_types=exclude_file_types,
-                page_memo=page_memo,
-                select_pages=select_pages,
+                reader, recall, scope=scope, limit=limit, eligible_paths=eligible_paths,
+                admitted_paths=admitted_paths, freshness_key=freshness_key, pending=pending,
+                pending_paths=pending_paths, failed_out=failed_out, timings=timings, select_pages=select_pages,
             )
     if not query_norm and reads_catalogue:
         _mark_source(timings, "keyword", find_types.SOURCE_INDEX)
@@ -7623,6 +8228,7 @@ def _find_keyword(
 
     hits: list[tuple[str, Hit]] = []
     by_path: dict[str, Hit] = {}
+    matched_in: dict[str, str] = {}  # the page whose text matched, for a hit that its child gave
     for path in walk:
         if path.name.lower() in _NAVIGATION_BASENAMES:
             continue
@@ -7651,9 +8257,10 @@ def _find_keyword(
         part_match: dict[str, object] | None = None
         child: ParsedPage | None = None  # the page that lends its text and frame to its parent's hit
         if page.emitted_parent:
-            parent_page = _resolve_page(vault_root, page.emitted_parent, pending)
-            if page_memo is not None:
-                page_memo[page.emitted_parent] = parent_page
+            shown = recall.parent_of(page)
+            parent_page = _resolve_page(vault_root, shown, pending) if shown else None
+            if page_memo is not None and shown:
+                page_memo[shown] = parent_page
             if page.part_of and (parent_page is None or not _listed_part(vault_root, page)):
                 # A part is its Source's text, never a memory of its own; a leftover is no text of it.
                 continue
@@ -7694,11 +8301,32 @@ def _find_keyword(
         )
         if child is not None:
             hit.lend(child)
+            matched_in[page.rel_path] = child.rel_path
         by_path[page.rel_path] = hit
         hits.append((page.updated or "0000-00-00", hit))
 
     hits.sort(key=lambda t: (t[0], t[1].path), reverse=True)
-    return [h for _, h in hits[:limit]]
+    if not query_norm:
+        return [h for _, h in hits[:limit]]
+    groups, ranked = _beyond_literal(
+        reader,
+        [
+            lexstore.KeywordGroup(
+                hit.path, matched_in.get(hit.path, hit.path), None, {}, tuple(hit.superseded_by)
+            )
+            for _, hit in hits
+        ],
+        recall, scope=scope, limit=limit, eligible_paths=eligible_paths, admitted_paths=admitted_paths,
+        freshness_key=freshness_key, repair=lexical_repair, failed_out=failed_out, timings=timings,
+    )
+    # A ranked page or an added successor is here for itself: the literal hit in `by_path` can come from a child
+    # that is withheld.
+    answer = (
+        (None if group.path in ranked or group.path in recall.linked else by_path.get(group.path))
+        or reader.hit(group, ranked, recall.linked)
+        for group in groups
+    )
+    return [hit for hit in answer if hit is not None]
 
 
 def _find_semantic(
@@ -7706,6 +8334,7 @@ def _find_semantic(
     *,
     query: str,
     query_norm: str,
+    recall: _KeywordRecall,
     types: list[str] | None,
     projects: list[str] | None,
     tags: list[str] | None,
@@ -7734,6 +8363,7 @@ def _find_semantic(
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
     media_restricted: bool = False,
+    picture_release: Callable[[str], bool] | None = None,
     admitted_paths: set[str] | None = None,
     recall_scope: str | None = None,
     retrieval_trace: Any | None = None,
@@ -7758,6 +8388,7 @@ def _find_semantic(
             embeddings,
             lexstore,
             media_engines,
+            picture_words,
             readiness,
             scene_frames,
             transcript_passages,
@@ -7877,11 +8508,13 @@ def _find_semantic(
             eligible_paths=eligible_paths,
             filtered=filtered,
             media_restricted=media_restricted,
+            picture_release=picture_release,
             admitted_paths=admitted_paths,
             capture_trace=retrieval_trace is not None,
             query_vector_provider=query_vector_provider,
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
+            waiting=(pending.waiting if pending is not None else frozenset()),
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
@@ -7911,6 +8544,7 @@ def _find_semantic(
                 vault_root,
                 query_norm=query_norm,
                 type_basis=type_basis,
+                recall=recall,
                 types=types,
                 projects=projects,
                 tags=tags,
@@ -7934,6 +8568,8 @@ def _find_semantic(
                 fallback_hits,
                 lane_profiles=bundle.lane_statuses,
                 ranks=fallback_ranks or None,
+                answered_by=recall.answered_by,
+                linked=recall.linked,
             )
         _set_rerank_timing_profile(
             timings,
@@ -8014,7 +8650,6 @@ def _find_semantic(
     # whenever reranking is even possible.
     may_rerank = rerank is True or (rerank is None and auto_rerank)
     target_n = limit * 3 if may_rerank else limit
-    rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates)
     hits: list[Hit] = []
     seen: set[str] = set()
     selected: list[tuple[str, ParsedPage, str | None]] = []
@@ -8052,27 +8687,51 @@ def _find_semantic(
             and access.is_indexable(vault_root, path)
         )
 
+    def ranks(path: str) -> bool:
+        if not admissible(path):
+            return False
+        if path not in bundle.ranking_pages:
+            return True
+        ranking_page = bundle.ranking_pages[path]
+        if ranking_page is None:
+            incomplete()
+            return False
+        return (
+            not _needs_corroboration(path)
+            or find_results.literal_tokens_present(ranking_page, query_norm)
+            or _supported_stems(ranking_page)
+        )
+
     def ranked_paths() -> Iterable[str]:
         for path, _score in bundle.in_order():
             if path in seen:
                 continue
             seen.add(path)
-            if not admissible(path):
-                continue
-            if path in bundle.ranking_pages:
-                ranking_page = bundle.ranking_pages[path]
-                if ranking_page is None:
-                    incomplete()
-                    continue
-                if (
-                    _needs_corroboration(path)
-                    and not find_results.literal_tokens_present(ranking_page, query_norm)
-                    and not _supported_stems(ranking_page)
-                ):
-                    continue
-            yield path
+            if ranks(path):
+                yield path
 
     paths = ranked_paths()
+    # The results that hold the query's words on the picture; only a search restricted to pictures has pages to check.
+    on_pictures: set[str] = set()
+    page_by_turns: Iterable[str] = ()
+    if bundle.word_pages:
+        # Only what the ranking lists counts, or the walk below would look for the rest to its end.
+        listed = {path for path, _score in bundle.fused}
+        if eligible_paths is not None:
+            listed &= eligible_paths
+        on_pictures = {
+            path for path in picture_words.holders(
+                query, bundle.word_pages,
+                lambda rel: bundle.ranking_pages.get(rel) if rel in bundle.ranking_pages else _page_of(rel),
+                _page_of,
+            ) if path in listed and ranks(path)
+        }
+    if on_pictures:
+        # `selected_page` drops the ineligible paths too; dropped there, they would first have taken a turn.
+        paths, walked = itertools.tee(path for path in ranked_paths() if path in listed)
+        page_by_turns = picture_words.by_turns(walked, on_pictures.__contains__, len(on_pictures), picture_release)
+        if not may_rerank:
+            paths, page_by_turns = page_by_turns, ()
     extra_paths: set[str] = set()
     verified_transcripts: set[str] = set()
     timed_passages: set[str] = set()
@@ -8172,11 +8831,32 @@ def _find_semantic(
                     keyword_excerpt = _collapse(body[:EXCERPT_MAX_LEN]) if body else ""
             return rel_path, page, keyword_excerpt
 
-        for rel_path in paths:
-            if row := selected_page(rel_path):
-                selected.append(row)
-                if len(selected) >= target_n:
+        built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
+
+        def select(ranking: Iterable[str], places: int) -> int:
+            """Select the first `places` results of `ranking` that have a page, and count those that are new."""
+            shown, before = 0, len(selected)
+            for rel_path in ranking:
+                if rel_path not in built_rows:
+                    built_rows[rel_path] = row = selected_page(rel_path)
+                    if row is not None:
+                        selected.append(row)
+                shown += built_rows[rel_path] is not None
+                if shown >= places:
                     break
+            return len(selected) - before
+
+        select(paths, target_n)
+        # A rerank scores the places that it scored without the turns, so no photo leaves its pool, and beside them
+        # the page that the turns alone would show. Every second turn takes a result from the first `limit` places,
+        # so that brings only pictures with the words, at most half a page, rounded up.
+        brought = select(page_by_turns, limit)
+        rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates, beyond=brought)
+        brought_paths = {path for path, _page, _excerpt in selected[len(selected) - brought:]}
+        if brought and retrieval_trace is not None:
+            retrieval_trace.record_rerank_bound(
+                requested=rerank_max_candidates, effective=rerank_candidate_limit, hard_max=MAX_RERANK_CANDIDATES,
+            )
 
         selected_paths = {path for path, _page, _excerpt in selected}
         for rel_path in bundle.neutral_prefix:
@@ -8199,7 +8879,9 @@ def _find_semantic(
                 page for _path, page, _excerpt in selected
                 if type_basis.selects(page.page_type, note_types.ranks_as_compiled)
             ]
-            listed = {page.rel_path: transcript_passages.cited_paths(_listed_sources(page)) for page in notes}
+            listed = {
+                page.rel_path: transcript_passages.cited_paths(_listed_sources(vault_root, page)) for page in notes
+            }
             wanted = {path for paths in listed.values() for path in paths if admissible(path)}
             listed_scores = None
             uncalibrated = False
@@ -8330,7 +9012,7 @@ def _find_semantic(
                     timed_passages.add(page.rel_path)
             hit = Hit(
                 path=page.rel_path,
-                type=page.page_type,
+                type=page.listed_type,
                 scope=page.scope_under(type_basis),
                 title=page.title,
                 updated=page.updated,
@@ -8408,7 +9090,7 @@ def _find_semantic(
                     "reason": "auto_policy_not_allowed",
                 }
             else:
-                do_rerank = should_rerank(hits, query, config)
+                do_rerank = should_rerank([hit for hit in hits if hit.path not in brought_paths], query, config)
                 rerank_outcome = {
                     "decision": "pending" if do_rerank else "skipped",
                     "reason": "auto_policy_selected" if do_rerank else "auto_policy_declined",
@@ -8614,6 +9296,13 @@ def _find_semantic(
 
         built = {hit.path: hit for hit in hits}
         hits = [hit for hit in hits if hit.path not in extra_paths]
+        if on_pictures:
+            # Again, because a rerank has its own order. That order without the turns holds no brought picture.
+            hits = list(picture_words.by_turns(
+                hits, lambda hit: hit.path in on_pictures, len(on_pictures),
+                None if picture_release is None else lambda hit: picture_release(hit.path),
+                lambda hit: hit.path in brought_paths,
+            ))
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {
@@ -8657,7 +9346,7 @@ def _find_semantic(
                 note = _page_of(hit.path)
                 if note is None or not type_basis.selects(note.page_type, note_types.ranks_as_compiled):
                     return None
-                return _listed_sources(note)
+                return _listed_sources(vault_root, note)
 
             shown_before = [hit.path for hit in hits[:limit]]
             hits, cited_outcome, placement = _place_cited_recording(
@@ -8683,6 +9372,8 @@ def _find_semantic(
                 scorer_input_count=scorer_input_count,
                 unscored_tail_count=unscored_tail_count,
             )
+            for path in (hit.path for hit in final_hits if hit.path in on_pictures):
+                retrieval_trace.evidence_by_id[path]["ordering_path"].append({"stage": "words_on_picture"})
             if passage_preference in retrieval_trace.evidence_by_id:
                 retrieval_trace.evidence_by_id[passage_preference]["ordering_path"].append(
                     {"stage": "source_passage_preference"},
@@ -9102,7 +9793,7 @@ def _find_outside_kb(
             hits.append(
                 Hit(
                     path=page.rel_path,
-                    type=page.page_type,
+                    type=page.listed_type,
                     scope=page.scope_under(type_basis),
                     title=page.title,
                     updated=page.updated,
@@ -9323,7 +10014,32 @@ def _keyword_match_paths(
     that displaced settled ones would shorten the catalogue half of a
     bounded lane, so each side keeps its own budget instead of competing
     for one. Callers apply their own `limit` after re-sorting.
+
+    A replaced Source is in no answer, and a bounded one is filled up past it.
     """
+    ranked = partial(
+        _ranked_keyword_paths, vault_root, query_norm, scope, freshness=freshness, failed_out=failed_out,
+        repair=repair, pending=pending, allowed_paths=allowed_paths,
+    )
+    replaced = source_corrections.silence(vault_root)
+    return ranked(k=None) if k is None and not replaced else replaced.refill(
+        lambda depth: ranked(k=depth), k, lambda path: (path,)
+    )
+
+
+def _ranked_keyword_paths(
+    vault_root: Path,
+    query_norm: str,
+    scope: str,
+    *,
+    freshness: tuple | None,
+    failed_out: list[str] | None,
+    repair: bool,
+    k: int | None,
+    pending: Any | None,
+    allowed_paths: set[str] | None,
+) -> list[str]:
+    """`_keyword_match_paths` with the replaced Sources still in it."""
     merge_pending = pending is not None and not pending.empty
     admitted_pending: list[str] = []
     if merge_pending and query_norm:
@@ -9527,9 +10243,15 @@ _RECALL_RESOLVER_CHECKPOINTS: dict[Path, freshness.RecallFreshnessCheckpoint] = 
 #: `_RESOLVER_LOCK`.  Tokens are never reset: clearing a cache cannot make an
 #: old builder's captured generation current again.
 _RECALL_RESOLVER_GENERATIONS: dict[Path, int] = {}
+#: The same revocation for the broad resolver: every write to `_RESOLVER_CACHE` moves it, so a build that
+#: started before a newer publish, patch or eviction never overwrites what that write left.
+_RESOLVER_GENERATIONS: dict[Path, int] = {}
+#: Vaults with a broad-resolver build running outside `_RESOLVER_LOCK`; guarded by that lock, so a cache miss
+#: and the claim to build for it are one step.
+_QUERY_RESOLVER_BUILDS: dict[Path, threading.Event] = {}
 _RESOLVER_LOCK = threading.Lock()
-#: The longest the store thread waits for `_RESOLVER_LOCK` in its commit hook: longer than a reader's
-#: short hold, far shorter than a whole-vault build.
+#: The longest the store thread waits for `_RESOLVER_LOCK` in its commit hook: longer than the short holds that
+#: publish, fork or patch a resolver. No whole-vault build holds the lock.
 _STORE_HOOK_RESOLVER_WAIT_SECONDS = 0.05
 
 #: Vaults with a projected-resolver build already running.
@@ -9583,6 +10305,8 @@ _TOMBSTONE_PROOF_REBUILDS: dict[Path, Future] = {}
 #: Vaults with a background corpus warm running for a Records query's link index; same lock as above.
 _LINK_INDEX_WARMS: dict[Path, Future] = {}
 _STORE_CORPUS_WARMS: dict[Path, Future] = {}
+#: Vaults whose running corpus warm was asked for again; same lock as above.
+_STORE_CORPUS_WARMS_ASKED_AGAIN: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -9660,7 +10384,9 @@ def _schedule_query_resolver_rebuild(
         # A cache that predates the watcher can match its digest but lacks its checkpoint.
         watched = find_corpus.file_events_serve(root, "vault")
         started = time.monotonic()
-        resolver = _get_query_resolver(root, require_checkpoint=require_checkpoint or watched)
+        resolver = _get_query_resolver(
+            root, require_checkpoint=require_checkpoint or watched, yield_to_requests=True,
+        )
         if resolver is None:
             log.info("title index build ended without a usable checkpoint")
         return started, watched, resolver
@@ -9737,7 +10463,16 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
         "exomem-store-corpus-warm",
         stop=stop,
         optional=False,
+        asked_again=_STORE_CORPUS_WARMS_ASKED_AGAIN,
     ) is not None
+
+
+def _warm_owner(root: Path) -> tuple[str, Path]:
+    """The owner key of the warm-up passes of ``root`` (`_schedule_resolver_warm`), which a request that waits on one names.
+
+    Resolved, because the warms' own tables and their waiters hold the root in different forms.
+    """
+    return ("resolver-warm", Path(root).resolve())
 
 
 def _schedule_resolver_warm(
@@ -9748,32 +10483,50 @@ def _schedule_resolver_warm(
     *,
     stop: threading.Event | None = None,
     optional: bool = True,
+    asked_again: set[Path] | None = None,
 ) -> Future | None:
     """Run `build(root)` once on a daemon thread, unless one already runs in `inflight`.
 
-    Return the shared result, or None if no build could start.
+    Return the shared result, or None if no build could start. A running build can have read before the change
+    that a later request is about. With ``asked_again``, such a request makes the thread build again before it
+    leaves `inflight`. Two builds in a row without a result end the thread whatever was asked, so a build that
+    cannot succeed does not repeat for as long as requests come.
     """
     if optional and os.environ.get("EVERMATTER_DISABLE_RESOLVER_WARM"):
         return None
     key = Path(root)
     with _RECALL_REBUILD_LOCK:
         if key in inflight:
+            if asked_again is not None:
+                asked_again.add(key)
             return inflight[key]
         result = inflight[key] = Future()
 
     def _run() -> None:
-        value = None
-        try:
-            with foreground_priority.bulk(stop=stop):
-                value = build(key)
-        except foreground_priority.BulkCancelled:
-            return
-        except Exception as error:  # noqa: BLE001 - a daemon must not escape
-            log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
-        finally:
-            with _RECALL_REBUILD_LOCK:
-                inflight.pop(key)
-            result.set_result(value)
+        value: object = True
+        again = True
+        while again:
+            before, value, again = value, None, False
+            try:
+                with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
+                    value = build(key)
+                again = True
+            except foreground_priority.BulkCancelled:
+                pass
+            except Exception as error:  # noqa: BLE001 - a daemon must not escape
+                log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
+                again = True
+            finally:
+                # One step under the lock, so that no request falls between the look at the mark and the pop.
+                with _RECALL_REBUILD_LOCK:
+                    asked = asked_again is not None and key in asked_again
+                    again = again and asked and bool(before or value)
+                    if asked:
+                        asked_again.discard(key)
+                    if not again:
+                        inflight.pop(key)
+                if not again:
+                    result.set_result(value)
 
     # A literal thread name, like every other Evermatter thread: names reach the
     # log through `JsonLinesFormatter`, and hosted-cell redaction blanks a
@@ -9817,12 +10570,68 @@ def await_recall_resolver_warm(timeout: float = 30.0) -> bool:
 
 
 def _evict_resolver(root: Path) -> None:
+    """Drop the broad resolver of `root`, and revoke any build of it in flight. Call under `_RESOLVER_LOCK`."""
+    _RESOLVER_GENERATIONS[root] = _RESOLVER_GENERATIONS.get(root, 0) + 1
     _RESOLVER_CACHE.pop(root, None)
     _RESOLVER_CHECKPOINTS.pop(root, None)
 
 
+def _publish_query_resolver(
+    root: Path, key: tuple, resolver, checkpoint: freshness.FreshnessCheckpoint | None,
+) -> None:
+    """Make `resolver` the broad resolver of `root` at freshness `key`. Call under `_RESOLVER_LOCK`."""
+    _RESOLVER_GENERATIONS[root] = _RESOLVER_GENERATIONS.get(root, 0) + 1
+    _RESOLVER_CACHE[root] = (key, resolver)
+    if checkpoint is not None:
+        _RESOLVER_CHECKPOINTS[root] = checkpoint
+    else:
+        _RESOLVER_CHECKPOINTS.pop(root, None)
+
+
+def _cached_query_resolver(
+    root: Path, key: tuple, checkpoint: freshness.FreshnessCheckpoint | None, *, certified: bool,
+):
+    """The cached broad resolver of `root` when it serves freshness `key`, else None. Call under `_RESOLVER_LOCK`.
+
+    With `certified`, a resolver serves only when it was built or advanced at `checkpoint`: a matching disk
+    digest alone cannot say when it was built.
+    """
+    cached = _RESOLVER_CACHE.get(root)
+    if cached and cached[0] == key and (not certified or _RESOLVER_CHECKPOINTS.get(root) == checkpoint):
+        return cached[1]
+    return None
+
+
+def _join_query_resolver_build(root: Path, building: threading.Event, *, bound_wait: bool) -> None:
+    """Wait for another thread's broad build to end; with `bound_wait`, within the request's read allowance."""
+    check = request_budget.current_checkpoint() if bound_wait else None
+    if check is not None:
+        check()
+    # The builder may be the warm-up's bulk pass, which would otherwise park for this very waiter.
+    with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
+        ended = building.wait(None if check is None else check.remaining())
+    if not ended:
+        raise request_budget.ReadBudgetExhausted()
+
+
+def _await_query_resolver_build(root: Path, seconds: float | None) -> bool:
+    """Wait at most `seconds` (None: no bound) for the broad build of `root` in flight; whether none still runs."""
+    # A presence read without the lock, which a bounded peek cannot wait for: a claim missed here is one that
+    # began after this look, and an event taken as its build ends is already set.
+    building = _QUERY_RESOLVER_BUILDS.get(root)
+    if building is None:
+        return True
+    with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
+        return building.wait(seconds)
+
+
 def _get_query_resolver(
-    vault_root: Path, freshness: tuple | None = None, *, require_checkpoint: bool = False, bound_wait: bool = False,
+    vault_root: Path,
+    freshness: tuple | None = None,
+    *,
+    require_checkpoint: bool = False,
+    bound_wait: bool = False,
+    yield_to_requests: bool = False,
 ):
     """Per-process WikilinkResolver cache, invalidated when the vault changes.
 
@@ -9832,11 +10641,18 @@ def _get_query_resolver(
     (from the request's FreshnessSnapshot) to skip the walk; None computes it
     here for out-of-request callers.
 
-    A double-checked lock serializes the whole-vault build, so the background
-    warm thread and a racing request build the resolver once, not twice. In
-    store mode each concurrent miss also takes the resident corpus's copy of
-    the maps outside that lock; the first to take the lock stores its copy and
-    the others find it cached. Once built,
+    One build runs per vault at a time, outside `_RESOLVER_LOCK`: a caller that
+    misses while a build runs waits for it (within its allowance under
+    `bound_wait`) and then looks again, so the background warm thread and a
+    racing request build the resolver once, not twice. The lock is held only to
+    look, claim the build and publish its result, so a reader's fork and the
+    store thread's commit hook never wait behind the whole vault. A build
+    publishes only when no other write reached the cache since it began
+    (`_RESOLVER_GENERATIONS`), then applies the saves the registry took in
+    meanwhile before its claim ends (`_patch_broad_resolver`). In store mode each concurrent miss also takes the
+    resident corpus's copy of the maps, which needs no build. `yield_to_requests`
+    lets a build in a bulk pass park between pages for a foreground request; a
+    request's own build never parks. Once built,
     the file watcher keeps it warm across vault edits via
     `on_resolver_files_changed` (incremental patch), so a single note change no
     longer forces a full-vault re-read + YAML reparse on the next graph-lane
@@ -9854,8 +10670,14 @@ def _get_query_resolver(
         if freshness is None:
             snapshot = FreshnessSnapshot(root, bound_wait=True) if bound_wait else FreshnessSnapshot(root)
             freshness = snapshot.vault()
-        checkpoint = freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
-        if checkpoint.triple != freshness:
+        # A store-mode key is itself the checkpoint: the build reads the revision that it names, and
+        # the file registry's checkpoint never names a store revision (D3).
+        store_keyed = find_corpus.store_serves(root)
+        checkpoint = (
+            None if store_keyed
+            else freshness_module.consumer_checkpoint(root, "vault", bound_wait=bound_wait)
+        )
+        if checkpoint is not None and checkpoint.triple != freshness:
             checkpoint = None
         cached = _RESOLVER_CACHE.get(root)
         if not require_checkpoint and cached and cached[0] == freshness:
@@ -9865,25 +10687,56 @@ def _get_query_resolver(
         # read; taken outside `_RESOLVER_LOCK`, because the corpus proof takes the corpus lock. A declined
         # proof leaves the build from the store below.
         resident = None
-        if not require_checkpoint and find_corpus.store_serves(root):
+        if not require_checkpoint and store_keyed:
             from . import semantic_contract
 
             resident = semantic_contract.current_store_writer_resolver(root)
-        with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
-            cached = _RESOLVER_CACHE.get(root)
-            if require_checkpoint and checkpoint is None:
-                return None
-            if (cached and cached[0] == freshness
-                    and (not require_checkpoint or _RESOLVER_CHECKPOINTS.get(root) == checkpoint)):
-                return cached[1]
-            # A matching disk digest alone cannot certify when the resolver was built.
-            # Rebuild against the observed checkpoint instead of stamping old entries.
-            resolver = resident if resident is not None else WikilinkResolver(root)
-            _RESOLVER_CACHE[root] = (freshness, resolver)
-            if checkpoint is not None:
-                _RESOLVER_CHECKPOINTS[root] = checkpoint
-            else:
-                _RESOLVER_CHECKPOINTS.pop(root, None)
+        # A matching disk digest alone cannot certify when the resolver was built.
+        # Rebuild against the observed checkpoint instead of stamping old entries.
+        certified = require_checkpoint and not store_keyed
+        while True:
+            with request_budget.locked(_RESOLVER_LOCK) if bound_wait else _RESOLVER_LOCK:
+                if certified and checkpoint is None:
+                    return None
+                served = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
+                if served is not None:
+                    return served
+                if resident is not None:
+                    _publish_query_resolver(root, freshness, resident, checkpoint)
+                    return resident
+                building = _QUERY_RESOLVER_BUILDS.get(root)
+                if building is None:
+                    building = _QUERY_RESOLVER_BUILDS[root] = threading.Event()
+                    generation = _RESOLVER_GENERATIONS.setdefault(root, 0)
+                    break
+            # Its result may carry another key; the next look then claims a build of this one.
+            _join_query_resolver_build(root, building, bound_wait=bound_wait)
+        resolver = None
+        published = False
+        try:
+            resolver = WikilinkResolver(root, yield_to_requests=yield_to_requests)
+            with _RESOLVER_LOCK:
+                if _RESOLVER_GENERATIONS.get(root) == generation:
+                    _publish_query_resolver(root, freshness, resolver, checkpoint)
+                    published = True
+                else:
+                    # A newer write reached the cache during the build: keep it, and hand this caller that
+                    # resolver when it serves the same key, or else this build, which matches its snapshot.
+                    newer = _cached_query_resolver(root, freshness, checkpoint, certified=certified)
+                    if newer is not None:
+                        resolver = newer
+            if published and checkpoint is not None:
+                moved = freshness_module.generation(root, "vault")
+                if moved is not None and moved != checkpoint.generation:
+                    # The build published at the checkpoint it read before it walked, and the watcher patches only a
+                    # published resolver: a save it saw during the build is applied here, still under the claim, so
+                    # a caller at the newer key waits for this patch instead of building the whole vault again.
+                    _patch_broad_resolver(root, (freshness, resolver))
+        finally:
+            # The claim ends only after the publish and its patch, so no waiter wakes to a claim released before the result.
+            with _RESOLVER_LOCK:
+                _QUERY_RESOLVER_BUILDS.pop(root, None)
+            building.set()
         return resolver
 
 
@@ -9946,7 +10799,7 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
         if build is None:
             return None
         # The worker would otherwise park for the foreground request waiting on it.
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
             try:
                 result = build.result(timeout=max(0.0, deadline - time.monotonic()))
             except TimeoutError:
@@ -9980,7 +10833,7 @@ def await_store_title_resolver(vault_root: Path, seconds: float):
         with _RECALL_REBUILD_LOCK:
             warm = _STORE_CORPUS_WARMS.get(root)
     if warm is not None:
-        with foreground_priority.awaiting_bulk():
+        with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
             try:
                 warm.result(timeout=seconds)
             except TimeoutError:
@@ -9993,9 +10846,8 @@ def writer_resolver_is_resident(vault_root: Path) -> bool:
 
     A store-mode snapshot reads the resident corpus and builds from no disk, so only the corpus matters there
     (`semantic_contract.corpus_is_resident`). A file-mode snapshot forks the shared resolver when it is current,
-    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock,
-    because a build holds `_RESOLVER_LOCK` for the whole vault; a resolver that has since gone stale costs the
-    caller's budget, which bounds the walk.
+    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock:
+    a resolver that has since gone stale costs the caller's budget, which bounds the walk.
     """
     root = Path(vault_root)
     return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
@@ -10010,7 +10862,7 @@ def borrow_preview_resolver(vault_root: Path, *, schedule_rebuild: bool = True):
     if live is None:
         # A busy registry says nothing. A cold or uncertified cache still needs its build, which takes the
         # checkpoint with a blocking read and builds nothing while changes are pending; a certified one
-        # is retried. Presence reads only: a build holds the resolver lock for the whole vault.
+        # is retried. Presence reads only, without the resolver lock.
         if schedule_rebuild and (_RESOLVER_CACHE.get(root) is None or _RESOLVER_CHECKPOINTS.get(root) is None):
             _schedule_query_resolver_rebuild(root, require_checkpoint=True)
         return None
@@ -10129,7 +10981,7 @@ def recall_resolver_snapshot(
             site="resolver_checkpoint_absent",
             status="temporarily_unavailable",
         )
-    with _RESOLVER_LOCK:
+    with request_budget.locked(_RESOLVER_LOCK):
         generation = _RECALL_RESOLVER_GENERATIONS.setdefault(root, 0)
         cached = _RECALL_RESOLVER_CACHE.get(root)
         if (
@@ -10180,7 +11032,7 @@ def recall_resolver_snapshot(
                     waited_ms=int((time.monotonic() - waited_started) * 1000),
                 )
             break
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             cached = _RECALL_RESOLVER_CACHE.get(root)
             if (
                 cached and cached[0] == identity and (
@@ -10226,7 +11078,7 @@ def recall_resolver_snapshot(
                 if page is not None:
                     entries.append((page.rel_path, page.title))
         resolver = WikilinkResolver.from_entries(root, entries)
-        with _RESOLVER_LOCK:
+        with request_budget.locked(_RESOLVER_LOCK):
             # The supplied freshness key names this immutable resolver snapshot.
             # A later caller with changed disk/policy identity cannot reuse it;
             # graph rebuild performs its stronger direct before/after proof
@@ -10367,12 +11219,10 @@ def prime_resolver_from_entries(
         if cached and cached[0] == current_freshness:
             return cached[1]
         resolver = WikilinkResolver.from_entries(root, entries)
-        _RESOLVER_CACHE[root] = (current_freshness, resolver)
         checkpoint = freshness_module.consumer_checkpoint(root, "vault")
-        if checkpoint.triple == current_freshness:
-            _RESOLVER_CHECKPOINTS[root] = checkpoint
-        else:
-            _RESOLVER_CHECKPOINTS.pop(root, None)
+        _publish_query_resolver(
+            root, current_freshness, resolver, checkpoint if checkpoint.triple == current_freshness else None,
+        )
         return resolver
 
 
@@ -10449,18 +11299,21 @@ def _writer_resolver_snapshot(
     # disk build (on 2026-11-01, 9 of 11 disk builds were this race). A
     # caller-supplied key names one exact state, so it gets one attempt.
     attempts = 2 if freshness_key is None else 1
-    # Under a request budget, a short hold by another cache peek still serves the cache; a whole-vault build
-    # holds the lock for far longer, and the store or corpus route below answers without waiting behind it.
-    # Without a budget the writer waits: in file mode its next route is a disk build, a second whole-vault
-    # resolver beside the one that holds the lock.
-    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else -1
+    # Under a request budget, a broad build that ends or a short hold by another cache peek within the peek still
+    # serves the cache; a whole-vault build runs far longer, and the store or corpus route below answers without
+    # waiting for it. Without a budget the writer waits for that build: in file mode its next route is a disk
+    # build, a second whole-vault resolver beside the one in flight.
+    peek_seconds = _WRITER_RESOLVER_PEEK_SECONDS if request_budget.current() is not None else None
     # A fixed phase label; its one field names the route taken, a count.
     with call_spans.span("writer.resolver_snapshot", {}) as measured:
         for _attempt in range(attempts):
             current_freshness = (
                 freshness_key if freshness_key is not None else FreshnessSnapshot(root).vault()
             )
-            if _RESOLVER_LOCK.acquire(timeout=peek_seconds):
+            peek_ends = None if peek_seconds is None else time.monotonic() + peek_seconds
+            if not _await_query_resolver_build(root, peek_seconds):
+                measured["build_busy"] = 1
+            elif _RESOLVER_LOCK.acquire(timeout=-1 if peek_ends is None else max(0.0, peek_ends - time.monotonic())):
                 try:
                     cached = _RESOLVER_CACHE.get(root)
                     if cached and cached[0] == current_freshness:
@@ -10475,6 +11328,8 @@ def _writer_resolver_snapshot(
                 if resident is not None:
                     measured["store_resident"] = 1
                     return resident
+                # The resident corpus below is proved by the file registry, which names no store revision.
+                break
             declined: dict[str, int] = {}
             entries = semantic_contract.current_writer_resolver_entries(
                 root,
@@ -10570,8 +11425,7 @@ def _patch_broad_resolver(
             if _RESOLVER_CACHE.get(root) != cached or _RESOLVER_CHECKPOINTS.get(root) != checkpoint:
                 return
             resolver.on_entries_changed(entries, deleted_rels)
-            _RESOLVER_CACHE[root] = (delta.to.triple, resolver)
-            _RESOLVER_CHECKPOINTS[root] = delta.to
+            _publish_query_resolver(root, delta.to.triple, resolver, delta.to)
     except Exception:  # noqa: BLE001 - a partial resolver must never publish.
         with _RESOLVER_LOCK:
             if _RESOLVER_CACHE.get(root) == cached:
@@ -10771,8 +11625,14 @@ def on_store_commit(
                 semantic_contract.advance_corpus_for_store_commit(
                     root, before[1], after[1], list(paths)
                 )
-            elif not semantic_contract.advance_corpus_to_audit_point(root, named=paths):
-                runtime.request_corpus_warm(root)
+            else:
+                advanced = False
+                try:
+                    advanced = semantic_contract.advance_corpus_to_audit_point(root, named=paths)
+                finally:
+                    # An advance that raised leaves the corpus behind as one that declined does.
+                    if not advanced:
+                        runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
 
@@ -10805,10 +11665,10 @@ def _advance_recall_resolver(
     indexed = [(rel, title) for rel, title in entries if indexable is None or indexable(rel)]
     withheld = [rel for rel, _title in entries if indexable is not None and not indexable(rel)]
     touched = [*(rel for rel, _title in entries), *deleted]
-    # Wait only briefly: a whole-vault resolver build holds this lock for the length of the build, and the
-    # store thread runs this hook, so the save and every save queued behind it would wait too. A reader's
-    # short hold (a fork of the cached resolver) ends within the wait; skipping then would leave the next
-    # reader a whole-vault rebuild. A resolver left at `before` fails its checkpoint at its next reader.
+    # Wait only briefly: the store thread runs this hook, so the save and every save queued behind it would
+    # wait too. No build reads the vault under this lock; a hold to fork, publish or patch a resolver in memory
+    # ends within the wait, and skipping then would leave the next reader a whole-vault rebuild. A resolver
+    # left at `before` fails its checkpoint at its next reader.
     if not _RESOLVER_LOCK.acquire(timeout=_STORE_HOOK_RESOLVER_WAIT_SECONDS):
         log.debug("recall resolver left for its next reader: another thread holds the resolver lock")
         return
@@ -10908,6 +11768,8 @@ def unload_ram_caches(
         resolver_entries = len(_RESOLVER_CACHE)
         _RESOLVER_CACHE.clear()
         _RESOLVER_CHECKPOINTS.clear()
+        for root in _RESOLVER_GENERATIONS:
+            _RESOLVER_GENERATIONS[root] += 1
         if not keep_recall_resolver:
             resolver_entries += len(_RECALL_RESOLVER_CACHE)
             _RECALL_RESOLVER_CACHE.clear()

@@ -7,6 +7,7 @@ stated by the test, because the fake audio bytes have no container to read.
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -229,6 +230,22 @@ def test_a_labelled_result_is_refused_unless_the_call_says_to_replace_it(vault: 
     assert reply["outcome"] == "replaced"
     assert len(_prior_pages(page)) == 1
     assert "[0:00] A different result entirely." in page.read_text(encoding="utf-8")
+
+
+def test_a_result_labelled_on_its_lines_alone_is_refused_like_a_listed_one(vault: Path) -> None:
+    relative, page = _recording(vault)
+    _attach(vault, relative, turns=TURNS)
+    # The header of an older page: labelled lines, and no list of the voices.
+    text = page.read_text(encoding="utf-8")
+    older = re.sub(r"(?m)^(speakers|speaker_verification): .*\n", "", text)
+    assert older != text and "speakers" not in parse_frontmatter(older)[0]
+    page.write_text(older, encoding="utf-8")
+    before = page.read_bytes()
+
+    with pytest.raises(OpError) as refused:
+        _attach(vault, relative, segments=[{"start": 0.0, "end": 5.0, "text": "A different result entirely."}])
+
+    assert refused.value.code == "ATTACH_REPLACES_LABELS" and page.read_bytes() == before
 
 
 def test_a_named_result_is_refused_unless_the_call_says_to_replace_it(vault: Path) -> None:

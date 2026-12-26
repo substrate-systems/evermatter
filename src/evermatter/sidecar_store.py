@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import bisect
 import logging
 import random
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from pathlib import Path
-from typing import NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 log = logging.getLogger(__name__)
 
 INSTANCE_MIN = 1
 INSTANCE_MAX = 2**31 - 1
+BUSY_TIMEOUT_MS = 5_000
 _POLICY_META_KEYS = (
     "recall_policy_version",
     "recall_access_fingerprint",
@@ -83,13 +85,13 @@ def _latest_removal(vault_root: Path, *, now: bool = False) -> int:
         return removal.latest(view.connection)
 
 
-def apply_sidecar_pragmas(conn: sqlite3.Connection) -> None:
+def apply_sidecar_pragmas(conn: sqlite3.Connection, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
     """Apply WAL-oriented pragmas for local per-machine sidecars."""
     overwrite_deleted(conn)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute(f"PRAGMA busy_timeout={busy_timeout_ms}")
     except sqlite3.Error as e:  # pragma: no cover - WAL unavailable on unusual FSes
         log.warning("sidecar WAL pragmas failed (%s); continuing on default journal", e)
 
@@ -150,24 +152,18 @@ def ensure_sidecar_parent(target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
 
 
-def file_block(keys: list[str], rel_path: str) -> tuple[int, int]:
-    """Locate `rel_path`'s contiguous row block in a sorted key list."""
-    lo = hi = None
-    for i, k in enumerate(keys):
-        if k == rel_path:
-            if lo is None:
-                lo = i
-            hi = i + 1
-        elif hi is not None:
-            break
-    if lo is not None:
-        return lo, hi
-    ins = len(keys)
-    for i, k in enumerate(keys):
-        if k > rel_path:
-            ins = i
-            break
-    return ins, ins
+def file_block(
+    keys: Sequence[Any], rel_path: str, *, key: Callable[[Any], str] | None = None
+) -> tuple[int, int]:
+    """Locate `rel_path`'s contiguous row block in a list sorted by path.
+
+    Returns `(lo, hi)`, or for a path with no rows the empty block at its insertion point. `key` reads the
+    path from a row, so a caller whose rows are `(path, chunk)` pairs searches them without building a
+    path list. Bisection touches O(log rows) rows. A walk over every row held the interpreter lock for each
+    path it located, which a request on another thread waited out.
+    """
+    lo = bisect.bisect_left(keys, rel_path, key=key)
+    return lo, bisect.bisect_right(keys, rel_path, lo=lo, key=key)
 
 
 def ensure_meta_table(

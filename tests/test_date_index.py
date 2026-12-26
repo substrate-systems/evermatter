@@ -152,3 +152,130 @@ def test_the_upgrade_keeps_every_row_and_warms_the_collections_it_indexes(previo
         assert conn.execute("SELECT collection_id, ready, cause FROM item_date_state ORDER BY collection_id"
                             ).fetchall() == [(CID, 0, date_index.UPGRADE), (VISITS, 0, date_index.UPGRADE)]
         assert date_index.due(conn) == (CID, VISITS)
+
+
+ERRANDS = "e4400000-0000-4000-8000-000000000001"
+#: An agreed plan item. Planning requires an active item to be committed and out of the inbox, and an outcome
+#: needs no parent item.
+AGREED = {"kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week"}
+
+
+def followed_plan_text(follow_up="{owner: assignee, deferred_until: snooze_until}"):
+    """The windowed plan with an owner field, a deferral field and the `follow_up` that names them."""
+    return windowed_plan_text().replace(
+        "    area: {type: string}\n",
+        "    area: {type: string}\n    assignee: {type: string}\n    snooze_until: {type: date}\n").replace(
+        "lifecycle: active\n", f"lifecycle: active\nfollow_up: {follow_up}\n", 1)
+
+
+def follow(writer, collection_id):
+    return writer.handle.connection.execute(
+        "SELECT commitment, follow_owner, deferred, deferred_kind FROM item_dates WHERE collection_id=? "
+        "ORDER BY row_id", (collection_id,)).fetchall()
+
+
+def test_a_plan_row_carries_its_commitment_owner_and_deferral_from_each_write(store):  # noqa: F811
+    """An entry that lagged a write would remind the owner of an item they just put off, or hide one they took on."""
+    store.create_collection(plan_path("planning"), followed_plan_text(), why="plan", scaffold=False)
+    store.append_record(CID, item={"title": "Call the bank", **AGREED, "assignee": "me"}, item_key=KEY, why="agreed")
+    assert follow(store, CID) == [("committed", "me", None, None)]
+
+    container, version = store.current_guards(CID, KEY)
+    store.update_record(CID, item_key=KEY, changes={"assignee": "team", "snooze_until": "2026-12-20"},
+                        expected_container_hash=container, expected_item_version=version, why="put off")
+    assert follow(store, CID) == [("committed", "team", "2026-12-20", "date")]
+
+    container, version = store.current_guards(CID, KEY)
+    store.update_record(CID, item_key=KEY, changes={"assignee": None, "snooze_until": None},
+                        expected_container_hash=container, expected_item_version=version, why="clear")
+    assert follow(store, CID) == [("committed", None, None, None)]
+
+
+def test_only_a_follow_up_change_that_rows_already_hold_warms_the_plan(store):  # noqa: F811
+    """Warming a plan for a change no entry holds hides all its dated items until a rebuild, for nothing."""
+    store.create_collection(plan_path("planning"), windowed_plan_text(), why="plan", scaffold=False)
+    store.append_record(CID, item={"title": "Call the bank", "status": "candidate"}, item_key=KEY, why="plan")
+
+    def revise(text):
+        revised = guards(store, CID)
+        store.revise_collection(CID, manifest_text=text, expected_manifest_hash=revised["expected_manifest_hash"],
+                                expected_container_hash=revised["expected_container_hash"], why="declare")
+        return state(store, CID)
+
+    # A new owner field holds no value in any stored row, so no entry changes.
+    assert revise(followed_plan_text())[1] == 1
+    assert revise(followed_plan_text("{owner: assignee, deferred_until: snooze_until, vault_owner: [me]}"))[1] == 1
+    assert revise(followed_plan_text("{owner: assignee, deferred_until: snooze_until, "
+                                     "vault_owner_default: true}"))[1] == 1
+    # Every stored row holds a priority, so naming it as the owner rewrites each entry.
+    assert revise(followed_plan_text("{owner: priority, deferred_until: snooze_until}")) == (
+        0, 0, date_index.DECLARATION)
+
+
+@pytest.fixture
+def date_index_schema_store(tmp_path, monkeypatch):
+    """Two plans and a dated Records collection with rows, written at schema 24 with its index built and ready."""
+    root, path = tmp_path / "vault", tmp_path / "collections.sqlite"
+    (root / "Knowledge Base").mkdir(parents=True)
+
+    def schema_24_write(conn, entry):
+        # Schema 24's index writer knew only its own eleven columns.
+        conn.execute("INSERT OR REPLACE INTO item_dates(row_id, collection_id, family, status, starts, starts_kind,"
+                     " finishes, finishes_kind, due, due_kind, window_pivot) VALUES(?,?,?,?,?,?,?,?,?,?,?)", entry[:11])
+
+    with monkeypatch.context() as earlier:
+        earlier.setattr(schema, "SCHEMA_VERSION", schema.FOLLOW_UP_INDEX_SCHEMA_VERSION - 1)
+        earlier.setattr(date_index, "_write", schema_24_write)
+        with connection.open_writer(path, lease_check=lambda: True) as handle, library_scope():
+            writer = CollectionWriter(root, handle)
+            writer.create_collection(plan_path("planning"), followed_plan_text(), why="plan", scaffold=False)
+            for number, owner in enumerate(("me", "team")):
+                writer.append_record(CID, item={"title": f"Call {number}", **AGREED, "assignee": owner},
+                                     item_key=f"{number:08d}-1111-4111-8111-111111111111", why="plan")
+            writer.create_collection(plan_path("planning").replace("Work", "Errands"),
+                                     plan_text("planning").replace(CID, ERRANDS).replace("title: Work", "title: Errands"),
+                                     why="plan", scaffold=False)
+            writer.append_record(ERRANDS, item={"title": "Post the form", "status": "candidate"}, item_key=KEY,
+                                 why="plan")
+            writer.create_collection(VISITS_PATH, visits_text("dated: {starts: begins}\n"), why="declare",
+                                     scaffold=False)
+            writer.append_record(VISITS, item={"title": "Dentist", "begins": "2026-12-12T08:00:00Z"},
+                                 item_key=OTHER, why="book")
+    return root, path
+
+
+def test_the_follow_up_upgrade_warms_every_plan_and_keeps_records_ready(date_index_schema_store, tmp_path):
+    """A plan left ready after the upgrade would read its new columns as empty and never list an agreed item."""
+    root, path = date_index_schema_store
+    with closing(sqlite3.connect(path)) as raw:
+        assert schema.schema_version(raw) == schema.FOLLOW_UP_INDEX_SCHEMA_VERSION - 1
+        assert raw.execute("SELECT collection_id, ready FROM item_date_state ORDER BY collection_id").fetchall() == [
+            (CID, 1), (VISITS, 1), (ERRANDS, 1)]
+        before = raw.execute("SELECT row_id, collection_id, item_key FROM items ORDER BY row_id").fetchall()
+    assert len(before) == 4
+
+    with connection.open_writer(path, lease_check=lambda: True) as handle, library_scope():
+        conn = handle.connection
+        assert schema.schema_version(conn) == schema.SCHEMA_VERSION
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert conn.execute("SELECT row_id, collection_id, item_key FROM items ORDER BY row_id").fetchall() == before
+        assert conn.execute("SELECT collection_id, ready, cause FROM item_date_state ORDER BY collection_id"
+                            ).fetchall() == [(CID, 0, date_index.UPGRADE), (VISITS, 1, date_index.DECLARATION),
+                                             (ERRANDS, 0, date_index.UPGRADE)]
+        upgraded = _layout(conn)
+
+        writer = CollectionWriter(root, handle)
+        writer.backfill_derived(CID, limit=1)
+        assert state(writer, CID)[1] == 0 and follow(writer, CID)[0] == ("committed", "me", None, None)
+        writer.backfill_derived(CID, limit=1)
+        assert state(writer, CID)[1] == 1
+        assert follow(writer, CID) == [("committed", "me", None, None), ("committed", "team", None, None)]
+
+    with connection.open_writer(tmp_path / "fresh.sqlite", lease_check=lambda: True) as fresh:
+        # A fresh store runs every revision too, so the two must agree column for column and index for index.
+        assert _layout(fresh.connection) == upgraded
+
+
+def _layout(conn):
+    return (conn.execute("PRAGMA table_xinfo(item_dates)").fetchall(),
+            conn.execute("SELECT name, sql FROM sqlite_master WHERE tbl_name='item_dates' ORDER BY name").fetchall())

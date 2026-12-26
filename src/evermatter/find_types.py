@@ -62,10 +62,16 @@ def without_low_confidence_ocr(body: str, frontmatter: Mapping[str, Any]) -> str
 
 def searched_media_body(body: str, frontmatter: Mapping[str, Any]) -> str:
     """`body` as every search field reads a media page: without the withheld OCR words, and with its current
-    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`)."""
-    from . import media_readings
+    readings beside the text, which no longer holds the base words they correct (`media_readings.searched_body`).
+    The lines that say a reading was stopped are no text of the file, so a search finds no page by them."""
+    from . import media_readings, ocr_facts
 
-    return media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+    searched = media_readings.searched_body(without_low_confidence_ocr(body, frontmatter), frontmatter)
+    # A note that quotes such a line keeps it: only a media page, a further part of one and a kept older text have them.
+    if not {"media_type", "part_of", "extracted_by"}.isdisjoint(frontmatter):
+        # Last, because the readings count their places in the text with these lines.
+        searched = ocr_facts.without_notices(searched)
+    return searched
 
 
 @dataclass
@@ -91,6 +97,13 @@ class ParsedPage:
     def page_type(self) -> str | None:
         t = self.frontmatter.get("type")
         return str(t) if t else None
+
+    @property
+    def listed_type(self) -> str | None:
+        """The type a type filter matches: `page_type`, or the skill note type for a skill page that declares none."""
+        from . import vault_skills
+
+        return self.page_type or vault_skills.implied_type(self.rel_path, self.frontmatter)
 
     # A parsed page is shared across callers, and each admits the note-type overlay for itself, so
     # every role-based reading takes the caller's basis. A graph build or a search request builds it
@@ -284,7 +297,7 @@ class ParsedPage:
 
     @property
     def picture_label(self) -> str | None:
-        """The label a picture's hit reads as (`picture_terms.label`); None for any other page. Never searched."""
+        """The label the hit of a picture or an incomplete document reads as (`picture_terms.label`). Never searched."""
         from . import picture_terms
 
         return picture_terms.label(self.frontmatter, self.rel_path)
@@ -431,10 +444,12 @@ def parse_timestamp(text: object) -> int | None:
 
 
 #: What a page can lend to another page's hit: its text (excerpt, matched passage and part, transcript
-#: time) or its scene frame. Each `Hit` field that can be lent names its role in its field metadata.
+#: time), its scene frame, or its path as the superseded page that led to the hit. Each `Hit` field that
+#: can be lent names its role in its field metadata.
 LENT_TEXT = "text"
 LENT_FRAME = "frame"
-LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME})
+LENT_PATH = "path"
+LENT_ROLES = frozenset({LENT_TEXT, LENT_FRAME, LENT_PATH})
 
 
 @dataclass
@@ -481,6 +496,9 @@ class Hit:
     transcript_ts: float | None = field(default=None, metadata={"lent": LENT_TEXT})
     status: str | None = None
     superseded_by: list[str] = field(default_factory=list)
+    #: How a keyword hit that does not hold the query literally came to be in the answer (see `match`).
+    match_kind: str | None = None
+    successor_of: str | None = field(default=None, metadata={"lent": LENT_PATH})
     activation: float | None = None
     usage_boost_applied: float | None = None
     graph_provenance: GraphProvenance | None = None
@@ -551,6 +569,17 @@ class Hit:
                 # `excerpt` is the one lendable field with no default: it clears to empty.
                 setattr(self, spec.name, "" if spec.default is dataclasses.MISSING else spec.default)
 
+    @property
+    def match(self) -> dict[str, str] | None:
+        """Why a keyword hit that does not hold the query literally is here; None for any other hit.
+
+        `partial` is a page that BM25 ranked on some of the query's words. `successor` is the current
+        version of the superseded page `of`, which is the page that matched.
+        """
+        if self.match_kind is None:
+            return None
+        return {"kind": self.match_kind, **({"of": self.successor_of} if self.successor_of else {})}
+
     def as_dict(self) -> dict:
         out: dict = {
             "path": self.path,
@@ -596,6 +625,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -678,6 +709,8 @@ class Hit:
             out["status"] = self.status
         if self.superseded_by:
             out["superseded_by"] = self.superseded_by
+        if self.match is not None:
+            out["match"] = self.match
         if self.matched_units is not None:
             out["matched_units"] = self.matched_units
             if self.matched_units_truncated:
@@ -714,6 +747,8 @@ class SemanticUnitHit:
     parent_updated: str
     parent_superseded_by: list[str] = field(default_factory=list)
     relations: list[dict[str, Any]] = field(default_factory=list)
+    # Every resolved category, primary first, for a unit with several; empty for one, whose `category` is all.
+    categories: list[str] = field(default_factory=list)
     # Governed unit metadata. Absent means "not judged" / "no check date", which
     # is a different statement from any value, so both stay `None` and are
     # omitted from every serializer rather than emitted as null.
@@ -764,6 +799,7 @@ class SemanticUnitHit:
             "category_raw": self.category_raw,
             "category_key": self.category_key,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "content": self.content,
             "excerpt": self.excerpt,
@@ -811,6 +847,7 @@ class SemanticUnitHit:
             "result_type": "semantic_unit",
             "unit_ref": self.unit_ref,
             "category": self.category,
+            **({"categories": self.categories} if self.categories else {}),
             "kind": self.kind,
             "excerpt": self.excerpt,
             "source_anchor": self.source_anchor,
@@ -1059,7 +1096,9 @@ class FindTimings:
         t0 = time.perf_counter()
         cpu = call_spans.cpu_started()
         try:
-            yield
+            # Covers its share of `command.body`; a stage's own uncovered time is not reported.
+            with call_spans.covering():
+                yield
         finally:
             t1 = time.perf_counter()
             ledger_fields = (

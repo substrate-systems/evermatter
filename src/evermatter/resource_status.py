@@ -227,6 +227,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         media_engines,
         media_jobs,
         original_fixity,
+        read_engine_client,
         runtime_resources,
         vault_backup,
     )
@@ -246,6 +247,7 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         "media_engines": media_engines.status(),
         "media_brakes": media_brakes.status(),
         "compute": runtime_resources.status(),
+        "read_engine": read_engine_client.status(),
         "asr": asr_runtime_status(),
         "cuda": cuda_accounting_if_initialized(),
         "dreamer": dreamer.status(),

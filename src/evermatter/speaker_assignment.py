@@ -79,11 +79,13 @@ def label_transcript(
     Each segment goes to the turn that overlaps it most (`assign_span`), among the turns of its own
     track. Raw turn labels become `Speaker A`, `Speaker B`, ... `Speaker Z`, `Speaker AA`, ... in order of first appearance within
     the track; a label in `resolved_labels` keeps the name it maps to instead, and takes no letter.
-    A segment of a named track reads `<track>: <label>`, or the track alone where the track has no
-    turns. Consecutive same-speaker segments merge into one turn. Returns `(text, merged_turns)`:
-    `merged_turns` is the structured turn list that the `speakers` front matter and its filters
-    read, and `text` is one timed line per segment when `timed` renders, else the merged turns as
-    `[Speaker A]: ...`. A result with neither turns nor tracks has no labels: its text is the
+    A segment of a named track reads `<track>: <label>`, or the track alone where no turn of the
+    track overlaps it. A segment of no track that overlaps no turn carries no label: no voice was
+    heard there to name. Consecutive same-speaker segments merge into one turn. Returns
+    `(text, merged_turns)`: `merged_turns` is the structured turn list that the `speakers` front
+    matter and its filters read, without the unlabelled stretches, and `text` is one timed line per
+    segment when `timed` renders, else the merged turns as `[Speaker A]: ...` with each unlabelled
+    stretch as a plain line. A result with neither turns nor tracks has no labels: its text is the
     timed lines alone and its turn list is empty.
 
     A timed rendering that fails or is empty falls back to the merged turns, whether `timed` or
@@ -107,7 +109,7 @@ def label_transcript(
         return label_names[(track, raw)]
 
     labelled = bool(turns) or any(getattr(seg, "track", None) for seg in segments)
-    merged: list[dict] = []
+    runs: list[dict] = []  # the merged turns, unlabelled stretches included
     timed_segs: list[tuple[float, float, str, str | None]] = []
     for seg in segments:
         seg_text = seg.text.strip()  # type: ignore[attr-defined]
@@ -118,23 +120,22 @@ def label_transcript(
         track = getattr(seg, "track", None)
         speaker: str | None = None
         if labelled:
-            pool = by_track.get(track, ())
-            raw = assign_span(start, end, pool)
-            if raw is not None or pool:
-                speaker = name_of(track, raw) if raw is not None else "Speaker A"
+            raw = assign_span(start, end, by_track.get(track, ()))
+            # No overlapping turn names no voice: the first voice's label would put the words in its mouth.
+            speaker = name_of(track, raw) if raw is not None else None
             if track:
                 speaker = f"{track}: {speaker}" if speaker else track
-            speaker = speaker or "Speaker A"
         timed_segs.append((start, end, seg_text, speaker))
         if not labelled:
             continue
-        if merged and merged[-1]["speaker"] == speaker:
-            merged[-1]["text"] += " " + seg_text
-            merged[-1]["end"] = end
+        if runs and runs[-1]["speaker"] == speaker:
+            runs[-1]["text"] += " " + seg_text
+            runs[-1]["end"] = end
         else:
-            merged.append({"speaker": speaker, "start": start, "end": end, "text": seg_text})
+            runs.append({"speaker": speaker, "start": start, "end": end, "text": seg_text})
     if not timed_segs:
         return None
+    merged = [run for run in runs if run["speaker"] is not None]
     # Timed rendering: one line per ASR segment with the label repeated, because merged
     # multi-minute turns would destroy segmentation windows and match localization. The
     # structured `merged` list keeps the merged-turn shape either way.
@@ -149,4 +150,4 @@ def label_transcript(
             log.warning("timed diarized rendering failed for %s; using merged turns", description)
     if not labelled:
         return "\n".join(text for _start, _end, text, _speaker in timed_segs), merged
-    return "\n".join(f"[{m['speaker']}]: {m['text']}" for m in merged).strip(), merged
+    return "\n".join(f"[{m['speaker']}]: {m['text']}" if m["speaker"] else m["text"] for m in runs).strip(), merged

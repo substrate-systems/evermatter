@@ -1,5 +1,6 @@
 """Exact Records title pages release only rows already admitted collection-wide."""
 
+import datetime as dt
 import shutil
 import sqlite3
 import time
@@ -15,7 +16,7 @@ from test_collection_store_writer import store as store
 from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_record_memory_query_route import refusal, tool
 
-from evermatter import records, server, writer_lease
+from evermatter import record_currency, records, server, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.collection_store import (
     index_migrations,
@@ -99,6 +100,42 @@ def test_exact_namesakes_keep_provenance_and_resume_across_collections(store):
     assert first["coverage"] == second["coverage"] == "complete"
     assert "next_cursor" not in second
     assert lookup(store, collection="Editions")["matches"] == rows[1:]
+
+
+def dated(store, monkeypatch, extra=""):
+    """One edition whose reprint date passed since it was catalogued; ``extra`` declares one more field, `shelf`."""
+    declared = manifest(CID, "Archive").replace("details: [edition]", "details: [edition, reprint_on]")
+    store.create_collection("Knowledge Base/Records/Archive/_collection.md",
+                            declared.removesuffix("---\n") + f"    reprint_on: {{type: date}}\n{extra}---\n",
+                            why="Start the catalogue", scaffold=False)
+    store.append_record(CID, item={"work_name": TITLE, "edition": "First", "reprint_on": "2099-02-10"},
+                        why="Catalogue a work")
+    monkeypatch.setattr(record_currency, "_now", lambda: dt.datetime.fromisoformat("2099-03-01T12:00:00+00:00"))
+
+
+def test_a_match_says_when_its_row_last_changed_and_that_its_date_passed_since(store, monkeypatch):
+    """The failure this catches: a match read as current although its date passed since anyone touched the row."""
+    dated(store, monkeypatch)
+    [match] = lookup(store)["matches"]
+    assert match["changed"] == tool(store, "record_memory", action="query", collection=CID)["rows"][0]["changed"]
+    assert match["date_passed"] == [
+        f"reprint_on 2099-02-10 has passed since this row last changed ({match['changed'][:10]})"]
+
+
+@pytest.mark.parametrize("shelf, value, changed, said", [
+    ("{type: link}", "[[Harbour shelf]]", record_currency.WITHHELD, None),
+    ("{type: string, classification: location}", "Harbour shelf", None, record_currency.WHOLE_ROWS_ONLY),
+], ids=["a link the match does not show", "a field the reader may not read"])
+def test_a_match_tells_another_audience_nothing_of_a_write_it_may_not_see(store, monkeypatch, shelf, value, changed, said):
+    """The failure this catches: the age of a match telling a reader that a link or field it may not see was edited."""
+    dated(store, monkeypatch, f"    shelf: {shelf}\n")
+    before = lookup(store, who=_external())
+    [match] = before["matches"]
+    assert (match.get("changed"), before.get("row_ages")) == (changed, said) and "date_passed" not in match
+    [row] = tool(store, "record_memory", action="query", collection=CID)["rows"]
+    tool(store, "record_memory", action="update", collection=CID, item_id=row["id"], changes={"shelf": value},
+         why="Shelve the work")
+    assert lookup(store, who=_external()) == before
 
 
 def test_mixed_row_admission_returns_only_covered_collections(store):

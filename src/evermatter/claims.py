@@ -233,11 +233,11 @@ def extract_claim_text(
     document = semantic_units.parse_semantic_units(
         body or "",
         validate=False,
-        # Without vault kinds the parser's shipped headings name the same kinds, and the parse
-        # skips the per-unit category resolution that a claim never reads.
+        # Without vault kinds or categories the parser's shipped headings and categories name the same
+        # entries, and no shipped category carries `page_claim`, so the parse skips the per-unit resolution.
         language_registry=(
             semantic_language_registry.for_attached_projects(language, projects)
-            if language.kinds
+            if language.kinds or language.categories
             else None
         ),
     )
@@ -245,7 +245,7 @@ def extract_claim_text(
         (
             unit.body
             for unit in document.rich_units
-            if language.has(unit.kind, "page_claim") and unit.body and unit.body.strip()
+            if language.unit_has(unit, "page_claim") and unit.body and unit.body.strip()
         ),
         None,
     )
@@ -2001,14 +2001,15 @@ def _load_verifier_predictor(pin: VerifierPin):
         try:
             from sentence_transformers import CrossEncoder
 
-            from . import accel
+            from . import accel, model_cache
 
             digest, snapshot_detail = _resolve_weights(pin)
             if digest is None:
                 return None
+            snapshot = model_cache.require_library_classes(Path(snapshot_detail))
             device = accel.select_device()
             model = CrossEncoder(
-                str(Path(snapshot_detail)),
+                str(snapshot),
                 device=device,
                 local_files_only=True,
             )

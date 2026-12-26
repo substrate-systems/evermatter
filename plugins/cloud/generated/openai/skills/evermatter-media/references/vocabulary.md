@@ -128,6 +128,18 @@ text names them. Words such as "my position" in a unit's text do not make it a p
 
 The next turn whose leads reach that page carries the unit in the `positions` block.
 
+## Rules in force
+
+Recall carries a unit as a rule in force only when its category or its kind has the trait `standing`. The shipped
+`decision` and `constraint` categories and kinds have it. A standing unit records a rule that its page holds, whoever
+set it; the page says whose rule it is. A unit that is also a position is served once, in the `positions` block.
+
+1. Capture a settled choice or a limit under a category with the trait: `- [decision] The workshop fires on weekdays only (2026-03-02)`.
+2. Replace a rule by superseding its one claim ([supersession](supersession.md)), so recall serves the new rule with the one it replaced.
+3. To mark a category as holding rules, propose `traits: [standing]` on it through the save steps above.
+
+The next turn whose leads reach that page carries the unit in the `standing_rules` block.
+
 ## Topic carriers
 
 A `topic-carriers` entry files the pages of one project key, folder or tag under the domains it names. The map

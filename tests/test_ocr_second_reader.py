@@ -225,10 +225,10 @@ def test_a_scanned_pdf_page_never_starts_the_reader_process(reader: Harness, tmp
         yield Image.new("L", (40, 20), 255)
 
     monkeypatch.setattr(extract, "_render_pdf_page", render)
-    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: POOR)
+    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True, start=None: POOR)
     monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
 
-    assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == POOR.text
+    assert extract._ocr_pdf_page(SimpleNamespace(close=lambda: None)) == (POOR.text, False)
     assert reader.starts() == 0
 
 
@@ -304,7 +304,7 @@ def _picture_ocr(reader: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     Image = pytest.importorskip("PIL.Image")
     picture = tmp_path / "label.png"
     Image.new("RGB", (60, 20), "white").save(picture)
-    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: reading)
+    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True, start=None: reading)
     monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
     return extract._ocr_image(picture, scene_frame=scene_frame)
 
@@ -381,7 +381,7 @@ def _stored_picture(vault: Path, name: str, *, scene_frame: bool) -> tuple[Path,
 
 
 def _backfill_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: POOR)
+    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True, start=None: POOR)
     monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
 
 
@@ -512,7 +512,7 @@ def _process_picture(vault: Path, monkeypatch: pytest.MonkeyPatch, reading: OcrR
 
     from evermatter import media_jobs, media_worker, preserve
 
-    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: reading)
+    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True, start=None: reading)
     monkeypatch.setenv("EVERMATTER_TESSERACT_CMD", "tesseract")
     monkeypatch.delenv("EVERMATTER_DISABLE_MEDIA_EXTRACTION", raising=False)
     buffer = io.BytesIO()

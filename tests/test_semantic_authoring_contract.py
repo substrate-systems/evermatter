@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from evermatter import observe_memory, semantic_authoring, semantic_units
+from evermatter.vocabulary import registry as vocabulary_registry
 
 pytestmark = pytest.mark.reads_repository_docs
 
@@ -45,55 +46,16 @@ COMPILED_DESTINATIONS = {
     "research-note": "Notes/Research",
 }
 EXPECTED_NORMATIVE_IDENTITY = (
-    13,
-    "sha256:68f1ebbbd1c228ffbc43295bfe79cddfdb9df99a61c9af3b3139d9e7e7372e3b",
+    14,
+    "sha256:29d952d7c1de0a37f7e45d73865e96ea17dbb7f0cff66871e267a09756d02a80",
 )
-PORTABLE_CORE_KEYS = [
-    "action",
-    "assumption",
-    "code",
-    "config",
-    "constraint",
-    "decision",
-    "design",
-    "fact",
-    "finding",
-    "insight",
-    "preference",
-    "problem",
-    "question",
-    "requirement",
-    "risk",
-    "technique",
-]
-PORTABLE_ALIASES = {
-    "actions": "action",
-    "assumptions": "assumption",
-    "configs": "config",
-    "configuration": "config",
-    "configurations": "config",
-    "constraints": "constraint",
-    "decisions": "decision",
-    "designs": "design",
-    "facts": "fact",
-    "findings": "finding",
-    "insights": "insight",
-    "open_question": "question",
-    "open_questions": "question",
-    "preferences": "preference",
-    "problems": "problem",
-    "questions": "question",
-    "requirements": "requirement",
-    "risks": "risk",
-    "techniques": "technique",
-}
 
 
 def test_contract_pins_exact_language_applicability_and_findings() -> None:
     contract = semantic_authoring.build_semantic_authoring_contract().as_dict()
 
     assert contract["contract_id"] == "exomem.semantic-authoring"
-    assert contract["version"] == 13
+    assert contract["version"] == 14
     assert (contract["version"], contract["content_digest"]) == (
         EXPECTED_NORMATIVE_IDENTITY
     )
@@ -285,14 +247,11 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
     assert findings["missing_semantic_unit"]["compact_remediation"]
     assert findings["missing_semantic_unit"]["rich_remediation"]
 
+    shipped = vocabulary_registry.pack_entries("categories.yaml")
     assert contract["portable_categories"] == {
-        "core_keys": PORTABLE_CORE_KEYS,
-        "aliases": PORTABLE_ALIASES,
-        "open": (
-            "The category vocabulary is open: these core keys are a shared starting "
-            "point, not a closed list. When no core key is a good primary fit, author a "
-            "new meaningful category rather than forcing an ill-fitting one."
-        ),
+        "core_keys": sorted(entry.key for entry in shipped),
+        "aliases": {alias: entry.key for entry in shipped for alias in entry.aliases},
+        "open": "The vocabulary is open. If no core key fits, write a meaningful new category.",
         "short_selection_rule": (
             "Choose exactly one primary category: prefer a meaningful epistemic or "
             "operational role and put the domain in tags, but if the role would only be "
@@ -300,13 +259,12 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "use a domain category instead."
         ),
         "rules": [
-            "Use exactly one primary category; kind is the governed form, tags are "
-            "secondary facets, and relations are typed edges.",
-            "The rich form's category defaults to its kind, so `category: decision` is "
-            "redundant when the kind is Decision.",
-            "Create multiple distinct semantic observations and typed relations when the "
-            "source genuinely supports them, but never multiply units or relations to "
-            "satisfy a quota and never duplicate the same fact.",
+            "Kind governs form. Tags add facets. Relations link units.",
+            "Only add categories you need to search by. Put the primary first, as in "
+            "`- [requirement, constraint] ...` or `category: requirement, constraint`.",
+            "A rich unit defaults to its kind. Omit `category: decision` on a Decision.",
+            "Write multiple distinct observations and typed relations when the source supports them. "
+            "Never add them to satisfy a quota, and never duplicate the same fact.",
         ],
         "examples": {
             "role": "- [decision] Relocate to a coastal city next spring #life ^relocation",
@@ -335,7 +293,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             ),
         },
     }
-    assert len(contract["portable_categories"]["core_keys"]) == 16
+    assert len(contract["portable_categories"]["core_keys"]) == 17
 
 
 def test_contract_digest_is_deterministic_and_covers_normative_content() -> None:
@@ -480,9 +438,8 @@ def test_concise_and_expanded_renderers_are_byte_stable_and_complete() -> None:
 
     portable = contract.portable_categories
     # The full concise projection carries the complete portable-category teaching:
-    # exact 16 core keys, exact aliases, the open escape, role-first/domain escape
+    # all shipped core keys and aliases, the open escape, role-first/domain escape
     # guidance, both compact examples, and the rich example.
-    assert len(portable["core_keys"]) == 16
     for key in portable["core_keys"]:
         assert f"`{key}`" in concise
         assert f"`{key}`" in expanded

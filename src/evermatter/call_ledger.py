@@ -90,8 +90,9 @@ GENESIS_HASH = "0" * 64
 #: Rotate the live file past this size, modelled on `log.md`'s rotation rather
 #: than on the unbounded `queries.jsonl` / `reads.jsonl` / `writes.jsonl`.
 ROTATE_BYTES_DEFAULT = 8_000_000
-#: Rows kept in the live file when rotation fires. The rest move byte-exact
-#: into a content-addressed archive; `sequence` never resets.
+#: Most rows kept in the live file when rotation fires, and only while they fit in half
+#: of the size limit. The rest move byte-exact into a content-addressed archive;
+#: `sequence` never resets.
 ROTATE_KEEP_ROWS_DEFAULT = 2_000
 
 #: Bound on any single recorded string, so one pathological argument name or
@@ -112,7 +113,10 @@ _lock = threading.Lock()
 _state: dict[str, Any] = {"sequence": None, "prev_hash": None, "path": None}
 #: When this process last failed to append a call's row. A call with no row
 #: leaves no gap in the sequence, so only this record shows it is missing.
-_append_failure: dict[str, dt.datetime | None] = {"at": None}
+#: `unmarked` is the same time until the marker beside the ledger holds it.
+_append_failure: dict[str, dt.datetime | None] = {"at": None, "unmarked": None}
+#: Guards `_append_failure`. No holder writes or reads a file under it, unlike `_lock`.
+_failure_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -150,19 +154,30 @@ def gap_marker_path() -> Path:
     return ledger_dir() / _GAP_MARKER_FILENAME
 
 
-def _note_append_failure() -> None:
-    """Record that a call has no row: in memory, and beside the ledger if possible.
-
-    Memory keeps the latest failure time. The marker's modification time is set
-    explicitly to the failure time rounded up to the next millisecond, unless it
-    already holds a later time: Linux stamps a plain touch from a coarse clock,
-    which can be earlier than the failure. The marker write is best effort;
-    design.md states what a reader in another process misses when it fails too.
-    """
+def note_lost_row() -> None:
+    """Keep in memory that a call has no row. It takes no file and no lock that a stalled append
+    holds, so the event loop may call it. The next `record_call` marks the loss beside the ledger
+    (`_mark_lost_rows`)."""
     at = dt.datetime.now(dt.UTC)
-    with _lock:
+    with _failure_lock:
         seen = _append_failure["at"]
-        _append_failure["at"] = at if seen is None else max(seen, at)
+        _append_failure["at"] = _append_failure["unmarked"] = at if seen is None else max(seen, at)
+
+
+def _mark_lost_rows() -> None:
+    """Mark a loss that only memory holds beside the ledger, if possible. It writes, so never on
+    the event loop.
+
+    The marker's modification time is set explicitly to the failure time rounded up
+    to the next millisecond, unless it already holds a later time: Linux stamps a
+    plain touch from a coarse clock, which can be earlier than the failure. The
+    marker write is best effort; design.md states what a reader in another process
+    misses when it fails too.
+    """
+    with _failure_lock:
+        at, _append_failure["unmarked"] = _append_failure["unmarked"], None
+    if at is None:
+        return
     try:
         path = gap_marker_path()
         os.close(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600))  # keeps an existing time
@@ -174,13 +189,22 @@ def _note_append_failure() -> None:
         pass
 
 
+def write_later(write: Callable[[], None]) -> None:
+    """Hand `write`, which records a call, to the thread that writes after the replies. It never
+    waits: a call that finds no room there has no row, and the gap is noted."""
+    from .governance.authorization_transport import submit_exact_observation
+
+    if not submit_exact_observation(write) and enabled():
+        note_lost_row()
+
+
 def last_append_failure() -> dt.datetime | None:
     """The latest failed append that this process saw or that any process marked.
 
     Raises `OSError` when the marker exists but cannot be stat'ed: a reader then
     cannot know whether a call is missing.
     """
-    with _lock:
+    with _failure_lock:
         seen = _append_failure["at"]
     try:
         marked = _EPOCH + dt.timedelta(microseconds=gap_marker_path().stat().st_mtime_ns // 1000)
@@ -397,6 +421,13 @@ def note_released_items(count: int | None) -> None:
     _note_call_fact(lambda entry: entry.update(released=None if count is None else int(count)))
 
 
+def note_implementation(implementation: str) -> None:
+    """Record what served this call: `python` (every call today), `core`, or `fallback` when the
+    core refused and Python served. The door that runs a command in the core states it here, and
+    nowhere else."""
+    _note_call_fact(lambda entry: entry.update(implementation=str(implementation)))
+
+
 def note_cpu_sample(sample: Mapping[str, Any]) -> None:
     """Record the thread CPU sample of this call's slow command (`thread_cpu`)."""
     _note_call_fact(lambda entry: entry.update(cpu_sample=sample))
@@ -406,6 +437,7 @@ def pop_call_facts(token: str | None) -> dict[str, Any]:
     """Pop this call's facts. Unconditional, like the span pop."""
     empty: dict[str, Any] = {
         "paths": [], "withheld": set(), "access": None, "released": None, "cpu_sample": None,
+        "implementation": "python",
     }
     if token is None:
         return empty
@@ -472,9 +504,12 @@ def build_row(
     client_extensions: Sequence[str] | None = None,
     cpu_sample: Mapping[str, Any] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
+    implementation: str = "python",
+    hook_fetch: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
+    from .latency_watch import STARTUP_GRACE_SECONDS, deep_flag
     from .privacy_log import (
         content_private_logging_enabled,
         log_client_extensions,
@@ -483,7 +518,11 @@ def build_row(
         log_protocol_version,
         log_session_ref,
     )
+    from .recall_canary import CANARY_CLIENT_NAME
+    from .release_notes import running_version
 
+    # Asked of the raw name: content-private logging keeps only its family.
+    probe = client_name == CANARY_CLIENT_NAME
     # Caller-chosen header and handshake text: bounded under content-private
     # logging, verbatim otherwise.
     session_id = log_session_ref(session_id)
@@ -555,7 +594,19 @@ def build_row(
         "item_count": _item_count(
             access, outcome, released_items, arguments or {}, committed_targets or ()
         ),
+        # What the judge of the installed service reads (`latency_watch`): what served the call
+        # and on which release. Both are closed or published values.
+        "implementation": _clip(implementation),
+        "release": running_version(),
     }
+    # Each absent when false, as on a row from before the field.
+    age = dt.datetime.fromisoformat(row["ts_utc"]) - WRITER_STARTED_AT
+    if dt.timedelta(0) <= age < dt.timedelta(seconds=STARTUP_GRACE_SECONDS):
+        row["startup"] = True
+    if deep_flag(arguments):
+        row["deep"] = True
+    if probe:
+        row["probe"] = True
     if len(shaped_spans) > _MAX_SPANS:
         # A partial `spans` says so. Absent when nothing was dropped, so every
         # complete row keeps the shape it has always had.
@@ -598,6 +649,11 @@ def build_row(
         # What held the store when a busy refusal fired. Absent on every other row, so a row from
         # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
+    if hook_fetch is not None:
+        # Which of the retrieve hook's fetches a REST recall was, and how that hook's earlier ones
+        # ended for it: closed kinds, random ids and times (`hook_cadence_carrier.fetch_note`).
+        # Absent on every other row.
+        row["hook_fetch"] = dict(hook_fetch)
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -610,9 +666,8 @@ def build_row(
 #: Phases kept in one row. The producer already bounds distinct names per call;
 #: this is the independent bound, because the row is hash-chained and an
 #: unbounded field would let one pathological call dominate the ledger file.
-#: Not raised to the producer's bound: rotation keeps `ROTATE_KEEP_ROWS_DEFAULT`
-#: rows within `ROTATE_BYTES_DEFAULT`, about 4 KB a row, and 32 spans that carry
-#: fields already fill that. A row that drops spans counts them instead.
+#: Not raised to the producer's bound: a larger row leaves fewer rows in the live
+#: file. A row that drops spans counts them instead.
 _MAX_SPANS = 32
 
 #: Declared extensions kept in one row, and the characters kept of each. The client
@@ -835,27 +890,33 @@ def _rotate_if_needed(path: Path, *, rotate_bytes: int, keep_rows: int) -> None:
     `sequence` does not reset and the chain spans the boundary: the archived
     segment's last `row_hash` is still the first retained row's `prev_hash`, so
     a verifier walks archive then live continuously.
+
+    The kept rows fit in half the limit. A row count alone can keep a file that is
+    still over the limit, and then every call rewrites it.
     """
     try:
         if not path.exists() or path.stat().st_size <= rotate_bytes:
             return
         raw = path.read_bytes()
         lines = raw.splitlines(keepends=True)
-        if len(lines) <= keep_rows:
+        # The newest row always stays, because a restart reads the chain head from it.
+        cut, kept_bytes = len(lines) - 1, len(lines[-1])
+        while cut > 0 and len(lines) - cut < keep_rows:
+            kept_bytes += len(lines[cut - 1])
+            if kept_bytes > rotate_bytes // 2:
+                break
+            cut -= 1
+        if cut <= 0:
             return
-        cut = len(lines) - keep_rows
         head, tail = b"".join(lines[:cut]), b"".join(lines[cut:])
         destination = archive_dir()
         destination.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256(head).hexdigest()[:16]
         archive = destination / f"ledger-{digest}.jsonl"
-        if not archive.exists():
-            archive.write_bytes(head)
-            _restrict(archive)
-        temporary = path.with_name(path.name + ".rotating")
-        temporary.write_bytes(tail)
-        _restrict(temporary)
-        os.replace(temporary, path)
+        # An archive is proof of these rows only when it holds them all.
+        if not archive.exists() or archive.read_bytes() != head:
+            write_whole(archive, head)
+        write_whole(path, tail)
     except OSError:
         return
 
@@ -865,6 +926,28 @@ def _restrict(path: Path) -> None:
         os.chmod(path, 0o600)
     except (OSError, NotImplementedError):
         pass  # Windows and some mounts have no meaningful mode; not a failure.
+
+
+def write_whole(path: Path, data: bytes) -> None:
+    """Put `data` at `path` complete or not at all: a synced temporary file, then a rename."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("wb") as stream:
+            _restrict(temporary)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    try:
+        directory = os.open(path.parent, os.O_RDONLY)
+    except OSError:
+        return  # Windows opens no directory; the rename is atomic there all the same.
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def append_row(row: dict[str, Any], *, path: Path | None = None) -> None:
@@ -917,8 +1000,13 @@ def record_call(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
+    hook_fetch: Mapping[str, Any] | None = None,
+    facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
+
+    `facts` are the call's facts when the caller collected them: the read door, which
+    served the call in another process, or the REST door, which writes after the reply.
 
     Returns the row for tests and callers that want it; `None` when the ledger
     is disabled or the append could not be made. A ledger that breaks a call it
@@ -926,7 +1014,8 @@ def record_call(
     """
     from . import call_spans
 
-    facts = pop_call_facts(call_spans.MCP_CALL_TOKEN.get())
+    if facts is None:
+        facts = pop_call_facts(call_spans.MCP_CALL_TOKEN.get())
     if not enabled():
         return None
     try:
@@ -968,13 +1057,17 @@ def record_call(
                 client_extensions=client_extensions,
                 cpu_sample=facts["cpu_sample"],
                 refusal_holder=refusal_holder,
+                implementation=facts["implementation"],
+                hook_fetch=hook_fetch,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])
             return row
     except Exception:  # noqa: BLE001 - a ledger write must never break a call
-        _note_append_failure()
+        note_lost_row()
         return None
+    finally:
+        _mark_lost_rows()
 
 
 def _int_env(name: str, default: int) -> int:
@@ -990,7 +1083,8 @@ def reset_chain_cache() -> None:
     has them. For tests that move the ledger path or start a new process."""
     with _lock:
         _state.update(sequence=None, prev_hash=None, path=None)
-        _append_failure["at"] = None
+    with _failure_lock:
+        _append_failure.update(at=None, unmarked=None)
 
 
 def verify(path: Path | None = None) -> list[str]:

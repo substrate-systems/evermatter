@@ -11,10 +11,11 @@ every other path.
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -492,6 +493,28 @@ class StoreSnapshot:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
 
+    def pages_declaring(self, field: str, value: str) -> frozenset[str]:
+        """The path of every page whose frontmatter holds the text ``value`` in ``field``, from the metadata index."""
+        name = json.dumps(field, ensure_ascii=False)
+        return frozenset(path for path, in self.connection.execute(
+            f"SELECT path FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND json_extract(frontmatter_json, ?) = ?",
+            (name, f"$.{name}", value),
+        ))
+
+    def pages_with_text(self, field: str, part: str, *, beside: str) -> list[tuple[str, str]]:
+        """Path and value of each page whose text in the frontmatter ``field`` holds ``part``, by path, from the metadata index.
+
+        Only pages that have the field ``beside`` as well.
+        """
+        name, other = (json.dumps(key, ensure_ascii=False) for key in (field, beside))
+        return self.connection.execute(
+            f"SELECT path, json_extract(frontmatter_json, ?) FROM {self._trusted('store_pages_meta')} "
+            "WHERE instr(frontmatter_json, ?) AND instr(json_extract(frontmatter_json, ?), ?) "
+            "AND json_extract(frontmatter_json, ?) IS NOT NULL ORDER BY path",
+            (f"$.{name}", part, f"$.{name}", part, f"$.{other}"),
+        ).fetchall()
+
     def projection_paths(self) -> Iterator[tuple[str | None, str | None]]:
         """Each queued page name and vacated disk name, either of which can be absent."""
         after = ""
@@ -665,16 +688,30 @@ def _step_names(
 _NAMES = kept.Kept(_build_names, _step_names)
 
 
-def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
-    """Stored Markdown paths with the given name key, independent of their projections."""
+def _names_indexed(view: StoreSnapshot) -> bool:
     if "indexed_names" not in view.memo:
         view.memo["indexed_names"] = path_keys.indexed_names(view.connection)
-    if not view.memo["indexed_names"]:
+    return view.memo["indexed_names"]
+
+
+def page_name_paths(vault_root: Path, view: StoreSnapshot, name: str) -> Iterable[str]:
+    """Stored Markdown paths with the given name key, independent of their projections."""
+    if not _names_indexed(view):
         # A store opened by an earlier release may have no persisted name keys yet.
         return _NAMES.at(vault_root, view).get(name, ())
     return tuple(path for (path,) in view.connection.execute(
         "SELECT path FROM store_path_keys WHERE name_key = ? ORDER BY path", (name,),
     ))
+
+
+def page_names(vault_root: Path, view: StoreSnapshot) -> Mapping[str, Collection[str]]:
+    """Every stored Markdown path by name key, in one read, for a caller that asks about many names."""
+    if not _names_indexed(view):
+        return _NAMES.at(vault_root, view)
+    names: dict[str, list[str]] = {}
+    for key, path in view.connection.execute("SELECT name_key, path FROM store_path_keys ORDER BY path"):
+        names.setdefault(key, []).append(path)
+    return names
 
 
 @dataclass(frozen=True, slots=True)
@@ -819,9 +856,36 @@ def require_caught_up(vault_root: Path) -> None:
     """Refuse a direct read that found no page while the rows of the writes acknowledged before this
     request still lag (``request_snapshot``): its old path or its title may name a page that those
     rows do not hold yet."""
-    scope = _REQUEST.get()
-    if scope is not None and scope.held_back and scope.root == _as_path(vault_root):
+    if request_held_back(vault_root):
         raise rows_behind()
+
+
+def request_held_back(vault_root: Path) -> bool:
+    """Whether this request stopped waiting for the rows of the writes acknowledged before it began
+    (``request_snapshot``), so what it reads from them may not show those writes yet."""
+    scope = _REQUEST.get()
+    return scope is not None and scope.held_back and scope.root == _as_path(vault_root)
+
+
+def rows_lag(vault_root: Path, paths: Collection[str]) -> bool:
+    """Whether the derived rows of any of these pages may lag a write that this request's view holds; False in file mode."""
+    from . import derivation
+
+    if not mode.store_mode_for_reads(vault_root):
+        return False
+    with snapshot(vault_root) as view:
+        return bool(derivation.pending_paths(view.connection, list(paths)))
+
+
+def request_held_back_file(vault_root: Path, file_name: str) -> bool:
+    """Whether this request stopped waiting for derivation while a page named ``file_name`` was among the writes it
+    left behind (``request_held_back``), so that page's rows may not show it yet."""
+    from . import derivation
+
+    scope = _REQUEST.get()
+    if scope is None or not scope.held_back or scope.root != _as_path(vault_root):
+        return False
+    return derivation.holds_back_file(scope.view.connection, scope.view.revision, file_name)
 
 
 def require_link_rows(conn: Connection) -> None:
@@ -845,6 +909,11 @@ def snapshot_active(view: StoreSnapshot | None) -> bool:
     return view is not None and any(active is view for active in _SNAPSHOTS.get())
 
 
+def snapshot_open() -> bool:
+    """Whether the current reader holds any snapshot of a store open."""
+    return bool(_SNAPSHOTS.get())
+
+
 def derived_registry(conn: Connection):
     """Generation records read once through the exact stored snapshot, never a writer's partial rows."""
     from . import rederive
@@ -856,6 +925,23 @@ def derived_registry(conn: Connection):
     if key not in view.memo:
         view.memo[key] = rederive.read(view.connection)
     return view.memo[key]
+
+
+def has_unit_categories(conn: Connection, table: str) -> bool:
+    """The owner stamp covers both tables. During a pass the DDL can precede the stamp."""
+    from .. import epistemic_graph
+    from . import rederive
+
+    registry = derived_registry(conn)
+    if registry is None:
+        # File graphs require schema 19 at open. Older lexical catalogues can still serve.
+        if table == epistemic_graph.UNIT_CATEGORIES:
+            return True
+    elif (registry.owner_schema_version or 0) >= rederive.UNIT_CATEGORIES_OWNER_VERSION:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+    ).fetchone() is not None
 
 
 def parser_pass_serving(conn: Connection) -> bool:
@@ -1051,8 +1137,6 @@ UNOWNED_SWEEP = "vault_store_unowned_sweep"
 
 def unowned_sweep(conn: Connection) -> dict:
     """The importer's record of its last full sweep of the unowned files, or {} when none is kept."""
-    import json
-
     row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (UNOWNED_SWEEP,)).fetchone()
     try:
         found = json.loads(row[0]) if row is not None else {}
@@ -1427,7 +1511,8 @@ def request_snapshot(
     for each page, and the pages of one request may then belong to different revisions. Here the
     request reads one revision. A vault that is not in store mode binds only its mode answer
     (``mode.read_mode_scope``), so a file-mode request pays one read of the mode records and no stat
-    at each chokepoint; the scope nests, and an inner one joins the outer.
+    at each chokepoint; the scope nests, and an inner one joins the outer. In both modes the request
+    also reads once which Sources a correction replaced (``source_corrections.one_request``).
 
     A write acknowledges once its page commits, and the store thread derives the page's rows after
     that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
@@ -1438,8 +1523,10 @@ def request_snapshot(
     ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
     the whole request, and a long one keeps every later commit in the WAL.
     """
+    from .. import source_corrections
+
     root = Path(vault_root)
-    with mode.read_mode_scope(root) as stored:
+    with mode.read_mode_scope(root) as stored, source_corrections.one_request():
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
                 if holder is not None:
@@ -1517,7 +1604,7 @@ def _caught_up(root: Path, scope: ExitStack, catch_up: bool) -> tuple[StoreSnaps
     seconds = derivation.READ_WAIT_SECONDS if budget is None else min(
         derivation.READ_WAIT_SECONDS, derivation.READ_WAIT_BUDGET_SHARE * budget.remaining()
     )
-    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root))
+    caught_up = derivation.caught_up(held_back, seconds, may_progress=lambda: runtime.drains(root), root=root)
     view = scope.enter_context(snapshot(root))
     return view, not caught_up and derivation.holds_back(view.connection, target)
 
@@ -1960,13 +2047,24 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
+    try:
+        return file_source(reader, vault_root, rel)
+    except OSError:
+        return None
+
+
+def file_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, int] | None:
+    """The bytes and modification time of the file at ``rel``, or None when no file is there.
+
+    A removed Source's file that came back counts as no file, so nothing is derived from it. ``reader`` answers that.
+    It raises the ``OSError`` of a file that is there and cannot be read, which ``page_source`` takes for no page.
+    """
     path = _as_path(vault_root) / rel
     try:
         raw = vault.read_disk_bytes_without_pinning(path)
         mtime_ns = os.stat(path).st_mtime_ns
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return None
-    # A removed Source's file that came back has no source, so no search row or link is derived from it.
     return None if removal.returned_page(reader, rel, raw) else (raw, mtime_ns)
 
 
@@ -2129,7 +2227,8 @@ def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> 
 
 
 def cut_admitted(
-    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool], *,
+    unit_parents: bool = False,
 ) -> set[str]:
     """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
 
@@ -2142,7 +2241,17 @@ def cut_admitted(
     if rest:
         with snapshot(vault_root) as view:
             owned = view.held_pages(rest)
-        admitted.update(path for path in rest - owned if check(path))
+            unowned = rest - owned
+            if unit_parents and unowned:
+                from ..lexstore import lexical_source
+
+                # File admission may parse the whole page. Only indexed unit parents can supply this lane.
+                table = lexical_source(view.connection, "semantic_units")
+                unowned = {row[0] for row in view.connection.execute(
+                    f"SELECT DISTINCT parent_path FROM {table} WHERE parent_path IN "
+                    "(SELECT value FROM json_each(?))", (json.dumps(sorted(unowned)),),
+                )}
+        admitted.update(path for path in unowned if check(path))
     return admitted
 
 

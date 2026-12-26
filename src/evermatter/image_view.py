@@ -16,6 +16,7 @@ serving process only.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -29,7 +30,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import BinaryIO
 
@@ -102,7 +105,7 @@ CHILD_ALARM_GRACE_SECONDS = 2.0
 #: credential boundary: the child runs as the same user and can read the parent's
 #: environment through /proc regardless. Keeping the list small keeps codec
 #: behavior predictable; no secret may ever depend on it.
-_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ")
+_CHILD_ENV_KEYS = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "SYSTEMROOT")
 # EXIF tags fixed by the EXIF specification, not by any vault vocabulary.
 _EXIF_IFD = 0x8769
 _DATE_TIME_ORIGINAL = 0x9003
@@ -294,7 +297,7 @@ class ShownImage:
 class Shown:
     images: list[ShownImage]
     #: Requested paths left out, in request order, because the call reached its byte limit
-    #: (`not_shown_reason` "size") or its request time (`"time"`).
+    #: (`not_shown_reason` "size"), its request time ("time") or both after adding readings ("size_and_time").
     not_shown: list[str]
     not_shown_reason: str | None = None
     #: A tile call's tiles left out, in request order, for the same two reasons.
@@ -386,7 +389,9 @@ def features() -> dict:
         "client_class": client_class,
         "deliveries": f"The whole original downloads with {_download_call('<path>')}. Only when the original's tiles "
         "could, at worst, overflow one call does a tile reply say so in whole_original, with original_link when a "
-        "link can be made; an original-scale refusal then carries the same link in its text.",
+        "link can be made. An original-scale refusal then carries the same link in its text. "
+        "Where available, open a region or tile's box_link for an exact PNG of its source_box at scale 1, "
+        "turned by its rotation.",
     }
 
 
@@ -514,6 +519,25 @@ def _region_decode_ceiling() -> int:
     from PIL import Image
 
     return Image.MAX_IMAGE_PIXELS or _BUDGET_BYTES // _PIXEL_BYTES
+
+
+def _cut_over(decode: tuple[int, int], region: Region | None, most: int | None) -> bool:
+    """Whether cutting `region` (None for the whole image) out of a decode of this size outgrows the budget.
+
+    A region or a tile is cut out of the decoded pixels before anything else copies them, so the decode may be
+    larger than a whole view could hold, up to Pillow's own bound on one decode (no warning below it). The cut is
+    counted from the region's fractions, which turning leaves alone; `most` caps it where the caller knows a
+    smaller cut, such as one tile.
+    """
+    width, height = decode
+    decoded = width * height
+    fractions = (1.0, 1.0) if region is None else (region.width, region.height)
+    # Whether the decode turns or not, the region spans these fractions of one side each: count the larger.
+    cut = max(math.ceil(fractions[0] * a + 1) * math.ceil(fractions[1] * b + 1)
+              for a, b in ((width, height), (height, width)))
+    if most is not None:
+        cut = min(cut, decoded, most)
+    return decoded > _region_decode_ceiling() or _view_bytes(decoded, cut) > _BUDGET_BYTES
 
 
 # What turns a stored image upright, by EXIF orientation: the table Pillow's `exif_transpose` uses.
@@ -770,9 +794,9 @@ def _decoder(opened) -> str:
 
         return f"rawpy {rawpy.__version__} (LibRaw {'.'.join(str(part) for part in rawpy.libraw_version)})"
     if opened.format == "HEIF":
-        import pi_heif
+        import pillow_heif
 
-        return f"pi-heif {pi_heif.__version__} (libheif {pi_heif.libheif_version()})"
+        return f"pillow-heif {pillow_heif.__version__} (libheif {pillow_heif.libheif_version()})"
     named = f"Pillow {PIL.__version__} {opened.format}"
     if opened.format in ("JPEG", "MPO"):
         # IDCT output differs between JPEG library builds; the lossless formats decode the same everywhere.
@@ -836,10 +860,12 @@ def _exact_part(
 
 def _render(
     source: BinaryIO, suffix: str, request: ViewRequest, *, pixels_only: bool = False,
-    should_stop: Callable[[], bool] | None = None,
+    should_stop: Callable[[], bool] | None = None, box_download: bool = False,
 ) -> Rendered:
     region, side = request.region, request.side
     scaled = side is not None and not request.tiles
+    # A signed rectangle uses the full decode and PNG budgets. The square grid limits inline images and tiles.
+    rectangular_download = box_download and region is not None
     with image_codecs.open_image(source, suffix=suffix, max_pixels=MAX_DECODE_PIXELS) as opened:
         # The stored size and the header's facts, before a reduced-scale decode changes what they report.
         stored = opened.size
@@ -863,20 +889,9 @@ def _render(
         if scaled and region is None:
             over = decoded > MAX_DECODE_PIXELS
         else:
-            # A region or a tile is cut out of the decoded pixels before anything else copies them, so the decode
-            # may be larger than a whole view could hold, up to Pillow's own bound on one decode (no warning below
-            # it). The cut is counted from the region's fractions, which turning leaves alone; at the original
-            # scale it is at most one tile, because a larger view is refused before any pixel loads.
-            ceiling = _region_decode_ceiling()
-            width, height = opened.size
-            fractions = (1.0, 1.0) if region is None else (region.width, region.height)
-            # Whether the decode turns or not, the region spans these fractions of one side each: count the larger.
-            cut = max(math.ceil(fractions[0] * a + 1) * math.ceil(fractions[1] * b + 1)
-                      for a, b in ((width, height), (height, width)))
-            if not scaled:
-                cut = min(cut, decoded, request.tile_side ** 2)
-            over = decoded > ceiling or _view_bytes(decoded, cut) > _BUDGET_BYTES
-            smaller_helps = smaller_helps or decoded <= ceiling  # a smaller region fits what whole could not
+            most = None if scaled or rectangular_download else request.tile_side ** 2
+            over = _cut_over(opened.size, region, most)
+            smaller_helps = smaller_helps or decoded <= _region_decode_ceiling()  # a smaller region fits
         if over:
             raise _TooLarge(smaller_helps=smaller_helps)
         orientation = opened.getexif().get(_ORIENTATION)
@@ -891,7 +906,7 @@ def _render(
         left, top, right, bottom = box = _upright_box(region, original)
         if scaled:
             return Rendered(**facts_of, parts=(_scaled_part(opened, request, facts, box, pixels_only),))
-        if not request.tiles and (right - left > grid.side or bottom - top > grid.side):
+        if not request.tiles and not rectangular_download and (right - left > grid.side or bottom - top > grid.side):
             raise _NeedsTiles(grid, box, bits, extra)
         for tile in request.tiles:
             if tile[0] >= grid.columns or tile[1] >= grid.rows:
@@ -1012,12 +1027,13 @@ def render_preview(source: BinaryIO, suffix: str, *, max_side: int, inline_bytes
         return _render(source, suffix, request, pixels_only=True).parts[0].data
 
 
-def render_view(source: BinaryIO, suffix: str, request: ViewRequest) -> Rendered:
-    """The render the Cloud decode child runs. The parent's `_DECODE` serialises children, so the child
+def render_view(source: BinaryIO, suffix: str, request: ViewRequest, *, box_download: bool = False) -> Rendered:
+    """Render in the decode child. The parent's `_DECODE` serialises children, so the child
     takes no lock of its own; a tile call stops encoding at `request.stop_at`."""
     stop_at = request.stop_at
     return _render(
-        source, suffix, request, should_stop=None if stop_at is None else (lambda: time.monotonic() >= stop_at),
+        source, suffix, request, box_download=box_download,
+        should_stop=None if stop_at is None else (lambda: time.monotonic() >= stop_at),
     )
 
 
@@ -1086,15 +1102,20 @@ def tile_call(path: str, tiles: Sequence[tuple[int, int]], side: int, rotate: in
     return _call_text("read_media", arguments)
 
 
-def original_link(vault_root: Path, path: str) -> str | None:
-    """The original's short HTTPS download link, or None when none can be minted."""
+def original_link(vault_root: Path, path: str) -> dict | None:
+    """Keep the original_link URL and its remaining lifetime together, including on a shrunk view.
+
+    The lifetime is seconds left, as every download delivery states it: an agent misreads a bare epoch.
+    """
     from . import artifact_recovery
 
     try:
         https = artifact_recovery.prepare(vault_root, path).get("deliveries", {}).get("https")
     except ValueError:  # Includes RecoveryUnavailable: a refused or unsigned original gets no link.
         https = None
-    return https["url"] if https else None
+    if not https:
+        return None
+    return {"original_link": https["url"], "original_link_valid_for_seconds": https["valid_for_seconds"]}
 
 
 def whole_original_warning(path: str, subject: str, bound: int, call_bytes: int, *, link: str | None) -> str:
@@ -1139,7 +1160,10 @@ def _tiles_instead(
         # The same warning, and the same link, a tile reply carries: tiling all of it spends several calls of the
         # conversation. The link is minted only here, as the tile reply mints it only past one call.
         subject = path if box == (0, 0, *grid.image) else "this view"
-        link = None if vault_root is None else original_link(vault_root, path)
+        delivery = None if vault_root is None else original_link(vault_root, path)
+        link = None if delivery is None else (
+            f"{delivery['original_link']} (valid for {delivery['original_link_valid_for_seconds']} seconds)"
+        )
         rest = f" {whole_original_warning(path, subject, bound, request.call_bytes, link=link)} Or ask for a max_side in pixels"
     else:
         rest = f" Or ask for a max_side in pixels, or download the original with {_download_call(path)}"
@@ -1175,7 +1199,10 @@ def _read_original(vault_root: Path, path: str, who) -> tuple[str, str, str, str
     from . import artifact_recovery, reserved_paths
 
     # The recovery slot covers the verified read only; downloads share the two slots.
-    with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
+    with artifact_recovery.stage(
+        vault_root, path, who, additional_release=partial(artifact_recovery.permits_pixels, vault_root, who),
+        strict_exit=True,
+    ) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         # `stage` hands over a held handle; read_held refuses bytes read across a change.
         return original_path, file_name, suffix, descriptor["sha256"], reserved_paths.read_held(copied, 0, copied.size)
@@ -1192,7 +1219,10 @@ def _spool_original(vault_root: Path, path: str, who):
     """
     from . import artifact_recovery, private_state, reserved_paths
 
-    with artifact_recovery.stage(vault_root, path, who) as (copied, descriptor):
+    with artifact_recovery.stage(
+        vault_root, path, who, additional_release=partial(artifact_recovery.permits_pixels, vault_root, who),
+        strict_exit=True,
+    ) as (copied, descriptor):
         original_path, file_name, suffix = _check_image_kind(copied, descriptor, path)
         store = private_state.store(vault_root, _SPOOL_STORE)
         spool = tempfile.TemporaryFile(dir=store)
@@ -1231,15 +1261,35 @@ def _request_cancelled() -> bool:
     return video_frames_worker.request_cancelled()
 
 
-def _stop_child(child: subprocess.Popen) -> None:
+def _release_decode_child(child: subprocess.Popen | None) -> None:
+    if child is None or child.poll() is not None:
+        _DECODE.release()
+        return
     try:
-        os.killpg(child.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
+        if os.name == "posix":
+            os.killpg(child.pid, signal.SIGKILL)
+        else:
+            child.kill()
+    except ProcessLookupError:
         pass
+    except PermissionError:
+        try:
+            child.kill()
+        except OSError:
+            pass
     try:
-        child.wait(timeout=5)
+        child.wait(timeout=0.25)
     except subprocess.TimeoutExpired:
-        pass
+        # A slow exit must not hold the HTTP reply open or let a second decoder take its memory.
+        def reap() -> None:
+            try:
+                child.wait()
+            finally:
+                _DECODE.release()
+
+        threading.Thread(target=reap, name="image-decode-reap", daemon=True).start()
+    else:
+        _DECODE.release()
 
 
 def _is_jpeg(data: bytes) -> bool:
@@ -1260,6 +1310,8 @@ def render_failure(error: Exception) -> dict | None:
     The in-process read and the decode child both map through this one function; `_refusal` turns its
     frame, or the child's, into the text the caller sees.
     """
+    if isinstance(error, image_codecs.DecoderWithheld):
+        return {"error": "IMAGE_TYPE_NOT_SHOWN_YET", "reason": str(error)}
     if isinstance(error, ImportError):
         return {"error": "IMAGE_DEPS_MISSING", "reason": str(error)}
     if isinstance(error, _NeedsTiles):
@@ -1308,6 +1360,13 @@ def _refusal(path: str, frame: dict, request: ViewRequest, vault_root: Path | No
     code = frame.get("error")
     if code == "IMAGE_TOO_LARGE":
         return ImageViewError("IMAGE_TOO_LARGE", _download_instead(path, smaller_helps=bool(frame.get("smaller_helps"))))
+    if code == "IMAGE_TYPE_NOT_SHOWN_YET":
+        return ImageViewError(
+            "IMAGE_TYPE_NOT_SHOWN_YET",
+            "the photo is saved, but this version of Evermatter cannot show photos of this type yet. "
+            f"An update will show it; until then, download the original with {_download_call(path)}. "
+            f"Diagnostics: {path}: {frame.get('reason')}",
+        )
     if code == "IMAGE_DEPS_MISSING":
         # The codec names what is missing; the tool that downloads the original is this surface's to spell.
         missing = str(frame.get("reason") or "the image codec is not installed")
@@ -1374,13 +1433,18 @@ def _text(value: object, *, optional: bool = False) -> str | None:
     return value
 
 
-def _part_of(item: object, data: bytes, request: ViewRequest) -> Part:
+def _part_of(item: object, data: bytes, request: ViewRequest, *, spooled_length: int | None = None) -> Part:
     if not isinstance(item, dict):
         raise ValueError("not a part")
     image_format = item.get("format")
-    signed = _is_png(data) if image_format == "png" else _is_jpeg(data) if image_format == "jpeg" else False
+    if spooled_length is None:
+        valid_format = _is_png(data) if image_format == "png" else _is_jpeg(data) if image_format == "jpeg" else False
+        length = len(data)
+    else:
+        valid_format = image_format == "png"  # The spool reader checked the PNG markers.
+        length = spooled_length
     scale = item.get("scale")
-    if not signed or _wire(len(data)) > request.inline_bytes or type(scale) is not float or not 0 < scale <= 1:
+    if not valid_format or _wire(length) > request.inline_bytes or type(scale) is not float or not 0 < scale <= 1:
         raise ValueError("not an image within its bounds")
     if not isinstance(item.get("lossy"), bool) or not isinstance(item.get("shrunk"), bool):
         raise ValueError("not a flag")
@@ -1407,7 +1471,8 @@ class _FrameRefused(Exception):
 
 
 def _read_frame(
-    output, path: str, request: ViewRequest, vault_root: Path | None = None, *, refuse_later: bool = False,
+    output, path: str, request: ViewRequest, vault_root: Path | None = None, *,
+    refuse_later: bool = False, keep_png_spooled: bool = False,
 ) -> Rendered:
     """The child's bounded, validated answer; a malformed or oversized frame refuses.
 
@@ -1438,13 +1503,22 @@ def _read_frame(
         # A payload past the call's bound is not the child's answer: refuse it whole rather than serve a
         # truncated image. The child stops before the call's bytes; only its first image may pass them.
         bound = request.inline_bytes + request.call_bytes
-        payload = output.read(min(sum(lengths), bound) + 1)
-        if sum(lengths) > bound or len(payload) != sum(lengths):
-            raise ValueError("a payload that does not match its frame")
-        parts, offset = [], 0
-        for item, length in zip(items, lengths, strict=True):
-            parts.append(_part_of(item, payload[offset:offset + length], request))
-            offset += length
+        size = sum(lengths)
+        if size > bound:
+            raise ValueError("a payload that exceeds its frame bound")
+        if keep_png_spooled:
+            if len(items) != 1:
+                raise ValueError("a download must name one box")
+            _require_spooled_png(output, size)
+            parts = [_part_of(items[0], b"", request, spooled_length=size)]
+        else:
+            payload = output.read(size + 1)
+            if len(payload) != size:
+                raise ValueError("a payload that does not match its frame")
+            parts, offset = [], 0
+            for item, length in zip(items, lengths, strict=True):
+                parts.append(_part_of(item, payload[offset:offset + length], request))
+                offset += length
         skipped = meta.get("skipped") or []
         reason = meta.get("skipped_reason")
         if not isinstance(skipped, list) or reason not in (None, "size", "time"):
@@ -1460,9 +1534,28 @@ def _read_frame(
         raise _undecodable(path) from None
 
 
+def _require_spooled_png(output: BinaryIO, size: int) -> None:
+    """Check the child's complete PNG without reading its payload into the server heap."""
+    start = output.tell()
+    if size <= len(_PNG_SIGNATURE) + len(_PNG_END) or output.read(len(_PNG_SIGNATURE)) != _PNG_SIGNATURE:
+        raise ValueError("not a PNG")
+    output.seek(start + size - len(_PNG_END))
+    if output.read(len(_PNG_END) + 1) != _PNG_END:
+        raise ValueError("a PNG that does not match its frame")
+    output.seek(start)
+
+
+def _decode_deadline(clock: Callable[[], float]) -> float:
+    """When a decode must end: the request's deadline, else the request budget from now, less the delivery's time."""
+    budget = request_budget.current()
+    deadline = budget.deadline if budget is not None else clock() + request_budget.budget_seconds()
+    return deadline - request_budget.DELIVERY_RESERVE_SECONDS
+
+
 def _decode_in_child(
     spool, store: Path, suffix: str, request: ViewRequest, path: str,
-    *, vault_root: Path | None = None,
+    *, vault_root: Path | None = None, download_deadline: float | None = None,
+    download_output: BinaryIO | None = None,
     # Test seams: no product caller passes them; tests inject the clock and the process starter.
     clock: Callable[[], float] | None = None,
     start_process: Callable[..., subprocess.Popen] | None = None,
@@ -1474,6 +1567,9 @@ def _decode_in_child(
     """
     from . import artifact_recovery, media_brakes, media_engines
 
+    # The child would answer the same; asked here, it is not started for that.
+    if image_codecs.withheld_decoder(spool, suffix):
+        raise _refusal(path, render_failure(image_codecs.DecoderWithheld()), request, vault_root)
     clock = time.monotonic if clock is None else clock
     start_process = subprocess.Popen if start_process is None else start_process
     config = media_brakes.settings()
@@ -1481,13 +1577,12 @@ def _decode_in_child(
     # limit enforces it; the scheduler sees the pod's request raised by the budget over the
     # admission fraction, not this number.
     memory_limit = config.budget_for(media_engines.IMAGES).vmdata_bytes
-    budget = request_budget.current()
-    deadline = (budget.deadline if budget is not None else clock() + request_budget.budget_seconds())
-    deadline -= request_budget.DELIVERY_RESERVE_SECONDS
+    deadline = _decode_deadline(clock) if download_deadline is None else download_deadline
     # A tile call stops encoding while one more tile and the answer still fit before the deadline.
     request = replace(request, stop_at=deadline - _IMAGE_RESERVE_SECONDS)
     # The request's own deadline bounds how long a second caller may wait for the decode slot.
-    if not _DECODE.acquire(timeout=max(0.0, deadline - clock())):
+    remaining = deadline - clock()
+    if remaining <= 0 or not _DECODE.acquire(timeout=remaining):
         raise ImageViewError(
             "IMAGE_TIMEOUT",
             f"another image was still decoding when the request ran out of time; retry {path} on its own",
@@ -1496,23 +1591,27 @@ def _decode_in_child(
     try:
         spool.seek(0)
         try:
-            output = tempfile.TemporaryFile(dir=store)
+            output_file = (tempfile.TemporaryFile(dir=store) if download_output is None
+                           else nullcontext(download_output))
         except OSError as error:
             # A spool filesystem that cannot hold the decode's frame is the refusal the
             # personal path's failed read answers: the original cannot be shown now.
             raise artifact_recovery.RecoveryUnavailable from error
-        with output:
+        with output_file as output:
+            if clock() >= deadline:
+                raise ImageViewError("IMAGE_TIMEOUT", "the image decode deadline has passed")
             try:
                 # The child reads the original as its seekable stdin: there is no path to leak,
                 # and the unlinked file dies with the last open descriptor.
                 child = start_process(
                     [
-                        sys.executable, "-m", "evermatter.media_preview_child", "view",
+                        sys.executable, "-P", "-m", "evermatter.media_preview_child",
+                        "view" if download_deadline is None else "box",
                         suffix, request.to_json(), str(memory_limit),
                         str(deadline + CHILD_ALARM_GRACE_SECONDS),
                     ],
                     stdin=spool, stdout=output, stderr=subprocess.DEVNULL,
-                    env=_child_environment(store), start_new_session=True,
+                    env=_child_environment(store), start_new_session=os.name == "posix",
                 )
             except OSError as error:
                 # A fork the cell cannot make is the same answer again: the original
@@ -1520,10 +1619,8 @@ def _decode_in_child(
                 raise artifact_recovery.RecoveryUnavailable from error
             while True:
                 if _request_cancelled():
-                    _stop_child(child)
                     raise ImageViewError("IMAGE_CANCELLED", f"the request showing {path} was cancelled")
                 if clock() >= deadline:
-                    _stop_child(child)
                     raise ImageViewError(
                         "IMAGE_TIMEOUT",
                         f"{path} could not be decoded before the request deadline; "
@@ -1545,15 +1642,11 @@ def _decode_in_child(
             if child.returncode != 0:
                 raise _undecodable(path)
             output.seek(0)
-            return _read_frame(output, path, request, refuse_later=True)
+            return _read_frame(output, path, request, refuse_later=True, keep_png_spooled=download_output is not None)
     except _FrameRefused as refused:
         frame = refused.frame
     finally:
-        # A still-running child is killed before the decode slot releases, or the next
-        # decode could run beside it and double the memory the slot exists to bound.
-        if child is not None and child.poll() is None:
-            _stop_child(child)
-        _DECODE.release()
+        _release_decode_child(child)
     # The refusal can mint a download link; the decode slot is free by now, as on the personal path.
     raise _refusal(path, frame, request, vault_root) from None
 
@@ -1674,3 +1767,74 @@ def show(
                 rendered.grid,
             )
     return Shown(shown, [])
+
+
+def box_derivative(image: ShownImage, region: Region | None) -> dict | None:
+    """The recipe for a region or tile, independent of whether the exact PNG fits the download budget."""
+    part = image.part
+    if part.tile is not None:
+        derivative: dict = {"tile": {"side": image.grid.side, "col": part.tile[0], "row": part.tile[1]}}
+    elif region is not None:
+        derivative = {"region": [region.x, region.y, region.width, region.height]}
+    else:
+        return None
+    if image.rotation:
+        derivative["rotation"] = image.rotation
+    return derivative
+
+
+def box_fits(image: ShownImage, region: Region | None) -> bool:
+    """A scaled view can fit even when the exact PNG would overrun the decode budget."""
+    most = image.grid.side ** 2 if image.part.tile is not None else None
+    return not _cut_over(image.original_pixels, region, most)
+
+
+def derivative_request(derivative: dict) -> ViewRequest:
+    """The view that a derivative grant's checked keys name: one region or one tile, at the original scale.
+
+    A browser gets one image within the renderer's memory and PNG size limits.
+    """
+    rotate = derivative.get("rotation") or 0
+    tile, region = derivative.get("tile"), derivative.get("region")
+    browser_bytes = _wire(_BUDGET_BYTES)
+    if tile is not None:
+        return ViewRequest(
+            side=None, rotate=rotate, tiles=((tile["col"], tile["row"]),), tile_side=tile["side"],
+            grid_side=tile["side"], inline_bytes=browser_bytes,
+        )
+    if region is not None:
+        return ViewRequest(side=None, region=Region(*region), rotate=rotate, inline_bytes=browser_bytes)
+    raise ImageViewError("DERIVATIVE_NO_BOX", "a derivative link names a region or a tile of the original")
+
+
+def derivative_spool(root: Path) -> BinaryIO:
+    """Open an unlinked file in the same disk-backed store as the decoder's output."""
+    from . import artifact_recovery, private_state
+
+    try:
+        return tempfile.TemporaryFile(dir=private_state.store(root, _SPOOL_STORE))
+    except OSError as error:
+        raise artifact_recovery.RecoveryUnavailable from error
+
+
+def render_derivative(
+    root: Path, held, descriptor: dict, request: ViewRequest, deadline: float,
+    output: BinaryIO,
+) -> tuple[Part, str, str, int]:
+    """Cut one box into a caller-owned spool positioned at the start of the PNG."""
+    from . import artifact_recovery, private_state
+
+    path = descriptor["path"]
+    _, _, suffix = _check_image_kind(held, descriptor, path)
+    if held.held is None:
+        raise artifact_recovery.RecoveryUnavailable
+    store = private_state.store(root, _SPOOL_STORE)
+    # Do not pass vault_root into the child refusal handler. A box refusal cannot mint an original's link.
+    rendered = _decode_in_child(
+        held.held.stream, store, suffix, request, path, download_deadline=deadline, download_output=output,
+    )
+    start = output.tell()
+    length = os.fstat(output.fileno()).st_size - start
+    digest = hashlib.file_digest(output, "sha256").hexdigest()
+    output.seek(start)
+    return rendered.parts[0], rendered.decoder, digest, length

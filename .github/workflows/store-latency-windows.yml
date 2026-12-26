@@ -41,6 +41,7 @@ jobs:
         env:
           EVERMATTER_DISABLE_CLIP: "1"
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_QUERY_LOG: "1"
           EVERMATTER_DISABLE_WARMUP: "1"
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
@@ -54,6 +55,7 @@ jobs:
         env:
           EVERMATTER_DISABLE_CLIP: "1"
           EVERMATTER_DISABLE_EMBEDDINGS: "1"
+          EVERMATTER_DISABLE_QUERY_LOG: "1"
           EVERMATTER_DISABLE_WARMUP: "1"
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-

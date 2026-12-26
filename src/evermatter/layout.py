@@ -109,13 +109,13 @@ def _record_rels() -> tuple[str, str]:
     return f"{root_folder}/{RECORD_NAME}", f"{wrapper_folder}/{RECORD_NAME}"
 
 
-def product_names(vault_root: Path) -> frozenset[str]:
+def product_names(vault_root: Path | None) -> frozenset[str]:
     """The top-level names that the product owns at the managed root of a `root` vault, as comparison keys (`vault_name_key`).
 
     They are the names `init` creates, the collection layers, the machinery folders, the access file
     and the folders that the reserved-path registry gives vault-canonical families. A folder of the
     vault that holds any of these cannot be listed as unmanaged: the product would write into it, or
-    refuse its own feature there.
+    refuse its own feature there. None reads no vault and leaves out the areas of its own registries.
     """
     from . import access, init
 
@@ -127,6 +127,11 @@ def product_names(vault_root: Path) -> frozenset[str]:
         if family.placement is reserved_paths.StatePlacement.VAULT_CANONICAL:
             names.update(tree.partition("/")[0] for tree in family.trees)
     return frozenset(vault_name_key(name) for name in names)
+
+
+@lru_cache(maxsize=1)
+def _shipped_names() -> frozenset[str]:
+    return product_names(None)
 
 
 def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
@@ -325,35 +330,57 @@ _ANSWERS_LOCK = threading.Lock()
 _ANSWERS_LIMIT = 256
 
 
-def _fingerprint(root: Path) -> tuple | None:
-    """What `inspect` reads, as it stands now, in a few stats and no walk; None when it cannot be taken.
+def _held(root: Path, rel: str, *, stored: bool) -> tuple:
+    """How the vault holds the file `rel`: a stored page (its revision and hash) or a file (its stat signature
+    and inode). The second item is None when the vault holds none."""
+    from .vault_store import read
 
-    The record is a stored page (its revision and hash) or a file (its stat signature and inode),
-    and each schema folder counts as present or absent. A record that an editor rewrites in place
+    if stored:
+        try:
+            meta = read.owned_meta(root, rel)
+        except FileNotFoundError:
+            return "stored", None  # the store serves this path and holds no page
+        if meta is not None:
+            return "stored", meta.revision, meta.sha256
+    try:
+        found = os.stat(f"{os.fspath(root)}/{rel}")
+    except (FileNotFoundError, NotADirectoryError):
+        return "file", None
+    return "file", signature_from_stat(found), found.st_ino
+
+
+def _relayout_record(root: Path, *, stored: bool) -> tuple:
+    """How a `root` vault holds its relayout record (`_held`)."""
+    return _held(root, f"{schema_folder(Layout.ROOT)}/{reserved_paths.RELAYOUT_RECORD_NAME}", stored=stored)
+
+
+def was_moved(root: Path) -> bool:
+    """Whether a relayout made the vault at `root` a `root` vault: it then holds a relayout record.
+
+    A record that cannot be read counts as one, because a vault that never moved has none to fail on.
+    """
+    from .vault_store import mode
+
+    try:
+        return _relayout_record(root, stored=mode.store_mode_for_reads(root))[1] is not None
+    except Exception:  # noqa: BLE001 - the doubt withholds (`at_former_place`); `inspect` names a store that fails
+        return True
+
+
+def _fingerprint(root: Path) -> tuple | None:
+    """What `inspect` and `was_moved` read, as it stands now, in a few stats and no walk; None when it cannot be taken.
+
+    Each schema folder counts as present or absent. A record that an editor rewrites in place
     within a single clock tick and at its old size is not seen; every Evermatter writer replaces the file.
     """
-    from .vault_store import mode, read
+    from .vault_store import mode
 
     base = os.fspath(root)
-    taken: list[object] = []
     try:
         stored = mode.store_mode_for_reads(root)  # read once: it holds until the manifest changes
-        for rel in _record_rels():
-            if stored:
-                try:
-                    meta = read.owned_meta(root, rel)
-                except FileNotFoundError:
-                    taken.append(("stored", None))  # the store serves this path and holds no page
-                    continue
-                if meta is not None:
-                    taken.append(("stored", meta.revision, meta.sha256))
-                    continue
-            try:
-                found = os.stat(f"{base}/{rel}")
-            except (FileNotFoundError, NotADirectoryError):
-                taken.append(("file", None))
-            else:
-                taken.append(("file", signature_from_stat(found), found.st_ino))
+        taken: list[object] = [_held(root, rel, stored=stored) for rel in _record_rels()]
+        if taken[0][1] is not None:  # a `root` vault's record
+            taken.append(_relayout_record(root, stored=stored))
         taken.extend(os.path.isdir(f"{base}/{folder}") for folder in _schema_folders())
     except Exception:  # noqa: BLE001 - what cannot be fingerprinted is read afresh, and `inspect` names the failure
         return None
@@ -379,7 +406,8 @@ def managed_of(vault_root: Path) -> Managed:
     if fingerprint is not None and cached is not None and cached[0] == fingerprint:
         return cached[1]
     resolved = inspect(root)
-    answer = Managed(resolved.layout, resolved.record.unmanaged if resolved.record else ())
+    former = vault_name_key(key[1]) if resolved.layout is Layout.ROOT and was_moved(root) else ""
+    answer = Managed(resolved.layout, resolved.record.unmanaged if resolved.record else (), former)
     if fingerprint is not None:
         with _ANSWERS_LOCK:
             if len(_ANSWERS) >= _ANSWERS_LIMIT:
@@ -716,6 +744,43 @@ def selector_areas() -> Areas | None:
     return areas
 
 
+def at_former_place(rel: str) -> bool:
+    """Whether `rel` lies in the folder that a relayout moved this vault out of, so that nothing proves its scopes.
+
+    A page that comes back there (from a device that was offline, from the trash) keeps the path that the policy
+    named before the move, and no selector names that path now. A vault that never moved has no such place.
+    """
+    former = kbdir.bound().former
+    if not former or vault_name_key(rel.replace("\\", "/").strip("/").partition("/")[0]) != former:
+        return False
+    return bool(former_folder())
+
+
+def former_folder() -> str:
+    """The folder, as a comparison key, that a relayout moved the served vault out of; empty when old places are unknown.
+
+    When the product uses that name at the root too, one path is an old place and a new one, so the answer is empty.
+    `--apply` refuses such a name now, but an earlier release did not, and a registry can add the name after a move.
+    """
+    former = kbdir.bound().former
+    if not former or former in _shipped_names():
+        return ""
+    try:
+        areas = selector_areas()
+    except LayoutError:
+        return former  # the registries cannot be read: the doubt withholds
+    return "" if areas is not None and former in {vault_name_key(name) for name in areas.names} else former
+
+
+def tier_places(rel: str) -> tuple[str, ...]:
+    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, at a former place, the same path as a
+    selector reads it now, without the wrapper. The strictest tier wins, so the second path can only restrict."""
+    if not at_former_place(rel):
+        return (rel,)
+    old = kbdir.managed_join(rel.partition("/")[2], layout=Layout.NESTED)
+    return rel, translate_path(old, Layout.ROOT, selector_areas() or Areas())
+
+
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
     """The areas that the registries of `root` name, read as the owner.
 
@@ -786,9 +851,10 @@ def read_selector(value: str) -> str:
 
 
 @lru_cache(maxsize=256)
-def _bound_to(fingerprint: str, areas: Areas) -> str:
+def _bound_to(fingerprint: str, areas: Areas, former: str) -> str:
     names = "\0".join(sorted(areas.names))
-    return hashlib.sha256(f"{fingerprint}\0{names}".encode()).hexdigest()
+    bound = f"{fingerprint}\0{names}" + (f"\0{former}/" if former else "")
+    return hashlib.sha256(bound.encode()).hexdigest()
 
 
 def fold_selector_identity(fingerprint: str) -> str:
@@ -796,7 +862,8 @@ def fold_selector_identity(fingerprint: str) -> str:
 
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
-    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In
+    recall checkpoint that follows such a fingerprint must therefore follow the area set too, and
+    the folder that a relayout moved the vault out of (`tier_places`). In
     `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
     state of a `nested` vault is invalidated.
 
@@ -806,7 +873,7 @@ def fold_selector_identity(fingerprint: str) -> str:
     matching its own generation at the first registry save.
     """
     areas = selector_areas()
-    return fingerprint if areas is None else _bound_to(fingerprint, areas)
+    return fingerprint if areas is None else _bound_to(fingerprint, areas, former_folder())
 
 
 # --------------------------------------------------------------------------- #
@@ -1068,6 +1135,18 @@ class Allocations:
 
 def _join(new_dir: str, filename: str) -> str:
     return f"{new_dir}/{filename}" if new_dir else filename
+
+
+def new_place(path: str, recorded: Mapping[str, str], registry: Registry) -> tuple[str, str]:
+    """The old place of a file at the former place `path`, as the relayout spelled it, and its place at the root.
+
+    That is the `recorded` one, else the folder that `place` gives it, where the file keeps its name.
+    """
+    old = kbdir.managed_join(path.partition("/")[2], layout=Layout.NESTED)
+    if (new := recorded.get(old)) is None:
+        placed = place(old, type_value=None, title=None, registry=registry, files=frozenset())
+        new = _join(placed.new_dir, old.rpartition("/")[2])
+    return old, new
 
 
 def allocate(placements: Iterable[Placement]) -> Allocations:

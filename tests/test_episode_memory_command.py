@@ -43,6 +43,7 @@ from evermatter import (
     serving_vault,
     temporal,
     working_set,
+    write_intake_kept,
 )
 from evermatter import schema as schema_module
 from evermatter import vault as vault_module
@@ -1003,7 +1004,8 @@ def test_unproved_episode_references_return_a_bounded_retryable_failure_without_
     assert error["code"] == "REFERENCE_PREPARATION_UNAVAILABLE"
     assert error["retry"]["tool"] == "episode_memory"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert error["kept"]["ref"] not in error["message"]
     detail = result["diagnostics"]["error"]
     assert result["diagnostics"]["success"] is False
     assert detail["status"] == "retryable" and detail["committed"] is False

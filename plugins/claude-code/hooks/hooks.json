@@ -61,6 +61,17 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*(?:[Ee]vermatter|[Ee]xomem).*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/evermatter-tool-result.sh\""
+          }
+        ]
+      }
     ]
   }
 }

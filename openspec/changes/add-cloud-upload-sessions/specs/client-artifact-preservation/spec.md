@@ -76,6 +76,11 @@ On a Cloud upload cell that serves sessions, a save's `upload` reply SHALL serve
 - **WHEN** the gateway answers 429 or 503 to the sender's send
 - **THEN** the line prints "Evermatter Cloud is unavailable. Try again later." and gives the `status` read
 
+#### Scenario: The gateway is busy when the line fetches the sender
+
+- **WHEN** the gateway answers 429 or 503 to the line's fetch of the sender
+- **THEN** the line prints "Not kept this time: Evermatter Cloud is unavailable. Try again later." and gives the `status` read, never "Evermatter refused this send"
+
 #### Scenario: A cell refuses the open
 
 - **WHEN** the gateway relays a cell's refusal of the sender's open with a status that HTTP does not define as "try later", such as 403

@@ -329,6 +329,42 @@ def test_relation_filtered_recall_stays_bounded(dense_vault_2k: Path) -> None:
     )
 
 
+#: A category-filtered unit recall over 2000 notes of units; the same catastrophic-blowup backstop as a relation filter.
+CEIL_CATEGORY_FILTER_MS = 5000.0
+
+
+@pytest.mark.timeout(300)
+def test_category_filtered_unit_recall_stays_bounded(tmp_path: Path, model_free, request: pytest.FixtureRequest) -> None:
+    """A `unit.category` filter reaches a unit by its second category through the catalogue's index, not a scan.
+
+    The synthetic vault files `constraint` only as a second category, on every fourth note, so the filter reads the
+    category side table; a reader that walked every unit to test its list would blow the backstop at 2000 notes.
+    """
+    vault = tmp_path / "vault-categories"
+    gen_dense_vault(vault, N_NOTES, observations=True)
+    _seed_freshness_live(vault)
+    lexstore.ensure_fresh(vault)
+    samples: dict[str, list[float]] = {"requirement": [], "constraint": []}
+    # Twenty paired reads give the nearest-rank p95 a sample below the maximum.
+    for _ in range(20):
+        for category, times in samples.items():
+            t = find_module.FindTimings()
+            hits = find_module.find(
+                vault, query="topic gate", scope="kb-only", filters={"unit.category": {"$eq": category}},
+                result_level="unit", limit=10, timings=t,
+            )
+            # A filter that silently matched nothing would time an empty read.
+            assert hits and all(category in hit.as_dict().get("categories", [hit.as_dict()["category"]]) for hit in hits)
+            times.append(t.as_dict()["total_ms"])
+    for category, times in samples.items():
+        request.node.user_properties.append((f"{category}_p95_ms", _p95(times)))
+    medians = {category: statistics.median(times) for category, times in samples.items()}
+    assert max(medians.values()) < CEIL_CATEGORY_FILTER_MS, (
+        f"category-filtered unit recall medians {medians} >= ceiling {CEIL_CATEGORY_FILTER_MS:.0f}ms at "
+        f"{N_NOTES} notes: the second-category arm is likely scanning instead of reading its index."
+    )
+
+
 def test_warm_candidate_admission_reuses_checkpointed_projection(
     tmp_path: Path, model_free, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -859,7 +895,7 @@ def measure_conversation_gate(vault: Path) -> dict:
 @pytest.mark.usefixtures("anchors_packet")  # tests the rollback packet; maps is the default
 @pytest.mark.timeout(600)
 def test_a_maximum_size_conversation_stays_within_the_stage_and_warm_p95_budgets(
-    tmp_path: Path, model_free
+    tmp_path: Path, model_free, request: pytest.FixtureRequest,
 ) -> None:
     from synth_vault import gen_entity_overlay
 
@@ -869,6 +905,8 @@ def test_a_maximum_size_conversation_stays_within_the_stage_and_warm_p95_budgets
     lexstore.ensure_fresh(vault)
 
     measured = measure_conversation_gate(vault)
+    # Retain both arms in hosted JUnit reports even when the absolute ceilings pass.
+    request.node.user_properties.extend(measured.items())
 
     assert measured["stage_recorded_without_conversation"] is False
     assert measured["conversation_stage_p95_ms"] <= CEIL_CONVERSATION_STAGE_P95_MS, measured

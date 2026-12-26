@@ -1,4 +1,4 @@
-"""The dated-row index: each row's start, finish and due value, kept for the recall agenda (schema 24).
+"""The dated-row index: each row's start, finish and due value, kept for the recall agenda (schemas 24 and 25).
 
 ``item_dates`` is maintained in the canonical item transaction and built by a backfill, as
 ``reference_index`` is. It derives entirely from items, so a replica leaves it empty, and a collection
@@ -7,7 +7,8 @@ unbuilt index as having no dates.
 
 Every Planning row is indexed, dated or not, because an undated item in a waiting status still belongs
 on the agenda. A Records row is indexed only when its collection declares ``dated``. An entry holds no
-title: the agenda decodes the rows it serves.
+title: the agenda decodes the rows it serves. A plan row's entry also holds its commitment value, its owner
+value and its deferral (schema 25), which the agreed follow-ups part reads.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from .. import structured_collections as collections
@@ -23,6 +25,9 @@ from . import typed_storage
 #: The row families the index holds. They name the two native row profiles, a fixed protocol and not vocabulary.
 PLANNING = "planning"
 RECORDS = "records"
+#: A Records collection that declares `follow_up` and no `dated`: the index holds none of its rows, and the agenda
+#: names it, because the owner's follow-ups there never reach recall. One of `_needs_index`'s own closed answers.
+FOLLOW_UP_IN_RECORDS = "follow_up_in_records"
 #: Why a collection's index is warming, for the agenda to say so: a store upgraded to this schema or assembled
 #: without the create path, or a changed `dated` declaration. These are this module's own closed tokens.
 UPGRADE = "upgrade"
@@ -36,29 +41,46 @@ def cause_text(cause: str) -> str:
     return _CAUSE_TEXT.get(cause, _CAUSE_TEXT[UPGRADE])
 
 
-def effective(manifest) -> collections.DatedDeclaration | None:
+@dataclass(frozen=True, slots=True)
+class Indexed(collections.DatedDeclaration):
+    """The fields an entry reads: the date roles and state, and for a plan its commitment, owner and deferral."""
+
+    commitment: str | None = None
+    owner: str | None = None
+    deferred: str | None = None
+
+
+def effective(manifest) -> Indexed | None:
     """Index a plan's default window when its declaration gives no window roles.
 
     A Planning row's status always rides along, so a plan that declares only `due` still lists its waiting
-    items. Nothing here names a Records field: its declaration does.
+    items. Nothing here names a Records field: its declaration does. A Records row keeps no commitment, owner
+    or deferral: the owner's follow-ups live in plan items.
     """
     if manifest.derived:
         return None
-    if manifest.semantic_profile != "planning":
-        return manifest.dated
+    if manifest.semantic_profile != PLANNING:
+        dated = manifest.dated
+        if dated is None:
+            return None
+        return Indexed(starts=dated.starts, ends=dated.ends, due=dated.due, state=dated.state,
+                       closed_states=dated.closed_states, label=dated.label)
     from .. import planning
 
     declared = manifest.dated or collections.DatedDeclaration()
     window = declared
     if declared.starts is None and declared.ends is None:
         window = planning.default_dated(manifest.schema) or declared
-    return collections.DatedDeclaration(
-        window.starts, window.ends, declared.due, planning.STATUS_FIELD, (), planning.TITLE_FIELD
+    follow_up = manifest.follow_up
+    return Indexed(
+        starts=window.starts, ends=window.ends, due=declared.due, state=planning.STATUS_FIELD, closed_states=(),
+        label=planning.TITLE_FIELD, commitment=planning.COMMITMENT_FIELD,
+        owner=follow_up.owner if follow_up else None, deferred=follow_up.deferred_until if follow_up else None,
     )
 
 
 def family(manifest) -> str:
-    return PLANNING if manifest.semantic_profile == "planning" else RECORDS
+    return PLANNING if manifest.semantic_profile == PLANNING else RECORDS
 
 
 def _present(conn) -> bool:
@@ -109,9 +131,13 @@ def window_pivots(day: int) -> set[int]:
     return {day, *(((day >> bit) | 1) << bit for bit in range(dt.date.max.toordinal().bit_length()))}
 
 
-def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tuple | None:
+def _entry(manifest, declaration: Indexed, row_id: int, values: Mapping[str, Any]) -> tuple | None:
     """The row's ``item_dates`` values, or None when the row has no entry."""
     fields = manifest.schema.fields
+
+    def text(name: str | None) -> str | None:
+        value = values.get(name) if name is not None else None
+        return value if type(value) is str and value else None
 
     def role(name: str | None) -> tuple[str | None, str | None]:
         if name is None or name not in fields:
@@ -131,14 +157,17 @@ def _entry(manifest, declaration, row_id: int, values: Mapping[str, Any]) -> tup
     if kind == RECORDS and starts is None and finishes is None and due is None:
         return None
     pivot = _window_pivot(starts, finishes) if kind == RECORDS and starts and finishes else None
+    # A deferral that does not parse stores nothing, so the item surfaces rather than hiding behind it.
+    deferred, deferred_kind = role(declaration.deferred)
     return (row_id, manifest.collection_id, kind, state, starts, starts_kind, finishes, finishes_kind, due, due_kind,
-            pivot)
+            pivot, text(declaration.commitment), text(declaration.owner), deferred, deferred_kind)
 
 
 def _write(conn, entry: tuple) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO item_dates(row_id, collection_id, family, status, starts, starts_kind,"
-        " finishes, finishes_kind, due, due_kind, window_pivot) VALUES(?,?,?,?,?,?,?,?,?,?,?)", entry)
+        " finishes, finishes_kind, due, due_kind, window_pivot, commitment, follow_owner, deferred, deferred_kind)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", entry)
 
 
 def maintain(conn, manifest, row_id: int, values: Mapping[str, Any]) -> None:
@@ -173,19 +202,21 @@ def forget(conn, row_id: int) -> None:
         conn.execute("DELETE FROM item_dates WHERE row_id=?", (row_id,))
 
 
-def _unchanged(current, old, new) -> bool:
+def _unchanged(current, old: Indexed | None, new: Indexed | None) -> bool:
     """Whether every entry stays as it is under the new declaration.
 
-    The fields an entry holds are the three date roles and the state; `closed_states` and `label` are read
-    when the agenda is served. A role that moves from nothing to a field the old schema lacked changes no
-    entry, since no stored row holds a value for a field its schema did not have: a Planning write that adds
-    the window fields relies on this to stay ready at once.
+    The fields an entry holds are the three date roles, the state and a plan's commitment, owner and deferral;
+    `closed_states`, `label` and a plan's `vault_owner` lists are read when the agenda is served. A role that
+    moves from nothing to a field the old schema lacked changes no entry, since no stored row holds a value for
+    a field its schema did not have: a Planning write that adds the window fields, or an owner field with its
+    `follow_up`, relies on this to stay ready at once.
     """
     if old is None or new is None:
         return False
-    if old.state != new.state:
+    if old.state != new.state or old.commitment != new.commitment:
         return False
-    for name in ("starts", "ends", "due"):
+    # nosemgrep: ep-word-set -- the entry's own role attributes of `Indexed`, not a vocabulary.
+    for name in ("starts", "ends", "due", "owner", "deferred"):
         before, after = getattr(old, name), getattr(new, name)
         if before != after and not (before is None and after not in current.schema.fields):
             return False
@@ -278,14 +309,25 @@ def due(conn) -> tuple[str, ...]:
         "SELECT collection_id FROM item_date_state WHERE ready=0 ORDER BY collection_id").fetchall())
 
 
-#: Whether a manifest needs the index, by its hash. A manifest's text never changes under its hash, so the agenda,
-#: which asks on every recall, parses a collection that declares no dates once and not each time.
-_NEEDS_INDEX: dict[str, bool] = {}
+#: What a manifest asks of the index (`_needs_index`), by its hash. A manifest's text never changes under its hash,
+#: so the agenda, which asks on every recall, parses a collection that declares no dates once and not each time.
+_NEEDS_INDEX: dict[str, str | None] = {}
+_NOT_HELD = object()
 _NEEDS_INDEX_HELD = 4096
 
 
 def unseeded(conn) -> list[str]:
     """The collections that need an index and hold no state row; a plain read, so an idle store takes no lease."""
+    return _stateless(conn, (PLANNING, RECORDS))
+
+
+def follow_ups_in_records(conn) -> list[str]:
+    """The Records collections that declare `follow_up` and no `dated`, whose follow-ups no agenda part reads."""
+    return _stateless(conn, (FOLLOW_UP_IN_RECORDS,))
+
+
+def _stateless(conn, wanted: tuple[str, ...]) -> list[str]:
+    """The collections with no state row whose manifest's need is one of `wanted`, in collection id order."""
     if not _present(conn):
         return []
     found = []
@@ -294,8 +336,10 @@ def unseeded(conn) -> list[str]:
             "JOIN collections c ON c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
             "WHERE NOT EXISTS(SELECT 1 FROM item_date_state s WHERE s.collection_id=m.collection_id) "
             "ORDER BY m.collection_id").fetchall():
-        needs = _NEEDS_INDEX.get(digest)
-        if needs is None:
+        # One read, not a test and a read: another thread may clear the cache between the two. None is a cached
+        # answer too (no need), so a miss is its own object.
+        needs: Any = _NEEDS_INDEX.get(digest, _NOT_HELD)
+        if needs is _NOT_HELD:
             (text,) = conn.execute(
                 "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON "
                 "c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version "
@@ -303,13 +347,14 @@ def unseeded(conn) -> list[str]:
             if len(_NEEDS_INDEX) >= _NEEDS_INDEX_HELD:
                 _NEEDS_INDEX.clear()
             needs = _NEEDS_INDEX[digest] = _needs_index(text)
-        if needs:
+        if needs in wanted:
             found.append(cid)
     return found
 
 
-def _needs_index(manifest_text: str) -> bool:
-    """Whether a stored manifest is Planning, or a store-mode Records collection that declares `dated`.
+def _needs_index(manifest_text: str) -> str | None:
+    """What a stored manifest asks of the index: `PLANNING` for a plan, `RECORDS` for a store-mode Records
+    collection that declares `dated`, `FOLLOW_UP_IN_RECORDS` for one that declares `follow_up` and no `dated`.
 
     This reads the frontmatter alone, so finding the collections to seed parses no schema. A manifest whose
     declaration is invalid still gets a state row, and the backfill drops it.
@@ -318,8 +363,25 @@ def _needs_index(manifest_text: str) -> bool:
 
     data, _, _ = vault.parse_frontmatter(manifest_text, strict=True)
     if data.get("derived") is True:
-        return False
-    return data.get("semantic_profile") == "planning" or collections.DATED_KEY in data
+        return None
+    if data.get("semantic_profile") == PLANNING:
+        return PLANNING
+    if collections.DATED_KEY in data:
+        return RECORDS
+    return FOLLOW_UP_IN_RECORDS if collections.FOLLOW_UP_KEY in data else None
+
+
+def warm_plans(conn) -> None:
+    """Warm every plan's index with the cause `upgrade`, finding the plans from their stored manifest frontmatter.
+
+    Schema 25's upgrade runs this, so the serving backfill writes each plan row's new values. Records keep their
+    state: their rows gain no value.
+    """
+    for cid, text in conn.execute(
+            "SELECT m.collection_id, m.manifest_text FROM collection_manifests m JOIN collections c ON "
+            "c.collection_id=m.collection_id AND c.manifest_version=m.manifest_version").fetchall():
+        if _needs_index(text) == PLANNING:
+            _warm(conn, cid, UPGRADE)
 
 
 def seed_missing(conn) -> None:

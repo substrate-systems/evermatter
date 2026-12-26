@@ -35,6 +35,7 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
 
 from . import (
+    access,
     foreground_priority,
     held_fs,
     media_allowance,
@@ -130,6 +131,7 @@ class HydrationSpaceRefused(MediaStoreError):
 #: answer at once and restore it on a background thread (`media_restore`).
 RESTORE_INLINE = "inline"
 RESTORE_BACKGROUND = "background"
+RESTORE_LOCAL_ONLY = "local_only"
 
 #: Called with the size of each restored plaintext chunk.
 Progress = Callable[[int], None]
@@ -1005,8 +1007,12 @@ def clear_dead_reservations(vault: Path) -> int:
 
 
 @contextmanager
-def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None = None, strict_custody: bool = False):
-    """Keep an original on the volume; `read` marks an owner's playback, download or viewing (D3, M4)."""
+def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None = None, strict_custody: bool = False,
+         keep_busy_pin: bool = False):
+    """Keep an original on the volume; `read` marks an owner's playback, download or viewing (D3, M4).
+
+    `keep_busy_pin` leaves the pin in a busy ledger until this process ends: the work it protected counts for more.
+    """
     from .cli_ops import OpError
 
     store = MediaJobStore(vault)
@@ -1042,7 +1048,7 @@ def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None 
         except (sqlite3.Error, OpError) as cleanup_error:
             from .lexstore import classify_sqlite_error
 
-            if not (isinstance(custody_error, reserved_paths.ReservedPathLeafError)
+            if not (keep_busy_pin or isinstance(custody_error, reserved_paths.ReservedPathLeafError)
                     or strict_custody and custody_error is not None):
                 raise
             if isinstance(cleanup_error, sqlite3.Error):
@@ -1052,7 +1058,7 @@ def _pin(vault: Path, path: Path, *, read: bool = False, object_key: str | None 
             if not busy:
                 raise
             # The retained pin still protects the source. A later worker can clear it after this process stops.
-            log.warning("pin cleanup deferred after a custody refusal")
+            log.warning("pin cleanup deferred, because the ledger is busy")
 
 
 def _bind_pin(store: MediaJobStore, token: str, snapshot: OriginalSnapshot,
@@ -1120,7 +1126,7 @@ def managed_event(vault: Path, path: Path) -> str | None:
         # A pooled filing keeps no file at its logical path, with or without a media store: no file is no outside delete.
         return SUPPRESS
     if originals.binding_for(vault) is None:
-        return None
+        return _absent_but_stored(vault, path, relative)
     store = MediaJobStore(vault, create=False)
     if store.path.exists():
         conn = store._connect(readonly=True)
@@ -1135,7 +1141,18 @@ def managed_event(vault: Path, path: Path) -> str | None:
     snapshot = original_state(vault, path)
     if snapshot.state == "evicted" or cache_matches(vault, path, snapshot=snapshot):
         return SUPPRESS
-    return None
+    return _absent_but_stored(vault, path, relative)
+
+
+def _absent_but_stored(vault: Path, path: Path, relative: str) -> str | None:
+    """``SUPPRESS`` for an absent file whose companion names a copy in a store that is not selected here.
+
+    A vault restored or started without its media store has no file for any evicted original. Reading that as
+    outside deletes would drop the records of all of them.
+    """
+    if os.path.lexists(path) or not originals.names_stored_copy(vault, relative):
+        return None
+    return SUPPRESS
 
 
 # A note or an original that is not a plain file (a symlink, a hard link or a reserved name) is not a binding to
@@ -1166,6 +1183,9 @@ def bound_originals(
     for sidecar in iter_kb_files(root, subtree=subtree):
         if sidecar.suffix.lower() != ".md":
             continue
+        # One read and parse per page, over every page of the vault: a request waits here, between two
+        # pages, where this generator holds nothing. A caller's own guard stops the wait (`_holds_a_boundary`).
+        foreground_priority.yield_in_bulk()
         snapshot = _page_binding(vault, sidecar, archive=archive, selects=selects, unconfirmed=unconfirmed)
         if snapshot is not None:
             yield snapshot
@@ -1241,7 +1261,7 @@ def _unavailable_original(path: str) -> dict[str, object]:
 
 
 def _processing_status_row(vault: Path, path: str | Path) -> dict[str, object]:
-    from . import media_processing
+    from . import media_processing, ocr_facts, preserve
     from .vault import parse_frontmatter
 
     try:
@@ -1263,10 +1283,14 @@ def _processing_status_row(vault: Path, path: str | Path) -> dict[str, object]:
             processing = "unknown"
         elif processing is None:
             processing = "completed" if completed else "unknown"
+        incomplete = None
+        if completed and ocr_facts.ocr_text_incomplete(fields.get("extracted_by")):
+            incomplete = ocr_facts.incomplete_reason(preserve.extracted_text(text))
         return {"path": relative, "sidecar_path": snapshot.sidecar_path.relative_to(vault).as_posix(),
                 # 'stored' is the processing-status state fixed by the spec.
                 "state": "stored" if snapshot.state == "evicted" else snapshot.state,
-                "original_state": snapshot.state, "processing_state": processing}
+                "original_state": snapshot.state, "processing_state": processing,
+                **({} if incomplete is None else {"incomplete": incomplete})}
     except (OSError, ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
         return _unavailable_original(relative)
 
@@ -2304,13 +2328,26 @@ def _prepare_edit(vault: Path, snapshot: OriginalSnapshot, edit: Callable[[dict[
         read_guarded_text,
         render_frontmatter_document,
         serialize_frontmatter,
+        set_frontmatter_entries,
     )
     text, guard = read_guarded_text(vault, snapshot.sidecar_path)
     if content_hash(text) != snapshot.sidecar_hash:
         raise MediaStoreError("MEDIA_ORIGINAL_CHANGED", "the sidecar binding changed")
     fields, body, _marker = parse_frontmatter(text, custody=True)
-    edit(fields)
-    rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
+    # The edit sees only the custody keys and the write changes only their entries, so an extraction that read
+    # this page while the original was stored still applies to it (`media_worker._basis_version_or_none`).
+    custody = {key: value for key, value in fields.items() if key in originals.CUSTODY_FIELDS}
+    edit(custody)
+    if stray := sorted(set(custody) - originals.CUSTODY_FIELDS):
+        raise ValueError(f"a custody edit set keys outside originals.CUSTODY_FIELDS: {', '.join(stray)}")
+    rendered = set_frontmatter_entries(text, originals.CUSTODY_FIELDS, custody)
+    if rendered is None:
+        # A layout that the in-place edit cannot keep is written whole, as before; an extraction that read the page
+        # then runs again (`media_worker.MediaWorker._settle_stale_result`).
+        for key in originals.CUSTODY_FIELDS - set(custody):
+            fields.pop(key, None)
+        fields.update(custody)
+        rendered = render_frontmatter_document(serialize_frontmatter(fields), body)
     return ReferencePublication(snapshot, PlannedWrite(
         snapshot.sidecar_path, rendered, guard=guard, expected_hash=content_hash(text),
     ), retirement_meta)
@@ -3925,6 +3962,7 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
     or a Trash payload's path beside its companion. A companion that cannot be read binds nothing, so the ledger, which keeps a row
     for each evicted path, gives the version of an original behind one. Raises `MEDIA_LEDGER_UNRESOLVED`
     when such a row does not hold a version of this store with its size. The caller holds the consistency guard.
+    The access file is no member: a page that names it must not add rules to the exported copy.
     """
     ledger = MediaJobStore(vault)
     counted: set[str] = set()
@@ -3934,7 +3972,8 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
             vault, binding, unreadable=lambda path, _error: unreadable.add(path)):
         counted.add(ledger._relative(ledger.vault_root / binary.path))
         path = _payload_path(companion, binary, displaced)
-        if path not in yielded and not _on_volume(vault, path) and not _pool_holds(vault, binary):
+        if (path not in yielded and not access.holds_access_rules(vault, path)
+                and not _on_volume(vault, path) and not _pool_holds(vault, binary)):
             yielded.add(path)
             yield path, binary, reference
     if not unreadable:
@@ -3945,7 +3984,9 @@ def evicted_members(vault: Path, binding: originals.StoreBinding) -> Iterator[tu
         members, parameters = _logical_cache_members(vault, conn)
         rows = conn.execute(members, parameters).fetchall()
     for relative, key, sha256, size in rows:
-        if relative in counted or _on_volume(vault, relative) or not any(
+        if relative in counted or access.holds_access_rules(vault, relative):
+            continue
+        if _on_volume(vault, relative) or not any(
                 companion in unreadable for companion, _data in originals.companion_candidates(vault, relative)):
             continue
         try:
@@ -4190,7 +4231,7 @@ def _read_state(vault: Path, target: str | Path, *, strict_custody: bool = False
 @contextmanager
 def open_original(vault: Path, path: str | Path, *, physical: bool = False, read: bool = False,
                   job: MediaJob | None = None, deadline: float | None = None, strict_custody: bool = False,
-                  restore: str = RESTORE_INLINE):
+                  restore: str = RESTORE_INLINE, keep_busy_pin: bool = False):
     """Pin before resolution; retain verified bytes through the caller's read.
 
     `read` marks an owner's playback or viewing; processing and imports record no read. A request passes its
@@ -4234,11 +4275,14 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
         early = _read_state(vault, target, strict_custody=strict_custody)
         if early.state == "evicted":
             media_restore.answer(vault, target, early)
-    elif restore != RESTORE_INLINE:
+    elif restore not in (RESTORE_INLINE, RESTORE_LOCAL_ONLY):
         raise ValueError(f"unknown restore mode: {restore!r}")
-    with _pin(vault, target, read=read, strict_custody=strict_custody) as (ledger, token):
+    with _pin(vault, target, read=read, strict_custody=strict_custody, keep_busy_pin=keep_busy_pin) as (ledger, token):
         snapshot = _read_state(vault, target, strict_custody=strict_custody)
         if snapshot.state == "evicted":
+            # An optional parent check during a save must never fetch a pooled original.
+            if restore == RESTORE_LOCAL_ONLY:
+                raise reserved_paths.ReservedPathLeafError("MISSING")
             if restore == RESTORE_BACKGROUND:
                 from . import media_restore
 
@@ -4266,7 +4310,7 @@ def open_original(vault: Path, path: str | Path, *, physical: bool = False, read
 
 
 @contextmanager
-def logical_view(vault: Path, path: str | Path, *, job: MediaJob | None = None):
+def logical_view(vault: Path, path: str | Path, *, job: MediaJob | None = None, keep_busy_pin: bool = False):
     """A readable path with the original's own filename, for a decoder that dispatches on it.
 
     An ordinary file is its own view. Shared or evicted bytes stay pinned for the whole use and
@@ -4277,7 +4321,8 @@ def logical_view(vault: Path, path: str | Path, *, job: MediaJob | None = None):
     if target.is_file():
         yield target
         return
-    with open_original(vault, target, job=job) as source, reserved_paths.private_copy_directory() as private:
+    with (open_original(vault, target, job=job, keep_busy_pin=keep_busy_pin) as source,
+          reserved_paths.private_copy_directory() as private):
         if target.is_file():
             yield target  # Hydration restored an unpooled original at its own path.
             return
@@ -4299,12 +4344,35 @@ def hold_original(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.
                   deadline: float | None = None, strict_exit: bool = False, restore: str = RESTORE_INLINE):
     """Retain a logical original for checked whole-file and range delivery, including pooled bytes.
 
-    `restore` is `open_original`'s: only the excerpt fetch passes `RESTORE_BACKGROUND`.
+    `restore` is `open_original`'s: the excerpt fetch and the derivative fetch pass `RESTORE_BACKGROUND`.
     """
-    original = open_original(vault, path, read=True, deadline=deadline, strict_custody=strict_exit,
+    original = open_original(vault, path, read=restore != RESTORE_LOCAL_ONLY, deadline=deadline, strict_custody=strict_exit,
                              restore=restore)
     return reserved_paths._hold_binary_file(vault, path, original, recorded_sha256=recorded_sha256,
                                            deadline=deadline, strict_exit=strict_exit)
+
+
+def hold_local_proof(vault: Path, path: str, *, recorded_sha256: Callable[[held_fs.FileVersion], str | None],
+                     deadline: float, strict_exit: bool = True):
+    """Prove a local original's version without changing the media ledger or fetching it."""
+    from . import original_pool
+
+    @contextmanager
+    def open_local():
+        snapshot = _read_state(vault, path, strict_custody=True)
+        if snapshot.state in ("evicted", "missing"):
+            raise reserved_paths.ReservedPathLeafError("MISSING")
+        try:
+            # Publication reacquires the same binding and refuses a change. This
+            # read needs no durable pin because it has no delivery to complete.
+            with _open_local_original(vault, path, snapshot) as source:
+                yield source
+        except original_pool.ObjectMismatch as error:
+            raise reserved_paths.ReservedPathLeafError("IDENTITY_CHANGED") from error
+
+    return reserved_paths._hold_binary_file(
+        vault, path, open_local(), recorded_sha256=recorded_sha256, deadline=deadline, strict_exit=strict_exit,
+    )
 
 
 def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None) -> reserved_paths.GenericFileSnapshot:
@@ -4330,9 +4398,32 @@ def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None)
 EVICTED, KEPT, PRUNED, UNAVAILABLE = "evicted", "kept", "pruned", "unavailable"
 # A unit that needed the vault boundary found it busy (`STORE_BUSY_CODE`): ordinary contention.
 BUSY = "busy"
-# A claimed job keeps its original until it completes, fails or is blocked (D3, M4).
-_JOB_PINS = "jobs.pinned = 1 AND jobs.state IN ('pending', 'running')"
-_PINNING_JOB = f"SELECT 1 FROM jobs WHERE jobs.binary_rel = ? AND {_JOB_PINS}"
+# A claimed job keeps its original until it completes, fails or is blocked (D3, M4). The `jobs_pins` index serves this
+# read, so a backlog of unclaimed jobs never enters it.
+_CLAIMED_PIN = "jobs.pinned = 1 AND jobs.state IN ('pending', 'running')"
+# A job whose result waits to publish keeps its original too, whatever its state, until that result is published or
+# dropped: the publication reads the original again, and one it cannot read sends the job back to fetch it. The few
+# waiting results drive this read. CROSS JOIN fixes that loop order, so a match on a NULL `object_key` never reads the
+# unclaimed jobs, which all have one. One OR across both pins in a single jobs read lost both indexes.
+_WAITING_RESULT_JOBS = "media_job_results waiting CROSS JOIN jobs ON jobs.id = waiting.job_id"
+
+
+def _job_pin(match: str) -> str:
+    """SQL that is true when a job that `match` selects holds its original, in two indexed reads.
+
+    `match` is a condition on `jobs`, and it appears twice, so it takes named parameters.
+    """
+    return (f"(EXISTS (SELECT 1 FROM jobs WHERE ({match}) AND {_CLAIMED_PIN}) "
+            f"OR EXISTS (SELECT 1 FROM {_WAITING_RESULT_JOBS} WHERE ({match})))")
+
+
+def _pinning_jobs(columns: str, *, joins: str = "", match: str = "1") -> str:
+    """Select `columns` of each job that holds its original: the union of the two reads of `_job_pin`."""
+    return (f"SELECT {columns} FROM jobs{joins} WHERE ({match}) AND {_CLAIMED_PIN} "
+            f"UNION SELECT {columns} FROM {_WAITING_RESULT_JOBS}{joins} WHERE ({match})")
+
+
+_PINNING_JOB = f"SELECT 1 WHERE {_job_pin('jobs.binary_rel = :path')}"
 
 
 def evict(vault: Path, path: Path) -> bool:
@@ -4578,7 +4669,7 @@ def _evict_one(vault: Path, path: Path, *, daily: _DailyEviction | None = None) 
                 if (row is None
                         or row["owner_read"] is not None and time.time() - row["owner_read"] < float(config["minimum_idle_seconds"])
                         or conn.execute("SELECT 1 FROM media_access WHERE binary_rel = ?", (relative,)).fetchone()
-                        or conn.execute(_PINNING_JOB, (relative,)).fetchone()
+                        or conn.execute(_PINNING_JOB, {"path": relative}).fetchone()
                         # A finding recorded while the store was asked: the write lock this transaction holds keeps a
                         # later one out until the unlink is done, so this is the last word before the bytes go.
                         or media_replicas.quarantined_in(conn, (snapshot.reference,))
@@ -4743,7 +4834,7 @@ def _cache_selection(
     eligible = (f"FROM {source} WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
                 "AND (owner_read IS NULL OR owner_read <= :idle_before) "
                 f"AND NOT EXISTS (SELECT 1 FROM media_access WHERE ({access})) "
-                f"AND NOT EXISTS (SELECT 1 FROM jobs WHERE ({jobs}) AND {_JOB_PINS})" + lifetime)
+                f"AND NOT {_job_pin(jobs)}" + lifetime)
     order = (f"ORDER BY owner_read IS NOT NULL, CASE WHEN owner_read IS NULL THEN {queued} ELSE 0 END, "
              "size DESC, owner_read, binary_rel")
     return eligible, order, parameters if window is None else {**parameters, "window": window}
@@ -4762,13 +4853,12 @@ def _occupancy_paths(vault: Path, conn, *, pinned: bool):
         join = " LEFT JOIN media_bindings b ON b.binary_rel = jobs.binary_rel"
         parameters.update(pool_prefix=original_pool.pool_root(vault).relative_to(vault).as_posix() + "/",
                           bindings_current=media_bindings.current(vault, conn))
-    where = (_JOB_PINS if pinned else
-             "jobs.media_type = :offload AND jobs.do_offload = 1 AND jobs.state IN ('pending', 'running')")
-    query = f"SELECT {key} AS object_key FROM jobs{join} WHERE {where}"
+    query = (_pinning_jobs(f"{key} AS object_key", joins=join) if pinned else
+             f"SELECT {key} AS object_key FROM jobs{join} "
+             "WHERE jobs.media_type = :offload AND jobs.do_offload = 1 AND jobs.state IN ('pending', 'running')")
     if physical and pinned:
         # An unresolved claimed pin conservatively retains every pooled object until acquisition.
-        query += (" UNION SELECT object_key FROM media_bindings WHERE EXISTS "
-                  f"(SELECT 1 FROM jobs WHERE {_JOB_PINS} AND object_key IS NULL)")
+        query += f" UNION SELECT object_key FROM media_bindings WHERE {_job_pin('jobs.object_key IS NULL')}"
     if physical:
         pool = "substr(inputs.object_key, 1, length(:pool_prefix)) = :pool_prefix"
         retained = (f" AND (NOT ({pool}) OR (:bindings_current AND "
@@ -4780,7 +4870,7 @@ def _occupancy_paths(vault: Path, conn, *, pinned: bool):
     else:
         retained, pin = "", "jobs.binary_rel = inputs.object_key"
     if not pinned:
-        retained += f" AND NOT EXISTS (SELECT 1 FROM jobs WHERE ({pin}) AND {_JOB_PINS})"
+        retained += f" AND NOT {_job_pin(pin)}"
         if physical:
             retained += (" AND NOT EXISTS (SELECT 1 FROM media_bindings b WHERE b.object_key = inputs.object_key "
                          "AND b.reference IS NULL AND NOT EXISTS (SELECT 1 FROM jobs j "

@@ -20,14 +20,13 @@ import bisect
 import dataclasses
 import hashlib
 import json
+import os
 import posixpath
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
-
-import yaml
 
 from .. import (
     access,
@@ -43,8 +42,9 @@ from ..cli_ops import OpError
 from ..governance import connector_boundary, lifecycle, membership
 from ..governance import policy as governance_policy
 from ..held_fs import vault_name_key
+from ..vault_store import ownership, read
 from ..vocabulary import instances
-from . import path_authority, payload_proof
+from . import disk_entries, path_authority, payload_proof
 from .facts import COMPANION_FIELDS, PARENT_MEDIA, PageFact
 from .inventory import open_inventory
 from .sampled import SAMPLE_LIMIT, Sampled
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 STATE_EVALUATED = "evaluated"
 STATE_NONE = "none"
 STATE_UNKNOWN = "unknown"
+ABSENT_TIER = "absent"
 
 #: The two inheritance edges that membership reads, named by the kernel that fixes them.
 FRAME = membership.FRAME_EDGE
@@ -64,6 +65,11 @@ PART = membership.PART_EDGE
 #: Why a file's scopes are not evaluated here: the kernel reads them from a source that the plan does not read.
 FROM_CONTAINER = "scopes_from_a_document_container"
 FROM_COMPANION = "scopes_from_a_companion"
+#: A retired page that the revert restores while the vault has class scopes: the audit holds no class lineage for it.
+RESTORED_UNDER_CLASS_SCOPES = "restored_page_under_class_scopes"
+#: The keys of a move's audit for `Disclosure.disk_membership` and `policy_files`.
+DISK_MEMBERSHIP = "disk_membership"
+POLICY_FILES = "policy_files"
 
 #: Why an edge breaks and what that does to the page's scopes. These are the plan's own report values.
 FRAME_LEAVES_FRAMES_FOLDER = "frame_leaves_its_frames_folder"
@@ -189,7 +195,7 @@ class Tiers:
     @property
     def tiers_changed(self) -> int:
         """The tiers whose file set changes: a tier that a file leaves or joins."""
-        return len({tier for pair in self.changes for tier in pair})
+        return len({tier for pair in self.changes for tier in pair if tier != ABSENT_TIER})
 
 
 @dataclass(slots=True)
@@ -210,6 +216,9 @@ class Disclosure:
     scope_membership: str | None = None
     # Class scopes follow the classes each file holds, which a move keeps; the plan does not count them.
     class_scopes: list[str] = field(default_factory=list)
+    #: The scopes of each file that only the disk holds, by its path after the move. No store row proves such a file
+    #: later, so `require_membership` names the one that changed.
+    disk_membership: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def scopes_changed(self) -> int | None:
@@ -245,6 +254,7 @@ class Disclosure:
             + skipped[FROM_COMPANION]
             + skipped["membership_unresolved_today"]
             + skipped["membership_unresolved_after"]
+            + skipped[RESTORED_UNDER_CLASS_SCOPES]
         )
 
     def figures(self) -> dict[str, int | None]:
@@ -273,7 +283,7 @@ class Disclosure:
 # --------------------------------------------------------------------------- #
 
 
-def _load_policy(root: Path) -> tuple[str, governance_policy.Policy | None, str]:
+def read_policy(root: Path) -> tuple[str, governance_policy.Policy | None, str]:
     """The loaded policy with its state: evaluated, none (no `_Governance/`), or unknown."""
     try:
         loaded = governance_policy.load(root)
@@ -319,16 +329,19 @@ def _translated_policy(
 def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str, str | None]:
     """The `_access.yaml` tiers, read from the bytes on disk, with their state."""
     nothing: dict[str, list[str]] = {"readonly": [], "excluded": []}
+    path = access.access_config_path(root)
     try:
-        raw = access.access_config_path(root).read_bytes()
+        raw = path.read_bytes()
     except FileNotFoundError:
+        if path.is_symlink():
+            return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} is a link to a file that is gone", None
         return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}", None
     except OSError as error:
         return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}", None
-    try:
-        return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
-    except (UnicodeError, yaml.YAMLError) as error:
-        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {type(error).__name__}", None
+    reading = access.read_config(raw)
+    if reading.fault is not None:
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {reading.fault}", None
+    return STATE_EVALUATED, reading.tiers, access.ACCESS_FILENAME, hashlib.sha256(raw).hexdigest()
 
 
 def _basis(
@@ -347,7 +360,7 @@ def _basis(
 
 def current_basis(root: Path) -> dict[str, str | None] | None:
     """The exact policy inputs to the disclosure proof, or unknown if any cannot be read."""
-    policy_state, policy, _ = _load_policy(root)
+    policy_state, policy, _ = read_policy(root)
     access_state, _, _, access_digest = _load_access(root)
     if policy_state == STATE_UNKNOWN or access_state == STATE_UNKNOWN:
         return None
@@ -360,9 +373,46 @@ def current_basis(root: Path) -> dict[str, str | None] | None:
         return None
 
 
-def require_basis(root: Path, expected: dict[str, str | None] | None) -> None:
-    if expected is None or current_basis(root) != expected:
-        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "Restore the governance, access, connector and lifecycle inputs proved by relayout --plan.")
+def policy_files(root: Path) -> dict[str, str | None]:
+    """The digest of each policy file in the vault, by its path below the policy folder, so a refusal can name one."""
+    folder = governance_policy.governance_root(root)
+    found: dict[str, str | None] = {}
+    for path in governance_policy._iter_all_files(folder, policy_inputs=True):
+        try:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            digest = None
+        found[path.relative_to(folder).as_posix()] = digest
+    return found
+
+
+def require_basis(
+    root: Path, expected: dict[str, str | None] | None, files: Mapping[str, str | None] | None = None,
+    *, go_on: str = disk_entries.PUT_IT_BACK,
+) -> None:
+    """Refuse policy inputs other than those that the plan read. `files` are the plan's `policy_files`."""
+    current = current_basis(root)
+    if expected is None or current != expected:
+        changed = _changed_input(root, current or {}, expected or {}, files)
+        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{changed} is not as relayout --plan read it. {go_on}")
+
+
+def _changed_input(
+    root: Path, current: Mapping[str, str | None], expected: Mapping[str, str | None], files: Mapping[str, str | None] | None,
+) -> str:
+    """The input that differs: a policy file by its name, else the narrowest place that the basis can tell."""
+    if _load_access(root)[3] != expected.get("access"):
+        return kbdir.managed_join(access.ACCESS_FILENAME)
+    folder = kbdir.managed_join(governance_policy.GOVERNANCE_DIRNAME)
+    if files is not None:
+        now = policy_files(root)
+        if differing := sorted(name for name in files.keys() | now.keys() if files.get(name) != now.get(name)):
+            return f"{folder}/{differing[0]}"
+    if current and current.get("connector") != expected.get("connector"):
+        return connector_boundary.requirement_relative_path()
+    if current and current.get("lifecycle") != expected.get("lifecycle"):
+        return f"{folder}/{lifecycle.TOMBSTONE_DIR}"
+    return folder
 
 
 # --------------------------------------------------------------------------- #
@@ -724,8 +774,8 @@ def _tiers(
     translated = {name: list(_translate(cfg[name], plan.registry, plan.target)) for name in ("readonly", "excluded")}
     members = {}
     for current, new in sorted(_disclosure_paths(plan).items()):
-        before_tier = access.tier_in(original, current, translated_for=plan.current)
         after_tier = access.tier_in(translated, new, translated_for=plan.target)
+        before_tier = access.tier_in(original, current, translated_for=plan.current)
         result.before[before_tier] += 1
         result.after[after_tier] += 1
         if _governed_path(current):
@@ -735,6 +785,24 @@ def _tiers(
             change = result.changes.setdefault((before_tier, after_tier), TierChange())
             change.files += 1
             _note(change.sample, {"path": current, "new_path": new})
+    for path in plan.retired:
+        tier = access.tier_in(original, path, translated_for=plan.current)
+        result.before[tier] += 1
+        if tier != access.TIER_READ_WRITE:
+            result.changed_files += 1
+            change = result.changes.setdefault((tier, ABSENT_TIER), TierChange())
+            change.files += 1
+            _note(change.sample, {"path": path})
+    for path in plan.restored:
+        tier = access.tier_in(translated, path, translated_for=plan.target)
+        result.after[tier] += 1
+        if _governed_path(path):
+            members[path] = tier
+        if tier != access.TIER_READ_WRITE:
+            result.changed_files += 1
+            change = result.changes.setdefault((ABSENT_TIER, tier), TierChange())
+            change.files += 1
+            _note(change.sample, {"new_path": path})
     result.prefixes = Group(
         STATE_EVALUATED,
         values=[
@@ -754,16 +822,24 @@ class _Reading:
     plan: RelayoutPlan
     root: Path
     policy: governance_policy.Policy
+    before_facts: Mapping[str, PageFact]
+    after_facts: Mapping[str, PageFact]
+    after_paths: Mapping[str, str]
     edges_today: Mapping[str, Inherit]
     edges_after: Mapping[str, Inherit]
     requirement: dict | None
 
 
-def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
+def build(
+    plan: RelayoutPlan, vault_root: Path,
+    *, policy_read: tuple[str, governance_policy.Policy | None, str], restored_bytes: Mapping[str, bytes],
+) -> Disclosure:
     """The disclosure diff of a built `plan` over the vault at `vault_root`. Nothing is written."""
     root = Path(vault_root)
     facts, moved = {**plan.facts, **plan.outside_facts}, _disclosure_paths(plan)
-    policy_state, policy, policy_detail = _load_policy(root)
+    after_paths = {**moved, **{path: path for path in plan.restored}} if plan.restored else moved
+    after_facts = {**facts, **plan.restored_facts} if plan.restored_facts else facts
+    policy_state, policy, policy_detail = policy_read
     cfg_state, cfg, cfg_detail, access_digest = _load_access(root)
     tombstones = lifecycle.tombstone_snapshot(root)
     authority = path_authority.compare(
@@ -771,21 +847,26 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         {edit.page for edits in (plan.links.edits, plan.collection_links.edits, plan.pointers.edits, plan.collection_pointers)
          for edit in edits},
         policy, tombstones,
+        retired=plan.retired, restored=restored_bytes,
     )
 
-    today_tree = _Tree((path, path) for path in (*moved, *(item.current_path for item in plan.unmappable)))
-    after_tree = _Tree((new, old) for old, new in moved.items())
+    # A folder value reaches an item at a former place again after the move back, so it is counted at its place of today.
+    today_tree = _Tree(
+        (layout.translate_path(path, plan.current, plan.registry) if layout.at_former_place(path) else path, path)
+        for path in (*moved, *plan.retired, *(item.current_path for item in plan.unmappable))
+    )
+    after_tree = _Tree((new, old) for old, new in after_paths.items())
     bindings, requirement = _bindings(root, plan, today_tree, after_tree)
     tiers = _tiers(cfg_state, cfg_detail, cfg, plan, today_tree, after_tree)
 
     candidates = {
         path: fact
-        for path, fact in facts.items()
+        for path, fact in after_facts.items()
         if fact.declares_part_of or fact.parent_media is not None
     }
     edits = {(edit.page, edit.field): edit.new for edit in plan.pointers.edits}
-    edges_today = _edges_before(candidates, facts)
-    edges_after = _edges_after(candidates, moved, edits)
+    edges_today = _edges_before({path: fact for path, fact in candidates.items() if path in facts}, facts)
+    edges_after = _edges_after(candidates, after_paths, edits)
     broken = [
         edge
         for item, today in sorted(edges_today.items())
@@ -808,18 +889,19 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         FROM_COMPANION: 0,
         "membership_unresolved_today": 0,
         "membership_unresolved_after": 0,
+        RESTORED_UNDER_CLASS_SCOPES: 0,
         "outside_the_managed_folder": sum(entry.files for entry in plan.outside) - len(plan.outside_files),
     }
     scopes: list[ScopeDiff] = []
     evaluated = 0
-    scope_membership = _scope_digest({})
+    members: dict[str, frozenset[str]] = {}
     class_scopes: list[str] = []
     untranslatable: list[Untranslatable] | None = None
     if policy is not None:
         untranslatable = _untranslatable(policy, plan)
     if policy_state == STATE_EVALUATED and policy is not None:
-        reading = _Reading(plan, root, policy, edges_today, edges_after, requirement)
-        evaluated, scopes, scope_membership = _count_members(reading, not_evaluated)
+        reading = _Reading(plan, root, policy, facts, after_facts, after_paths, edges_today, edges_after, requirement)
+        evaluated, scopes, members = _count_members(reading, not_evaluated)
         class_scopes = sorted(scope_id for scope_id, scope in policy.scopes.items() if scope.sensitivity)
     return Disclosure(
         policy_state,
@@ -833,9 +915,18 @@ def build(plan: RelayoutPlan, vault_root: Path) -> Disclosure:
         evaluated,
         authority,
         _basis(policy, access_digest, requirement, tombstones),
-        scope_membership,
+        _scope_digest(members),
         class_scopes,
+        {path: sorted(members.get(path, ())) for path in _disk_only(plan, root, after_paths)},
     )
+
+
+def _disk_only(plan: RelayoutPlan, root: Path, after_paths: Mapping[str, str]) -> Iterator[str]:
+    """The new path of each governed file that no store row holds: those outside the managed root, and the disk's own."""
+    managed, outside = layout.managed_of(root), set(plan.outside_files)
+    for item, path in after_paths.items():
+        if _governed_path(path) and (item in outside or ownership.classify(item, managed) is ownership.Ownership.NONE):
+            yield path
 
 
 def _member_digest(members: list) -> str:
@@ -870,94 +961,183 @@ def _assignment(
     return assigned, public
 
 
-def require_membership(root: Path, audit: dict, destinations: Collection[str]) -> None:
-    """Check the actual memberships of the moved files, excluding new owner-generated receipts."""
-    state, compiled, _ = _load_policy(root)
+def require_membership(
+    root: Path, audit: dict, moved: Mapping[str, str], restored: Collection[str] = (),
+) -> tuple[list[str], list[str]]:
+    """Check the actual memberships of the moved files and of the files that only the disk holds.
+
+    The marker keeps the service out, so nobody but a person can repair a file here, and each refusal names the file. The
+    audit states the outside files that the plan read. A person can therefore move such a file away: the checks of paths
+    keep it in the count, with the scopes that the plan proved. Return each outside file that the plan did not read, and
+    each that is gone. The first is in neither state, so the move took nothing from it, and nothing compares it.
+    """
+    state, compiled, _ = read_policy(root)
     cfg_state, cfg, _, _ = _load_access(root)
     if compiled is None or cfg_state == STATE_UNKNOWN:
         raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the unreadable governance policy before verifying the relayout.")
     selected = layout.of(root)
     registry = layout.load_registry(root)
     requirement = connector_boundary.read_requirement(root)
+    expected = {*moved.values(), *restored}
+    # An audit of an earlier release states no such files. Then the files that are there now are compared.
+    recorded: Mapping[str, list[str]] | None = audit.get(DISK_MEMBERSHIP)
+    known = recorded or {}
+
+    def repair(path: str) -> str:
+        if path in expected:
+            return disk_entries.PUT_IT_BACK
+        return "Move it out of the vault, then run the same command again. Bring it back when the service runs."
+
     with open_inventory(root) as inventory:
-        moved = set(destinations)
-        present = [item.path for item in inventory.managed if item.path in moved]
+        managed = [item.path for item in inventory.managed if item.path in expected]
         # The retained wrapper can hold private rollback receipts. The scope test excludes those by name.
-        outside = [path for path in inventory.outside_files() if _governed_path(path)]
-        present.extend(outside)
+        outside = {path for path in inventory.outside_files() if _governed_path(path)}
+        unread: list[str] = []
+        gone: set[str] = set()
+        if recorded is not None:
+            if lost := sorted(path for path in expected.difference(managed) if _governed_path(path)):
+                raise OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{lost[0]} is gone since the relayout. {repair(lost[0])}")
+            planned = recorded.keys() - expected
+            unread, gone = sorted(outside - planned), planned - outside
+            # A move back makes the former wrapper managed again, so a file there leaves the outside and stays in place.
+            managed_again = kbdir.managed_splitter(layout=layout.Layout.NESTED) if selected is layout.Layout.NESTED else None
+            stands = sorted(
+                path for path in gone
+                if os.path.lexists(root / path) and (managed_again is None or managed_again(path) is None)
+            )
+            if stands:
+                raise OpError(
+                    "RELAYOUT_DISCLOSURE_CHANGED",
+                    f"{stands[0]} is no regular file outside the managed folder any more. {repair(stands[0])}",
+                )
+            if back := [path for path in unread if path in moved or path in audit["retired"]]:
+                raise _came_back(root, back[0], moved.get(back[0]))
+            inventory.leave_out(unread)
+            outside = planned
+        present = [*managed, *sorted(outside)]
         eligible = [path for path in present if _governed_path(path)]
         tombstones = lifecycle.tombstone_snapshot(root)
         if (lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones.paths
                 or path_authority.membership(eligible, tombstones) != audit["path_authority"]):
-            raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "Resolve the changes to RAW or lifecycle protection before serving the move.")
+            raise _differs("The committed layout has different RAW or lifecycle protection.")
         tree = _Tree((path, path) for path in present)
         for path, digest in audit["binding_membership"].items():
             if _member_digest(sorted(tree.members(path))) != digest:
-                raise OpError("RELAYOUT_DISCLOSURE_CHANGED", f"The binding for {path} reaches different files after relayout.")
+                raise _differs(f"The binding for {path} reaches different files after relayout.")
         translated = {name: list(_translate(cfg[name], registry, selected)) for name in ("readonly", "excluded")}
         tiers = [(path, access.tier_in(translated, path, translated_for=selected)) for path in sorted(eligible)]
         if _member_digest(tiers) != audit["tier_membership"]:
-            raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "The committed layout has different access tiers.")
-        members = {}
+            raise _differs("The committed layout has different access tiers.")
+        members = {path: frozenset(known[path]) for path in gone}
         if state != STATE_NONE:
-            facts, unreadable = inventory.page_facts()
-            outside_facts, unreadable_outside = inventory.outside_facts()
-            facts.update(outside_facts)
-            unreadable.extend(path for path in unreadable_outside if _governed_path(path))
+            read_facts = inventory.read_facts()
+            facts = {**read_facts.managed, **read_facts.outside}
+            unreadable = [*read_facts.unreadable, *(path for path in read_facts.unreadable_outside if _governed_path(path))]
             if unreadable:
-                raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"Restore the unreadable page {unreadable[0]}.")
+                raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"{unreadable[0]} cannot be read. {repair(unreadable[0])}")
             assigned, public = _assignment(root, compiled, requirement, registry, selected)
             proofs = payload_proof.Proofs(root, facts, {}, (), source=selected)
             scopes = _World(
                 _translated_policy(compiled, registry, selected), facts, None, _edges_before(facts, facts),
                 selected, assigned, public, proofs,
             )
-            with proofs.prefetch(eligible):
-                for path in eligible:
+            compared = [path for path in eligible if path not in gone]
+            with proofs.prefetch(compared):
+                for path in compared:
                     holding = scopes.scopes(path)
+                    if path in known and (holding is None or sorted(holding) != known[path]):
+                        raise OpError(
+                            "RELAYOUT_DISCLOSURE_CHANGED",
+                            f"{path} is in other scopes than relayout --plan proved for it. {repair(path)}",
+                        )
                     if holding is None:
                         raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"Resolve the scope membership of {path}.")
-                    if holding:
-                        members[path] = holding
+                    members[path] = holding
     if _scope_digest(members) != audit["scope_membership"]:
-        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "The committed layout has different scope members.")
+        if gone:
+            raise OpError(
+                "RELAYOUT_DISCLOSURE_CHANGED",
+                f"The committed layout has different scope members, and {min(gone)} is gone since the relayout. "
+                f"{disk_entries.PUT_IT_BACK}",
+            )
+        raise _differs("The committed layout has different scope members.")
+    return unread, sorted(path for path in gone if not os.path.lexists(root / path))
 
 
-def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[int, list[ScopeDiff], str]:
-    """Each scope's members before and after the move, and the number of files evaluated."""
+def _came_back(root: Path, path: str, new: str | None) -> OpError:
+    """The refusal of a file that stands where the move took it from. The store holds no bytes of a binary, so the file
+    can be the only good copy of one that changed before its rename, or whose new place another file took."""
+    repair = (
+        "Move it out of the vault, then run the same command again. Keep it when it holds a change, and make that change "
+        "when the service runs."
+    )
+    if new is not None:
+        with read.snapshot(root) as view:
+            binary = view.binary(new)
+        if binary is not None and not disk_entries.holds(root, new, binary.sha256):
+            repair = (
+                f"{new} does not hold the recorded bytes, so this can be the only good copy. Do not delete it. If another file "
+                f"is at {new}, move that file out of the vault. Move this one to {new}, then run the same command again."
+            )
+    return OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{path} is again at the place that the relayout took it from. {repair}")
+
+
+def _differs(problem: str) -> OpError:
+    """A difference that no single file explains."""
+    return OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{problem} If no file has changed since the move: {disk_entries.RESTORE_IT}")
+
+
+def _count_members(
+    reading: _Reading, not_evaluated: dict[str, int],
+) -> tuple[int, list[ScopeDiff], dict[str, frozenset[str]]]:
+    """The number of files evaluated, each scope's members before and after the move, and each file's scopes after it."""
     plan, policy = reading.plan, reading.policy
-    facts, moved = {**plan.facts, **plan.outside_facts}, _disclosure_paths(plan)
+    after_paths = reading.after_paths
     original = _translated_policy(policy, plan.registry, plan.current)
     translated = _translated_policy(policy, plan.registry, plan.target)
     assigned_before, public_before = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.current)
     assigned_after, public_after = _assignment(reading.root, policy, reading.requirement, plan.registry, plan.target)
     proofs = payload_proof.Proofs(
-        reading.root, facts, moved, plan.pointers.edits, source=plan.current, target=plan.target,
+        reading.root, reading.after_facts, after_paths, plan.pointers.edits, source=plan.current, target=plan.target,
     )
-    today = _World(original, facts, None, reading.edges_today, plan.current, assigned_before, public_before, proofs)
-    after = _World(translated, facts, moved, reading.edges_after, plan.target, assigned_after, public_after, proofs)
+    today = _World(
+        original, reading.before_facts, None, reading.edges_today, plan.current, assigned_before, public_before, proofs,
+    )
+    after = _World(
+        translated, reading.after_facts, after_paths, reading.edges_after, plan.target, assigned_after, public_after, proofs,
+    )
     diffs = {scope_id: ScopeDiff(scope_id, scope.name) for scope_id, scope in original.scopes.items()}
 
     def diff(scope_id: str) -> ScopeDiff:
         # A registry binding can place a file in a class scope by path; that part is measured, so it is counted.
         return diffs.setdefault(scope_id, ScopeDiff(scope_id, policy.scopes[scope_id].name))
     evaluated = 0
-    elsewhere = _scoped_elsewhere(moved, facts, reading.edges_today)
+    elsewhere = _scoped_elsewhere(after_paths, reading.after_facts, reading.edges_today)
+    restored = set(plan.restored)
+    items = sorted(after_paths.keys() | set(plan.retired))
     members = {}
-    with proofs.prefetch(sorted(moved)):
-        for item in sorted(moved):
+    with proofs.prefetch(items):
+        for item in items:
             if not _governed_path(item):
                 not_evaluated["not_governed_content"] += 1
                 continue
-            before, then = today.scopes(item), after.scopes(item)
+            before = frozenset() if item in restored else today.scopes(item)
+            if item in restored and policy.class_scope_ids:
+                # A scope may rely on lineage derived after this hub was retired. The audit proves only its bytes.
+                not_evaluated[RESTORED_UNDER_CLASS_SCOPES] += 1
+                continue
+            else:
+                then = after.scopes(item) if item in after_paths else frozenset()
+            if layout.at_former_place(item):
+                before = then  # nothing proved a scope at this place, so the move takes none from it
             if before is None or then is None:
                 unresolved = elsewhere.get(item, "membership_unresolved_" + ("today" if before is None else "after"))
                 not_evaluated[unresolved] += 1
                 continue
             evaluated += 1
             if then:
-                members[moved[item]] = then
-            who = _identity(facts.get(item), item)
+                members[after_paths[item]] = then
+            who = _identity(reading.after_facts.get(item), item)
             for scope_id in before:
                 diff(scope_id).before += 1
             for scope_id in then:
@@ -968,7 +1148,7 @@ def _count_members(reading: _Reading, not_evaluated: dict[str, int]) -> tuple[in
             for scope_id in before - then:
                 diff(scope_id).leaving += 1
                 _note(diff(scope_id).leaving_sample, who)
-    return evaluated, list(diffs.values()), _scope_digest(members)
+    return evaluated, list(diffs.values()), members
 
 
 def _scoped_elsewhere(

@@ -11,8 +11,10 @@ A lost update starts the due-state rebuild: an item that fails to apply, an item
 covered points, a process that stopped before a save held its item (the start check finds it),
 or a projection file that another process replaced, such as a command-line write while this
 service held no lease (the saver finds it). The rebuild reads its point pair, builds, and hands
-the build to the drainer. The drainer replays onto the build every item that it kept since the
-rebuild started and that is not before that pair, then publishes the build.
+the build to the drainer. The build reads in slices, at or after that pair, and holds no borrow
+and no snapshot of the store between two of them (``_Projection._build_served``). The drainer
+replays onto the build every item that it kept since the rebuild started and that is not before
+that pair, then publishes the build.
 
 Everything here is advisory. A failure costs a rebuild, never a save.
 """
@@ -50,6 +52,8 @@ FAILED_APPLY_REBUILD_SECONDS = 60.0
 SAVE_INTERVAL_SECONDS = 10.0
 #: How long a request worker waits for its own items before it marks its due block. An allowance.
 REPLY_WAIT_SECONDS = 0.1
+#: How long a recall's question waits for a save's items (`published`), of the 150 ms that the read engine allows.
+SETTLE_SECONDS = 0.05
 #: How long a clean stop waits for the queue to drain.
 STOP_SECONDS = 5.0
 
@@ -96,13 +100,18 @@ class _Item:
 class _Draining:
     """The drainer's apply step: what ``due_state`` reads and writes while one item applies."""
 
-    __slots__ = ("root", "payload", "counts")
+    __slots__ = ("root", "payload", "counts", "read_past")
 
-    def __init__(self, root: str, payload: dict[str, Any] | None, counts: bool) -> None:
+    def __init__(
+        self, root: str, payload: dict[str, Any] | None, counts: bool, read_past: bool = False
+    ) -> None:
         self.root = root
         self.payload = payload
         #: Whether this apply bumps the emission ledger: only an item's first apply does.
         self.counts = counts
+        #: Whether the payload comes from a build that may have read the store after this item's commit,
+        #: so a row in it may already be newer than the item.
+        self.read_past = read_past
 
 
 _DRAINING: ContextVar[_Draining | None] = ContextVar("exomem_due_state_draining", default=None)
@@ -137,6 +146,12 @@ def draining(vault_root: Path | str) -> _Draining | None:
     return scope
 
 
+def read_past(vault_root: Path | str) -> bool:
+    """Whether the item that applies now may be older than a row of the payload it applies to."""
+    scope = draining(vault_root)
+    return scope is not None and scope.read_past
+
+
 def payload(vault_root: Path | str) -> Any:
     """``(token, payload)`` that in-process readers read, or ``NOT_HELD``.
 
@@ -153,6 +168,29 @@ def payload(vault_root: Path | str) -> Any:
         if not projection.loaded:
             return NOT_HELD
         return (("due-state-queue", id(projection), projection.version), projection.published)
+
+
+def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
+    """The payload that in-process readers read, with the points that it covers.
+
+    None when no queue holds one, or when it may miss a commit. It waits up to ``SETTLE_SECONDS`` for a commit
+    whose items are not in the payload yet. A vault that has no payload yet, such as a new one, gets it from a
+    rebuild in the background that this starts: a read door serves no recall of a page before one exists.
+    """
+    projection = _held(vault_root)
+    if projection is None:
+        return None
+    projection.notice_replacement()
+    settled = projection.settled(time.monotonic() + SETTLE_SECONDS)
+    with projection.lock:
+        covered = settled or projection.reaches
+        if not projection.lost and projection.published is not None and covered is not None:
+            return projection.published, covered
+        # A lost one has its rebuild already. One that the drainer has not read from its file yet needs none.
+        missing = projection.loaded and projection.published is None and not projection.lost
+    if missing:
+        projection.request_rebuild(inline=False)
+    return None
 
 
 def lost(vault_root: Path | str) -> bool:
@@ -321,6 +359,47 @@ def _served_points(root: Path) -> Points | None:
     return _snapshot_points(root)
 
 
+def _creating(root: Path) -> dict[str, dict[str, Any]]:
+    """The claims row of each Records collection that a pending create names, by its manifest's path.
+
+    The create has committed, and until the marker names its collection a sweep of the vault does not find it.
+    Its item is before the caller's points, so no replay adds the row either.
+    """
+    from .collection_store import authority
+    from .collection_store.preview import bound_writer
+    from .due_state import _claim_projection_row
+
+    writer = bound_writer(root)
+    if writer is None:
+        return {}
+    rows: dict[str, dict[str, Any]] = {}
+    try:
+        intent = authority.pending_create(writer.connection)
+        if intent is None or intent["kind"] != authority.CREATE:
+            return {}
+        for entry in intent["collections"]:
+            manifest = writer._projection_manifest(entry["collection_id"])
+            if manifest.semantic_profile == "records":
+                rows[str(manifest.path)] = _claim_projection_row(
+                    manifest, writer._projection_snapshot(entry["collection_id"])
+                )
+    except Exception:  # noqa: BLE001 -- advisory: that collection claims nothing until its next write
+        log.warning("due-state queue could not read the store's pending create", exc_info=True)
+    return rows
+
+
+def _stored_collections(root: Path) -> frozenset[tuple[Any, ...]]:
+    """Each collection that the store holds, with its paths and whether an import brought it in."""
+    from .collection_store.preview import bound_writer
+
+    writer = bound_writer(root)
+    if writer is None:
+        return frozenset()
+    return frozenset(writer.connection.execute(
+        "SELECT collection_id, manifest_path, source_path, legacy_audit_status IS NOT NULL FROM collections"
+    ).fetchall())
+
+
 def _snapshot_points(root: Path) -> Points | None:
     from .vault_store import read
 
@@ -391,7 +470,7 @@ def _start_check(root: Path) -> tuple[Points | None, bool]:
 
 
 class _Refused(Exception):
-    """A rebuild found no snapshot to build in, so it built nothing."""
+    """The store refused a read of a rebuild, or changed what it owns under it: the rebuild starts again."""
 
 
 class _Projection:
@@ -409,6 +488,8 @@ class _Projection:
         self.failed: deque[int] = deque(maxlen=1024)
         self.loaded = False
         self.published: dict[str, Any] | None = None
+        #: The points that the published payload covers.
+        self.reaches: Points | None = None
         self.version = 0
         #: Set by `start`: the covered points to keep and whether a lost update waits.
         self.check: tuple[Points | None, bool] = (None, False)
@@ -416,8 +497,10 @@ class _Projection:
         self.current: dict[str, Any] | None = None
         self.covered: Points | None = None
         self.keeping: list[_Item] | None = None
-        self.build: tuple[dict[str, Any], Points | None, int] | None = None
+        self.build: tuple[dict[str, Any], Points | None, int, int] | None = None
         self.replayed = 0
+        #: The last item that the build in ``current`` may have read past (``_Draining.read_past``).
+        self.read_to = 0
         #: The projection file's identity when this process last read or wrote it (``_replaced``).
         self.file_token: Any = None
         # Shared under `lock`.
@@ -426,8 +509,13 @@ class _Projection:
         self.pin: Points | None = None
         self.lost_count = 0
         self.keep = False
-        self.handed: tuple[dict[str, Any], Points | None, int] | None = None
+        #: A finished build: its payload, its point pair, the lost updates it began with, and the last item that was
+        #: queued when it ended.
+        self.handed: tuple[dict[str, Any], Points | None, int, int] | None = None
+        #: Whether a rebuild that `request_rebuild` started runs. Only that rebuild ends it (``_rebuild_requested``).
         self.rebuilding = False
+        #: A refused repair left its work to the rebuild that runs, until a build of it starts.
+        self.repair_owed = False
         #: Set when an item failed to apply, until a build starts that reads its commit.
         self.failed_apply = False
         #: When the last build that answered a failed apply ended, or infinity while one runs
@@ -489,6 +577,34 @@ class _Projection:
 
     # -- readers -----------------------------------------------------------------------
 
+    def settled(self, until: float) -> Points | None:
+        """The store's points now, once every item of the commits up to them is in the published payload.
+
+        A save that changes nothing due appends no item, a row of a collection for one, so the points of the last
+        item stay behind it. `stop` moves the covered points to the store's own by the same rule. None when a turn
+        of the store thread or an item outlasts ``until``. An item that a request worker appends after its commit's
+        turn can still be missing, as it is for every reader in the worker.
+        """
+        from .collection_store import runtime
+
+        points = _snapshot_points(self.root)
+        with self.lock:
+            if self.reaches == points and self.done == self.next_seq:
+                return points
+        # On the store thread a commit appends its items within its own turn.
+        while not runtime.between_turns(self.root):
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.001)
+        with self.lock:
+            target = self.next_seq
+            while self.done < target:
+                remaining = until - time.monotonic()
+                if remaining <= 0 or self.stopping:
+                    return None
+                self.lock.wait(remaining)
+        return points
+
     def notice_replacement(self) -> None:
         """Wake the saver when the projection file is not the one this process last read or wrote.
 
@@ -524,7 +640,7 @@ class _Projection:
             covered, gap = self.check
             with self.lock:
                 self.current = self.published = payload
-                self.covered = covered
+                self.covered = self.reaches = covered
                 self.loaded = True
                 self.version += 1
                 self.lock.notify_all()
@@ -533,8 +649,10 @@ class _Projection:
             delay = 0.05
             while True:
                 with self.lock:
+                    self._let_go()
                     while not self.items and not self._replay_due() and not self.stopping:
                         self.lock.wait()
+                        self._let_go()
                     if self.stopping and not self.items and not self._replay_due():
                         return
                 try:
@@ -549,6 +667,11 @@ class _Projection:
                         self.lock.wait(delay)
                     # A refusal is cheap and the store hands off in about a second.
                     delay = min(delay * 2, RETRY_SECONDS)
+
+    def _let_go(self) -> None:
+        """Drop the kept items once no build needs them. On the drainer, under ``lock``."""
+        if not self.keep:
+            self.keeping = None
 
     def _replay_due(self) -> bool:
         return self.handed is not None or self.build is not None
@@ -594,7 +717,7 @@ class _Projection:
             if self.handed is not None:
                 self.build, self.handed, self.replayed = self.handed, None, 0
         if self.build is not None:
-            payload, points, lost_count = self.build
+            payload, points, lost_count, read_to = self.build
             kept = self.keeping or []
             while self.replayed < len(kept) and open_round():
                 item = kept[self.replayed]
@@ -604,13 +727,13 @@ class _Projection:
                 if item.seq in self.failed:
                     # Its failure marked a lost update after this build began, which rebuilds again.
                     continue
-                payload, ok = self._apply(item, payload)
+                payload, ok = self._apply(item, payload, read_to)
                 applied += 1
                 if not ok:
                     self._mark_lost()
-            self.build = (payload, points, lost_count)
+            self.build = (payload, points, lost_count, read_to)
             if self.replayed == len(kept):
-                self._publish_build(payload, points, lost_count)
+                self._publish_build(payload, points, lost_count, read_to)
         self._publish()
 
     def _take(self, item: _Item) -> None:
@@ -623,7 +746,7 @@ class _Projection:
             # Out of commit order: the payload may hold a later state. A rebuild decides.
             self._mark_lost()
         elif self.current is not None:
-            self.current, ok = self._apply(item, self.current)
+            self.current, ok = self._apply(item, self.current, self.read_to)
             if not ok:
                 self._mark_lost(failed=item.seq)
         if self.keeping is not None:
@@ -643,8 +766,8 @@ class _Projection:
         with self.lock:
             self.taken = item.seq
 
-    def _apply(self, item: _Item, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        scope = _Draining(str(self.root), payload, counts=not item.applied)
+    def _apply(self, item: _Item, payload: dict[str, Any], read_to: int) -> tuple[dict[str, Any], bool]:
+        scope = _Draining(str(self.root), payload, counts=not item.applied, read_past=item.seq <= read_to)
         token = _DRAINING.set(scope)
         try:
             item.apply()
@@ -673,17 +796,19 @@ class _Projection:
                 self.published = self.current
                 self.version += 1
             # A reply reads the published payload, so it waits for this point, not for the take.
-            self.done = self.taken
+            self.done, self.reaches = self.taken, self.covered
             if self.published is not None:
                 self.to_save = (self.published, self.pin if self.lost else self.covered, self.lost, self.taken)
             self.lock.notify_all()
 
-    def _publish_build(self, payload: dict[str, Any], points: Points | None, lost_count: int) -> None:
-        self.current = payload
+    def _publish_build(
+        self, payload: dict[str, Any], points: Points | None, lost_count: int, read_to: int
+    ) -> None:
+        self.current, self.read_to = payload, read_to
         if points is not None and (self.covered is None or self.covered.before(points)):
             self.covered = points
-        self.build, self.replayed = None, 0
         with self.lock:
+            self.build, self.replayed = None, 0
             # Another build that runs still needs every item that it may not hold.
             self.keep = self.building > 0 or self.handed is not None
             if not self.keep:
@@ -692,15 +817,23 @@ class _Projection:
             again = self.lost_count != lost_count
             if not again:
                 self.lost, self.pin = False, None
-            self.rebuilding = False
+            elif not self.lost:
+                # A newer build cleared the mark. This build may lack any commit after its own points, also one that
+                # ``covered`` is already past.
+                self.lost, self.pin = True, points
             self.lock.notify_all()
         if again:
             self.request_rebuild()
 
     # -- the rebuild -------------------------------------------------------------------
 
-    def request_rebuild(self) -> None:
+    def request_rebuild(self, *, inline: bool = True) -> None:
+        """Start the rebuild, unless it runs: then it builds again for a loss that its build does not answer.
+
+        A caller that never waits for it, whatever the mode, says ``inline=False``.
+        """
         from . import due_state
+        from .request_budget import ReadBudgetExhausted
 
         with self.lock:
             if self.rebuilding or self.stopping:
@@ -708,18 +841,21 @@ class _Projection:
             self.rebuilding = self.keep = True
         with due_state._SCHEDULE_LOCK:
             due_state._WARMING.add(str(self.root))
-        if _sync() and self._may_wait():
+        if inline and _sync() and self._may_wait():
             # The suite asks for background work inline (`due_state._schedule_reconcile`).
+            answered = True
             try:
-                self._rebuild(lambda: due_state._rebuilt(self.root), wait=60.0)
-            except Exception:  # noqa: BLE001 -- the mark stays; a later read starts it again
+                answered = self._rebuild_requested(wait=60.0)
+            except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; a later read starts it again
                 log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                 with self.lock:
                     self.rebuilding = False
             finally:
-                with due_state._SCHEDULE_LOCK:
-                    due_state._WARMING.discard(str(self.root))
-            return
+                if answered:
+                    with due_state._SCHEDULE_LOCK:
+                        due_state._WARMING.discard(str(self.root))
+            if answered:
+                return
 
         def run() -> None:
             from . import foreground_priority
@@ -733,21 +869,52 @@ class _Projection:
                     try:
                         # The audit inside gives way to requests between its units only in a bulk pass.
                         with background_scope(self.root), library_scope(), foreground_priority.bulk():
-                            self._rebuild(lambda: due_state._rebuilt(self.root), wait=None)
-                        return
+                            answered = self._rebuild_requested(wait=None)
+                        if answered:
+                            return
+                        self._hold_off()
+                        delay = 1.0
+                        continue
                     except _Refused:
-                        # No snapshot opened, so nothing was built: try again soon.
-                        log.debug("due-state rebuild could not open a snapshot", exc_info=True)
-                        time.sleep(RETRY_SECONDS)
-                    except Exception:  # noqa: BLE001 -- the mark stays; the rebuild starts again
+                        # The store's own state, so no fault to report.
+                        log.debug("due-state rebuild starts again", exc_info=True)
+                    except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; the rebuild starts again
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
-                        time.sleep(delay)
-                        delay = min(delay * 2, 60.0)
+                    # Nothing was handed on. The next try can cost a whole pass, so the wait before it grows.
+                    with self.lock:
+                        self.lock.wait_for(lambda: self.stopping, delay)
+                    delay = min(delay * 2, 60.0)
+            except BaseException:
+                with self.lock:
+                    self.rebuilding = False
+                raise
             finally:
                 with due_state._SCHEDULE_LOCK:
                     due_state._WARMING.discard(str(self.root))
 
-        threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+        try:
+            threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+        except RuntimeError:
+            log.warning("could not start the due-state rebuild for %s", self.root, exc_info=True)
+            with due_state._SCHEDULE_LOCK:
+                due_state._WARMING.discard(str(self.root))
+            with self.lock:
+                self.rebuilding = False
+                self.keep = self.building > 0 or self._replay_due()
+                self.lock.notify_all()
+
+    def _rebuild_requested(self, *, wait: float | None) -> bool:
+        """Run one build of the requested rebuild. True ends the rebuild; False when a loss still needs a build."""
+        from . import due_state
+
+        with self.lock:
+            self.repair_owed = False
+        self._rebuild(lambda: due_state._rebuilt(self.root), wait=wait)
+        with self.lock:
+            # The publish that ended the wait can be another build's, and this one's decides whether a loss is left.
+            self.lock.wait_for(lambda: self.stopping or not self._replay_due(), wait)
+            self.rebuilding = not self.stopping and (self.lost or self.repair_owed)
+            return not self.rebuilding
 
     def _hold_off(self) -> None:
         """Start a rebuild that a failed apply asked for no sooner than ``FAILED_APPLY_REBUILD_SECONDS``
@@ -755,7 +922,7 @@ class _Projection:
 
         A delta that fails on every apply would otherwise keep rebuilds of the whole projection
         running back to back while saves land. The lost update stays marked while the rebuild
-        waits, and the rebuild then reads every commit up to its snapshot, so the wait costs
+        waits, and the rebuild then reads every commit up to P_r, its point pair, so the wait costs
         staleness that readers are told of, not an update.
         """
         with self.lock:
@@ -772,28 +939,66 @@ class _Projection:
         return threading.current_thread() not in self.threads and not runtime.on_store_thread(self.root)
 
     def rebuild_now(self, build: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        return self._rebuild(build, wait=60.0 if self._may_wait() else 0.0)
+        try:
+            return self._rebuild(build, wait=60.0 if self._may_wait() else 0.0)
+        except _Refused:
+            # The caller reports its repair without this one, so the background one takes over.
+            with self.lock:
+                self.repair_owed = True
+            self.request_rebuild()
+            raise
 
     def _build_served(self, build: Callable[[], dict[str, Any]]) -> tuple[Points | None, dict[str, Any]]:
-        """Build in one served snapshot, so the build reads the store's collections, as the drainer does.
+        """Build from slices of the store, so that no borrow and no snapshot of it lasts for the whole build.
 
-        Off the store thread, a build outside it would read every store collection as unserved and
-        leave it out. P_r is the snapshot's own point pair. On the store thread, and where no store
-        is served, the build runs as it is.
+        A create, a publication and a takeover wait for every borrow, and an open snapshot keeps the WAL from
+        being copied back. So one short read takes P_r, its point pair, and the rows of a pending create. The build
+        then reads at or after P_r, each collection in a slice of its own (``runtime.read_slice``), and what it
+        read later than P_r is replayed onto the same result. A slice that the store refuses for good makes the
+        build incomplete, and an import, an export or a moved collection makes it read a collection where it no
+        longer is: both end it as ``_Refused``. A caller that the store already binds builds in that one snapshot.
         """
-        from .collection_store import runtime
+        from .cli_ops import OpError
+        from .collection_store import ownership, runtime
+        from .collection_store.connection import CollectionStoreError
+        from .collection_store.preview import bound_writer
+        from .governance.principal import owner_local_producer
 
-        def work() -> tuple[Points | None, dict[str, Any]]:
-            started.append(True)
-            return _served_points(self.root), build()
+        bound = bound_writer(self.root) is not None
+        began: list[bool] = []
 
-        started: list[bool] = []
+        def begin() -> tuple[Points | None, dict[str, dict[str, Any]], frozenset[tuple[Any, ...]]]:
+            began.append(True)
+            with owner_local_producer(self.root, "due_state_projection"):
+                stored = frozenset() if bound else _stored_collections(self.root)
+                return _served_points(self.root), _creating(self.root), stored
+
         try:
-            return runtime.read_served(self.root, work)
-        except Exception as error:
-            if not started:
-                raise _Refused from error
-            raise
+            points, creating, before = runtime.read_served(self.root, begin)
+        except (CollectionStoreError, OpError) as error:
+            if began:
+                raise  # the read ran and failed, which the store did not refuse
+            raise _Refused from error
+        if bound:
+            payload = build()
+        else:
+            whole = runtime.WholePass(lambda: self.stopping)
+            try:
+                with whole.reading():
+                    # One proof of what the store owns, for every slice. It is not proved again at the end: a create
+                    # or a changed manifest is in a kept item, and the comparison below finds every other change.
+                    with ownership.read_scope(self.root):
+                        payload = build()
+                    after = runtime.read_served(self.root, lambda: _stored_collections(self.root), queue=True)
+            except Exception as error:
+                if whole.refused:
+                    raise _Refused from error
+                raise
+            if not before <= after or any(imported for *_paths, imported in after - before):
+                raise _Refused("the store owns other collections than when the build began")
+        if creating:
+            payload = {**payload, "claims": {**creating, **(payload.get("claims") or {})}}
+        return points, payload
 
     def _rebuild(self, build: Callable[[], dict[str, Any]], *, wait: float | None) -> dict[str, Any]:
         with self.lock:
@@ -815,16 +1020,18 @@ class _Projection:
         except BaseException:
             with self.lock:
                 self.building -= 1
+                # No replay uses the kept items now: each is applied or marked lost, and the next build reads them all.
+                self.keep = self.building > 0 or self._replay_due()
                 if answers_failed:
                     # Not answered: the retry rebuilds for these failures without a wait.
                     self.failed_apply, self.failed_rebuild_at = True, None
-                    self.lock.notify_all()
+                self.lock.notify_all()
             raise
         with self.lock:
             self.building -= 1
             if answers_failed:
                 self.failed_rebuild_at = time.monotonic()
-            self.handed = (payload, points, lost_count)
+            self.handed = (payload, points, lost_count, self.next_seq)
             self.lock.notify_all()
             deadline = time.monotonic() + (wait if wait is not None else 1e9)
             while self.publishes == publishes and not self.stopping:

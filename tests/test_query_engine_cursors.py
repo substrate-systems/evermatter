@@ -9,6 +9,7 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
+from evermatter import page_ids, record_currency
 from evermatter.collection_store import typed_storage
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import cursors, route, runtime, validation
@@ -40,7 +41,13 @@ def query(declaration, **request):
 
 def page(store, intent):
     with runtime.read_session(store.root, store.handle.path) as session:
-        return cursors.execute_page(session, intent, as_of=AS_OF)
+        result = cursors.execute_page(session, intent, as_of=AS_OF)
+    # These tests pin cursor semantics; a row's age and id change with every write and have their own tests.
+    for row in result["rows"]:
+        for slot in (record_currency.CHANGED, record_currency.BASIS, record_currency.DATE_PASSED,
+                     *page_ids.ROW_ID_SLOTS):
+            row.pop(slot, None)
+    return result
 
 
 def after(intent, first):
@@ -137,7 +144,7 @@ def test_relative_date_page_keeps_frozen_time_after_the_clock_advances(store, mo
     monkeypatch.setattr(cursors, "dt", clock)
     with runtime.read_session(store.root, store.handle.path) as session:
         second = cursors.execute_page(session, after(intent, first))
-    assert second["rows"] == [{"title": "Second"}]
+    assert [row["title"] for row in second["rows"]] == ["Second"]
     assert second["as_of"] == first["as_of"] and not second["has_more"]
 
 

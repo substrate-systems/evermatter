@@ -1,0 +1,398 @@
+"""A save that landed closes its kept row later, when its landing could not close it in time.
+
+The landing gives that settlement a short bound. Past it the row stayed open: its sender heard of a failed save that
+is saved, and a redeem of the row wrote it a second time. The completed claim of the landed call proves the landing
+(OpenSpec keep-every-write-attempt, decision 15).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import pickle
+import sqlite3
+import tempfile
+import threading
+from collections.abc import Callable, Mapping
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_write_intake import _command, _Hold, _send
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_intake_files import _kept_row, _pinned_files
+from test_write_intake_files import (
+    ready_intake as ready_intake,  # noqa: F401 - the fixture, by name
+)
+
+from evermatter import (
+    agent_refusal,
+    cli_ops,
+    client_artifacts,
+    write_intake,
+    write_intake_redeem,
+    write_intake_sweep,
+    write_intake_unknown,
+    writer_lease,
+)
+from evermatter import write_intake_kept as kept
+from evermatter.cli_ops import OpError
+from evermatter.governance.principal import local_owner_principal, request_scope
+
+PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+LINE = "A second check of the cohort runs at noon."
+#: Two saves of the line. An observation is added again each time it is sent, and an edit reaches the dispatcher in
+#: another shape than the one it was sent in.
+SAVES = {
+    "observation": ("observe_memory", {"path": PAGE, "operation": "add", "category": "fact", "content": LINE}),
+    "edit": ("edit_memory", {"path": PAGE, "why": "Add the noon check.", "operation": {
+        "kind": "edit_section", "heading": "Where it applies", "new_string": f"\n{LINE}\n"}}),
+}
+
+
+@pytest.fixture(autouse=True)
+def _refuse_when_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A busy save is refused with its input kept, never queued."""
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "0")
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0")
+
+
+def _row(vault: Path) -> dict:
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.row_factory = sqlite3.Row
+        (row,) = conn.execute("SELECT * FROM intake WHERE kept_custody = 1").fetchall()
+    return dict(row)
+
+
+def _refused(vault: Path, holder: writer_lease.LeaseManager, save: str = "observation", **send) -> str:
+    """Send the save while another save holds the vault; return the reference of the row that keeps it."""
+    command, sent = SAVES[save]
+    with _Hold(holder, vault), pytest.raises(OpError) as refused:
+        _send(_command(command), vault, sent, **send)
+    assert refused.value.code == "MUTATION_BUSY"
+    return refused.value.kept["ref"]
+
+
+@contextmanager
+def _settles_too_slowly(monkeypatch: pytest.MonkeyPatch):
+    """The write that settles a landed save's kept row runs out of its bound."""
+    @contextmanager
+    def too_slow(*_args, **_kwargs):
+        raise TimeoutError
+        yield  # pragma: no cover - makes this a context manager
+
+    with monkeypatch.context() as patch:
+        patch.setattr(kept, "_transaction", too_slow)
+        yield
+
+
+def _landed_without_settling(vault: Path, monkeypatch: pytest.MonkeyPatch, save: str = "observation", **send) -> None:
+    """Send the save again: it lands, and the write that settles its kept row runs out of its bound."""
+    command, sent = SAVES[save]
+    with _settles_too_slowly(monkeypatch):
+        _send(_command(command), vault, sent, **send)
+    assert _times_written(vault) == 1
+    assert _row(vault)["state"] == kept.KEPT
+
+
+def _resend_as(vault: Path, around: Callable[[Callable[[], Any]], Any]) -> None:
+    """Send the observation again, with its leaf run inside `around`."""
+    name, sent = SAVES["observation"]
+    command = _command(name)
+    _send(replace(command, leaf=lambda *args, **kwargs: around(lambda: command.leaf(*args, **kwargs))), vault, sent)
+
+
+def _redeem(vault: Path, ref: str, overrides: Mapping[str, Any] | None = None) -> dict:
+    with request_scope(local_owner_principal(surface="mcp")):
+        return write_intake_redeem.redeem(vault, ref, overrides or {})
+
+
+def _times_written(vault: Path) -> int:
+    return (vault / PAGE).read_text(encoding="utf-8").count(LINE)
+
+
+@pytest.mark.parametrize("save", SAVES)
+def test_the_sweep_closes_a_kept_save_whose_resend_landed_and_could_not_settle_it(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, save: str,
+) -> None:
+    """Defect: nothing ever settled the row, so each later reply named a failed save that is saved."""
+    writer, holder = managers
+    ref = _refused(vault, holder, save)
+    assert write_intake_sweep.sweep(vault, writer) == 0  # nothing has landed yet
+    _landed_without_settling(vault, monkeypatch, save)
+
+    assert write_intake_sweep.sweep(vault, writer) == 1
+
+    row = _row(vault)
+    assert (row["state"], row["arguments"], row["error_code"]) == (write_intake.APPLIED, None, None)
+    with request_scope(local_owner_principal(surface="mcp")):
+        assert write_intake.read(vault, ref)["queued_write"]["status"] == write_intake.COMMITTED
+        assert "unsettled_writes" not in write_intake.with_unsettled_writes(vault, {"user_summary": "Updated."})
+    assert write_intake_sweep.sweep(vault, writer) == 0
+
+
+@pytest.mark.parametrize("save", SAVES)
+def test_a_redeem_of_a_kept_save_whose_resend_landed_writes_nothing(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, save: str,
+) -> None:
+    """Defect: before any sweep, the redeem added the observation a second time, or said that the page had changed."""
+    _writer, holder = managers
+    ref = _refused(vault, holder, save)
+    _landed_without_settling(vault, monkeypatch, save)
+
+    reply = _redeem(vault, ref)
+
+    assert (reply["outcome"], reply["mutated"]) == ("already_applied", False)
+    assert _times_written(vault) == 1
+    assert _row(vault)["state"] == write_intake.APPLIED
+
+
+def test_a_redeem_that_cannot_check_for_a_landing_sends_nothing_and_keeps_the_save(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _writer, holder = managers
+    ref = _refused(vault, holder)
+    _landed_without_settling(vault, monkeypatch)
+
+    def unreadable(*_args, **_kwargs):
+        raise TimeoutError("the landed calls could not be checked in time")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(writer_lease.IdempotencyStore, "standings", unreadable)
+        with pytest.raises(OpError) as refused:
+            _redeem(vault, ref)
+
+    assert (refused.value.code, refused.value.details["status"]) == ("MUTATION_BUSY", "retryable")
+    assert _times_written(vault) == 1
+    assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
+    assert _redeem(vault, ref)["outcome"] == "already_applied"
+
+
+@pytest.mark.parametrize("send", [{"scope": "principal:session-b"}, {"scope": None}])
+def test_a_kept_save_stays_open_without_the_claim_of_its_own_call(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, send: dict,
+) -> None:
+    """Another caller's identical save, or one that took no claim, proves nothing about the caller's own call."""
+    writer, holder = managers
+    _refused(vault, holder)
+    _landed_without_settling(vault, monkeypatch, **send)
+
+    assert write_intake_sweep.sweep(vault, writer) == 0
+
+    assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
+
+
+def test_a_save_refused_again_after_an_identical_one_landed_stays_open(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The person may add the same observation again later. An earlier landing never closes that later refusal."""
+    writer, holder = managers
+    ref = _refused(vault, holder)
+    _landed_without_settling(vault, monkeypatch)
+    landed_at = writer.idempotency.clock()
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET updated_at = ?", (landed_at + 1,))  # the later refusal of the same call
+
+    assert write_intake_sweep.sweep(vault, writer) == 0
+
+    assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
+    assert _redeem(vault, ref)["redeemed"]["state"] == write_intake.APPLIED
+    assert _times_written(vault) == 2
+
+
+@pytest.mark.parametrize("then", ["sweep", "redeem"])
+def test_a_landing_whose_reply_was_lost_closes_its_kept_row(vault: Path, managers, then: str) -> None:
+    """Defect: the claim of a save that committed and lost its reply counted as no landing, so the row stayed open
+    and a redeem wrote the save a second time."""
+    writer, holder = managers
+    ref = _refused(vault, holder)
+
+    def lose_the_reply(save: Callable[[], Any]) -> None:
+        save()
+        raise RuntimeError("the reply was lost after the commit")
+
+    with pytest.raises(OpError) as lost:
+        _resend_as(vault, lose_the_reply)
+    assert (lost.value.details["committed"], _row(vault)["state"]) == (True, kept.KEPT)
+
+    if then == "sweep":
+        assert write_intake_sweep.sweep(vault, writer) == 1
+    else:
+        assert _redeem(vault, ref)["outcome"] == "already_applied"
+
+    assert (_row(vault)["state"], _row(vault)["arguments"]) == (write_intake.APPLIED, None)
+    assert _times_written(vault) == 1
+
+
+def test_a_redeem_while_the_resend_still_runs_writes_nothing(vault: Path, managers) -> None:
+    """Defect: the redeem waited for the running resend and then wrote the save a second time."""
+    writer, holder = managers
+    ref = _refused(vault, holder)
+    writer._mutation_timeout_seconds = 20.0  # noqa: SLF001 - an ordinary wait for the vault
+    inside, go = threading.Event(), threading.Event()
+
+    def wait_first(save: Callable[[], Any]) -> Any:
+        inside.set()
+        assert go.wait(30)
+        return save()
+
+    resend = threading.Thread(target=_resend_as, args=(vault, wait_first))
+    resend.start()
+    try:
+        assert inside.wait(30)
+        threading.Timer(1.5, go.set).start()  # a redeem that waits for the vault ends too
+        with pytest.raises(OpError) as refused:
+            _redeem(vault, ref)
+    finally:
+        go.set()
+        resend.join(60)
+
+    assert (refused.value.code, refused.value.details["status"]) == ("MUTATION_BUSY", "retryable")
+    assert _redeem(vault, ref)["outcome"] == "already_applied"
+    assert _times_written(vault) == 1
+
+
+@pytest.mark.parametrize("stands", ["unknown", "partial"])
+def test_a_redeem_after_a_resend_that_may_have_landed_writes_nothing(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, stands: str,
+) -> None:
+    """A claim that proves neither a whole landing nor none closes nothing and lets no redeem write.
+
+    Defect: the reply said "may have landed" and then "Nothing was saved.", and advised a dismissal, which not every
+    memory takes, where the same call sent again closes the row."""
+    writer, holder = managers
+    ref = _refused(vault, holder)
+    _landed_without_settling(vault, monkeypatch)
+    with sqlite3.connect(writer.idempotency.path) as conn:
+        ((key, stored),) = conn.execute("SELECT key, result FROM mutations WHERE state = 'completed'").fetchall()
+        terminal = pickle.loads(stored)  # noqa: S301 - this test's own claim
+        terminal["leaf_result"]["unapplied"] = {"count": 1, "positions": [0]}
+        result = writer_lease._OUTCOME_UNKNOWN_PAYLOAD if stands == "unknown" else pickle.dumps(terminal)  # noqa: SLF001
+        conn.execute("UPDATE mutations SET result = ? WHERE key = ?", (result, key))
+    assert writer.idempotency.dead_redeem_claim(key, None)[0] == stands
+
+    assert write_intake_sweep.sweep(vault, writer) == 0
+    with pytest.raises(OpError) as refused:
+        _redeem(vault, ref)
+
+    assert (refused.value.code, refused.value.details["committed"]) == ("KEPT_SAVE_NEEDS_OWNER", False)
+    assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
+    assert _times_written(vault) == 1
+    said = agent_refusal.reply(
+        cli_ops.public_refusal(refused.value), refused.value, command="triage_memory", called={"ref": ref},
+        parameters=(), write=True, full=False, envelope={})["error"]["message"]
+    assert "This redeem wrote nothing." in said and "Nothing was saved" not in said, said
+    # The rest of a save that landed in part is another call.
+    assert ("send the same call again, unchanged" in said) == (stands == "unknown"), said
+    assert ("send only what is missing" in said) == (stands == "partial"), said
+
+
+def test_a_redeem_of_a_replaced_save_whose_own_call_landed_since_writes_nothing(vault: Path, managers) -> None:
+    """Defect: a later save had replaced the row, so its own call's landing did not close it and the redeem of the
+    old reference wrote the observation a second time."""
+    _writer, holder = managers
+    ref = _refused(vault, holder)
+    command, sent = SAVES["observation"]
+    _send(_command(command), vault, {**sent, "content": "The cohort grew."})
+    assert _row(vault)["superseded_at"] is not None
+    _send(_command(command), vault, sent)
+    assert (_row(vault)["state"], _times_written(vault)) == (kept.KEPT, 1)
+
+    reply = _redeem(vault, ref)
+
+    assert (reply["outcome"], reply["mutated"], _times_written(vault)) == ("already_applied", False, 1)
+    assert (_row(vault)["state"], _row(vault)["arguments"]) == (write_intake.APPLIED, None)
+
+
+@pytest.mark.usefixtures("ready_intake")
+@pytest.mark.parametrize("name", [{}, {"file_name": "card.png"}], ids=["its-name-is-free", "its-name-is-taken"])
+def test_a_kept_file_stays_until_its_own_bytes_land(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, name: dict[str, str],
+) -> None:
+    """Defect: the same link served other bytes to the resend. The claim names the link, not the bytes, so the sweep
+    closed the row and removed the only copy of the first file."""
+    writer, holder = managers
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    first, second = (b"\x89PNG\r\n\x1a\n" + page * 64 for page in (b"first page ", b"another page "))
+    served = [first]
+
+    def fetch(file: Mapping[str, Any], budget: Any, **_options: Any) -> client_artifacts.StagedArtifact:
+        handle, staged_as = tempfile.mkstemp(suffix=".png")
+        with os.fdopen(handle, "wb") as staged:
+            staged.write(served[0])
+        budget.consume(len(served[0]))
+        sha256 = hashlib.sha256(served[0]).hexdigest()
+        return client_artifacts.StagedArtifact(str(file["file_id"]), Path(staged_as), len(served[0]), sha256, "image/png",
+                                               name.get("file_name") or f"{sha256[:12]}.png")
+
+    def stored(data: bytes) -> bool:
+        return any(path.read_bytes() == data for path in vault.rglob("*.png"))
+
+    monkeypatch.setattr(client_artifacts, "stage_direct_artifact", fetch)
+    owner = local_owner_principal(surface="mcp")
+    sent = {"scope": "Clinic", "category": "Appointments", "files": [
+        {"file_id": "att-1", "download_url": "https://files.example/latest/card.png", **name}]}
+    with _Hold(holder, vault), pytest.raises(OpError) as busy:
+        _send(_command("preserve_artifacts"), vault, sent, principal=owner)
+    ref = busy.value.kept["ref"]
+    served[0] = second
+    with _settles_too_slowly(monkeypatch):
+        _send(_command("preserve_artifacts"), vault, sent, principal=owner)
+    assert (stored(first), stored(second)) == (False, True)
+
+    write_intake_sweep.sweep(vault, writer)
+
+    assert (_kept_row(vault, ref)["state"], len(_pinned_files(vault))) == (kept.KEPT, 1)
+    if name:  # the other bytes hold the name, so the redeem stores nothing
+        with pytest.raises(OpError):
+            _redeem(vault, ref)
+        # The row waits for the owner's settlement with its file.
+        assert (stored(first), len(_pinned_files(vault))) == (False, 1)
+        assert _kept_row(vault, ref)["state"] == write_intake.FAILED
+    else:
+        assert _redeem(vault, ref)["redeemed"]["state"] == write_intake.APPLIED
+        assert (stored(first), _pinned_files(vault)) == (True, [])
+
+
+def test_a_claim_read_past_its_bound_does_not_stop_the_other_sweep_steps(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: one slow read of the claims ended the pass, so every later step waited while the row was open."""
+    writer, holder = managers
+    _refused(vault, holder)
+    ran: list[str] = []
+    for step in ("sweep_claims", "sweep_unclassified"):
+        monkeypatch.setattr(write_intake_unknown, step, lambda *_args, _step=step: ran.append(_step) or 0)
+
+    def unreadable(*_args, **_kwargs):
+        raise TimeoutError("the landed saves could not be checked in time")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "landed", unreadable)
+
+    write_intake_sweep.sweep(vault, writer)
+
+    assert ran == ["sweep_claims", "sweep_unclassified"]
+
+
+@pytest.mark.parametrize("closed", ["by-the-redeem", "by-the-landing"])
+def test_a_correction_of_a_save_that_landed_says_that_it_was_not_saved(
+    vault: Path, managers, monkeypatch: pytest.MonkeyPatch, closed: str,
+) -> None:
+    """Defect: the reply said "Already saved" and dropped the correction."""
+    _writer, holder = managers
+    ref = _refused(vault, holder)
+    if closed == "by-the-redeem":
+        _landed_without_settling(vault, monkeypatch)
+    else:
+        _send(_command("observe_memory"), vault, SAVES["observation"][1])
+    assert _row(vault)["state"] == (kept.KEPT if closed == "by-the-redeem" else write_intake.APPLIED)
+
+    reply = _redeem(vault, ref, {"content": "A second check of the cohort runs at one."})
+
+    assert (reply["outcome"], reply["mutated"]) == ("already_applied", False)
+    assert reply["user_summary"].startswith("This correction was not saved")
+    assert "new save" in reply["next_step"]
+    assert "correction" not in str(_redeem(vault, ref))
+    assert "runs at one." not in (vault / PAGE).read_text(encoding="utf-8")

@@ -56,7 +56,9 @@ TIMELINE_SCHEMA_VERSION = 22
 ID_CLAIMS_SCHEMA_VERSION = 23
 #: The schema that adds the dated-row index; its number lives only here, like the two above.
 DATE_INDEX_SCHEMA_VERSION = 24
-SCHEMA_VERSION = DATE_INDEX_SCHEMA_VERSION
+#: The schema that adds each plan row's commitment, owner and deferral to that index; its number lives only here too.
+FOLLOW_UP_INDEX_SCHEMA_VERSION = 25
+SCHEMA_VERSION = FOLLOW_UP_INDEX_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
@@ -64,6 +66,12 @@ VAULT_STORE_SCHEMA_VERSION = 15
 #: A migration that changes such a table keeps it readable at the earlier schema, or raises this to its own
 #: version; a store below this then refuses page reads, and so the start, until its writer migrates it.
 VAULT_STORE_READ_SCHEMA_VERSION = 16
+#: The oldest schema that the owner's reconcile preview reads on the local store before its writer migrates it.
+#: It reads ``store_meta``, the ``txns`` chain, ``collections.collection_id``, ``items`` (``collection_id``,
+#: ``item_key``, ``row_version``, ``payload_hash``) and ``held_candidates`` (``held_id``, ``diagnostics_json``);
+#: schema 1 has them all, and schema 19 kept ``items`` as a view with the same columns. A migration that changes
+#: one of them raises this to its own version.
+OWNER_PREVIEW_SCHEMA_VERSION = 1
 #: The first schema that the vault state manifest guards with an ID. Every release since the
 #: manifest's optional IDs (0.114.0) treats an unknown ID the same way, so an ID for schema 11
 #: would refuse 0.119.0 and 0.120.0, which read it; the launcher's schema check covers 11.
@@ -1550,6 +1558,23 @@ def _add_item_dates(conn: sqlite3.Connection) -> None:
     from . import date_index
 
     date_index.seed_missing(conn)
+
+
+def _add_follow_up_columns(conn: sqlite3.Connection) -> None:
+    """Add each plan row's commitment value, owner value and deferral to ``item_dates``, and warm every plan.
+
+    The agenda's agreed follow-ups part reads them; no index is added, because its statements walk the open rows
+    of each plan through ``item_dates_by_status``. ``ALTER TABLE`` cannot add the pair ``CHECK`` that the date
+    columns carry, so the index writer sets ``deferred`` and ``deferred_kind`` together. Every plan warms, so the
+    serving backfill fills the new columns from its rows; a Records row gains no value, so Records keep their state.
+    """
+    conn.execute("ALTER TABLE item_dates ADD COLUMN commitment TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN follow_owner TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN deferred TEXT")
+    conn.execute("ALTER TABLE item_dates ADD COLUMN deferred_kind TEXT CHECK(deferred_kind IN ('date','datetime'))")
+    from . import date_index
+
+    date_index.warm_plans(conn)
 
 
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:

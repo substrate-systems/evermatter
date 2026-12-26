@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from evermatter import cli_ops
+from evermatter import cli_ops, command_surface
 from evermatter import vault as vault_module
 from evermatter.commands import Param
 
@@ -187,10 +187,10 @@ def test_leaf_contract_code_prefers_semantic_chain_over_leaf_prefix() -> None:
         raise ValueError(f"{cause.code}: {cause.reason}") from cause
     except ValueError as rewrapped:
         assert str(rewrapped) == "SEMANTIC_CONTRACT_VIOLATION: page has no semantic unit"
-        assert cli_ops.leaf_contract_code(rewrapped) == "missing_semantic_unit"
+        assert cli_ops.leaf_contract_code(rewrapped) == "MISSING_SEMANTIC_UNIT"
         # Parity with the client-facing envelope: the journal must not
         # diverge from what error_dict actually answers for the same error.
-        assert cli_ops.error_dict(rewrapped)["code"] == "missing_semantic_unit"
+        assert cli_ops.error_dict(rewrapped)["code"] == "MISSING_SEMANTIC_UNIT"
 
 
 def test_leaf_contract_code_semantic_chain_outranks_public_dict_and_own_code() -> None:
@@ -317,6 +317,19 @@ def test_coerce_blob_guard_rejects_base64() -> None:
     with pytest.raises(ValueError) as exc:
         cli_ops.coerce(params, {"content": blob}, guarded_fields=("content",), tool="add")
     assert "BINARY_BLOB_REJECTED" in str(exc.value)
+
+
+def test_cli_category_accepts_a_list_and_keeps_json_scalars_as_labels() -> None:
+    def observe(category: str | list[str] | None = None):
+        pass
+
+    params = command_surface.derive_params(observe, skip=0)
+    for value, expected in (("true", "true"), ("42", "42"), ('["risk","finding"]', ["risk", "finding"])):
+        assert cli_ops.coerce(params, {"category": value}, cli=True) == {"category": expected}
+    for encoded in ('"risk"', '["risk","finding"]'):
+        assert cli_ops.coerce(params, {"category": encoded}) == {"category": json.loads(encoded)}
+    with pytest.raises(cli_ops.OpError, match="BAD_TYPE"):
+        cli_ops.coerce(params, {"category": '["risk",42]'}, cli=True)
 
 
 def test_coerce_json_passthrough_for_union() -> None:

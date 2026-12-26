@@ -61,6 +61,10 @@ class UnitRow:
     check_by_day: str | None
     check_by_json: str | None
     tags_canonical_json: str | None
+    #: Every authored category as a (raw, authored canonical key) pair, primary first.
+    categories: tuple[tuple[str, str], ...] = ()
+    #: Categories 2 and later in `category`'s registry-independent domain: the `unit_categories` rows.
+    extra_categories: tuple[str, ...] = ()
 
     @property
     def tags_json(self) -> str:
@@ -107,6 +111,10 @@ def build(
             context=unit.context,
             metadata=dict(unit.metadata), verdict=verdict, check_by_day=check_by_day,
             check_by_json=check_by_json, tags_canonical_json=tags_canonical_json,
+            categories=unit.categories,
+            extra_categories=tuple(
+                semantic_language_registry.normalize_label(raw) for raw, _key in unit.categories[1:]
+            ),
         ))
     return tuple(rows)
 

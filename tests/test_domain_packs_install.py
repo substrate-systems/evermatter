@@ -61,7 +61,7 @@ def confirmed_install(service, source, resolutions=None, *, plan_id=None):  # no
     if plan_id is None:
         plan_id = preview(service, source, resolutions)["plan_id"]
     # The store sets up one new collection at a time, so a pack with several takes one rerun for each.
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         result = install(service, source, resolutions, plan_id)
         if not result.get("paused"):

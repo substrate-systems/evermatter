@@ -207,6 +207,30 @@ def test_the_capture_policy_comes_first(
     assert context.index("Capture is explicit-only.") < context.index("Depot Ledger")
 
 
+@pytest.mark.parametrize("pasted", ["", "log line\n" * 8000], ids=["short", "over-64KiB"])
+def test_a_checkpoint_binding_keeps_the_session_context_the_prompt_hook_serves(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, pasted: str
+) -> None:
+    """Installing the checkpoint binding replaces the prompt hook's entry; it must not drop the map or the policy,
+    also when the person pastes a long log into the prompt."""
+    _serve(monkeypatch, _packet(capture_policy={"say": "Capture is explicit-only."}))
+    event = {
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": SUBJECT + "\n" + pasted,
+        "prompt_id": "prompt-one",
+        "session_id": SESSION,
+        "cwd": str(Path.home()),
+    }
+    monkeypatch.setattr(hook.sys, "stdin", io.StringIO(json.dumps(event)))
+    argv = ["--client", "claude", "--hook-home", str(tmp_path / "hook-home"), "--activation-mode", "mcp"]
+    assert hook.main([*argv, "--refresh-event", "UserPromptSubmit"]) == 0
+
+    context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+
+    assert "Capture is explicit-only." in context
+    assert "Depot Ledger" in context
+
+
 def _state_files(tmp_path: Path) -> list[str]:
     token = hook.activation_token_path(tmp_path / "hook-home", "claude", SESSION)
     return sorted(path.name for path in token.parent.glob(f"{token.stem}.*")) if token.parent.is_dir() else []
@@ -794,7 +818,7 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     # A lower cap stands in for a vault whose real listing is longer than the hook's own skills bound; the agenda
     # stays shown while the skills give way, so the skills must not refill the room it takes.
     monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
-    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room: "- agenda: " + "x" * 890)
+    monkeypatch.setattr(hook, "_format_agenda_block", lambda block, room, follow_up_chars=0: "- agenda: " + "x" * 890)
 
     started = _session_start(monkeypatch, capsys)
     prompt_context = _prompt(monkeypatch, capsys)
@@ -805,6 +829,52 @@ def test_a_long_skills_list_keeps_the_goals_in_view_within_the_client_cap(
     assert started.index("Depot Ledger") < started.index("skill-000")
     assert started.rstrip().endswith(hook._CONTEXT_CUT_LINE)
     assert "- agenda: " in started
+
+
+def test_every_skill_is_named_when_the_context_has_no_room_for_their_descriptions(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first description took the room, so an agent learned of one skill and never of the others."""
+    names = [f"tide-method-{at}" for at in range(9)]
+    skills = {"state": "ready", "items": [
+        *({"name": name, "summary": "Read the gauges in a fixed order. " * 6, "ref": f"skills/{name}.md"} for name in names),
+        {"name": "Gauge readings", "kind": "collection", "summary": "One row for each reading.", "ref": "gauges.md"},
+    ]}
+    _serve(monkeypatch, _packet(skills=skills))
+    whole = _session_start(monkeypatch, capsys)
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", len(whole) - 1500)
+
+    context = _session_start(monkeypatch, capsys, source="clear")
+
+    line = next(line for line in context.splitlines() if line.startswith("- skills, by name: "))
+    assert all(name in line for name in names) and "Gauge readings" not in line
+    assert f"- skill {names[0]}: " in context, "a description that fits still comes"
+    assert len(context) <= hook.HOOK_CONTEXT_MAX_CHARS and hook._CONTEXT_CUT_LINE in context
+
+
+def test_the_skill_names_are_bounded_and_say_how_many_are_left_out() -> None:
+    block = {"state": "ready", "items": [{"name": f"tide-method-{at:03d}"} for at in range(100)], "names": {"skill": ["the-last"]}}
+    line = hook._skill_names_only(block).splitlines()[-1]
+    assert len(line) < hook._SKILLS_NAMES_FLOOR + 100
+    assert f"and {101 - line.count('tide-method-')} more" in line
+    assert hook._skill_names_only({"state": "unchanged", "items": []}) == ""
+
+
+def test_codex_context_fits_its_cap_in_bytes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Codex counts bytes: a context that fits in characters, or one with new vocabulary added, was cut in its middle."""
+    skills = {"state": "ready", "items": [
+        {"name": f"skill-{at:03d}", "summary": "倉庫の長い説明。" * 12, "ref": f"exomem://skill/{at}"} for at in range(120)]}
+    delta = {"entries": [{"registry": "entity", "key": "vault.depots", "description": "倉庫の場所。" * 20}]}
+    _serve(monkeypatch, _packet(skills=skills, vocabulary_delta=delta))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 4500)
+    monkeypatch.setenv("EVERMATTER_HOOK_CLIENT", "codex")
+
+    context = _session_start(monkeypatch, capsys)
+
+    assert len(context.encode()) <= 4500
+    assert "skill-000" in context and hook._CONTEXT_CUT_LINE in context and "vault.depots" in context
 
 
 def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(
@@ -824,3 +894,36 @@ def test_blocks_that_alone_pass_the_cap_give_way_before_the_goals(
     assert "Every schedule works offline." in context
     assert hook._CONTEXT_CUT_LINE in context
     assert context.endswith(hook._mcp_activation_context())
+
+
+# --- the vocabulary delta counts against the client's cap ------------------------------------------------
+
+
+def test_a_vocabulary_delta_stays_within_the_client_cap(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The delta renders after the block is fitted, so a block that fills the cap pushed the whole context over it."""
+    skills = {
+        "state": "ready",
+        "items": [
+            {"name": f"skill-{at:03d}", "summary": "Does one long described thing. " * 6, "ref": f"exomem://skill/{at}"}
+            for at in range(120)
+        ],
+    }
+    delta = {"entries": [{"registry": "relations", "key": "vault.hosts", "label": "Hosts",
+                          "description": "A venue hosts an event.", "parent": "relates_to"}], "more": 3}
+    _serve(monkeypatch, _packet(skills=skills, vocabulary_delta=delta))
+    monkeypatch.setattr(hook, "HOOK_CONTEXT_MAX_CHARS", 3000)
+
+    started = _session_start(monkeypatch, capsys)
+
+    assert "vault.hosts" in started, "the delta is delivered whole"
+    assert len(started) <= hook.HOOK_CONTEXT_MAX_CHARS
+
+
+def test_the_hooks_door_budget_is_the_services() -> None:
+    """The hook never imports the package, so its copy of the door budget is the one thing that can drift."""
+    from evermatter import request_budget
+
+    assert hook.ACTIVATION_DOOR_BUDGET_SECONDS == request_budget.ACTIVATION_DOOR_BUDGET_SECONDS
+    assert hook.SESSION_START_BUDGET_SECONDS > hook.ACTIVATION_DOOR_BUDGET_SECONDS

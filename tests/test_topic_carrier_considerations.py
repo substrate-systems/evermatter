@@ -134,6 +134,25 @@ def test_the_write_path_never_ranks_the_vault(world: Path, monkeypatch: pytest.M
         assert tcc.after_write(world, f"{INSIGHTS}/quay-0.md") is not None
 
 
+def test_the_write_path_asks_the_aggregate_guard_only_before_it_gives_a_consideration(
+    world: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In a store the guard walks every collection view, and each save paid that walk with nothing to offer."""
+    asked: list[Path] = []
+
+    def refuse(vault_root: Path, **_keywords: object) -> dict[str, Any]:
+        asked.append(Path(vault_root))
+        return {"available": False, "reason": "audience_restricted"}
+
+    _save(world, {"harbour-area": _carrier("folder", FOLDER, ["harbour"])})
+    monkeypatch.setattr(tcc.egress, "owner_only_aggregate", refuse)
+    with library_scope():
+        assert tcc.after_write(world, f"{AREA}/berth-0.md") is None
+        assert asked == []
+        assert tcc.after_write(world, f"{INSIGHTS}/quay-0.md") is None
+    assert asked == [world]
+
+
 def test_the_write_path_counts_a_folder_whole_while_skipping_entries_a_key_already_files(world: Path) -> None:
     # Pages filed by their key's own domain skip the load, yet still count toward the folder's size.
     _write(world, f"{KB}/_Schema/project-keys.yaml", "projects:\n  dock-ops: {folder: Dock Ops, category: domain, domain: harbour}\n")

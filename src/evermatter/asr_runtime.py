@@ -287,6 +287,47 @@ def cuda_runtime_child_env(
     return env
 
 
+def other_environment_child_env() -> dict[str, str]:
+    """The environment for a child that runs another Python environment, such as the diarizer sidecar.
+
+    The media child's `cuda_runtime_child_env` puts this environment's CUDA libraries first on
+    `LD_LIBRARY_PATH`, and on Windows the speech engine puts them first on `PATH` in process.
+    The other environment ships its own CUDA and cuDNN build, which a library of this one would
+    shadow. So each `PATH` and `LD_LIBRARY_PATH` entry inside this environment's package
+    directories goes, whatever library it holds; every other entry stays.
+    """
+    env = dict(os.environ)
+    owned = [_canonical(str(root)) for root in _own_package_roots()]
+    for key in ("PATH", "LD_LIBRARY_PATH"):
+        if key not in env:
+            continue
+        kept = [entry for entry in env[key].split(os.pathsep) if not _inside(entry, owned)]
+        if any(kept):
+            env[key] = os.pathsep.join(kept)
+        else:
+            del env[key]
+    return env
+
+
+def _own_package_roots() -> list[Path]:
+    """The directories that this environment installs packages into, and wherever its CUDA wheels resolve from."""
+    import sysconfig
+
+    paths = sysconfig.get_paths()
+    return [Path(paths["purelib"]), Path(paths["platlib"]), *_nvidia_roots()]
+
+
+def _canonical(path: str) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _inside(entry: str, roots: list[str]) -> bool:
+    if not entry:
+        return False  # an empty entry is the working directory, which is never this environment's own
+    path = _canonical(entry)
+    return any(path == root or path.startswith(root.rstrip(os.sep) + os.sep) for root in roots)
+
+
 def _nvidia_roots() -> list[Path]:
     """Find namespace-package roots without importing native CUDA libraries."""
     import importlib.util

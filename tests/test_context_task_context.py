@@ -39,7 +39,7 @@ from evermatter import (
     working_set_index,
     working_set_runtime,
 )
-from evermatter.governance import principal
+from evermatter.governance import artifact_census, principal
 from evermatter.vault import WikilinkResolver
 from evermatter.writer_lease import invoke_command
 
@@ -599,6 +599,8 @@ def test_incomplete_restricted_corpus_never_serves_a_prepared_prefix(vault: Path
     _withhold(vault, hidden, ceiling=0)
     _built(vault).close()
     lexstore.ensure_fresh(vault)
+    # A running service has published this. The release of a packet that names pages needs it, and no walk is left to pay.
+    artifact_census.rebuild_published(vault, eager=True)
     budget = request_budget.RequestBudget(seconds=60)
     original = runtime_resources.semantic_preparation
     prepared = []
@@ -796,6 +798,64 @@ def test_a_deadline_during_projection_serves_the_leads_already_projected(
     assert [item["source_ref"] for item in task["candidates"]] == projected
     assert task["state"] == "partial"
     assert {"role": "task_context", "reason": "budget"} in task["missing"]
+    assert not packet.get("abstained") and packet["map"]
+
+
+@pytest.mark.parametrize("earlier_leads", [0, 1])
+def test_a_candidate_store_wait_keeps_time_for_the_completion_guard(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, earlier_leads: int,
+) -> None:
+    """A slow store wait must spend neither the guard's time nor an earlier lead."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
+    turn = "Inspect the optical alignment before the workshop"
+    for number in range(2):
+        _page(vault, f"alignment-visit-{number}", body=f"{turn}.\n")
+    _built(vault).close()
+    lexstore.ensure_fresh(vault)
+
+    clock = _clock_at(monkeypatch)
+    monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    project = context_task.project_source
+    projected: list[str] = []
+
+    class HeldStoreLock:
+        def acquire(self, *, timeout: float) -> bool:
+            clock[0] += timeout
+            return False
+
+        def __enter__(self) -> None:
+            clock[0] += 9.0
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    def project_with_store_wait(root, source_ref, caller, **kwargs):
+        if kwargs.get("expected_hash") is not None:
+            return project(root, source_ref, caller, **kwargs)
+        if len(projected) == earlier_leads:
+            with request_budget.store_read_lock(HeldStoreLock()):
+                return project(root, source_ref, caller, **kwargs)
+        source = project(root, source_ref, caller, **kwargs)
+        projected.append(source_ref)
+        clock[0] += 0.25
+        return source
+
+    monkeypatch.setattr(context_task, "project_source", project_with_store_wait)
+    packet, budget = _activate_within(vault, 7, turn=turn, max_chars=8000)
+    task = packet["task_context"]
+
+    assert len(projected) == earlier_leads
+    assert [item["source_ref"] for item in task["candidates"]] == projected
+    assert task["state"] == "partial"
+    assert {item["reason"] for item in task["missing"]} == {"budget"}
+    assert budget.truncated == [context_task.PROJECTION_STAGE]
+    hold = (
+        request_budget.ACTIVATION_STAGE_RESERVE_SECONDS
+        + (earlier_leads + 1) * request_budget.GUARD_LIGHT_RECHECK_SECONDS
+    )
+    assert budget.remaining() == pytest.approx(hold)
+    assert recall_summary._LIMIT_OUT_OF_TIME in packet["limits"]
     assert not packet.get("abstained") and packet["map"]
 
 
@@ -1477,7 +1537,7 @@ def test_a_manifest_cut_in_method_fit_carriers_keeps_the_skills_and_names_budget
     carriers already held still reach the judgment, the block names `budget`, and nothing warns."""
     caplog.set_level(logging.INFO)
     skill_path = "Knowledge Base/Skills/kiln-firing/SKILL.md"
-    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live")
+    entry = SimpleNamespace(path=skill_path, skill="kiln-firing", lifecycle_class="live", skill_mode=None)
     catalogue = SimpleNamespace(
         pending=lambda: (),
         skill_ids=lambda: ["skill"],
@@ -1642,20 +1702,21 @@ def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
     clock = _clock_at(monkeypatch)
 
     def discovered_after_discovery_spent_time(*args, **kwargs):
-        clock[0] += 6.7
+        clock[0] += 7.5
         return copy.deepcopy(leads), [], {}
 
     monkeypatch.setattr(working_set, "task_candidates", discovered_after_discovery_spent_time)
     monkeypatch.setattr(context_task, "time", SimpleNamespace(monotonic=lambda: clock[0]), raising=False)
     project = context_task.project_source
 
-    def one_second_projection(root, source_ref, caller, **kwargs):
+    def measured_projection(root, source_ref, caller, **kwargs):
         source = project(root, source_ref, caller, **kwargs)
         if kwargs.get("expected_hash") is None:
-            clock[0] += 1.0
+            # The next light projection fits its measured cost, even with less than a stage left after its hold.
+            clock[0] += 0.6
         return source
 
-    monkeypatch.setattr(context_task, "project_source", one_second_projection)
+    monkeypatch.setattr(context_task, "project_source", measured_projection)
     packet, _ = _activate_within(vault, 10, turn="Inspect the optical alignment", max_chars=8000)
     task = packet["task_context"]
 
@@ -1665,16 +1726,19 @@ def test_the_projection_loop_charges_the_measured_cost_of_method_backed_leads(
         assert {"role": "task_context", "reason": "budget"} in task["missing"]
 
 
-def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool):
+def _compile_one_cached_lead(
+    monkeypatch: pytest.MonkeyPatch, vault: Path, clock: list[float], declared_method: bool, cold: bool = False,
+):
     """Compile one already-projected lead with every later lane stubbed, returning the block and captured details."""
     from types import SimpleNamespace
 
     from evermatter import context_fit, context_task
 
     path = "alignment-visit-0.md"
+    # `methods=()` is a page that was read and has none. None would say that they could not be read, which is a gap.
     source = context_task.SourceProjection(
         {"path": path, "frontmatter": {}, "body": "Inspect the optical alignment.\n"},
-        "raw", "version", None, "Alignment", None,
+        "raw", "version", methods=(), title="Alignment", carrier=None,
     )
 
     def projected_by_revalidate(root, held, caller, sources):
@@ -1688,7 +1752,7 @@ def _compile_one_cached_lead(monkeypatch: pytest.MonkeyPatch, vault: Path, clock
     def declare_methods(root, caller, leads, sources, methods_by_source):
         if declared_method:
             methods_by_source["declared-method.md"] = [{"source_ref": "declared-method.md", "ref": "method"}]
-        return {}, False, False
+        return {}, False, cold
 
     remembered = {}
     remember = context_task._remember_sources
@@ -1728,6 +1792,24 @@ def test_the_revalidated_projection_cost_is_recorded_when_the_loop_hits_the_cach
 
     assert [item["source_ref"] for item in block["candidates"]] == ["alignment-visit-0.md"]
     assert remembered["projection_cost"] == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize("cold", [True, False])
+def test_a_method_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, cold: bool,
+) -> None:
+    """Without the mark the read door's shadow blames the engine for a method that only it could look up."""
+    from evermatter import read_door
+
+    marks: list[str] = []
+    token = read_door._LEFT.set(marks)
+    try:
+        block, _remembered = _compile_one_cached_lead(
+            monkeypatch, vault, _clock_at(monkeypatch), declared_method=False, cold=cold)
+    finally:
+        read_door._LEFT.reset(token)
+    assert ({"role": "task_context", "reason": "lane_failed"} in block["missing"]) is cold
+    assert (read_door.mark({"kind": read_door.COLD_LEADS}) in marks) is cold
 
 
 def test_a_declared_method_raises_the_completion_reserve_by_its_own_cost(

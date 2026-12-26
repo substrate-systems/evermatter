@@ -335,7 +335,8 @@ def test_a_source_session_refuses_invalid_source_metadata_before_receiving_bytes
 
 @pytest.mark.parametrize("restriction", ["raw", "policy"])
 def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_copy(vault, monkeypatch, restriction) -> None:
-    """A filtered custody receipt must not disclose a protected original or duplicate it on recovery."""
+    """The commit that stores an original answers its own receipt. A later one must not disclose what it may no longer
+    release, or store the original twice."""
     from evermatter import server_transfer
     from evermatter.writer_lease import reset_managers_for_tests
 
@@ -352,9 +353,10 @@ def test_a_withheld_source_commit_keeps_its_bytes_without_publishing_another_cop
     patch.write(data)
     patch.close()
 
+    first = server_transfer.commit_session(vault, session.part, session.record)
+    assert first["hash"] == digest and (vault / first["artifact_path"]).read_bytes() == data
     if restriction == "policy":
         # The original commit was allowed; its lost acknowledgement is recovered after policy changes.
-        server_transfer.commit_session(vault, session.part, session.record)
         from evermatter.governance import policy
 
         governance = vault / "Knowledge Base" / "_Governance"

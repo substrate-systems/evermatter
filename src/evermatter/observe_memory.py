@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as _field
 from pathlib import Path
 from typing import Any, Literal, assert_never, get_args
+from urllib.parse import unquote
 
 from . import (
     access,
@@ -43,7 +44,7 @@ from . import (
     vault,
     working_set_currency,
 )
-from .cli_ops import OpError, find_or_create_note_steps
+from .cli_ops import OpError, find_or_create_note_steps, target_unavailable
 from .governance import egress
 from .kbdir import managed_form
 from .mutation_timings import MutationTimings, write_timings_enabled
@@ -183,7 +184,7 @@ def observe_memory(
     *,
     path: str,
     operation: ObserveOperation = "add",
-    category: str | None = None,
+    category: str | list[str] | None = None,
     content: str | None = None,
     kind: str | None = None,
     tags: list[str] | None = None,
@@ -433,6 +434,7 @@ def observe_memory(
                 current.document,
                 existing_anchors,
                 historical_names=historical_names,
+                by_view=egress.stored_values_by_view(vault_root),
             )
             if span is not None
             else _resolved_claim(
@@ -470,7 +472,7 @@ def observe_memory(
                     "observation cannot carry a supersedes relation",
                 )
             normalized_category = (
-                _canonical_category(str(category))
+                _canonical_category(category)
                 if category is not None and str(category).strip()
                 else resolved.category
             )
@@ -636,17 +638,52 @@ def observe_memory(
             projects=page_projects,
             page_type=page_type,
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = (
+            _kept_categories(current_unit)
+            if proposal_mode == "update" and _omitted(category)
+            else _canonical_category(category)
+        )
         normalized_content = str(content).strip()
-        if "[[" in normalized_content:
-            # A link in a unit is stored as the vault stores one in a note body: `[[Title]]` becomes
-            # the page's path form. A forward reference stays as written.
-            normalized_content, link_warnings = vault.normalize_body_wikilinks(
-                normalized_content, vault_root, resolver=find.writer_resolver_snapshot(vault_root)
-            )
-        normalized_tags = _canonical_tags(tags or [])
-        normalized_context = _canonical_context(context)
         base_unit = current_unit if proposal_mode == "update" else None
+        category_edit = (
+            base_unit if base_unit is not None and selected_kind == base_unit.kind
+            and normalized_category != _authored_categories(base_unit) else None
+        )
+        if "[[" in normalized_content and (
+            category_edit is None or normalized_content != category_edit.content
+        ):
+            resolver = find.writer_resolver_snapshot(vault_root)
+            # Public reads show titles even when a legacy link uses an older spelling.
+            if (
+                category_edit is not None
+                and normalized_content
+                == vault.render_title_links(
+                    category_edit.content,
+                    vault_root,
+                    resolver=resolver,
+                    visible=vault.writer_link_visibility(vault_root),
+                ).text
+            ):
+                normalized_content = category_edit.content
+            else:
+                normalized_content, link_warnings = vault.normalize_body_wikilinks(
+                    normalized_content, vault_root, resolver=resolver,
+                )
+        reclassified = (
+            category_edit
+            if category_edit is not None and normalized_content == category_edit.content
+            else None
+        )
+        normalized_tags = (
+            tuple(reclassified.tags)
+            if reclassified is not None and tags is None
+            else _canonical_tags(tags or [])
+        )
+        normalized_context = (
+            reclassified.context
+            if reclassified is not None and context is None
+            else _canonical_context(context)
+        )
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
         )
@@ -679,12 +716,13 @@ def observe_memory(
             kind is not None
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
         )
-        if normalized_relations and not explicit_rich_kind and not store_edges:
+        if normalized_relations and not explicit_rich_kind:
             sent_metadata = _governed_names(
                 verdict=normalized_verdict, check_by=normalized_check_by,
                 as_of=normalized_as_of, until=normalized_until,
             )
-            if (sent_metadata and selected_kind in compact_kinds
+            # A store refuses a compact unit's metadata below, with or without relations.
+            if (sent_metadata and not store_edges and selected_kind in compact_kinds
                     and (base_unit is None or base_unit.form != "rich")):
                 # The call's own metadata condemns a compact unit whatever its relations do, so it
                 # is refused before the lift, as the busy reply refuses it from the arguments alone.
@@ -711,7 +749,7 @@ def observe_memory(
                     vault_root=vault_root,
                     resolver=lift_resolver,
                 )
-            if lifted_frontmatter is None:
+            if lifted_frontmatter is None and not store_edges:
                 raise ObserveMemoryError(
                     "COMPACT_RELATIONS_REQUIRE_RICH_KIND",
                     "typed unit relations require an explicit governed non-observation kind",
@@ -723,9 +761,15 @@ def observe_memory(
                     ),
                 )
             # Every relation is a provenance link to captured material, so the unit commits
-            # compact and each target lands in its page field in the same atomic write.
-            normalized_relations = ()
-        if base_unit is not None and relations is None and base_unit.relations:
+            # compact and each target lands in its page field in the same atomic write. A store
+            # keeps any other set of links as stored rows of the unit, below.
+            if lifted_frontmatter is not None:
+                normalized_relations = ()
+        if reclassified is not None and relations is None:
+            normalized_relations = tuple(
+                (edge.kind, edge.target) for edge in reclassified.relations
+            )
+        elif base_unit is not None and relations is None and base_unit.relations:
             # `relations` replaces on update, so a call that omits it removes every relation the
             # unit had. A list the caller sent, even an empty one, is its stated intent.
             dropped_relations = tuple((item.kind, item.target) for item in base_unit.relations)
@@ -1024,6 +1068,9 @@ def observe_memory(
         anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
+            if egress.caller_restricted(vault_root):
+                # Other writers keep the access tier private from this caller too.
+                raise target_unavailable()
             if (
                 stored_page is not None
                 and anchor_target is not None
@@ -1119,7 +1166,7 @@ def observe_memory(
             and relation_disposition is None and relation_review_hash is None
         )
         if previewing or relationship_noop:
-            return _result(
+            unchanged = _result(
                 operation=op,
                 path=editable.rel_path,
                 before_hash=editable.raw_hash,
@@ -1139,6 +1186,11 @@ def observe_memory(
                 suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
+            if previewing or op != "assess":
+                return unchanged
+            # Every link this call adds is already recorded. No commit wraps a write that changed
+            # nothing, so the reply states that itself and keeps the write's own record apart.
+            return _already_linked_reply(unchanged, links=len(stored_arguments))
 
         if stored_page is not None:
             from .vault_store.write import Expect
@@ -1350,6 +1402,7 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
             "id": unit_id(unit),
             "unit_ref": unit.unit_ref,
             "category": unit.category,
+            **({"categories": list(unit.resolved_categories)} if len(unit.categories) > 1 else {}),
             "text": unit.content,
             "as_of": unit.as_of,
             "supersedes": supersedes.get(unit_id(unit), []),
@@ -1359,16 +1412,40 @@ def page_units(vault_root: Path, page: dict[str, Any]) -> Any:
     ]
 
 
+def _unit_id_of_own_reference(document: Any, unit: str) -> str:
+    """Resolve a full unit reference of this note to its current unit id.
+
+    A read returns `unit_ref` using the note reference and unit anchor. Resolve its
+    fragment the same way as the anchor alone. Refuse references to another note.
+    Return other input unchanged for id or anchor lookup.
+    """
+    if not memory_refs.names_reference(unit):
+        return unit
+    parent, separator, fragment = unit.rpartition("#")
+    named = memory_refs.parse_memory_ref(parent) if separator else None
+    if named is None or not document.parent_ref:
+        return unit
+    if named != memory_refs.parse_memory_ref(document.parent_ref):
+        raise ObserveMemoryError(
+            "UNIT_NOT_FOUND",
+            f"unit {unit} belongs to another note ({parent}); "
+            "name a unit of the note you are saving to",
+        )
+    found = document.resolve_fragment(unquote(fragment)).unit
+    return unit_id(found) if found is not None and found.unit_ref else unit
+
+
 def _bind_unit_id(
     vault_root: Path, document: Any, unit: str, *, definitions_unavailable: bool = False,
+    by_anchor: bool = False,
 ) -> tuple[str, str]:
     """The unit_ref and fingerprint of the one unit `unit` names, or a refusal that says why.
 
     A principal that sees a released view is never given unit ids (`page_units`), so a unit reads
     as unknown to it, and a stale-id refusal cannot name the current id of a withheld unit.
     """
-    head, _, version = str(unit).partition(".")
     visible = not egress.caller_restricted(vault_root)
+    head, _, version = str(unit).partition(".")
     found = [
         u for u in document.units
         if visible and u.unit_ref and page_ids.part_head(u.unit_ref) == head
@@ -1382,7 +1459,9 @@ def _bind_unit_id(
             )
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
-            f"unit id {unit} names no unit of this note; read the note's units for the current ids",
+            f"unit id {unit} names no unit of this note; "
+            "send the `id` that read_page lists for the unit"
+            + (", its anchor, or its `unit_ref`" if by_anchor else ""),
         )
     if len(found) > 1:
         raise ObserveMemoryError(
@@ -1411,6 +1490,8 @@ def _bind_claim_id(
     """
     text = str(unit).strip()
     if not egress.caller_restricted(vault_root):
+        # A stable reference identifies the current claim. Edits still require the caller's version.
+        text = _unit_id_of_own_reference(document, text)
         resolution = document.resolve_fragment(text)
         if resolution.status == "ambiguous":
             raise ObserveMemoryError(
@@ -1419,7 +1500,7 @@ def _bind_claim_id(
         if resolution.unit is not None and resolution.unit.unit_ref:
             text = unit_id(resolution.unit)
     return _bind_unit_id(
-        vault_root, document, text, definitions_unavailable=definitions_unavailable
+        vault_root, document, text, definitions_unavailable=definitions_unavailable, by_anchor=True
     )
 
 
@@ -1471,8 +1552,32 @@ def _resolved_claim(
 
 def _claim_classification(unit: semantic_units.SemanticUnit) -> tuple[str | None, str]:
     kind = unit.kind if unit.form == "rich" else None
-    category = unit.category_key or _canonical_category(unit.category or "")
+    # A re-rendered claim keeps every authored category, so an assessment never drops one.
+    category = _authored_categories(unit) or _canonical_category(unit.category or "")
     return kind, category
+
+
+def _omitted(category: object) -> bool:
+    """Whether a call names no category: none passed, or a blank one."""
+    return category is None or (isinstance(category, str) and not category.strip())
+
+
+def _kept_categories(unit: semantic_units.SemanticUnit | None) -> str:
+    """The categories an update that names none keeps: the unit's whole list, in order."""
+    kept = _authored_categories(unit) if unit is not None else None
+    if not kept:
+        raise ObserveMemoryError(
+            "INVALID_OBSERVE_INPUT",
+            "this unit has no category to keep; pass `category` with the update",
+        )
+    return kept
+
+
+def _authored_categories(unit: semantic_units.SemanticUnit) -> str | None:
+    """The unit's authored categories as one rendered `category` value."""
+    if len(unit.categories) > 1:
+        return semantic_units.render_categories(unit.category_keys)
+    return unit.category_key
 
 
 def _claim_anchor_payload(
@@ -1496,15 +1601,22 @@ def _claim_anchor_edit(
 def _span_claim_target(
     body: str, span: str, document: Any, existing_anchors: set[str | None],
     *, historical_names: unit_anchors.NameReservations | None = None,
+    by_view: Callable[[list[Any]], list[Any]] | None = None,
 ) -> _ResolvedClaim:
-    """The claim an exact span names: a unit it sits in, or the list item it converts."""
+    """The claim an exact span names: a unit it sits in, or the list item it converts.
+
+    `by_view` gives the items as a restricted caller reads them, so its span
+    confirms no hidden name.
+    """
     targets = [
         target
         for target in semantic_units.claim_targets(body, document.units)
         # A rich unit's list rows are its metadata, not claims: `unit` names a rich unit.
         if target.unit is None or target.unit.form != "rich"
     ]
-    matches = [target for target in targets if span in target.item.text]
+    texts = [target.item.text for target in targets]
+    readable = texts if by_view is None else by_view(texts)
+    matches = [target for target, text in zip(targets, readable, strict=True) if span in text]
     if len(matches) > 1:
         raise ObserveMemoryError(
             "SUPERSEDE_TARGET_AMBIGUOUS",
@@ -1947,12 +2059,17 @@ def _unchanged_unit(unit: semantic_units.SemanticUnit, expected: Mapping[str, An
     """Compare parsed fields so a relationship-only edit preserves even noncanonical layout."""
     relations = tuple((relation.kind, relation.target) for relation in unit.relations)
     return (
-        unit.anchor == expected["anchor"] and unit.kind == expected["kind"]
-        and unit.category_key == expected["category"] and unit.content == expected["content"]
-        and unit.tags == expected["tags"] and unit.context == expected["context"]
+        unit.anchor == expected["anchor"]
+        and unit.kind == expected["kind"]
+        and _authored_categories(unit) == expected["category"]
+        and unit.content == expected["content"]
+        and unit.tags == expected["tags"]
+        and unit.context == expected["context"]
         and relations == expected["relations"]
-        and unit.verdict == expected["verdict"] and unit.check_by == expected["check_by"]
-        and unit.as_of == expected["as_of"] and unit.until == expected["until"]
+        and unit.verdict == expected["verdict"]
+        and unit.check_by == expected["check_by"]
+        and unit.as_of == expected["as_of"]
+        and unit.until == expected["until"]
         and _preserved_metadata(unit) == expected["preserved"]
     )
 
@@ -1975,11 +2092,20 @@ def _legacy_edit_resolution(rel_path: str) -> dict[str, Any]:
     return {"action": "use-existing-edit-owner", "path": rel_path}
 
 
-def _canonical_category(value: str) -> str:
-    try:
-        from .semantic_units import canonicalize_category
+def _canonical_category(value: object) -> str:
+    """Use the parser's list rules so each accepted category list survives a round trip."""
+    from .semantic_units import canonicalize_category, parse_categories, render_categories
 
-        return canonicalize_category(value)
+    try:
+        if isinstance(value, list | tuple):
+            if not all(isinstance(item, str) for item in value):
+                raise ValueError("category is one label or a list of labels, primary first")
+            # Each element is one label: a comma inside one would split it into two.
+            for item in value:
+                if item.strip():
+                    canonicalize_category(item)
+            value = ", ".join(item.strip() for item in value)
+        return render_categories(key for _raw, key in parse_categories(str(value)))
     except ValueError as error:
         raise ObserveMemoryError("INVALID_SEMANTIC_CATEGORY", str(error)) from error
 
@@ -2189,7 +2315,7 @@ def _require_edit_request(
     unit: str | None,
     unit_ref: str | None,
     span: str | None,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     tags: list[str] | None,
@@ -2312,7 +2438,8 @@ def _require_edit_request(
     if proposal_mode in {"add", "insert", "update"}:  # nosemgrep: ep-word-membership -- enum.
         # These are the closed required argument fields, spelled by the serving surface.
         missing = {}
-        if category is None or not str(category).strip():
+        # An update that names no category keeps the unit's own list.
+        if proposal_mode != "update" and _omitted(category):
             missing["category"] = "<category>"
         if content is None:
             missing["content"] = "<text>"
@@ -2428,7 +2555,7 @@ def refusal_before_page(
     *,
     page: Callable[[], str | None],
     operation: str,
-    category: str | None,
+    category: str | list[str] | None,
     content: str | None,
     kind: str | None,
     unit: str | None,
@@ -2508,7 +2635,7 @@ def writes_new_unit(
 
 def _canonical_arguments(
     *,
-    category: str | None,
+    category: str | list[str] | None,
     tags: list[str] | None,
     context: str | None,
     relations: list[dict[str, Any]] | None,
@@ -2523,7 +2650,7 @@ def _canonical_arguments(
     the caller. The page's verdict vocabulary, checked between the context and the dates, is left
     to the commit.
     """
-    canonical_category = _canonical_category(str(category))
+    canonical_category = _canonical_category(category)
     canonical_tags = _canonical_tags(tags or [])
     canonical_context = _canonical_context(context)
     dates = {
@@ -2613,14 +2740,16 @@ def one_line_refusal(
     return None
 
 
-def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> str | None:
+def _page_kinds_remediation(
+    vault_root: Path, rel_path: str, category: str | list[str],
+) -> str | None:
     """The rich-kind step that `observe_memory` names for this page, or None if it is unreadable."""
     try:
         editable = edit.load_editable(vault_root, rel_path)
         current = semantic_index.selected_parent_index_state(
             vault_root, editable.rel_path, source=editable.original_text
         )
-        normalized_category = _canonical_category(str(category))
+        normalized_category = _canonical_category(category)
     except (edit.EditError, ObserveMemoryError, OSError, ValueError):
         return None
     frontmatter, _body, _ = vault.parse_frontmatter(editable.original_text)
@@ -2731,7 +2860,7 @@ def _liftable_frontmatter_targets(
         # rich form is the honest answer, where the commit's closure refusal would say to drop it.
         source = source_closure.resolve_reference(
             vault_root, target, resolver=resolver, visible=visible
-        )
+        ) or source_closure.governed_page(vault_root, target, resolver=resolver, visible=visible)
         if source is None:
             return None
         lifted.append((sources_field, target))
@@ -2917,9 +3046,12 @@ def _canonical_check_by(value: str) -> str:
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
     if candidate is None:
+        message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "as_of":
+            message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
             f"INVALID_SEMANTIC_{key.upper()}",
-            f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD",
+            message,
         )
     return candidate
 
@@ -3371,7 +3503,7 @@ def _assert_round_trip(
         authored_names.update(block.name for block in blocks.names)
     common_matches = bool(
         unit.kind == kind
-        and unit.category_key == category
+        and _authored_categories(unit) == category
         and unit.content == content
         and authored_names.issubset(unit.block_names)
         and unit.anchor == anchor
@@ -3443,7 +3575,7 @@ def _suffix_read_from_text(
     """
     if (
         unit.kind != kind
-        or unit.category_key != category
+        or _authored_categories(unit) != category
         or unit.anchor != anchor
         or relation_values != relations
         or unit.tags[len(unit.tags) - len(tags) :] != tags
@@ -3521,6 +3653,23 @@ def _dropped_relations_outcome(dropped: tuple[tuple[str, str], ...], *, compact:
         f"This update drops {count} the unit had ({named}). An update replaces a unit's "
         f"relations: {restore}."
     )
+
+
+#: The fields of an unchanged link reply that the agent's next call may take.
+#: The rest are diagnostics.
+_ALREADY_LINKED_FIELDS = ("path", "mutated", "unit_ref", "unit_id", "warnings")
+
+
+def _already_linked_reply(result: dict[str, Any], *, links: int) -> dict[str, Any]:
+    """The reply to a link call whose every link the unit already holds: one outcome line first."""
+    summary = ("The link is already recorded" if links == 1 else "The links are already recorded")
+    return {
+        "user_summary": f"{summary}; nothing changed.",
+        **{key: result[key] for key in _ALREADY_LINKED_FIELDS if key in result},
+        "diagnostics": {
+            key: value for key, value in result.items() if key not in _ALREADY_LINKED_FIELDS
+        },
+    }
 
 
 def _result(

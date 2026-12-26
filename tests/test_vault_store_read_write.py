@@ -517,20 +517,6 @@ def test_the_resolver_of_a_store_mode_vault_holds_what_a_disk_walk_of_the_same_p
     assert len(resolver.full_paths) >= 2, "the vault must hold pages for this to mean anything"
 
 
-def test_a_page_in_a_vault_with_no_wrapper_folder_still_reads_from_the_store(
-    stored, writer, monkeypatch
-):
-    """A byte reader that finds the vault by a wrapper folder in the path serves the lagging
-    projection of a vault whose pages sit at the vault root."""
-    # Only the ownership rule changes for such a vault: a Markdown file below the root is a page.
-    monkeypatch.setattr(ownership, "classify", lambda rel, managed=None: ownership.Ownership.PAGE)
-    flat = "Notes/Flat.md"
-    (stored / "Notes").mkdir(exist_ok=True)
-    (stored / flat).write_bytes(b"the projection, which lags\n")
-    write.commit(writer, put(flat, EDITED))
-    assert vault_module.read_bytes_without_pinning(stored / flat, stored) == EDITED
-
-
 def test_a_page_committed_but_not_yet_projected_is_listed_among_its_folders_children(
     stored, writer
 ):

@@ -40,6 +40,7 @@ from anyio.lowlevel import RunVar
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from key_value.aio.errors import DeserializationError
 from key_value.aio.stores.filetree import FileTreeStore
 
 from .remote_oauth_storage import RemoteOAuthStorage
@@ -153,7 +154,7 @@ class SessionStoreUnavailable(RuntimeError):
     """The authoritative session store or its cipher could not be used."""
 
 
-class _UnreadableRecord(SessionStoreUnavailable):
+class UnreadableRecord(SessionStoreUnavailable):
     """One stored value cannot be read as its record: that record is bad, the store itself answered."""
 
 
@@ -657,11 +658,13 @@ class _EncryptedStorage:
                 raise TypeError("decrypted record must be an object")
             return result
         except (InvalidToken, KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
-            raise _UnreadableRecord("session record decrypt failed") from error
+            raise UnreadableRecord("session record decrypt failed") from error
 
     async def get(self, key: str, *, collection: str) -> dict[str, Any] | None:
         try:
             value = await self.raw.get(key, collection=collection)
+        except UnreadableRecord:
+            raise
         except Exception as error:
             raise self._unavailable("read", error) from error
         return None if value is None else self._decrypt(value)
@@ -787,7 +790,10 @@ class _LocalFileBackend:
         self.store = FileTreeStore(data_directory=self.directory)
 
     async def get(self, key: str, *, collection: str | None = None) -> dict[str, Any] | None:
-        return await self.store.get(key, collection=collection)
+        try:
+            return await self.store.get(key, collection=collection)
+        except DeserializationError as error:
+            raise UnreadableRecord("session record file is damaged") from error
 
     async def put(
         self,
@@ -994,6 +1000,18 @@ class SessionAuthority:
         except ValueError as error:
             raise SessionStoreUnavailable("session generation record is corrupt") from error
 
+    async def has_generation(self) -> bool:
+        """Whether this store holds a generation record for this signing key; unlike a read of it, creates none."""
+        raw = await self._storage.get(_GENERATION_KEY, collection=self.generations_collection)
+        return raw is not None
+
+    def generation_place(self) -> str:
+        """Where the generation record is, for a person who has to delete it."""
+        directory = getattr(self._storage.raw, "directory", None)
+        if directory is not None:
+            return f"the file {directory / self.generations_collection / f'{_GENERATION_KEY}.json'}"
+        return f"the key {_GENERATION_KEY!r} of the collection {self.generations_collection!r} in the shared storage"
+
     async def replace_generation(self) -> str:
         replacement = self._new_generation()
         await self._storage.put(
@@ -1065,9 +1083,9 @@ class SessionAuthority:
         try:
             family = RefreshFamilyRecord.from_dict(raw)
         except ValueError as error:
-            raise _UnreadableRecord("refresh family record is corrupt") from error
+            raise UnreadableRecord("refresh family record is corrupt") from error
         if family.family_id != family_id:
-            raise _UnreadableRecord("refresh family record does not match its authoritative storage key")
+            raise UnreadableRecord("refresh family record does not match its authoritative storage key")
         return family
 
     async def _family_is_active(self, family: RefreshFamilyRecord) -> bool:
@@ -1733,7 +1751,7 @@ class SessionAuthority:
             try:
                 raw = await self._storage.get(key, collection=self.expiring_collection)
                 entry = None if raw is None else _ExpiringEntry.from_dict(raw)
-            except (_UnreadableRecord, ValueError):
+            except (UnreadableRecord, ValueError):
                 skipped += 1
                 continue
             if entry is None:
@@ -1743,7 +1761,7 @@ class SessionAuthority:
                 continue
             try:
                 removed += await self._remove_expiring(entry)
-            except _UnreadableRecord:
+            except UnreadableRecord:
                 # A readable entry over an undecryptable record would otherwise fail every later sweep, oldest first.
                 # Not counted toward `limit`, as for a bad entry: counting it lets `limit` bad records stall the sweep.
                 skipped += 1
@@ -1755,9 +1773,9 @@ class SessionAuthority:
         try:
             record = SessionRecord.from_dict(raw)
         except ValueError as error:
-            raise _UnreadableRecord("session record is corrupt") from error
+            raise UnreadableRecord("session record is corrupt") from error
         if record.session_id != session_id:
-            raise _UnreadableRecord("session record does not match its authoritative storage key")
+            raise UnreadableRecord("session record does not match its authoritative storage key")
         return record
 
     async def _remove_expiring(self, entry: _ExpiringEntry) -> bool:

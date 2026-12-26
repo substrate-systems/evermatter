@@ -25,6 +25,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    find_corpus,
     freshness,
     lifecycle_statuses,
     memory_schema,
@@ -466,8 +467,18 @@ class SemanticWriteError(ValueError):
             compact = None
             rich = None
             remediation = definition["remediation"]
+        # Every other blocking finding names its own fix too, so that one corrected call can pass.
+        others = dict.fromkeys(
+            finding.remediation for finding in self.validation_findings
+            if finding is not primary and finding.severity == "error" and finding.remediation
+            and finding.remediation not in remediation
+        )
+        if others:
+            remediation = " ".join((remediation, "Also:", *others))
         payload: dict[str, Any] = {
-            "code": primary.code,
+            # The finding keys are the authoring contract's lowercase names, which `findings` keeps; the reply's
+            # own code takes the upper-case form that every other refusal code has.
+            "code": primary.code.upper(),
             "message": primary.detail or definition["when"],
             "remediation": remediation,
             "findings": [finding.as_dict() for finding in self.validation_findings],
@@ -700,8 +711,9 @@ def build_posthoc_corpus(
     root = Path(vault_root)
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     return corpus, language
 
@@ -1098,6 +1110,8 @@ class CreationCommit:
     # page or entity answers to (`undeclared_referents`), the 0 -> 1 step before
     # `entity_candidate`'s 1 -> 2.
     undeclared_referents: dict[str, Any] | None = None
+    # Diagnostics only: the owner's saving setting for this page's domains is below the vault-wide one.
+    capture_scope: dict[str, Any] | None = None
     # Server-internal point-lookup context. The mutation terminal consumes and
     # strips it; no response detail exposes a local vault path.
     relation_advisory_context: dict[str, Any] | None = None
@@ -1139,6 +1153,8 @@ class CreationCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.vocabulary_resolution is not None:
@@ -1275,6 +1291,7 @@ class ExistingCommit:
     entity_candidate: dict[str, Any] | None = None
     # A FIFTH kind, as in `CreationResult`: the names this write newly links with no page behind them.
     undeclared_referents: dict[str, Any] | None = None
+    capture_scope: dict[str, Any] | None = None
     relation_advisory_context: dict[str, Any] | None = None
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
@@ -1315,6 +1332,8 @@ class ExistingCommit:
             value["entity_candidate"] = self.entity_candidate
         if self.undeclared_referents is not None:
             value["undeclared_referents"] = self.undeclared_referents
+        if self.capture_scope is not None:
+            value["capture_scope"] = self.capture_scope
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.after_hash is not None:
@@ -1649,6 +1668,34 @@ def _origin_commit_guards(
         return prepared.required_guards(root, writes)
     except provenance.OriginError as error:
         raise SemanticWriteError(error.code, error.reason) from error
+
+
+class SharedFileMoved(SemanticWriteError):
+    """`STALE_SEMANTIC_WRITE` that proves only a shared file moved: the batch wrote nothing, and the page and its
+    Sources held.
+
+    The writer runs such a write again under the same request (`writer_lease._moved_planned_write`).
+    """
+
+
+def _refuse_shared_file_moved(
+    root: Path,
+    own: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    shared: tuple[vault.PathGuard | vault.DirectoryCensusGuard, ...],
+    error: vault.PathGuardError,
+) -> None:
+    """Raise `SharedFileMoved` for a refused batch when its `own` page and Sources held and a shared guard moved.
+
+    Both checks need positive evidence: a refusal with no moved guard (a full disk, a read-only
+    folder) is no race. A page or a cited Source that changed must keep its refusal, since a re-run
+    would apply the caller's change to text the caller never saw.
+    """
+    if vault.any_guard_changed(root, own) or not vault.any_guard_changed(root, shared):
+        return
+    raise SharedFileMoved(
+        "STALE_SEMANTIC_WRITE",
+        "a concurrent write updated a shared auxiliary during commit; retry the operation",
+    ) from error
 
 
 def _recheck_origin_guards(root: Path, guards: tuple[vault.PathGuard, ...]) -> None:
@@ -2315,6 +2362,10 @@ def preflight_existing(
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    if validate_only:
+        from .governance import connector_boundary
+
+        connector_boundary.require_preview_keeps_hidden_references(vault_root, path, after_source)
     with (
         _write_phase("preview" if validate_only else None),
         _write_metric("evermatter_write_preflight_ms", str(operation)),
@@ -2356,6 +2407,42 @@ def _check_unit_names(
                 DUPLICATE_SEMANTIC_ANCHOR,
                 f"more than one unit uses the name {name!r} on this page",
             )
+
+
+#: The namespace of the id a governed write gives a skill page that has none. The id is derived from the page's
+#: path and exact prior bytes, so a preview and its commit name the same id without a token carrying it.
+_SKILL_ID_NAMESPACE = uuid.UUID("6f1f5a2e-6d0c-4c55-9a43-6b8f0c1d2e7a")
+
+
+def _skill_page_source(
+    root: Path, path: str, before_source: str, after_source: str, before_hash: str, status_basis: lifecycle_statuses.Basis,
+) -> str:
+    """The page a governed write commits to a skill's Markdown: its invocation keys checked, and a stable id added
+    when the page has none, so the write and every later one are recorded in its history and can be reverted.
+
+    A skill page written before ids were given to skills, or a reference copied in by hand, gets one on its first
+    governed edit. Any other page is returned unchanged.
+    """
+    after_frontmatter = vault.parse_frontmatter(after_source)[0]
+    if vault_skills.is_skill_file(path):
+        before_frontmatter = vault.parse_frontmatter(before_source)[0]
+        refusal = vault_skills.policy_refusal(after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_KEYS", refusal)
+        refusal = vault_skills.status_refusal(status_basis, path, after_frontmatter, before_frontmatter)
+        if refusal is not None:
+            raise SemanticWriteError("INVALID_SKILL_STATUS", refusal)
+    if not vault_skills.tracked_page(root, path, after_frontmatter):
+        return after_source
+    from . import memory_refs  # deferred: memory_refs imports the writers
+
+    if memory_refs.read_identity(after_frontmatter).present:
+        return after_source
+    identity = str(uuid.uuid5(_SKILL_ID_NAMESPACE, f"{path}\0{before_hash}"))
+    try:
+        return memory_refs.add_id_to_markdown(vault_skills.with_frontmatter(after_source), identity)[0]
+    except memory_refs.ReferenceError as error:
+        raise SemanticWriteError(error.code, error.reason) from error
 
 
 def _preflight_existing(
@@ -2427,6 +2514,8 @@ def _preflight_existing(
         raise SemanticWriteError(
             page_lineage.PROTECTED_CODE, page_lineage.protected_reason(lineage_change)
         )
+    # After the lineage check, which refuses a caller's id change: this id is the server's own, for a page that has none.
+    after_source = _skill_page_source(root, path, before_source, after_source, raw_before_hash, status_basis)
     with mutation_timing_span(timings, "preflight.origin_inputs"):
         after_source = _place_origin_source(path, after_source, before_source=before_source)
         origin_inputs = _prepare_origin_inputs(root, path, after_source, before_source=before_source)
@@ -2467,8 +2556,11 @@ def _preflight_existing(
         corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
             root, registry, language
         )
+    # A store-mode commit moves the revision, so no pre-commit corpus can prime the resolver after it,
+    # and the file registry's triple names no store revision (D3).
+    registry_keyed = not find_corpus.store_serves(root)
     with mutation_timing_span(timings, "preflight.resolver_freshness"):
-        resolver_freshness_before = freshness.triple(root, "vault")
+        resolver_freshness_before = freshness.triple(root, "vault") if registry_keyed else None
     with (
         _write_metric("evermatter_write_corpus_context_ms", str(operation)),
         mutation_timing_span(timings, "preflight.corpus_context"),
@@ -2480,7 +2572,7 @@ def _preflight_existing(
             status_basis=status_basis,
             writer_preflight=True,
         )
-    resolver_freshness_after = freshness.triple(root, "vault")
+    resolver_freshness_after = freshness.triple(root, "vault") if registry_keyed else None
     resolver_freshness = (
         resolver_freshness_before if resolver_freshness_before == resolver_freshness_after else None
     )
@@ -3117,17 +3209,14 @@ def _commit_existing_locked(
     except vault.PathGuardError as error:
         _recheck_origin_guards(root, origin_guards)
         if error.code != "PATH_VARIANT_EXISTS":
+            own = (preflight.primary_guard, *source_guards)
+            shared = (*required_guards, *preflight.read_dependency_guards, *relationship_guards)
             vault.refuse_busy_if_planned_write_moved(
                 root,
-                (
-                    preflight.primary_guard,
-                    *required_guards,
-                    *origin_guards,
-                    *preflight.read_dependency_guards,
-                    *source_guards,
-                ),
+                (*own, *shared, *origin_guards),
                 (write for write in writes if write is not primary_write),
             )
+            _refuse_shared_file_moved(root, own, shared, error)
         raise
     try:
         catalog_publication.publish_markdown_batch(catalog_target)
@@ -3271,18 +3360,29 @@ def _records_routing_from_terms(
     *,
     require_visible_claims: bool = False,
 ) -> dict[str, Any] | None:
-    """Route authored terms through visible projected claims, naming the collection's capture method.
+    """Route a page by the visible collections' declarations, naming the winner's capture method.
 
     Advisory; fail open. `require_visible_claims` raises where a fault would leave the route unknown,
     for a caller that marks it (`_routing_outcome`).
     """
     from . import capture_method, collection_claims, due_state
+    from .collection_store import runtime as store_runtime
 
     try:
-        targets = due_state.routing_targets(
-            vault_root, projected=True, require_visible_claims=require_visible_claims
+        # A save that no request binds to the store, as in a file vault, still routes to the store's
+        # collections: the store's own writer decides them, under this caller's release, as a bound save's
+        # route does. The route is owed to the save, so it may open an idle store's writer.
+        targets = store_runtime.read_served(
+            vault_root,
+            lambda: due_state.routing_targets(
+                vault_root,
+                projected=True,
+                require_visible_claims=require_visible_claims,
+                page_facets=facets or {},
+            ),
+            queue=True,
         )
-        routed = collection_claims.route(terms, targets, facets=facets)
+        routed = collection_claims.route_page(terms, facets, targets)
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
         if require_visible_claims:
             raise
@@ -3321,12 +3421,15 @@ def _records_routing(
 
 
 def _routing_outcome(route: Callable[[], dict[str, Any] | None]) -> tuple[dict[str, Any] | None, bool]:
-    """A save's route and whether a fault left it unknown. A fault costs only the routing advice.
+    """A save's route and whether a fault or the allowance left it unknown. That costs only the routing advice.
 
     On the S1 arm the reply marks an unknown route `records_routing_unverified` (`write_advice`).
     """
     try:
         return route(), False
+    except write_advice.AdviceSkipped:
+        log.info("records routing advice stopped before its last collection: out of time")
+        return None, True
     except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
         log.warning("records routing advice failed (%s)", type(error).__name__)
         return None, True
@@ -3342,8 +3445,8 @@ def _records_routing_for_delivery(
 ) -> dict[str, Any] | None:
     """Suppress a routed advisory when its review family is quiet or off.
 
-    Given the written `state`, a strong route of a failure-shaped observation
-    also carries the prominence-driven `disposition` (see `records_disposition`).
+    Given the written `state`, a route that carries `matched_predicates` also
+    carries the prominence-driven `disposition` (see `records_disposition`).
     An edit (`created=False`) carries one only while the page is still unfiled.
     """
     if routing is None:
@@ -3396,16 +3499,16 @@ def _frontmatter_strings(frontmatter: Any, *names: str) -> list[str]:
 def _records_routing_facets(state: Any) -> dict[str, list[str]]:
     """The page facets `claims.match` predicates test: type, category, project, tags.
 
-    `category` is the page's own `category` plus the categories of its units,
-    so a note that records a `[failure]` unit is failure-shaped even when its
-    `type` says otherwise. `project` reads both `project` and `projects`.
+    `category` is the page's own `category` plus the categories of its units.
+    `project` reads both `project` and `projects`.
     """
     frontmatter = getattr(state, "frontmatter", None) or {}
     document = getattr(state, "document", None)
     unit_categories = [
         str(category)
         for unit in (getattr(document, "units", None) or ())
-        if (category := getattr(unit, "category", None))
+        for category in getattr(unit, "resolved_categories", ())
+        if category
     ]
     facets = {
         "type": _frontmatter_strings(frontmatter, "type"),
@@ -3578,6 +3681,18 @@ def _capture_sweep_block(
         return None
 
 
+@call_spans.timed("post_commit.capture_scope")
+def _capture_scope_block(vault_root: Path, state: Any) -> dict[str, Any] | None:
+    """The diagnostics line for a save into a domain the owner lowered, or None. Never changes the save."""
+    try:
+        from . import capture_scopes
+
+        return capture_scopes.diagnostic(vault_root, getattr(state, "frontmatter", None) or {})
+    except Exception:  # noqa: BLE001 - a diagnostics line never breaks a commit
+        log.debug("capture-scope diagnostics failed (non-fatal)", exc_info=True)
+        return None
+
+
 @call_spans.timed("post_commit.entity_candidate")
 def _entity_candidate_block(
     vault_root: Path,
@@ -3714,29 +3829,36 @@ class _PageAdvice:
         from . import capture_sweep
 
         root, state, corpus = self.vault_root, self.state, self.corpus
-        suggestion = _structure_suggestion(root, state, created=self.created, previous=self.previous)
-        write_advice.stop_at_deadline()
-        routing, unverified = _routing_outcome(
-            lambda: _records_routing(root, state, require_visible_claims=True)
-        )
-        write_advice.stop_at_deadline()
-        with call_spans.span("post_commit.capture_sweep"):
-            sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
-        write_advice.stop_at_deadline()
-        candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
-        write_advice.stop_at_deadline()
-        return {
-            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
-            "structure_suggestion": suggestion,
-            "records_routing": _records_routing_for_delivery(
-                root, routing, state=state, created=self.created
-            ),
-            "capture_sweep": sweep,
-            "entity_candidate": candidate,
-            "undeclared_referents": _undeclared_referents_block(
-                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
-            ),
+        blocks: dict[str, Any] = {
+            "structure_suggestion": _structure_suggestion(root, state, created=self.created, previous=self.previous)
         }
+        routing, unverified = None, True
+        try:
+            write_advice.stop_at_deadline()
+            routing, unverified = _routing_outcome(
+                lambda: _records_routing(root, state, require_visible_claims=True)
+            )
+            write_advice.stop_at_deadline()
+            with call_spans.span("post_commit.capture_sweep"):
+                blocks["capture_sweep"] = capture_sweep.advisory(
+                    root, self._ledger, page_state=state, corpus=corpus
+                )
+            write_advice.stop_at_deadline()
+            candidate = blocks["entity_candidate"] = _entity_candidate_block(
+                root, state, corpus, previous_state=self.previous
+            )
+            write_advice.stop_at_deadline()
+            blocks["undeclared_referents"] = _undeclared_referents_block(
+                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
+            )
+            blocks["capture_scope"] = _capture_scope_block(root, state)
+        except write_advice.AdviceSkipped:
+            blocks[write_advice.SKIPPED_KEY] = True
+        if unverified:
+            blocks[write_advice.ROUTING_UNVERIFIED_KEY] = True
+        # Last, whatever the time: it can record a question as asked, which a fault in a later step would lose.
+        blocks["records_routing"] = _records_routing_for_delivery(root, routing, state=state, created=self.created)
+        return blocks
 
     def due(self) -> dict[str, Any]:
         return {}
@@ -3755,6 +3877,8 @@ class TermsRoutingAdvice:
         return None
 
     def inside(self) -> dict[str, Any]:
+        # Its one step only reads, so it may be skipped whole.
+        write_advice.stop_at_deadline()
         with call_spans.span("post_commit.records_routing"):
             routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
                 self.vault_root, self.terms, self.facets, require_visible_claims=True,
@@ -3857,6 +3981,7 @@ def commit_existing(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.after),
         relation_advisory_context=context,
     )
 
@@ -4258,7 +4383,7 @@ def _review_carry_signature(
         state.projects,
         state.status,
         state.title,
-        tuple((unit.kind, unit.category) for unit in state.document.units),
+        tuple((unit.kind, unit.resolved_categories) for unit in state.document.units),
         facts("outbound"),
         facts("inbound"),
     )
@@ -4688,8 +4813,9 @@ def preflight_move(
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
     loaded_contracts = memory_schema.load_saved_contracts(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     if adopt:
         before_corpus = _corpus_before_rename(
@@ -4908,10 +5034,13 @@ class ProjectedMoves:
         self._status_basis = lifecycle_statuses.Basis(root)
         self._registry = relation_registry.load_registry(root)
         self._language = semantic_language_registry.load_registry(root)
+        corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(
+            root, self._registry, self._language
+        )
         self._disk = semantic_contract.build_corpus_context(
             root,
-            registry=self._registry,
-            language_registry=self._language,
+            registry=corpus_registry,
+            language_registry=corpus_language,
             status_basis=self._status_basis,
         )
         self._disk_claims = prior_claims.current(root)
@@ -5061,8 +5190,9 @@ def preflight_rewrites(
     status_basis = lifecycle_statuses.Basis(root)
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     vouched = set(_bound_rewrite_sources(root, before_corpus, rewrite_tuple))
     after_corpus, changed = _move_state_map(
@@ -5275,29 +5405,19 @@ def plan_anchor_lifecycle(
     return plan.writes, (*guards, *plan.required_guards), require_bindings
 
 
-def _corpus_with_recovery_states(
-    root: Path,
+def _corpus_with_states(
     base: semantic_contract.SemanticCorpusContext,
     states: list[semantic_contract.SemanticPageState],
     *,
-    registry: relation_registry.RelationRegistry,
     removed_paths: frozenset[str] = frozenset(),
 ) -> semantic_contract.SemanticCorpusContext:
-    pages = dict(base.pages)
-    identity_census = semantic_contract.StableIdentityCensus(
-        tuple(entry for entry in base.identity_census.entries if entry.path not in removed_paths),
-        base.identity_census.reference_only_entries,
-    )
-    recovered = {state.path: state for state in states}
-    pages.update(recovered)
-    identity_census = identity_census.with_pages(
-        recovered, casefold_paths=vault.vault_casefolds(root)
-    )
-    return semantic_contract.SemanticCorpusContext.from_states(
-        root,
-        pages.values(),
-        registry=registry,
-        identity_census=identity_census,
+    """`base` with these pages added or replaced, and `removed_paths` (a recovery's Trash entries) gone.
+
+    It re-derives only what those pages reach, so the cost follows the change and not the vault.
+    """
+    return base.with_pages(
+        {**dict.fromkeys(removed_paths), **{state.path: state for state in states}},
+        prior_claims=base.prior_claims,
     )
 
 
@@ -5364,8 +5484,9 @@ def preflight_recovery(
     registry = relation_registry.load_registry(root)
     language = semantic_language_registry.load_registry(root)
     loaded_contracts = memory_schema.load_saved_contracts(root)
+    corpus_registry, corpus_language = semantic_contract.corpus_registry_overrides(root, registry, language)
     before_corpus = semantic_contract.build_corpus_context(
-        root, registry=registry, language_registry=language, status_basis=status_basis
+        root, registry=corpus_registry, language_registry=corpus_language, status_basis=status_basis
     )
     prior_states: list[semantic_contract.SemanticPageState] = []
     after_states: list[semantic_contract.SemanticPageState] = []
@@ -5390,18 +5511,15 @@ def preflight_recovery(
                 status_basis=status_basis,
             )
         )
-    prior_corpus = _corpus_with_recovery_states(
-        root,
+    prior_corpus = _corpus_with_states(
         before_corpus,
         prior_states,
-        registry=registry,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
     )
-    after_corpus = _corpus_with_recovery_states(
-        root,
+    in_place = all(item.original_path == item.restore_path for item in bound_entries)
+    after_corpus = prior_corpus if in_place else _corpus_with_states(
         before_corpus,
         after_states,
-        registry=registry,
         removed_paths=frozenset(item.trash_path for item in bound_entries),
     )
     manifest = activation_manifest.load_manifest(root)
@@ -6516,6 +6634,7 @@ def _creation_post_commit(
         capture_sweep=sweep,
         entity_candidate=candidate,
         undeclared_referents=referents,
+        capture_scope=_capture_scope_block(vault_root, preflight.semantic_state),
         relation_advisory_context=context,
         vocabulary_resolution=(
             preflight.vocabulary_binding.as_dict()
@@ -6758,7 +6877,7 @@ def _judge_batch(
 
     A verdict that blocks refuses the batch, so two creations that conflict commit alone.
     """
-    combined = _corpus_with_recovery_states(root, before, list(states.values()), registry=before.registry)
+    combined = _corpus_with_states(before, list(states.values()))
     contracts = memory_schema.load_saved_contracts(root)
     results = [
         _structural_result(

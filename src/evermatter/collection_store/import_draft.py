@@ -938,6 +938,9 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
 def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_text_: str, request, source,
               size: int, deadline: float) -> dict[str, Any]:
     """The `records.revise` draft that extends a store collection with a table's fields and its saved import."""
+    from ..governance.principal import effective_principal
+    from ..query_engine import sql_views
+
     mapping = request.mapping if isinstance(request.mapping, Mapping) else {}
     cid = row["collection_id"]
     if manifest.derived:
@@ -992,6 +995,8 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
         importer.saved_imports(proposed, vault.parse_frontmatter(revised, strict=True)[0])
         guards = {"expected_manifest_hash": manifest.manifest_version.hash,
                   "expected_container_hash": writer._container(row)}
+        # The reply hands the revise to the caller, so a saved SQL view shows as a page read shows it to that caller.
+        revised = sql_views.released_text(root, revised, effective_principal())
     except collections.CollectionError as error:
         return {"none": f"the collection's manifest cannot be edited in place: {error.reason}"}
     keyed = _Keyed(cid, key_name, manifest.schema.fields[key_name].type, manifest.schema.version)

@@ -119,6 +119,8 @@ class ListDirectoryResult:
 class ListDirectoryError(Exception):
     code: str
     reason: str
+    #: Whether the folder is there and open to this caller, and only its listing failed. The reply does not say so.
+    unread: bool = False
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -390,7 +392,7 @@ def _list_directory(
         )
     except reserved_paths.ReservedPathLeafError:
         raise ListDirectoryError(
-            code="NOT_FOUND", reason=f"path does not exist: {rel_path}"
+            code="NOT_FOUND", reason=f"path does not exist: {rel_path}", unread=True
         ) from None
 
     entries = [
@@ -512,8 +514,8 @@ def _withheld_target(
     def listable_file(relative_path: str) -> str | None:
         if not _listable(relative_path.split("/"), include_hidden):
             return None
-        child = f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
-        return None if access.refuse_if_excluded(vault_root, child) else child
+        # `keep` refuses an excluded file, so a folder that holds nothing else counts as withheld.
+        return f"{rel_path.rstrip('/')}/{relative_path}" if rel_path else relative_path
 
     def observe_unsafe_file(relative_path: str) -> None:
         nonlocal withheld_seen

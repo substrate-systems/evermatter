@@ -17,8 +17,6 @@ from pathlib import Path
 from typing import Any
 from urllib import parse
 
-from linkify_it import LinkifyIt
-
 from .. import (
     activation_conventions,
     entity_recurrence,
@@ -34,6 +32,7 @@ from .. import (
     working_set_index,
     working_set_runtime,
 )
+from ..address_spans import addresses
 from . import yaml_text
 
 REFUSED, LISTED = "refused", "listed"
@@ -201,7 +200,6 @@ def _strings(part: str, node: object, where: str) -> Iterator[Text]:
 def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding]:
     """The path, URL and name findings of every text, one per kind, part and found value."""
     found: dict[tuple[str, str, str], Finding] = {}
-    links = LinkifyIt()  # one matcher for the call: building one compiles its patterns
 
     def add(finding: Finding) -> None:
         key = (finding.kind, finding.part, finding.found)
@@ -212,8 +210,8 @@ def check_texts(root: Path, texts: list[Text], names: NameCheck) -> list[Finding
         for offset, path in _paths(root, text.value):
             add(Finding(REFUSED, "vault_path", text.part, _place(text, offset), path,
                         "Remove the path, or name the place without its location in the vault."))
-        for match in links.match(text.value) or ():
-            add(Finding(LISTED, "url", text.part, _place(text, match.index), match.url,
+        for start, _end, url in addresses(text.value):
+            add(Finding(LISTED, "url", text.part, _place(text, start), url,
                         "Accept it when the pack may carry this address, or remove it."))
         for mention in _name_matches(text.value, names.owner_index, owner=True):
             add(Finding(REFUSED, "owner_name", text.part, _place(text, mention.start), mention.written,

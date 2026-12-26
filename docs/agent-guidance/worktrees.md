@@ -62,11 +62,11 @@ you must operate on the primary.
 
 ## Merging main into a task branch
 
-All hand-authored scaffold skill files under `src/evermatter/_scaffold/` carry one shared `skill_contract` stamp line. When both sides changed any skill, every one of those files conflicts on that line. Taking one side's whole file then silently drops the other side's skill text, and every generator check and CI test still passes.
+Two branches that edit the same lines of a skill conflict in its source and in each generated copy. Taking one side's whole source file silently drops the other side's skill text, and every generator check and CI test still passes.
 
-1. Resolve a wholly generated file (a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`) to either side.
+1. Take main's side of the ZIPs and `release.json` at the top of `plugins/cloud/generated/`: only a release writes them. Resolve any other wholly generated file to either side: a bundle zip, anything under `plugins/cloud/generated/` or `plugins/claude-code/`, `tests/fixtures/mcp_*tool_schemas.json`, `src/evermatter/tool_surface_contract.json` and `docs/capabilities.md`.
 2. Resolve every hand-authored file hunk by hunk, never by taking one side's whole file.
-3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
+3. Run every generator: `scripts/refresh-skill-contract.py`, `scripts/dump-tool-schemas.py`, `scripts/cloud-plugin.py build`, `uv run evermatter package-skills --plugin-root plugins/claude-code` and `scripts/generate-capabilities.py`.
 4. Stage every file the generators changed, then commit the merge.
 5. With `git status --porcelain` empty, run the generator checks and `tests/test_connector_guardrails.py`.
 6. Run `git show --remerge-diff HEAD -- . ':!plugins/cloud/generated' ':!plugins/claude-code' ':!*.zip'`, and confirm that each removed line was meant to go.
@@ -81,7 +81,8 @@ Bring such a branch up to date with a merge, not a rebase: a rebase leaves no me
 Once main requires the `merge queue` status, every pull request into main lands
 through the queue. The queue runs every core and harness shard on main plus the
 queued pull requests before any of them lands, because a pull request's own CI
-runs only its changed tests and the guard modules.
+runs only its changed tests, the guard modules and the tests that the change is
+most likely to break.
 
 1. Wait until the review note approves the pull request's current patch.
 2. Run `gh pr merge <number> --squash --auto --match-head-commit <head SHA>`, with the head that the review approved.

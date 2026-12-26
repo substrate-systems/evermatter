@@ -122,7 +122,7 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **AND** the same done call arrives within its retry window
 - **THEN** no write runs and the status stays blocked
 - **AND** the reply tells the agent to read the record and to tell the person what it holds now
-- **AND** it tells the agent to end the reply and wait for the person to ask again before settling as superseded and sending the change once
+- **AND** it tells the agent to end the reply when it sent the save in this conversation, and to settle the save as superseded and send the change once only after the person asks for it
 - **AND** the save notice names the done save without a step that sends it again
 
 #### Scenario: An edit by reference that states no version is read-first
@@ -156,11 +156,11 @@ A save whose effect is unknown SHALL be read-first when a later save of any scop
 - **AND** the intake could not keep its row
 - **THEN** its first reply tells the agent to read the note and to tell the person what it holds now
 - **AND** it does not say to send the call again on the agent's own
-- **AND** it names no settlement
+- **AND** it names no settlement and no step that sends the change again
 
 ### Requirement: An agent closes a read-first save as superseded
 
-The agent SHALL wait for a new instruction after telling the person what the target holds. The service SHALL settle a read-first save as `superseded` with a reason in the same call on personal and Cloud installs. It SHALL keep the save and its arguments in owner review, remove it from the notice and `unsettled_writes`, and refuse redeem. It SHALL leave vault content intact. Other saves SHALL receive the next step for their state.
+The agent SHALL tell the person what the target holds before it settles a read-first save. The service SHALL settle a read-first save as `superseded` with a reason in the same call on personal and Cloud installs. It SHALL keep the save and its arguments in owner review, remove it from the notice and `unsettled_writes`, and refuse redeem. It SHALL leave vault content intact. Other saves SHALL receive the next step for their state.
 
 #### Scenario: A save that the person no longer wants leaves the notice
 
@@ -175,7 +175,8 @@ The agent SHALL wait for a new instruction after telling the person what the tar
 
 #### Scenario: A change that the person asks for again runs
 
-- **WHEN** the agent reads the target of an absent read-first save and tells the person what it holds
+- **WHEN** the agent reads the target of an absent read-first save that it sent in this conversation
+- **AND** it tells the person what the target holds and ends its reply
 - **AND** the person asks for the change again in their next message
 - **AND** the agent settles the earlier save as `superseded` and sends the identical call within the retry window
 - **THEN** the call runs as a new save
@@ -205,6 +206,31 @@ The agent SHALL wait for a new instruction after telling the person what the tar
 - **THEN** the save is unchanged and stays named
 - **AND** the reply says to read the note once, to settle the save as `landed` if it is there, and to send the same call again if it is not
 - **AND** it carries no retry
+
+### Requirement: The person's request decides a read-first save
+
+When a read-first change is absent, the agent SHALL tell the person what the target holds. For a save that it sent in this conversation, it SHALL end the reply and let the person's next message decide. For a save that an earlier conversation left, the person's current request SHALL decide. The agent SHALL settle the earlier save as `superseded` first and send the change once only when asked. A save that no row keeps SHALL end the reply after the read, with no settlement and no resend step.
+
+#### Scenario: An agent does not resend its own save in the reply that reads the target
+
+- **WHEN** the agent sent a save in this conversation and it ends with an unknown effect
+- **AND** the read-first line tells it to read the target, and the change is absent
+- **THEN** the line tells the agent to tell the person what the target says now and to end the reply
+- **AND** it tells the agent to leave any kept copy of the change for review
+
+#### Scenario: A save left by an earlier conversation follows the current request
+
+- **WHEN** a read-first save is left by an earlier conversation and its change is absent from the target
+- **AND** the person's current request asks for that change
+- **THEN** the agent settles the earlier save as `superseded` first
+- **AND** it then sends the change once
+- **AND** the target holds the change, whatever another login set in between, as any ordinary write of that request does
+
+#### Scenario: A save left by an earlier conversation that the person drops
+
+- **WHEN** a read-first save is left by an earlier conversation and its change is absent from the target
+- **AND** the person's current request says to drop the change
+- **THEN** the agent settles the earlier save as `superseded` and sends nothing
 
 ### Requirement: An identical call from another sign-in is answered by the earlier save's state
 
@@ -354,7 +380,7 @@ An agent SHALL settle a save whose effect is unknown as `landed`, through `decid
 
 ### Requirement: A reply that runs nothing puts the read first
 
-A reply to a call that runs nothing because of an earlier identical save, and the first reply of a save whose effect is unknown, SHALL say first what the agent reads or tells the person. It SHALL carry no wait and no retry of the same call. Its first sentence SHALL name no command or error code. The code, and a reference that the caller may read, SHALL be in diagnostics.
+A reply to a call that runs nothing because of an earlier identical save, and the first reply of a save whose effect is unknown, SHALL say first what the agent reads or tells the person. It SHALL carry no retry delay and no retry of the same call. Its first sentence SHALL name no command or error code. The code, and a reference that the caller may read, SHALL be in diagnostics.
 
 #### Scenario: An answer that runs nothing carries no retry
 
@@ -634,8 +660,9 @@ The first sentence of a named line SHALL be what the agent tells the person. Wha
 - **WHEN** a not-confirmed save is read-first
 - **THEN** its line says not to send it again on the agent's own and to tell the person what the target holds now
 - **AND** it says to settle it as `landed` if the target holds it
-- **AND** if the change is absent, it says to wait for the person's next message
-- **AND** the agent supersedes the earlier save when the person asks again or says to drop it, and sends the change once only if asked again
+- **AND** if the change is absent and the agent sent the save in this conversation, it says to end the reply and let the person's next message decide
+- **AND** the agent supersedes the earlier save when the person asks for the change again or says to drop it, and sends the change once only if asked
+- **AND** for a save that an earlier conversation left, the person's current request decides, with no earlier pause
 
 #### Scenario: An untitled save is named by its file name
 
@@ -831,7 +858,7 @@ Each `unsettled_writes` entry SHALL say how it clears. A `kept` row, or a `faile
 - **WHEN** a login's save whose outcome is unknown is read-first
 - **THEN** that login's replies tell the agent not to send it again on its own and to tell the person what the target holds now
 - **AND** they name its `landed` and `superseded` settlements
-- **AND** they say to send the change once only if the person asks again after the agent tells them what the target holds
+- **AND** they say to send the change once only if the person's request asks for it, after the agent settles the earlier save as `superseded`
 
 #### Scenario: A Cloud login is sent to redeem, not to a local command
 

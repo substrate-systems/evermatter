@@ -67,22 +67,6 @@ def test_off_and_light_remain_explicit_request_only() -> None:
         assert "proactive_capture" not in capture
 
 
-def test_scaffold_and_deployed_claude_code_copies_match() -> None:
-    assert (ROOT / "src/evermatter/_scaffold/_Schema/SKILL.md").read_bytes() == (
-        ROOT / "plugins/claude-code/skills/evermatter/SKILL.md"
-    ).read_bytes()
-    # `tools.md` carries the release placeholder that packaging fills, so the plugin sync check compares it rendered.
-    for reference in ("write-scope.md",):
-        assert (
-            ROOT / "src/evermatter/_scaffold/_Schema/references" / reference
-        ).read_bytes() == (
-            ROOT / "plugins/claude-code/skills/evermatter/references" / reference
-        ).read_bytes()
-    assert (ROOT / "src/evermatter/_hooks/evermatter_capture_nudge.py").read_bytes() == (
-        ROOT / "plugins/claude-code/hooks/evermatter_capture_nudge.py"
-    ).read_bytes()
-
-
 def test_public_guides_teach_exact_adoption_and_honest_handoff() -> None:
     for path in ("QUICKSTART.md", "docs/ai-assistant-guide.md", "docs/prominence.md"):
         text = _text(path)

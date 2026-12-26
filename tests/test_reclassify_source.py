@@ -1286,6 +1286,175 @@ def test_a_domain_is_corrected_without_touching_the_kind(
     assert result.new_path.startswith(f"{KB}/Sources/Reports/Marine Biology/")
 
 
+@pytest.mark.parametrize(("captured_in", "topics", "corrected", "reverted"), [
+    ("travel", None, ["marine-biology"], ["travel"]),
+    ("travel", ["boats", "travel"], ["boats", "marine-biology"], ["boats", "travel"]),
+    # The new domain was a topic of the page already, so it is not the correction's to remove.
+    ("travel", ["marine-biology", "travel"], ["marine-biology"], ["marine-biology", "travel"]),
+    (None, ["marine-biology"], ["marine-biology"], ["marine-biology"]),
+    # The registry resolves both spellings to the domain, so the settings read both as it.
+    ("travel", ["Travel", "boats"], ["marine-biology", "boats"], ["Travel", "boats"]),
+    ("travel", ["travel", "Marine Biology"], ["Marine Biology"], ["Marine Biology", "travel"]),
+    # An undo gives back what the page held, and adds nothing that it did not.
+    ("travel", ["marine-biology"], ["marine-biology"], ["marine-biology"]),
+    # A Source from before capture wrote `topics`, and one captured with no domain.
+    ("travel", [], ["marine-biology"], []),
+    (None, [], ["marine-biology"], []),
+])
+def test_a_corrected_domain_moves_in_the_topics_too_and_a_revert_moves_it_back(
+    vault: Path, source_schema: schema_module.SourceSchema,
+    captured_in: str | None, topics: list[str] | None, corrected: list[str],
+    reverted: list[str],
+) -> None:
+    """The settings that read a page's domains from `topics` kept the domain that was corrected."""
+    captured = _capture(
+        vault, source_schema, title="Kelp survey", source_type="research-report",
+        domain=captured_in,
+    )
+    page = vault / captured.path
+    if topics is not None:
+        text = page.read_text(encoding="utf-8").splitlines(keepends=True)
+        lines = [line for line in text if not line.startswith("topics:")]
+        if topics:
+            lines.insert(1, f"topics: [{', '.join(topics)}]\n")
+        page.write_text("".join(lines), encoding="utf-8")
+
+    result = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey, not the trip",
+        today=TODAY,
+    )
+    assert (_front(vault, result.new_path).get("topics") or []) == corrected
+
+    undone = rc.revert(vault, path=result.new_path, reason="the trip after all", today=TODAY)
+    front = _front(vault, undone.new_path)
+    assert (front.get("domain"), front.get("topics") or []) == (captured_in, reverted)
+
+
+@pytest.mark.parametrize(("topics", "corrected"), [
+    ("[travel]", ["equipment"]),
+    ("[marine-biology, travel]", ["marine-biology", "equipment"]),
+    # An entry that is no string stays as it is, and the correction goes through.
+    ("[{note: x}, travel]", [{"note": "x"}, "equipment"]),
+])
+def test_a_second_correction_keeps_the_topics_that_the_first_one_did_not_add(
+    vault: Path, source_schema: schema_module.SourceSchema, topics: str, corrected: list[object],
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    page = vault / captured.path
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("topics: [travel]", f"topics: {topics}"), encoding="utf-8")
+    assert _front(vault, captured.path)["topics"] == yaml.safe_load(topics)
+
+    path = captured.path
+    for domain in ("marine-biology", "equipment"):
+        path = rc.reclassify(
+            vault, path=path, domain=domain, reason="a better subject", today=TODAY,
+        ).new_path
+
+    assert _front(vault, path)["topics"] == corrected
+
+
+@pytest.mark.parametrize("undo", [True, False])
+def test_a_topic_set_after_an_earlier_release_corrected_the_domain_stays(
+    vault: Path, source_schema: schema_module.SourceSchema, undo: bool,
+) -> None:
+    """That release recorded no topics because it changed none, so the topic is the person's."""
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    path = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    ).new_path
+    page = vault / path
+    front, body, _ = rc.parse_frontmatter(page.read_text(encoding="utf-8"))
+    del front["moved_from"][-1]["topics"]
+    front["topics"] = ["marine-biology"]
+    page.write_text(f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n{body}", encoding="utf-8")
+
+    if undo:
+        after = rc.revert(vault, path=path, reason="the trip after all", today=TODAY)
+        expected = ["marine-biology"]
+    else:
+        after = rc.reclassify(vault, path=path, domain="equipment", reason="the gear", today=TODAY)
+        expected = ["marine-biology", "equipment"]
+
+    assert _front(vault, after.new_path)["topics"] == expected
+
+
+@pytest.mark.parametrize(("line", "corrected"), [
+    # A path-only history is from a release that wrote no topics, so the topic is the person's.
+    ("domain: travel\ntopics: [travel, boats]\nreclassified_from: Sources/Reports/kelp.md\n",
+     ["travel", "boats", "marine-biology"]),
+    ("domain:\n", ["marine-biology"]),
+])
+def test_a_correction_reads_an_old_or_blank_classification(
+    vault: Path, source_schema: schema_module.SourceSchema, line: str, corrected: list[str],
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    page = vault / captured.path
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("domain: travel\ntopics: [travel]\n", line), encoding="utf-8")
+    assert line in page.read_text(encoding="utf-8")
+
+    result = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    )
+
+    assert _front(vault, result.new_path)["topics"] == corrected
+
+
+_TRIPS = {"label": "Trips", "path_label": "Trips"}
+
+
+@pytest.mark.parametrize("correction", [{"domain": "travel"}, {"source_kind": "article"}])
+@pytest.mark.parametrize("merged", [False, True], ids=["retired", "merged"])
+def test_a_correction_to_the_replacement_of_an_old_domain_keeps_a_topic(
+    vault: Path, source_schema: schema_module.SourceSchema, merged: bool,
+    correction: dict[str, str],
+) -> None:
+    """Defect: the old key names the new one, so it stood for the new topic and then was removed."""
+    registry = vault / KB / "_Schema" / "source-taxonomy.yaml"
+    registry.parent.mkdir(parents=True, exist_ok=True)
+
+    def register(**domains: dict[str, object]) -> None:
+        taxonomy = {"schema_version": 1, "domains": domains}
+        registry.write_text(yaml.safe_dump(taxonomy), encoding="utf-8")
+
+    travel = {"label": "Travel", "path_label": "Travel"}
+    register(trips=_TRIPS, travel=travel)
+    captured = _capture(
+        vault, source_schema, title="Kelp survey", source_type="research-report", domain="trips",
+    )
+    if merged:
+        register(travel={**travel, "aliases": ["trips"]})
+    else:
+        register(trips={**_TRIPS, "status": "deprecated", "replaced_by": "travel"}, travel=travel)
+
+    path = rc.reclassify(
+        vault, path=captured.path, reason="the right one", today=TODAY, **correction,
+    ).new_path
+
+    front = _front(vault, path)
+    assert (front["domain"], front["topics"]) == ("travel", ["travel"])
+    undone = rc.revert(vault, path=path, reason="undo", today=TODAY)
+    assert _front(vault, undone.new_path)["topics"] == ["trips"]
+
+
+def test_a_history_entry_with_malformed_topics_refuses_the_undo(
+    vault: Path, source_schema: schema_module.SourceSchema,
+) -> None:
+    captured = _capture(vault, source_schema, title="Kelp survey", domain="travel")
+    path = rc.reclassify(
+        vault, path=captured.path, domain="marine-biology", reason="the survey", today=TODAY,
+    ).new_path
+    page = vault / path
+    front, body, _ = rc.parse_frontmatter(page.read_text(encoding="utf-8"))
+    front["moved_from"][-1]["topics"] = ["travel"]
+    page.write_text(f"---\n{yaml.safe_dump(front, sort_keys=False)}---\n{body}", encoding="utf-8")
+
+    with pytest.raises(rc.ReclassifyError) as refused:
+        rc.revert(vault, path=path, reason="the trip after all", today=TODAY)
+    assert refused.value.code == "INVALID_HISTORY"
+
+
 def test_a_correction_that_does_not_change_the_projection_moves_nothing(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
@@ -1996,7 +2165,8 @@ def test_a_legacy_source_is_previewed_moved_twice_and_reverted_through_the_opera
     }
     assert preview["refusals"] == []
     assert history == [
-        {"path": source, "kind": "other", "domain": None, "operation": ANY},
+        {"path": source, "kind": "other", "domain": None, "operation": ANY,
+         "topics": {"added": ["travel"], "removed": []}},
         {"path": first["path"], "kind": "dataset-export", "domain": "travel", "operation": ANY},
     ]
     assert second["path"].removesuffix(".md") in note_after_moves
@@ -2083,7 +2253,8 @@ def test_a_legacy_previous_path_is_kept_but_never_reverted_by_guessing(vault: Pa
     legacy_line = f"reclassified_from: {legacy_path}\n"
     assert legacy_line in (vault / moved.new_path).read_text(encoding="utf-8")
     assert _front(vault, moved.new_path)["moved_from"] == [
-        {"path": source, "kind": "other", "domain": None, "operation": ANY},
+        {"path": source, "kind": "other", "domain": None, "operation": ANY,
+         "topics": {"added": ["travel"], "removed": []}},
     ]
     reverted = rc.revert(vault, path=moved.new_path, reason="undo", today=TODAY)
     assert reverted.new_path == source

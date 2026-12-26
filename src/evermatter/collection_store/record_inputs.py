@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 
 from .. import context_refs, origin_bindings, planning, provenance, record_formats, records
 from .. import structured_collections as collections
-from . import connection, edit_back, link_values, related_pages, timeline, views
+from ..governance import connector_boundary, egress
+from . import connection, edit_back, link_values, related_pages, row_binding, timeline, views
 
 
 @dataclass
@@ -45,6 +46,8 @@ class PreparedRecord:
     link_notes: dict = field(default_factory=dict)
     related_notes: dict = field(default_factory=dict)
     timeline: timeline.Write | None = None
+    # The older version that the caller named for this update (`named_row`), for the receipt.
+    named_version: str | None = None
     # Each exact type conversion that the write's own values took, for its reply.
     coerced: list = field(default_factory=list)
 
@@ -87,6 +90,8 @@ def from_snapshot(writer, name, collection, arguments):
         action, collection, public, arguments["request_id"])
     if replay is not None:
         return None, replay
+    if (declared_now := _DECLARING.get()) is not None and declared_now.collection_id == manifest.collection_id:
+        manifest = declared_now
     writer._rows_writable(manifest, action, timeline_given=timeline.given(public))
     prepare = append if name == "append_record" else update
     candidate = prepare(writer, row, manifest, declared, {**arguments, **deepcopy(public)})
@@ -145,6 +150,43 @@ def guards_rebound():
         yield
     finally:
         _GUARDS_REBOUND.reset(token)
+
+
+# The key and the id of the row that a request's update names by `item_id`, which can be stale.
+_NAMED_ROW: ContextVar[tuple[str, str] | None] = ContextVar("record_named_row", default=None)
+
+
+@contextmanager
+def named_row(key: str, item_id: str):
+    """Mark the update of the row `key` in this block as named by `item_id`, at the version that the id carries.
+
+    `update` then holds the whole merged edit to that version (`row_binding.named_version`), so the save, a resumed
+    candidate and a busy check decide a stale id alike. The id is no argument of the leaf: it would change the
+    request's identity.
+    """
+    token = _NAMED_ROW.set((key, item_id))
+    try:
+        yield
+    finally:
+        _NAMED_ROW.reset(token)
+
+
+# The manifest that a check of a row save reads in place of its collection's stored one (`declaring`).
+_DECLARING: ContextVar[collections.CollectionManifest | None] = ContextVar("record_declaring", default=None)
+
+
+@contextmanager
+def declaring(manifest: collections.CollectionManifest):
+    """Prepare each row save of `manifest`'s collection in this block under `manifest`, which is not stored.
+
+    A save that declares fields before its row (`new_fields`) checks the row under the manifest that its fields make,
+    parsed in memory, before it declares any. Only a check that reads a candidate's refusal runs inside this block.
+    """
+    token = _DECLARING.set(manifest)
+    try:
+        yield
+    finally:
+        _DECLARING.reset(token)
 
 
 def recheck_snapshot(writer, candidate):
@@ -210,7 +252,7 @@ def append(writer, row, manifest, declared, arguments):
         resumed = {**resumed, "candidate": edit_back.resumed_append(writer, resumed, manifest)}
     if (item is None and resumed is None) or (item is not None and not isinstance(item, Mapping)):
         raise collections.CollectionError("INVALID_ITEM", "item must be an object")
-    values = (records._apply_held_overrides(resumed["candidate"].get("item", {}), {} if item is None else item)
+    values = (records._held_item(writer.root, manifest, resumed["candidate"].get("item", {}), item or {})
               if resumed else item)
     if resumed and resumed["candidate"]["action"] != "append":
         raise records._held_not_found()
@@ -267,6 +309,8 @@ def update(writer, row, manifest, declared, arguments):
         raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
     resumed = writer._held(manifest.collection_id, arguments["held"], corrections=True)
     changes, delete_fields, body = arguments["changes"], arguments["delete_fields"], arguments["body"]
+    if declared.kind != "intended":  # Planning clears a field by a null value, and checks that name itself.
+        records.require_declared_deletions(manifest, delete_fields)
     operation, refresh = arguments["operation"], arguments["refresh_presentation"]
     if resumed:
         value = resumed["candidate"]
@@ -276,8 +320,8 @@ def update(writer, row, manifest, declared, arguments):
             raise records._held_not_found()
         if changes is not None and not isinstance(changes, Mapping):
             raise collections.CollectionError("INVALID_RECORD_CHANGES", "changes must be a non-empty object")
-        changes = records._apply_held_overrides(value.get("changes", {}), {} if changes is None else changes)
-        delete_fields = delete_fields or tuple(value.get("delete_fields", ()))
+        changes, delete_fields = records.resumed_update_fields(
+            value.get("changes", {}), value.get("delete_fields", ()), {} if changes is None else changes, delete_fields)
         body = value.get("body") if body is None else body
     if changes is None and corrects is not None:
         changes = {}  # A correction may only re-date the point it corrects.
@@ -286,6 +330,10 @@ def update(writer, row, manifest, declared, arguments):
         raise collections.CollectionError("INVALID_RECORD_CHANGES", "changes must be a non-empty object")
     if refresh and manifest.record_presentation is None and manifest.item_presentation is None:
         raise collections.CollectionError("INVALID_RECORD_PRESENTATION", "collection has no presentation recipe")
+    named = _NAMED_ROW.get()
+    named_version = row_binding.named_version(
+        writer, before, named[1], written=(*changes, *delete_fields), body_given=body is not None, corrects=corrects,
+    ) if named is not None and named[0] == key else None
     records._refuse_excluded_authored_names(changes)
     coerce = planning.coerce_supplied if declared.kind == "intended" else records.coerce_supplied
     changes, coerced = coerce(manifest, changes)
@@ -310,6 +358,10 @@ def update(writer, row, manifest, declared, arguments):
         final = links.apply(final, written=changes)
     final_body = before["body"] if body is None else body
     records._validate_body(final_body)
+    change = (egress.reference_text(old_values, before["body"]),
+              egress.reference_text(final, final_body))
+    if any(connector_boundary.overwrites_hidden_references(writer.root, [change])):
+        raise records.hidden_reference_refused()
     # A ref that an earlier release stored in the other scheme is no change either.
     unchanged = context_refs.stored_values(final) == context_refs.stored_values(old_values)
     if declared.kind == "intended" and unchanged and final_body == before["body"]:
@@ -319,7 +371,7 @@ def update(writer, row, manifest, declared, arguments):
     candidate = PreparedRecord("update_record", manifest.collection_id, arguments, manifest,
         views.store_identity(writer.connection), writer._container(row), key, final, final_body, before,
         resumed, resumed, {}, changes=dict(changes), delete_fields=tuple(delete_fields), prior_values=old_values,
-        supplied_body=body)
+        supplied_body=body, named_version=named_version)
     candidate.coerced = coerced
     try:
         candidate.values = writer._validate(manifest, declared, key, final, before=old_values, operation=operation,

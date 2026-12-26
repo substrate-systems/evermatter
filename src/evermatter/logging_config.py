@@ -25,6 +25,7 @@ _LOG_FILENAMES: dict[str, str] = {
     "server": "exomem.log",
     "cli": "exomem-cli.log",
     "media": "exomem-media.log",
+    "door": "exomem-door.log",
 }
 _HTTP_LOG_QUEUE_SIZE = 256
 _HTTP_LOG_DRAIN_SECONDS = 0.5
@@ -355,7 +356,7 @@ def configure_logging(
     """Configure root JSONL file logging for one process role.
 
     `process` selects the per-process-role log file
-    (`server`/`cli`/`media`, default `server`) under `log_dir`.
+    (`server`/`cli`/`media`/`door`, default `server`) under `log_dir`.
     HTTP callers select `queued` and close the returned handler after serving.
     """
     level = _resolve_level(level)
@@ -380,7 +381,7 @@ def configure_logging(
             if isinstance(existing, _QueuedRotatingFileHandler):
                 existing.close()
     root.addHandler(handler)
-    if process == "server":
+    if process in ("server", "door"):
         _silence_uvicorn_access()
     return handler if isinstance(handler, _QueuedRotatingFileHandler) else None
 

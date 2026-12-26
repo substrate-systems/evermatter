@@ -28,6 +28,20 @@ OPERATION = "manage_packs"
 #: The keys of an export's ``selection``: the pack's own words, and what to export from the vault.
 _SELECTION_KEYS = ("version", "title", "description", "collections", "skills", "vocabulary", "capabilities")  # nosemgrep: ep-word-set -- the closed argument names of pack.export, fixed by its tool schema.
 _REQUIRED_SELECTION = ("version", "title", "description")  # nosemgrep: ep-word-set -- the closed argument names of pack.export, fixed by its tool schema.
+#: The actions that go on from what they kept: a repeat of a confirmed install reads the vault as it is now and finishes
+#: only what is left. `upgrade` is absent: a repeat of a finished upgrade is refused as not a higher version.
+_CONTINUING_ACTIONS = ("install",)  # nosemgrep: ep-word-set -- the closed action names of manage_packs, fixed by its tool schema.
+
+
+def continues_when_repeated(command_name: str, arguments: Mapping[str, Any]) -> bool:
+    """Whether the same pack call made again goes on from what the first one finished.
+
+    Only a confirmed install without resolutions does: it has a plan id, and each part it landed is read back from the
+    vault, not from a stored answer. A repeat that carries resolutions is refused once the install has finished. A caller whose answer was not confirmed is told to make the same call again.
+    """
+    return command_name == OPERATION and arguments.get("action") in _CONTINUING_ACTIONS and bool(arguments.get("plan_id")) and not arguments.get("resolutions")
+
+
 #: The surface name that the CLI binds; every other caller, and a call no surface bound, is remote.
 _CLI_SURFACE = "cli"
 

@@ -22,6 +22,7 @@ from . import (
     record_formats,
     record_governance,
     records,
+    request_budget,
     state_paths,
     vault,
 )
@@ -61,9 +62,10 @@ TRIAGE_FIELDS = frozenset({"kind", "status", "priority", "commitment", "horizon"
 WINDOW_START = "window_start"
 WINDOW_END = "window_end"
 WINDOW_FIELDS = (WINDOW_START, WINDOW_END)
-#: The fields that every plan item carries and the agenda reads: its status and its title.
+#: The fields that every plan item carries and the agenda reads: its status, its title and its commitment.
 STATUS_FIELD = "status"
 TITLE_FIELD = "title"
+COMMITMENT_FIELD = "commitment"
 _OPTIONAL = frozenset(
     {
         "health",
@@ -247,18 +249,7 @@ def normalize_item(
     if not isinstance(item, Mapping):
         _invalid("item must be an object")
     planning_values = PlanningValues(vault_root)
-    values = dict(item)
-    if apply_defaults:
-        values.setdefault("kind", _DEFAULT_KIND)
-        if not _is_area(values):
-            values.setdefault("status", "candidate")
-            values.setdefault("lifecycle", "active")
-            values.setdefault("priority", "none")
-            values.setdefault("commitment", "uncommitted")
-            values.setdefault("horizon", "inbox")
-            values.setdefault("health", "unknown")
-        else:
-            values.setdefault("lifecycle", "active")
+    values = _with_defaults(item) if apply_defaults else dict(item)
     _bounded_string(values.get("title"), "title", 512)
     _governed(planning_values, values, stored, "kind")
     _enum(values.get("lifecycle"), _LIFECYCLES, "lifecycle")
@@ -270,7 +261,7 @@ def normalize_item(
         )
     # The registry names the governed fields. A deliverable must declare each
     # governed field an area may not carry; any other governed field is optional.
-    refused: list[str] = []
+    refused: dict[str, str] = {}
     for name in planning_values.fields():
         if name != "kind" and (name in values or (not area and name in _AREA_FORBIDDEN)):
             if (refusal := _governed_refusal(planning_values, values, stored, name)) is not None:
@@ -279,12 +270,26 @@ def normalize_item(
                     if refused:
                         break
                     raise refusal
-                refused.append(refusal.reason)
-    if refused:
-        raise _values_refusal(planning_values, values, refused, new_item=not area and stored is None)
-    if not area:
-        _validate_lifecycle(values, planning_values, stored)
+                refused[name] = refusal.reason
+    if (refusal := _item_refusal(planning_values, values, refused, stored=stored)) is not None:
+        raise refusal
     _validate_optional(values, validate_motivation=validate_motivation)
+    return values
+
+
+def _with_defaults(item: Mapping[str, Any]) -> dict[str, Any]:
+    """An add's item with the values that its author left out."""
+    values = dict(item)
+    values.setdefault("kind", _DEFAULT_KIND)
+    if not _is_area(values):
+        values.setdefault("status", "candidate")
+        values.setdefault("lifecycle", "active")
+        values.setdefault("priority", "none")
+        values.setdefault("commitment", "uncommitted")
+        values.setdefault("horizon", "inbox")
+        values.setdefault("health", "unknown")
+    else:
+        values.setdefault("lifecycle", "active")
     return values
 
 
@@ -292,34 +297,72 @@ def normalize_item(
 _DEFAULT_KIND = "work-item"  # nosemgrep: ep-word-literal -- the shipped default kind, which `normalize_item` already fixed
 
 
-def _values_refusal(
-    planning_values: PlanningValues, values: Mapping[str, Any], refused: list[str], *, new_item: bool
-) -> CollectionError:
-    """One refusal that names every refused value, and a new item's parent rule when it names no parent.
+def _item_refusal(
+    planning_values: PlanningValues, values: Mapping[str, Any], refused: Mapping[str, str],
+    *, stored: Mapping[str, Any] | None,
+) -> CollectionError | None:
+    """One refusal of an item's values that names all it takes, or None when neither a value nor a status rule refuses it.
 
-    `normalize_item` and `supplied_value_refusal` both build it here: a busy store refuses at call time only when
-    this text equals the commit's, so a second copy that drifted would queue a save that later fails.
+    `refused` holds the reason of each refused value. Beside those it names the fields that the item's status needs
+    and the parent rule that the item meets once it is committed, so one corrected call can land. A reason that
+    would take the text past the length of a Planning refusal is left out whole: the corrected call meets it. The way
+    to finish an item without a parent completes the parent rule, so it stands only after that. `normalize_item`
+    and `supplied_value_refusal` both build it here: a busy store refuses at call time only when this text equals
+    the commit's, so a second copy that drifted would queue a save that later fails.
     """
-    reasons = list(refused)
-    if new_item and values.get("parent") is None:
-        reasons.append(_new_item_parent_hint(planning_values, {"kind": _DEFAULT_KIND, **values}))
-    return CollectionError("INVALID_PLAN", "; ".join(reason for reason in reasons if reason))
+    needs = [] if _is_area(values) else _status_needs(planning_values, values, refused, stored)
+    if not refused and not needs:
+        return None
+    parent_rule: tuple[str, ...] = ()
+    if not _is_area(values) and (stored is None or needs or _committed(values) or "commitment" in refused):
+        parent_rule = _next_parent_rule(planning_values, values)
+    text = ""
+    for group in (*((reason,) for reason in (*refused.values(), *needs)), parent_rule):
+        for reason in group:
+            longer = f"{text}; {reason}" if text else reason
+            if len(longer.encode("utf-8")) > collections.REFUSAL_MESSAGE_MAX_BYTES:
+                break
+            text = longer
+    return CollectionError("INVALID_PLAN", text)
 
 
-def _new_item_parent_hint(planning_values: PlanningValues, values: Mapping[str, Any]) -> str:
-    """The parent rule a new item without a parent meets once its values pass, or "" when none.
+def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]) -> tuple[str, ...]:
+    """The parent rule that an active item without a parent meets once its values pass (`_missing_parent_rule`), if any.
 
     A value refusal stops before the hierarchy check, so without this the agent would learn
     the parent rule only from a second refusal.
     """
+    if values.get("parent") is not None or values.get("lifecycle") != "active":  # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set (`_LIFECYCLES`), not a vocabulary
+        return ()
     try:
         definition = planning_values.find("kind", values.get("kind"))
     except Unavailable:
-        return ""
+        return ()
     parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
     if not parents:
-        return ""
-    return "once committed, " + _parent_rule(values["kind"], parents, True, planning_values)
+        return ()
+    rule, *way = _missing_parent_rule(planning_values, values, parents)
+    return (f"once committed, {rule}", *way)
+
+
+def _missing_parent_rule(
+    planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str],
+) -> tuple[str, ...]:
+    """The parent rule of an active item that names no parent, then the way to finish it without one, if there is one.
+
+    An archived item needs no parent, and only a status that the registry does not class as open may be archived. The
+    way is named for such a status, and for one that is not a status, which the caller has still to choose.
+    """
+    rule = _parent_rule(values["kind"], parents, True, planning_values)
+    try:
+        status = planning_values.find("status", values.get("status"))
+    except Unavailable:
+        return (rule,)
+    if status is not None and status.attributes["class"] == "open":
+        return (rule,)
+    finished = collections.listed_within(
+        name for name in planning_values.values("status") if planning_values.planning_class(name) != "open")
+    return rule, f"with lifecycle archived and a finished status ({finished}) it needs none"
 
 
 def _governed(
@@ -373,18 +416,122 @@ def supplied_value_refusal(
     planning_values = PlanningValues(vault_root)
     # The commit refuses a bad kind alone and every other bad value together, so this does too.
     names = [name for name in ("kind", *planning_values.fields()) if name in governed]
-    refused: list[str] = []
+    refused: dict[str, str] = {}
     for name in dict.fromkeys(names):
         refusal = _governed_refusal(planning_values, governed, stored, name)
         if refusal is None or refusal.code == _VALUES_UNAVAILABLE:
             continue
         if name == "kind" or refusal.code != "INVALID_PLAN":
             return refusal
-        refused.append(refusal.reason)
+        refused[name] = refusal.reason
     if refused:
-        new_item = adding and not _is_area(values)
-        return _values_refusal(planning_values, governed, refused, new_item=new_item)
+        # The text names what the whole item lacks, so it is built on the item that the commit would judge.
+        item = _with_defaults(values) if adding else {
+            name: value for name, value in {**(stored or {}), **values}.items() if value is not None}
+        return _item_refusal(planning_values, item, refused, stored=stored)
     return records.supplied_value_refusal(manifest, supplied)
+
+
+def file_add_value_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    *, why: object, body: object, plan_id: str | None,
+) -> CollectionError | None:
+    """Check a file add's own Planning rules, leaving manifest-only fields to replay."""
+    require_planning_profile(manifest, "add")
+    record_governance.require_mutation_visibility(vault_root, manifest)
+    _validate_public_text(why, "why")
+    _validate_public_text(body, "body")
+    supplied = supplied_value_refusal(vault_root, manifest, values, adding=True)
+    if supplied is not None and supplied.code != "INVALID_PLAN":
+        return None
+    try:
+        normalized, _ = _checked_new_item(vault_root, manifest, values)
+    except CollectionError as refusal:
+        if supplied is not None and refusal.code == "INVALID_PLAN" and refusal.reason == supplied.reason:
+            return refusal
+        return None
+    if supplied is not None:
+        return None
+    parent = new_item_parent_refusal(vault_root, manifest, values)
+    if parent is None:
+        return None
+    # The file writer checks the visible hierarchy before refusing this item. Share that check
+    # within the request's bounded read so a broken or unreadable snapshot cannot change the first refusal.
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    try:
+        _validate_relationships(vault_root, manifest, snapshot.records, plan_id or "__new__", normalized)
+    except CollectionError as refusal:
+        if (refusal.code, refusal.details) == (parent.code, parent.details):
+            return refusal
+    return None
+
+
+def file_add_unknown_field_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    *, why: object, body: object, plan_id: str | None,
+) -> CollectionError | None:
+    """The `SCHEMA_UNKNOWN_FIELD` that a file-backed add of a field the plan does not declare gets from the writer, or None.
+
+    `add` judges the item's Planning values and the visible hierarchy before the writer reaches the manifest's
+    fields, so this answers only where those leave the add alone and the item names no parent and no area: another
+    item that an open save changes cannot then give the add an earlier refusal. The manifest and the item's own
+    names decide it, so the caller treats it as the declaration's (`plan_memory.value_refusal`).
+    """
+    require_planning_profile(manifest, "add")
+    record_governance.require_mutation_visibility(vault_root, manifest)
+    _validate_public_text(why, "why")
+    _validate_public_text(body, "body")
+    try:
+        normalized, _ = _checked_new_item(vault_root, manifest, values)
+    except CollectionError:
+        return None
+    if normalized.get("parent") is not None or normalized.get("area") is not None:
+        return None
+    if new_item_parent_refusal(vault_root, manifest, values) is not None:
+        return None
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    try:
+        _validate_relationships(vault_root, manifest, snapshot.records, plan_id or "__new__", normalized)
+        records.file_save_value_refusal(
+            vault_root, manifest, "append",
+            {"item": normalized, "item_key": plan_id, "why": why, "body": body if isinstance(body, str) else ""})
+    except CollectionError as refusal:
+        if refusal.code in records.DECLARED_NAME_CODES and refusal.details.get("field") in normalized:
+            return refusal
+    return None
+
+
+def new_item_parent_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, supplied: Mapping[str, Any]
+) -> CollectionError | None:
+    """The `INVALID_PLAN_RELATION` that an add of a committed active item outside the inbox gets for naming no parent.
+
+    It is the one case of the hierarchy rule that the add's own values and the kind's registry `parents` decide
+    (`validate_hierarchy`): no parent and no area, so no other item is read. The commit judges the item's own values
+    before its hierarchy, so an item that they refuse is left to the commit. An add that names a parent or an area
+    is left to its commit too, as an earlier queued save may still create the item it names. An edit is never judged
+    here, as its stored item decides the rule.
+    """
+    try:
+        values, _ = _checked_new_item(vault_root, manifest, supplied)
+    except CollectionError:
+        return None
+    if (
+        _is_area(values) or not _committed(values) or _in_inbox(values) or values["lifecycle"] != "active"
+        or values.get("parent") is not None or values.get("area") is not None
+    ):
+        return None
+    planning_values = PlanningValues(vault_root)
+    try:
+        definition = planning_values.find("kind", values["kind"])
+    except Unavailable:
+        return None
+    parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
+    return _rule_refusal(True, "; ".join(_missing_parent_rule(planning_values, values, parents))) if parents else None
 
 
 def _governed_refusal(
@@ -1995,33 +2142,53 @@ def triage(
     return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 
-def _validate_lifecycle(
-    values: Mapping[str, Any],
+def _status_needs(
     planning_values: PlanningValues,
+    values: Mapping[str, Any],
+    refused: Mapping[str, str],
     stored: Mapping[str, Any] | None,
-) -> None:
+) -> list[str]:
+    """What the fields beside an item's status lack for it, one sentence for each rule.
+
+    A refused value meets no rule. A refused status names no rule, so this names those that a planned and a
+    committed status set, which the caller would meet next.
+    """
     # The candidate, planned, active, blocked and completed rules name shipped
     # statuses, which are fixed; a vault status takes only its class rule below.
-    status = values["status"]
-    lifecycle = values["lifecycle"]
-    commitment = values["commitment"]
-    horizon = values["horizon"]
-    if status == "candidate" and (
-        lifecycle != "active" or commitment != "uncommitted" or horizon != "inbox"
-    ):
-        _invalid("candidate plans must be active, uncommitted, and inbox")
-    if status == "planned" and (
-        lifecycle != "active"
-        or commitment not in {"considering", "committed"}
-        or horizon == "inbox"
-    ):
-        _invalid("planned plans require active considering or committed non-inbox intent")
-    if status in {"active", "blocked", "completed"} and (
-        commitment != "committed"
-        or horizon == "inbox"
-        or (status != "completed" and lifecycle != "active")
-    ):
-        _invalid("active, blocked, and completed plans require committed non-inbox intent")
+    status = values.get("status")
+    lifecycle = values.get("lifecycle")
+    commitment = None if "commitment" in refused else values.get("commitment")
+    horizon = None if "horizon" in refused else values.get("horizon")
+
+    def lacking(*commitments: str, live: bool, inbox: bool = False) -> list[str]:
+        found = ["lifecycle active"] if live and lifecycle != "active" else []
+        if commitment not in commitments:
+            found.append("commitment " + " or ".join(commitments))
+        if horizon is None or (horizon == "inbox" and not inbox):
+            found.append(outside_inbox())
+        return found
+
+    def outside_inbox() -> str:
+        # A refused horizon already lists the values.
+        return "horizon outside inbox" if "horizon" in refused else "horizon " + collections.listed_within(
+            name for name in planning_values.values("horizon") if name != "inbox")
+
+    if "status" in refused:
+        rules = [] if commitment in ("considering", "committed") else ["planned needs commitment considering or committed"]
+        rules += [] if commitment == "committed" else ["active, blocked, and completed need committed"]
+        return rules + ([f"each needs {outside_inbox()}"] if horizon in (None, "inbox") else [])
+    needs: list[str] = []
+    if status == "candidate":
+        needs = ["lifecycle active"] if lifecycle != "active" else []
+        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted"]
+        needs += ["horizon inbox"] if horizon != "inbox" else []
+    elif status == "planned":
+        needs = lacking("considering", "committed", live=True)
+    # nosemgrep: ep-word-membership -- shipped statuses, whose rules are fixed; a vault status takes its class rule below (old debt, C4)
+    elif status in {"active", "blocked", "completed"}:
+        # A promise that was kept may stay in the inbox: nobody named a horizon for it.
+        needs = lacking("committed", live=status != "completed", inbox=status == "completed")
+    reasons = [f"status {status} needs " + " and ".join(needs)] if needs else []
     if lifecycle == "archived":
         unchanged = stored is not None and all(
             stored.get(name) == values.get(name) for name in ("status", "lifecycle")
@@ -2035,7 +2202,8 @@ def _validate_lifecycle(
         if (entry is None and not unchanged) or (
             entry is not None and entry.attributes["class"] == "open"
         ):
-            _invalid("only plans with a done or dropped status may be archived")
+            reasons.append("only plans with a done or dropped status may be archived")
+    return reasons
 
 
 def _require_same_area_side(before: Mapping[str, Any], after: Mapping[str, Any]) -> None:
@@ -2043,24 +2211,68 @@ def _require_same_area_side(before: Mapping[str, Any], after: Mapping[str, Any])
         raise CollectionError("INVALID_PLAN", "plans cannot cross the area boundary")
 
 
+_SYSTEM_FIELDS = frozenset({"type", "collection_id", "plan_id", "schema_version", "item_version", "plan_audit"})
+
+
+def declared_changes_refusal(
+    manifest: collections.CollectionManifest, changes: Mapping[str, Any]
+) -> CollectionError | None:
+    """The refusal of an update's own changes by the declaration alone: a field it does not declare, or a required one deleted.
+
+    `_normalize_changes` raises it, and a busy file-backed update gets it before it queues
+    (`file_update_value_refusal`), so the two cannot disagree.
+    """
+    if set(changes) - set(manifest.schema.fields):
+        return CollectionError("INVALID_PLAN", "changes include an undeclared field")
+    for name, value in changes.items():
+        spec = manifest.schema.fields.get(name)
+        if value is None and name not in _OPTIONAL and (spec is None or spec.required):
+            return CollectionError("INVALID_PLAN", "required fields cannot be deleted")
+    return None
+
+
+def file_update_value_refusal(
+    vault_root: Path, manifest: collections.CollectionManifest, *, plan_id: str, changes: Mapping[str, Any],
+    why: object, body: object,
+) -> CollectionError | None:
+    """The refusal that a file-backed update's own changes get from the manifest, in `update`'s order, or None.
+
+    `update` reads the item before it judges its changes, so an item that the file does not hold leaves the
+    refusal to the commit, as does any refusal of the changes that comes first (a system field, a value the
+    schema cannot coerce). Guards come after the changes, so they never hide this one.
+    """
+    require_planning_profile(manifest, "update")
+    record_governance.require_mutation_visibility(vault_root, manifest)
+    _validate_public_text(why, "why")
+    _validate_public_text(body, "body")
+    snapshot = record_formats.load_adapter(
+        vault_root, manifest, authorize_path=record_governance.full_release_filter(vault_root),
+    ).read()
+    matches = [record for record in snapshot.records if record.identity.key == plan_id]
+    if len(matches) != 1 or matches[0].ambiguous or not isinstance(changes, Mapping):
+        return None
+    try:
+        supplied, _ = coerce_supplied(manifest, changes)
+    except CollectionError:
+        return None
+    if set(supplied) & _SYSTEM_FIELDS:
+        return None
+    return declared_changes_refusal(manifest, supplied)
+
+
 def _normalize_changes(
     manifest: collections.CollectionManifest, changes: Mapping[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, ...]]:
     if not isinstance(changes, Mapping):
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "changes must be an object")
-    system = {"type", "collection_id", "plan_id", "schema_version", "item_version", "plan_audit"}
-    if set(changes) & system:
+    if set(changes) & _SYSTEM_FIELDS:
         raise CollectionError("INVALID_PLAN", "system fields cannot be changed")
-    unknown = set(changes) - set(manifest.schema.fields)
-    if unknown:
-        raise CollectionError("INVALID_PLAN", "changes include an undeclared field")
+    if refusal := declared_changes_refusal(manifest, changes):
+        raise refusal
     deleted: list[str] = []
     values: dict[str, Any] = {}
     for name, value in changes.items():
         if value is None:
-            spec = manifest.schema.fields.get(name)
-            if name not in _OPTIONAL and (spec is None or spec.required):
-                raise CollectionError("INVALID_PLAN", "required fields cannot be deleted")
             deleted.append(name)
         else:
             values[name] = value
@@ -2076,7 +2288,10 @@ def _validate_relationships(
 ) -> None:
     """Validate the complete visible graph before a Planning write is staged."""
     plans: dict[str, dict[str, Any]] = {}
+    stored = None
     for record in records_in_snapshot:
+        # A busy file add uses this graph under the declaration read budget.
+        request_budget.checkpoint()
         if record.ambiguous or record.identity.key in plans:
             _relation_error()
         values = dict(record.values)
@@ -2088,13 +2303,11 @@ def _validate_relationships(
             validate_motivation=motivation_is_governed(manifest),
         )
         plans[record.identity.key] = values
+        if record.identity.key == plan_id:
+            stored = record.values
     write = None
     if plan_id is not None and candidate is not None:
         plans[plan_id] = dict(candidate)
-        stored = next(
-            (record.values for record in records_in_snapshot if record.identity.key == plan_id),
-            None,
-        )
         write = HierarchyWrite(vault_root, plan_id, stored)
     validate_hierarchy(manifest, plans, write=write)
 
@@ -2118,11 +2331,17 @@ def _committed(values: Mapping[str, Any]) -> bool:
     return values.get("commitment") == "committed"
 
 
+def _in_inbox(values: Mapping[str, Any]) -> bool:
+    """Whether an item waits in the inbox, where a promise may stand committed without a parent."""
+    # Old C4 debt: the status rules name the shipped `inbox` value.
+    return values.get("horizon") == "inbox"
+
+
 def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bool:
     """Whether a write can tighten an item's registry `parents` rule.
 
-    A new item, a new kind or parent, a commitment that becomes committed, or a
-    lifecycle that becomes `active` can. Archiving, decommitting or editing other
+    A new item, a new kind or parent, a commitment that becomes committed, a
+    committed item that leaves the inbox, or a lifecycle that becomes `active` can. Archiving, decommitting or editing other
     fields cannot, so those keep working after the kind's definition is removed.
     """
     if stored is None:
@@ -2132,6 +2351,7 @@ def _tightens(stored: Mapping[str, Any] | None, values: Mapping[str, Any]) -> bo
         # A parent ref an earlier release stored in the other scheme names the same parent.
         or context_refs.stored(stored.get("parent")) != context_refs.stored(values.get("parent"))
         or (_committed(values) and not _committed(stored))
+        or (_committed(values) and _in_inbox(stored) and not _in_inbox(values))
         or (values.get("lifecycle") == "active" and stored.get("lifecycle") != "active")
     )
 
@@ -2179,6 +2399,7 @@ def _validate_children(
     before, after = write.stored.get("kind"), plans[write.plan_id]["kind"]
     planning_values = PlanningValues(write.vault_root)
     for key, child in plans.items():
+        request_budget.checkpoint()
         if key == write.plan_id or _relation_target(manifest, child.get("parent")) != write.plan_id:
             continue
         definition = _registered(planning_values, "kind", child["kind"])
@@ -2198,7 +2419,8 @@ def validate_hierarchy(
     """Planning's typed hierarchy over one complete set of plans, keyed by plan id.
 
     Areas carry no parent; a kind's `parents` name the kinds its parent may
-    have, and a committed active item of a kind that has parents needs one;
+    have, and a committed active item of a kind that has parents needs one
+    outside the inbox;
     active plans point only at active targets; a child's area agrees with its
     parent's; there are no cycles; and nothing archived keeps an active child.
     `write` is the item a write changes, or None for a read. `_kind_definition`
@@ -2211,6 +2433,7 @@ def validate_hierarchy(
         _validate_children(manifest, plans, write)
     parents: dict[str, str] = {}
     for key, values in plans.items():
+        request_budget.checkpoint()
         kind = values["kind"]
         active = values["lifecycle"] == "active"
         own = write is not None and key == write.plan_id
@@ -2230,13 +2453,14 @@ def validate_hierarchy(
                 _rule_error(own, f"area takes {'an active' if active else 'an'} item of kind area")
         definition = _kind_definition(write, key, values)
         allowed = None if definition is None else tuple(definition.attributes["parents"])
-        required_parent = active and _committed(values) and bool(allowed)
+        required_parent = active and _committed(values) and not _in_inbox(values) and bool(allowed)
         if allowed == ():
             if parent is not None:
                 _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         elif parent is None:
             if required_parent:
-                _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
+                _rule_error(
+                    own, "; ".join(_missing_parent_rule(_kind_values(write, key, values), values, allowed)) if own else "")
         else:
             target = plans.get(parent)
             if (
@@ -2254,30 +2478,18 @@ def validate_hierarchy(
             ):
                 _relation_error()
             parents[key] = parent
+    checked: set[str] = set()
     for start in parents:
-        visited: set[str] = set()
+        request_budget.checkpoint()
+        visiting: set[str] = set()
         current = start
-        while current in parents:
+        while current in parents and current not in checked:
+            request_budget.checkpoint()
+            if current in visiting:
+                _relation_error()
+            visiting.add(current)
             current = parents[current]
-            if current == start or current in visited:
-                _relation_error()
-            visited.add(current)
-    for key, values in plans.items():
-        if values["lifecycle"] != "archived":
-            continue
-        if values["kind"] == "area":
-            if any(
-                other["lifecycle"] == "active"
-                and _relation_target(manifest, other.get("area")) == key
-                for other in plans.values()
-            ):
-                _relation_error()
-        elif any(
-            other["lifecycle"] == "active"
-            and _relation_target(manifest, other.get("parent")) == key
-            for other in plans.values()
-        ):
-            _relation_error()
+        checked.update(visiting)
 
 
 def _validate_final_relationships(
@@ -2419,10 +2631,12 @@ def _parent_rule(
     if not parents:
         return f"kind {kind} takes no parent"
     rules = [f"kind {kind} takes {'an active' if active else 'a'} parent of kind: {', '.join(parents)}"]
-    seen, level = {kind}, [name for name in parents if name != kind]
+    seen = {kind}
+    level = dict.fromkeys(name for name in parents if name != kind)
     while kinds is not None and level:
-        upper: list[str] = []
+        upper: dict[str, None] = {}
         for name in level:
+            request_budget.checkpoint()
             # Two parents can share an ancestor; its rule is named once.
             if name in seen:
                 continue
@@ -2438,7 +2652,10 @@ def _parent_rule(
                 rules.append(f"{name} takes no parent")
                 continue
             rules.append(f"{name} takes {'an active' if active else 'a'} parent of kind: {', '.join(above)}")
-            upper.extend(item for item in above if item not in seen and item not in upper)
+            for item in above:
+                request_budget.checkpoint()
+                if item not in seen:
+                    upper[item] = None
         level = upper
     return "; ".join(rules)
 
@@ -2450,7 +2667,11 @@ def _rule_error(own: bool, rule: str) -> Never:
     target all refuse with one text. A stored item keeps the plain refusal: its rule is not
     the caller's to fix, and a read must not blame the caller for a stored item.
     """
-    raise CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
+    raise _rule_refusal(own, rule)
+
+
+def _rule_refusal(own: bool, rule: str) -> CollectionError:
+    return CollectionError("INVALID_PLAN_RELATION", _RELATION_REFUSAL, {"rule": rule} if own else {})
 
 
 def relation_refusal_message(error: CollectionError) -> str:

@@ -82,6 +82,8 @@ def prepare_environment(snapshot: Path, *, state_dir: str | None) -> None:
     for key in [k for k in os.environ if k.startswith(SETTING_PREFIXES) and k not in _KEPT_EXOMEM_ENV]:
         del os.environ[key]
     os.environ["EVERMATTER_VAULT_PATH"] = str(snapshot)
+    # The turns are real ones: they never go into a journal in the default log dir.
+    os.environ["EVERMATTER_DISABLE_QUERY_LOG"] = "1"
     # This check judges resolved and partial anchors, which only the anchors packet carries.
     os.environ["EVERMATTER_ACTIVATION_PACKET"] = "anchors"
     os.environ["XDG_STATE_HOME"] = (

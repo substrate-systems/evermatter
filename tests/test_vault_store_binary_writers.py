@@ -783,13 +783,14 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
     remove or unlinks a file that the store still holds."""
     source = next(iter(init_module.shipped_schema_sources()))
     relative = source.relative_to(init_module._SCAFFOLD).as_posix().split("/", 1)[1]
+    shipped = init_module.scaffold_markdown(source, Layout.NESTED).encode("utf-8")
     legacy = f"Knowledge Base/_Schema/{relative}"
     deployed = init_module.shipped_schema_target(stored) / relative
     deployed.parent.mkdir(parents=True, exist_ok=True)
-    deployed.write_bytes(source.read_bytes())
+    deployed.write_bytes(shipped)
     # The legacy copy is a stored page whose file the projector already wrote.
     (stored / legacy).parent.mkdir(parents=True, exist_ok=True)
-    (stored / legacy).write_bytes(source.read_bytes())
+    (stored / legacy).write_bytes(shipped)
     with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
         write.commit(
             CollectionWriter(stored, handle),
@@ -797,7 +798,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
                 write.Origin.GOVERNED,
                 "setup",
                 puts=(
-                    write.PagePut(legacy, source.read_bytes()),
+                    write.PagePut(legacy, shipped),
                     write.PagePut("Knowledge Base/index.md", b"# My own index\n"),
                     write.PagePut("Knowledge Base/Entities/People/Example.MD", b"# Example\n"),
                 ),
@@ -824,7 +825,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
         if ownership.classify(rel) is ownership.Ownership.PAGE
     }
     assert written_pages == set(), "the projector, not the CLIs, writes the pages' files"
-    assert (stored / legacy).read_bytes() == source.read_bytes(), "the projector removes it"
+    assert (stored / legacy).read_bytes() == shipped, "the projector removes it"
 
 
 @pytest.mark.parametrize("store", [False, True], ids=["file mode", "store mode"])

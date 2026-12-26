@@ -22,6 +22,7 @@ def test_the_instructions_ask_for_the_request_not_the_users_words() -> None:
     text = server.SERVER_INSTRUCTIONS
     assert "with their request as turn" in text
     assert "skip it if a hook injected this turn's context" in text
+    assert "lasting fact, decision, event or commitment" in text[:512]
     assert "`next_action`" in text
 
 
@@ -70,6 +71,22 @@ def test_initialize_requires_live_policy_before_sending_context() -> None:
     """Connection alone must not override an explicit-only engagement setting."""
     text = server.SERVER_INSTRUCTIONS
     assert "At engagement off, recall only when asked" in text
+
+
+def test_initialize_carries_the_three_grounding_rules() -> None:
+    """A client with no hook and no skill reads only this text, and each edit under the length bound can drop a rule."""
+    text = server.SERVER_INSTRUCTIONS
+    for rule in ("Check query_records purchases before", "Say what memory couldn't check", "Date remembered prices"):
+        assert rule in text
+    # Without it, a client that defers tool texts looks for a shared video on the web. The condition keeps the capture setting.
+    assert "first call save_source with its url, if allowed" in text
+
+
+def test_initialize_keeps_the_clauses_that_canonical_specs_require() -> None:
+    """A rewrite under the length bound dropped these once: agent-prominence-control and vault-skills require them."""
+    text = server.SERVER_INSTRUCTIONS
+    assert "at light, only their case, advice too" in text
+    assert "Follow a fitting listed skill" in text
 
 
 def test_initialize_limits_conversation_to_relevant_excerpts() -> None:

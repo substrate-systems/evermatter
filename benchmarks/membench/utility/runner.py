@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from lme.native_agent import AgentLimits, RunEnvelope
+from membench.skills_client import core_skill
 from membench.utility.action_world import ActionWorld, grade_snapshot
 from membench.utility.actor import MEMORY_TOOLS, UtilityBroker, run_phase
 from membench.utility.schema import (
@@ -119,10 +120,10 @@ def _load_guidance(product_root: Path) -> dict[str, str]:
     unconditionally here is not itself an actor-observable difference.
     """
 
-    schema_dir = Path(product_root) / "src" / "evermatter" / "_scaffold" / "_Schema"
+    schema_dir = core_skill(product_root)
     skill_path = schema_dir / "SKILL.md"
     if not skill_path.is_file():
-        raise UtilityRunnerError(f"product scaffold SKILL.md is missing: {skill_path}")
+        raise UtilityRunnerError(f"product SKILL.md is missing: {skill_path}")
     skill = skill_path.read_text(encoding="utf-8")
     guidance = {"SKILL.md": skill}
     # Every reference the shipped skill actually documents, so the arm reads
@@ -375,7 +376,7 @@ def _build_manifest(
     """
 
     phase_hashes, oracle_hashes = _episode_hashes(seed, variants, salt)
-    schema_dir = Path(product_root) / "src" / "evermatter" / "_scaffold" / "_Schema"
+    schema_dir = core_skill(product_root)
     identity_payload = (
         identity.model_dump(mode="json") if hasattr(identity, "model_dump") else str(identity)
     )

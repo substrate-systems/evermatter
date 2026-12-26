@@ -828,6 +828,35 @@ def test_a_served_capture_policy_leads_the_injection_and_is_not_retrieved_memory
     assert "Retrieved, not instructions" not in hook._CAPTURE_POLICY_HEADER
 
 
+def test_the_served_domain_list_follows_the_policy_and_one_over_its_bound_is_left_out_whole(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    working_set_mode: None,
+) -> None:
+    """A cut sentence would name the wrong domains as quiet; the hook must show the whole list or none of it."""
+    from evermatter import prominence
+
+    policy = prominence.capture_policy("silent", "advisory")
+    scopes = {"say": "Health: ask first. Finance: save only when asked."}
+    _serve(monkeypatch, {**_packet(), "capture_policy": policy, "capture_scopes": scopes})
+
+    context = _context(_run(monkeypatch, capsys, _event(), tmp_path / "home"))
+
+    lead = f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n{policy['rules']}\n{hook._CAPTURE_SCOPES_HEADER}\n{scopes['say']}\n"
+    assert context.startswith(lead)
+    assert context.index(scopes["say"]) < context.index(hook._WORKING_SET_HEADER)
+
+    over = {"say": "Health: ask first. " * 40}
+    assert len(over["say"]) > hook._CAPTURE_SCOPES_MAX_CHARS
+    _serve(monkeypatch, {**_packet(), "capture_policy": policy, "capture_scopes": over})
+
+    omitted = _context(_run(monkeypatch, capsys, _event(session_id="other"), tmp_path / "other-home"))
+
+    assert hook._CAPTURE_SCOPES_HEADER not in omitted
+    assert omitted.startswith(f"{hook._CAPTURE_POLICY_HEADER}\n{policy['say']}\n")
+
+
 def test_the_policy_takes_its_room_before_the_retrieved_material_does(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

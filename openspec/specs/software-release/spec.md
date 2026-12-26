@@ -41,8 +41,8 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 - **AND** no Full job runs and no receipt is issued
 
 #### Scenario: Long jobs keep their cases
-- **WHEN** CI divides long-running Full work using measured case durations
-- **THEN** every collected case runs exactly once and the receipt retains observed timing, including queue time
+- **WHEN** CI divides long-running Full work over several jobs
+- **THEN** every collected case runs exactly once, apart from the single rerun of a failed case and the new-process run of a test that passed only on that rerun, which the rerun requirements allow, and the receipt retains observed timing, including queue time
 
 #### Scenario: Paired sampling spans runners
 - **WHEN** CI partitions paired recall cases across runners
@@ -56,7 +56,7 @@ CI SHALL run, for each pull request, draft or ready, the partial-tier jobs other
 - **AND** a failed acquisition prevents installation while a failed installation stops without automatic replay
 
 #### Scenario: Advisory measurements run outside release evidence
-- **WHEN** an advisory measurement, such as the MCP read latency comparison, is scheduled or dispatched
+- **WHEN** an advisory measurement, such as the retrieval latency measurement, is scheduled or dispatched
 - **THEN** it runs in its own workflow, nightly and on request
 - **AND** the Full run completes, and its receipt is issued, without waiting for it
 
@@ -470,3 +470,79 @@ A note's title and sentence SHALL NOT produce an @-mention, an issue, pull reque
 
 - **WHEN** a note says `It costs $5 a month`
 - **THEN** the page shows `$5 a month` and no math
+
+### Requirement: A pull request that changes the product runs its likely tests
+
+For a pull request that changes a file under `src/`, CI SHALL run one more core job, on the supported floor Python, that runs the core tests which the change is most likely to break, within a fixed budget of recorded test seconds. It is not a core shard, and the merge queue, pushes to main and the Full tier SHALL keep every shard.
+
+#### Scenario: A change breaks a test in another module
+- **WHEN** a pull request changes a file under `src/` and breaks a chosen test in a module that it does not change
+- **THEN** the likely-tests job fails on the pull request, before the merge queue takes it
+
+#### Scenario: A pull request changes nothing under src
+- **WHEN** a pull request changes only tests, documents, scripts or workflows
+- **THEN** no likely-tests job runs
+
+### Requirement: The likely-tests job leaves out the modules that other test jobs own
+
+The likely-tests job SHALL run no module that the pull request changes, no guard module, no harness module and no module that a serial timing job owns. It SHALL keep real disk syncs. A module that also runs in a job with another purpose, such as the Windows job, MAY run in both.
+
+#### Scenario: A likely module is a guard module
+- **WHEN** the change is tied to a guard module
+- **THEN** the likely-tests job leaves it out, because the changed-tests jobs run it
+
+#### Scenario: The choice is empty
+- **WHEN** no core test outside those modules is tied to the change
+- **THEN** the job runs no test and passes
+
+### Requirement: The likely-tests job never fails for lack of time
+
+The likely-tests job SHALL start no test after a fixed time limit that leaves the running tests room to end before the session timeout. It SHALL report each test that it leaves out this way as skipped, with the reason. A test without a recorded time SHALL count against the budget at more than a local run charges for it.
+
+#### Scenario: The chosen tests are slower than their recorded times
+- **WHEN** the time limit passes while chosen tests still wait to start
+- **THEN** the job skips them, and passes when no test that ran has failed
+
+### Requirement: CI keeps the measured test times
+
+A Full run on `main` SHALL merge the times of the test jobs that passed into the last published ones and publish the result as one artifact. It SHALL publish nothing when it cannot read the last ones. No commit SHALL add or refresh a measured test time. No shard of the tests under `tests/` SHALL split them by recorded times. A reader SHALL take the times only from a run on `main` whose head repository is this one.
+
+#### Scenario: The times cannot be fetched
+- **WHEN** a CI run finds no published times
+- **THEN** each test still runs in exactly one shard, and the likely-tests job charges every test as one without a recorded time
+- **AND** no job fails for it
+
+#### Scenario: A fork or another branch publishes times
+- **WHEN** a run of a fork, or of a branch other than `main`, uploads an artifact with the same name
+- **THEN** no reader takes it
+
+#### Scenario: The published file is damaged
+- **WHEN** the file is too large, or is not a list of test ids with times from zero to one day
+- **THEN** a reader goes on as if no times were published
+- **AND** the next Full run on `main` starts a new list
+
+#### Scenario: The publishing job cannot read the last times
+- **WHEN** GitHub does not answer the request of the publishing job for the last times
+- **THEN** that job fails and publishes nothing, so the last artifact stays in use
+
+#### Scenario: A shard of the Full run did not pass
+- **WHEN** a test fails in one shard of a Full run on `main`, or the shard does not finish
+- **THEN** a test function that no other job measured keeps its last known times
+- **AND** a function that another job measured keeps only the cases measured there
+- **AND** a test whose function no longer exists loses its time
+
+#### Scenario: A parameter case is removed
+- **WHEN** a Full run on `main` measures at least one case of a test function
+- **THEN** the cases of that function that no job measured lose their times
+
+### Requirement: A likely test may rerun once on a pull request
+
+The likely-tests job SHALL rerun a failed test once, on the first run attempt only. A test that passed only on its rerun SHALL also pass alone in a new process, or the job SHALL fail. A test that the pull request adds or changes SHALL NOT rerun.
+
+#### Scenario: A flaky likely test
+- **WHEN** a chosen test fails on run attempt 1, passes on its rerun and passes alone in a new process
+- **THEN** the job passes, and its summary names the test
+
+#### Scenario: The pull request's own test is flaky
+- **WHEN** a test that the pull request adds or changes fails in the changed-tests job
+- **THEN** that job fails without a rerun

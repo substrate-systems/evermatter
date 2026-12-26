@@ -330,7 +330,7 @@ def _extract_into_sidecar(vault, monkeypatch, original: Path, *, category: str, 
     from evermatter import extract, media_worker, preserve
     from evermatter.ocr_models import OcrReading
 
-    monkeypatch.setattr(extract, "_ocr_png", lambda _png: OcrReading("", ()))
+    monkeypatch.setattr(extract, "_ocr_png", lambda _png, **_options: OcrReading("", ()))
     monkeypatch.setattr(extract, "_has_audio_stream", lambda _path: False)
     stored = preserve.preserve_bytes(
         vault, scope="Rental", category=category, filename=original.name, data=original.read_bytes()

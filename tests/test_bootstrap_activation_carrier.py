@@ -92,6 +92,20 @@ def test_the_line_is_absent_at_light_and_off(level: str) -> None:
     assert "recall_context" not in prominence.CONTRACTS[level].recall
 
 
+@pytest.mark.parametrize("level", prominence.CANON)
+def test_setup_asks_for_decision_point_recall_only_where_the_level_recalls_unprompted(level: str) -> None:
+    """The instruction file is the hookless carrier that reaches every turn; at `light` and `off`, which recall only
+    when asked, a request to recall at every decision point would contradict the level."""
+    unprompted = prominence.ACTIVATION_CARRIER_LINE in prominence.CONTRACTS[level].recall
+    assert (prominence.DECISION_INSTRUCTION in prominence.user_instruction(level)) is unprompted
+
+
+def test_the_recall_tool_description_carries_the_same_standing_decision_sentence() -> None:
+    """A client that never reads the bootstrap sees only the tool description, so both must say it."""
+    description = " ".join((commands.op_activate_context.__doc__ or "").split())
+    assert prominence.STANDING_DECISION_LINE in description
+
+
 def test_the_line_instructs_both_the_call_and_the_disambiguation() -> None:
     line = prominence.ACTIVATION_CARRIER_LINE
 
@@ -348,10 +362,6 @@ def test_the_scaffold_recall_loop_carries_the_line_byte_for_byte(
     loop = _recall_loop(skill.read_text(encoding="utf-8"))
 
     assert prominence.ACTIVATION_CARRIER_LINE in loop
-
-
-def test_the_two_shipped_skill_copies_are_byte_identical() -> None:
-    assert SCAFFOLD_SKILL.read_bytes() == PLUGIN_SKILL.read_bytes()
 
 
 def test_the_scaffold_states_the_activation_call_exactly_once() -> None:

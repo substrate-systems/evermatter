@@ -52,6 +52,7 @@ def publication_hold_ms(timing: dict[str, float | str] | None) -> float:
 def _imports(repo_root: Path) -> dict[str, Any]:
     for name in (
         "EVERMATTER_DISABLE_EMBEDDINGS",
+        "EVERMATTER_DISABLE_QUERY_LOG",
         "EVERMATTER_DISABLE_CLIP",
         "EVERMATTER_DISABLE_MEDIA_EXTRACTION",
         "EVERMATTER_DISABLE_RANKING",

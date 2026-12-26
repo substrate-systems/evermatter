@@ -56,7 +56,7 @@ def test_receipt_namespace_validates_off_request_then_reuses_a_complete_deny_set
     incoming = threading.current_thread()
     entered, release = threading.Event(), threading.Event()
     calls = []
-    read_events = receipts.event_records
+    read_intents = receipts.intent_bindings
 
     def held_history(root, **options):
         calls.append(threading.current_thread())
@@ -65,9 +65,9 @@ def test_receipt_namespace_validates_off_request_then_reuses_a_complete_deny_set
         if not release.wait(5):
             raise receipts.ReceiptError("history did not finish")
         # The refresh reads only the lifecycle intents of this long history, off the request thread.
-        return read_events(root, **options)
+        return read_intents(root, **options)
 
-    monkeypatch.setattr(receipts, "event_records", held_history)
+    monkeypatch.setattr(receipts, "intent_bindings", held_history)
     view = lifecycle.ReceiptLifecycle(vault)
     try:
         assert view.snapshot(_checkpoint()) is None
@@ -113,7 +113,7 @@ def test_receipt_namespace_detects_an_in_place_edit_and_a_replaced_marker(vault,
 
 
 def test_receipt_namespace_retries_unavailable_event_evidence(vault, marker, monkeypatch):
-    real_events = receipts.event_records
+    real_intents = receipts.intent_bindings
     unavailable = threading.Event()
     available = threading.Event()
 
@@ -121,9 +121,9 @@ def test_receipt_namespace_retries_unavailable_event_evidence(vault, marker, mon
         if not available.is_set():
             unavailable.set()
             raise receipts.ReceiptError("evidence cannot be read")
-        return real_events(root, **options)
+        return real_intents(root, **options)
 
-    monkeypatch.setattr(receipts, "event_records", interrupted)
+    monkeypatch.setattr(receipts, "intent_bindings", interrupted)
     view = lifecycle.ReceiptLifecycle(vault)
     assert view.snapshot(_checkpoint()) is None
     assert unavailable.wait(5)

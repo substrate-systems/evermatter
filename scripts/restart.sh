@@ -14,6 +14,8 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 LOG="$REPO_ROOT/logs/exomem.log"
 
 . "$SCRIPT_DIR/_service-common.sh"
+# When this script starts in the checkout, its doctor commands read the .env there, also from a release environment.
+export EVERMATTER_FOLDER_ENV="$REPO_ROOT"
 
 LABEL="$(evermatter_label)"
 SERVICE_NAME="$(evermatter_service_name)"

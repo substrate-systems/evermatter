@@ -22,9 +22,14 @@ def _key(cid, kind, identity):
     return PREFIX + cid + ":" + json.dumps([kind, identity], separators=(",", ":"))
 
 
+def is_checkpoint(txns: str) -> str:
+    """The SQL test that the `txns` row under the name ``txns`` is its collection's legacy-import checkpoint."""
+    return f"{txns}.operation='legacy_import' AND {txns}.legacy_event_json IS NULL"
+
+
 def checkpoint(conn, cid):
-    row = conn.execute("SELECT transition_id,event_hash,receipt_json FROM txns WHERE collection_id=? "
-                       "AND operation='legacy_import' AND legacy_event_json IS NULL", (cid,)).fetchone()
+    row = conn.execute("SELECT transition_id,event_hash,receipt_json FROM txns WHERE collection_id=? AND "
+                       + is_checkpoint("txns"), (cid,)).fetchone()
     return None if row is None else (*row[:2], json.loads(row[2]))
 
 

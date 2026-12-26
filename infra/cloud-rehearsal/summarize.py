@@ -102,8 +102,11 @@ def large_import(report: dict) -> None:
         print(f"- **cell at the deadline** (write boundary): {json.dumps(run['hang_evidence'].get('boundary'), default=str)[:600]}")
     for problem in (run.get("volume") or {}).get("problems", []):
         print(f"- **volume:** {problem}")
+    found = run.get("search") or {}
+    if found:
+        large_import_search(found)
     print("\n| folder | criterion | passed | problems |\n|---|---|---|---|")
-    for name, folder in run.get("folders", {}).items():
+    for name, folder in [*run.get("folders", {}).items(), ("cell", found)]:
         for criterion, result in (folder.get("criteria") or {}).items():
             problems = "; ".join(result["problems"]).replace("|", "\\|").replace("\n", " ")[:300]
             print(f"| {name} | {criterion} | {result['passed']} | {problems} |")
@@ -112,6 +115,22 @@ def large_import(report: dict) -> None:
         print(f"| {phase} | {seconds} |")
     for name, value in run.get("measurements", {}).items():
         print(f"\n**{name}**\n\n```json\n{json.dumps(value, indent=2)}\n```")
+
+
+def large_import_search(found: dict) -> None:
+    """What a person could find while the import ran and after it; the criteria follow in the table."""
+
+    def known(value: object) -> object:
+        return "unknown" if value is None else value
+
+    print(f"- census: {len(found['readings'])} readings of the filed text pages, {len(found['gaps'])} gaps; "
+          f"late pages by reading: {[known(reading.get('late_count')) for reading in found['readings']]}")
+    waits = [sample["found_after_seconds"] for sample in found["samples"] if sample["found_after_seconds"] is not None]
+    print(f"- sampled words: {len(waits)} of {len(found['samples'])} found; slowest after {known(max(waits, default=None))} s")
+    print(f"- pods that served: {len(found['pods']['served'])}; replaced on purpose: {len(found['pods']['replaced_on_purpose'])}")
+    left = [known((found["meaning"].get(point) or {}).get("not_covered")) for point in ("after_first_hour", "after_second_hour")]
+    print(f"- pages that meaning search does not cover: {left[0]} after the first hour, {left[1]} after the second; "
+          f"projected finish in {known(found['meaning']['projected_finish_hours'])} hours")
 
 
 def release_rollout(report: dict) -> None:
@@ -204,7 +223,8 @@ def _mib(value: int | None) -> str:
 def catalogue_prewarm(report: dict) -> None:
     stage = report["stages"]["catalogue_prewarm"]
     run = stage.get("evidence") or {}
-    print("## Catalogue pre-warm (warm-cell-catalogue task 3.1)\n")
+    print(f"## Catalogue pre-warm (warm-cell-catalogue tasks 3.1 and 3.4), scenario set "
+          f"{(run.get('plan') or {}).get('scenarios', 'not recorded')}\n")
     print(f"- verdict: **{run.get('state', 'none: the run did not finish')}** (a partial proof; steps 3 to 12 did not run)")
     if run.get("failure"):
         print(f"- failure: {str(run['failure'])[:600]}")
@@ -224,6 +244,14 @@ def catalogue_prewarm(report: dict) -> None:
         # A scenario whose build never ran records that state instead of peaks.
         figures = [peaks["state"]] * 2 if "state" in peaks else [peaks.get("cpu_cores_peak"), _mib(peaks.get("memory_peak_bytes"))]
         print(f"| {name} | " + " | ".join("unknown" if cell is None else str(cell) for cell in [*cells, *figures]) + " |")
+    print("\n| build | vault notes | vault MiB | non-reclaimable peak MiB | memory peak with page cache MiB "
+          "| memory limit MiB | times at the limit | how its container ended |\n" + "|---" * 8 + "|")
+    for name, scenario in (run.get("scenarios") or {}).items():
+        vault, build, peaks = (scenario.get(key) or {} for key in ("vault", "build", "peaks"))
+        cells = [vault.get("notes"), _mib(vault.get("bytes")), _mib(peaks.get("unreclaimable_peak_bytes")),
+                 _mib(peaks.get("memory_peak_bytes")), _mib(build.get("memory_limit_bytes")), peaks.get("memory_limit_hits"),
+                 build.get("ended_reason")]
+        print(f"| {name} | " + " | ".join("unknown" if cell is None else str(cell) for cell in cells) + " |")
     for name, scenario in (run.get("scenarios") or {}).items():
         failed = [check for check, passed in (scenario.get("checks") or {}).items() if not passed]
         if scenario.get("failure") or failed:

@@ -35,6 +35,7 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from evermatter import __main__ as cli
 from evermatter import (
     held_fs,
+    record_currency,
     record_formats,
     records,
     reserved_paths,
@@ -141,9 +142,11 @@ def vault_bytes(root, *, outside=None):
 
 
 #: The query-row fields whose migration change the design's contract table records:
-#: the concurrency token (§8 C2), a migrated log row's ``inferred`` flag (§8 C25), and the
-#: public row ``id``, which is the key joined to that token.
-REPRESENTATION = ("item_version", "inferred", "id")
+#: the concurrency token (§8 C2), a migrated log row's ``inferred`` flag (§8 C25), the
+#: public row ``id``, which is the key joined to that token, and the row's age with its notes,
+#: which only the store can tell: a file keeps no time per row.
+REPRESENTATION = ("item_version", "inferred", "id", record_currency.CHANGED,
+                  record_currency.BASIS, record_currency.DATE_PASSED)
 
 
 def rows(root, collection):

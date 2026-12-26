@@ -56,7 +56,7 @@ def test_the_request_path_warms_after_admission_and_the_matrix_after_the_drain(
     monkeypatch.setattr(server_runtime, "_start_compute_runtime", start_compute)
     monkeypatch.setattr(server_runtime, "_start_file_watcher", lambda _root: Watcher())
     monkeypatch.setattr(server_runtime, "_start_graph_drain", lambda _root: None)
-    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root: None)
+    monkeypatch.setattr(server_runtime, "_start_media_worker", lambda _root, **_kw: None)
     monkeypatch.setattr(
         server_runtime, "_warm_request_path", lambda _root: calls.append("request-path")
     )

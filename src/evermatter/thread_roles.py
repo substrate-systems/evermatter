@@ -16,6 +16,8 @@ from typing import NamedTuple
 
 _lock = threading.Lock()
 _shared: set[tuple[int, int]] = set()
+# Answers "is the calling thread one of these" from inside the thread, where a reused native id cannot confuse it.
+_here = threading.local()
 
 
 class TaskStat(NamedTuple):
@@ -37,6 +39,7 @@ def parse_task_stat(text: str) -> TaskStat:
 
 def mark_shared() -> None:
     """Record the calling thread as one that serves many requests."""
+    _here.shared = True
     native_id = threading.get_native_id()
     try:
         with open(f"/proc/self/task/{native_id}/stat", encoding="utf-8") as handle:
@@ -52,3 +55,8 @@ def is_shared(native_id: int, started_ticks: int) -> bool:
     """Whether the thread with this native id and start time registered itself with `mark_shared`."""
     with _lock:
         return (native_id, started_ticks) in _shared
+
+
+def marked_shared() -> bool:
+    """Whether the calling thread registered itself with `mark_shared`."""
+    return getattr(_here, "shared", False)

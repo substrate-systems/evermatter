@@ -317,3 +317,14 @@ def test_words_no_admitted_page_holds_keep_nothing(tmp_path: Path, monkeypatch: 
         assert _admitted_ranking(tmp_path, admitted, query, 5, 1) == _full_ranking(tmp_path, admitted, query, 5, 1)
     assert kept  # the control: the rankings went through kept postings
     assert all(postings.missing(absent) == sorted(absent) for postings in kept)
+
+
+def test_a_candidate_outside_the_corpus_is_refused_rather_than_credited_to_its_neighbour() -> None:
+    """A candidate list from another snapshot must not score as the page that sorts next to it."""
+    documents = {"alpha": ["harbor"], "gamma": ["harbor", "lantern"]}
+    statistics = bm25.CorpusStatistics.of(documents)
+    postings = bm25.CorpusPostings({path: len(words) for path, words in documents.items()})
+    counts = postings.counted(documents.items(), ["harbor"], statistics.document_frequency)
+    assert counts is not None
+    with pytest.raises(LookupError, match="beta"):
+        postings.score(statistics, ["alpha", "beta"], counts, ["harbor"], 5)

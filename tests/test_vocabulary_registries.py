@@ -507,6 +507,26 @@ def test_agreed_marks_commitment_values_only_and_takes_a_boolean(vault: Path) ->
     assert values.find("commitment", "promised").attributes == {"agreed": False}
 
 
+def test_recall_reads_agreed_commitment_values_from_the_registry_and_never_guesses(vault: Path) -> None:
+    """Recall lists agreed work by these values; a guessed list would hide a vault's own agreed value or invent one."""
+    from evermatter import planning_values
+
+    shipped = planning_values.PlanningValues(vault, server_side=True)
+    assert shipped.commitment_values(agreed=True) == ("committed",)
+    assert set(shipped.commitment_values()) == {"uncommitted", "considering", "committed"}
+
+    _planning_overlay(vault, {"commitment.promised": {"attributes": {"agreed": True}},
+                              "commitment.parked": {"status": "deprecated", "attributes": {"agreed": False}}})
+    values = planning_values.PlanningValues(vault, server_side=True)
+    assert values.commitment_values(agreed=True) == ("committed", "promised")
+    # A deprecated value still names stored items, so recall must still know it.
+    assert "parked" in values.commitment_values() and "parked" not in values.commitment_values(agreed=True)
+
+    planning_values.registry_path(vault).write_bytes(b"entries: [")
+    with pytest.raises(planning_values.Unavailable):
+        planning_values.PlanningValues(vault, server_side=True).commitment_values(agreed=True)
+
+
 @pytest.mark.parametrize("alias", ["hardlink", "parent-symlink"])
 @pytest.mark.parametrize("overlay_present", [False, True])
 def test_warm_registry_cache_does_not_admit_a_new_alias(

@@ -194,6 +194,9 @@ class RegistrySpec:
     #: Generic fields a delta may carry, and the attributes it may set.
     fields: frozenset[str]
     attributes: frozenset[str] = frozenset()
+    #: The attributes only the owner's own settings tool sets: `contract.propose` and `contract.save`
+    #: refuse a delta that names one unless the caller passes `owner_setting`.
+    owner_attributes: frozenset[str] = frozenset()
     #: Fields fixed once an entry exists: `parent` and `attributes.<name>` rows.
     immutable: frozenset[str] = frozenset()
     #: Every deprecation names an active replacement, except where `root_revert` lets a revert

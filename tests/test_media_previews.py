@@ -368,7 +368,7 @@ def test_a_hanging_codec_times_out_after_extraction_has_published(vault, served,
     captured_timeouts = []
 
     def hang(command, **kwargs):
-        assert command[2] == "evermatter.media_preview_child"
+        assert command[command.index("-m") + 1] == "evermatter.media_preview_child"
         assert kwargs["stdin"].seekable()
         assert "Original extraction completed." in reconciled.sidecar_path.read_text()
         captured_timeouts.append(kwargs["timeout"])

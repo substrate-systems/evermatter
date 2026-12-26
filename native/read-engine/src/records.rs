@@ -1,0 +1,1664 @@
+//! `query_records` on the store: a flat query over one collection, for the vault owner. Python's path is
+//! `collection_store.preview.dispatch` -> `record_governance.query_collection` ->
+//! `record_formats._selected_query` -> `project_query_result` -> `row_ages.mark_reply`; each part here names
+//! what it ports. A collection, an argument or a value outside the port is refused, and Python serves it.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, Row, Statement};
+use serde::de::IgnoredAny;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::calendar::{self, Day};
+use crate::cells::{Fault, Memo};
+use crate::filters::{self, Filter, Op, SortKey};
+use crate::fold;
+use crate::json::J;
+use crate::links::{self, Links, Targets};
+use crate::list;
+use crate::page::{self, Fill};
+use crate::protocol::{Reason, Record, Reply, Request, Status};
+use crate::read;
+use crate::rows::Stored;
+use crate::sha256;
+use crate::store::{Control, Window, STORE_FILE};
+use crate::yaml::{self, Mode, Y};
+
+mod aggregates;
+mod titles;
+
+/// `state.records` of the frame (`read_engine_client.records_frame_state`): what the reply depends on beside
+/// the store, each value from the function or constant that Python's own query reads.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct State {
+    /// `command_surface.serves_no_rendered()`: the caller is the MCP `query_records` tool.
+    flat: bool,
+    /// The vault reads its collections from the store.
+    store_mode: bool,
+    /// The collections that the store owns, by id (`ownership.current`).
+    pub(crate) admitted: Vec<String>,
+    /// Governance releases every row of every collection to this caller, but for `tombstones`.
+    released: bool,
+    /// The vault has no governance policy, so the store's own state names what a caller sees of a collection.
+    policy_empty: bool,
+    /// The tombstoned identities, case-folded. Null when Python cannot read them.
+    pub(crate) tombstones: Option<Vec<String>>,
+    /// The keys (`vault.title_key`) of the records collections that are files, which the store does not list.
+    pub(crate) file_titles: Vec<String>,
+    /// `memory_refs.REF_PREFIX`.
+    pub(crate) ref_prefix: String,
+    /// `kbdir.managed_join("")`.
+    managed_prefix: String,
+    /// The symbols of `measurement_units.units`, by key.
+    units: BTreeMap<String, String>,
+    limits: Limits,
+    day: OwnerDay,
+    /// `record_governance._BROWSE_HINT`.
+    browse_hint: String,
+    /// Saves of the caller's own login that were still queued when the door stopped waiting for them.
+    pending_saves: usize,
+    /// For a list of the collections, what it takes from files. None when a collection itself is kept in files.
+    pub(crate) list: Option<list::Files>,
+    /// For a lookup of a title, what it reads by.
+    titles: Option<titles::Lookup>,
+    /// For a query with an aggregate, what its reply depends on.
+    aggregate: Option<aggregates::Reduction>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limits {
+    /// `query_data.DEFAULT_LIMIT` and `HARD_ROW_CAP`.
+    default_rows: usize,
+    max_rows: usize,
+    /// `query_data.INFERENCE_ROWS`: the leading rows whose links Python projects to infer the columns.
+    inference_rows: usize,
+    /// `record_page.BUDGET_BYTES` and `ROW_OVERHEAD_BYTES`.
+    page_bytes: usize,
+    row_overhead: usize,
+    /// `record_page.max_row_bytes()`.
+    max_row_bytes: usize,
+    /// `record_page.wrapper_reserve()`, and the room that a reply with links keeps for their notes.
+    reserve: usize,
+    links_reserve: usize,
+}
+
+/// `record_currency.owner_day`: today in the owner's zone, and that zone's offsets.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerDay {
+    today: String,
+    /// `[from, offset]` in seconds, by the Unix time that each offset starts to hold from.
+    offsets: Vec<(i64, i64)>,
+}
+
+/// The arguments of the leaf action (`record_memory`), as the door passes them. Another argument that holds a
+/// value is a query that the port does not serve.
+#[derive(Debug, Default, PartialEq, Deserialize)]
+struct Args {
+    action: String,
+    collection: Option<String>,
+    filters: Option<Vec<Value>>,
+    columns: Option<Vec<String>>,
+    sort_by: Option<String>,
+    descending: Option<bool>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+    date_column: Option<String>,
+    limit: Option<i64>,
+    continuation: Option<String>,
+    detail: Option<String>,
+    title: Option<String>,
+    aggregate: Option<String>,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+/// How the caller names the collection (`collection_refs.names_a_manifest`).
+#[derive(Debug)]
+enum Name {
+    Id(String),
+    Path(String),
+    /// A title, by its key.
+    Title(String),
+}
+
+fn name(raw: &str, ref_prefix: &str) -> Result<Name, Reason> {
+    let raw = raw.trim_matches(fold::is_space);
+    let id = raw.strip_prefix(ref_prefix).unwrap_or(raw);
+    if read::canonical_uuid(id) {
+        return Ok(Name::Id(id.to_owned()));
+    }
+    if raw.ends_with(".md") || raw.contains('/') {
+        return Ok(Name::Path(raw.to_owned()));
+    }
+    // Python reads other spellings of an id too.
+    if raw.is_empty() || raw.chars().filter(char::is_ascii_hexdigit).count() == 32 {
+        return Err(Reason::NameUnresolved);
+    }
+    fold::title_key(raw).map(Name::Title).ok_or(Reason::NameUnresolved)
+}
+
+pub struct Admitted {
+    pub(crate) state: State,
+    today: Day,
+    work: Work,
+}
+
+enum Work {
+    Query { args: Box<Args>, collection: Name },
+    Title(titles::Wanted),
+    List,
+}
+
+/// The decisions that read no store.
+pub fn admit(request: &Request) -> Result<Admitted, Reason> {
+    read::owner(request)?;
+    let state: State = request
+        .state
+        .get("records")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .ok_or(Reason::BadFrame)?;
+    if !state.flat {
+        return Err(Reason::Surface);
+    }
+    if state.pending_saves > 0 {
+        return Err(Reason::SavesPending);
+    }
+    if !state.store_mode {
+        return Err(Reason::FileMode);
+    }
+    if !state.released || request.digests.governance.is_none() {
+        return Err(Reason::Governance);
+    }
+    let mut args: Args = serde_json::from_value(request.args.clone()).map_err(|_| Reason::ArgsUnported)?;
+    let today = calendar::iso_date(&state.day.today).ok_or(Reason::BadFrame)?;
+    let absent = |value: &Value| value.is_null() || *value == Value::Bool(false);
+    if args == (Args { action: "inspect".into(), ..Args::default() }) {
+        return Ok(Admitted { state, today, work: Work::List });
+    }
+    if args.action == "find_title" {
+        let title = args.title.take().ok_or(Reason::ArgsUnported)?;
+        let collection = args.collection.take().map(|named| name(&named, &state.ref_prefix)).transpose()?;
+        let wanted = titles::Wanted { title, collection, limit: args.limit.take() };
+        if args != (Args { action: "find_title".into(), ..Args::default() }) {
+            return Err(Reason::ArgsUnported);
+        }
+        return Ok(Admitted { state, today, work: Work::Title(wanted) });
+    }
+    if args.action != "query"
+        || args.title.is_some()
+        || !args.other.values().all(absent)
+        || !matches!(args.detail.as_deref(), None | Some("full"))
+        // Python reads an empty text as one that was not given, but not everywhere.
+        || [&args.sort_by, &args.date_from, &args.date_to, &args.date_column, &args.aggregate]
+            .into_iter()
+            .flatten()
+            .any(String::is_empty)
+    {
+        return Err(Reason::ArgsUnported);
+    }
+    let named = args.collection.as_deref().ok_or(Reason::ArgsUnported)?;
+    let collection = name(named, &state.ref_prefix)?;
+    Ok(Admitted { state, today, work: Work::Query { args: Box::new(args), collection } })
+}
+
+/// A field's declared type (`structured_collections._SUPPORTED_FIELD_TYPES`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    String,
+    Integer,
+    Number,
+    Boolean,
+    Date,
+    Datetime,
+    Enum,
+    Link,
+    Array,
+    Object,
+}
+
+/// A declared field (`structured_collections.FieldSpec`). A key that this build does not know refuses the
+/// collection; one that no owner's reply reads is ignored.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    #[serde(rename = "type")]
+    kind: Kind,
+    #[serde(default)]
+    required: bool,
+    #[serde(rename = "enum")]
+    choices: Option<Vec<Value>>,
+    items: Option<Box<Spec>>,
+    properties: Option<BTreeMap<String, Spec>>,
+    references: Option<Value>,
+    /// The key of its unit in the measurement-units registry. Only a number at the top of a row has one.
+    unit: Option<String>,
+    #[serde(rename = "units")]
+    _units: Option<IgnoredAny>,
+    #[serde(rename = "link_kind")]
+    _link_kind: Option<IgnoredAny>,
+    #[serde(rename = "relation")]
+    _relation: Option<IgnoredAny>,
+    #[serde(rename = "offset")]
+    _offset: Option<IgnoredAny>,
+    #[serde(rename = "classification")]
+    _classification: Option<IgnoredAny>,
+    #[serde(rename = "depends_on")]
+    _depends_on: Option<IgnoredAny>,
+    #[serde(rename = "description")]
+    _description: Option<IgnoredAny>,
+}
+
+impl Spec {
+    /// Whether a value of the field, or one inside it, is a link that Python projects
+    /// (`record_governance._LinkProjector.carries_links`).
+    fn links(&self) -> bool {
+        self.kind == Kind::Link
+            || self.items.as_deref().is_some_and(Spec::links)
+            || self.properties.iter().flatten().any(|(_, spec)| spec.links())
+    }
+
+    /// Whether the field is a link or a list of them (`structured_collections._link_spec`).
+    fn is_link(&self) -> bool {
+        self.kind == Kind::Link
+            || (self.kind == Kind::Array && self.items.as_deref().is_some_and(Spec::is_link))
+    }
+
+    /// `record_governance._LinkProjector._project_value` for a caller that governance withholds nothing from.
+    fn project(&self, value: J, links: &Links, in_object: bool) -> J {
+        match value {
+            value if !self.links() => value,
+            J::Str(text) if self.kind == Kind::Link => J::Str(links.show(&text)),
+            J::Arr(items) if self.kind == Kind::Array => {
+                let element = self.items.as_deref().expect("an array that holds links declares its items");
+                let mut inner = element;
+                while let (Kind::Array, Some(items)) = (inner.kind, &inner.items) {
+                    inner = items;
+                }
+                let keep_nulls = in_object || inner.kind == Kind::Object;
+                let kept = items.into_iter().filter(|item| keep_nulls || *item != J::Null);
+                J::Arr(kept.map(|item| element.project(item, links, in_object)).collect())
+            }
+            J::Obj(entries) if self.kind == Kind::Object => {
+                let project = |(name, value): (String, J)| {
+                    let value = match self.properties.as_ref().and_then(|members| members.get(&name)) {
+                        Some(member) => member.project(value, links, true),
+                        None => value,
+                    };
+                    (name, value)
+                };
+                J::Obj(entries.into_iter().map(project).collect())
+            }
+            value => value,
+        }
+    }
+
+    /// Whether a filter or a sort reads the stored value as it is, so that the port can too.
+    fn selects(&self) -> bool {
+        !self.links() && !matches!(self.kind, Kind::Array | Kind::Object)
+    }
+
+    /// `structured_collections._validate_field_value`. A value that fails it withholds Python's whole reply.
+    fn admits(&self, value: &J) -> bool {
+        let typed = match (self.kind, value) {
+            (_, J::Null) => return true,
+            (Kind::String | Kind::Link, J::Str(_)) | (Kind::Integer, J::Int(_)) => true,
+            (Kind::Number, J::Int(_)) => true,
+            (Kind::Number, J::Float(value)) => value.is_finite(),
+            (Kind::Boolean, J::Bool(_)) => true,
+            (Kind::Date, J::Str(text)) => calendar::iso_date(text).is_some(),
+            (Kind::Datetime, J::Str(text)) => {
+                calendar::is_iso_datetime(&text.replace('Z', "+00:00")) == Some(true)
+            }
+            // A manifest gives such a field its choices, which are scalars.
+            (Kind::Enum, _) => self.choices.is_some(),
+            (Kind::Array, J::Arr(items)) => self
+                .items
+                .as_deref()
+                .is_some_and(|spec| items.iter().all(|item| spec.admits(item))),
+            (Kind::Object, J::Obj(_)) => self.properties.iter().flatten().all(|(name, spec)| {
+                match value.get(name) {
+                    Some(value) => spec.admits(value),
+                    None => !spec.required,
+                }
+            }),
+            _ => false,
+        };
+        let listed = |choices: &Vec<Value>| {
+            choices.is_empty() || choices.iter().any(|choice| from_value(choice).as_ref() == Some(value))
+        };
+        typed && self.choices.as_ref().is_none_or(listed)
+    }
+}
+
+/// A request value as Python holds it, or none for a number whose digits JSON parsing may have lost.
+fn from_value(value: &Value) -> Option<J> {
+    Some(match value {
+        Value::Null => J::Null,
+        Value::Bool(value) => J::Bool(*value),
+        Value::Number(number) => match number.as_i64() {
+            Some(whole) => J::Int(whole),
+            None => J::Float(number.as_f64().filter(|value| value.abs() < 9_223_372_036_854_775_808.0)?),
+        },
+        Value::String(text) => J::str(text.as_str()),
+        Value::Array(items) => J::Arr(items.iter().map(from_value).collect::<Option<_>>()?),
+        Value::Object(entries) => J::Obj(
+            entries
+                .iter()
+                .map(|(key, value)| Some((key.clone(), from_value(value)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
+}
+
+// The names that a query puts beside the declared fields (`record_governance._SYSTEM_FIELDS`), in row order.
+const COLLECTION_ID: &str = "collection_id";
+const RECORD_ID: &str = "record_id";
+const INFERRED: &str = "inferred";
+const AMBIGUOUS: &str = "ambiguous";
+const ITEM_VERSION: &str = "item_version";
+pub(crate) const SYSTEM: [&str; 8] = [
+    COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION, "parent_record_id", "child_field", "child_index",
+];
+
+#[derive(Deserialize)]
+struct Schema {
+    fields: BTreeMap<String, Spec>,
+    #[serde(default)]
+    natural_key: Vec<String>,
+}
+
+/// Where the rows of a collection have their files, which decides their order and the source that each one names
+/// (`governance.input_order`, `reader.row_source`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    /// None has a file: the manifest is the source of all.
+    Summary,
+    /// Each row has its own file.
+    Files,
+    /// All are entries of one file.
+    Log { newest_first: bool },
+}
+
+/// One collection as the reply needs it.
+struct Collection {
+    id: String,
+    path: String,
+    /// `storage.source`: the folder of the rows' files, or the file of a log.
+    source: String,
+    kept: Kept,
+    manifest_hash: String,
+    /// `tokens.container_hash`: the token that names this state of a collection released whole.
+    snapshot: String,
+    revision: i64,
+    natural_key: Vec<String>,
+    /// The declared fields, in the manifest's order.
+    fields: Vec<(String, Spec)>,
+    /// The fields that a browse leaves out, in the manifest's order.
+    long_text: Vec<String>,
+    stored: Stored,
+}
+
+impl Collection {
+    fn field(&self, name: &str) -> Option<&Spec> {
+        self.fields.iter().find(|(field, _)| field == name).map(|(_, spec)| spec)
+    }
+
+    /// The fields whose values the projection of links reads.
+    fn linked(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().filter(|(_, spec)| spec.links()).map(|(name, _)| name.as_str())
+    }
+
+    /// The fields that declare a unit.
+    fn measured(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().filter(|(_, spec)| spec.unit.is_some()).map(|(name, _)| name.as_str())
+    }
+
+    /// The declared `date` fields that hold a date of their own (`record_currency.date_fields`).
+    fn dates(&self) -> impl Iterator<Item = &str> {
+        self.fields
+            .iter()
+            .filter(|(_, spec)| spec.kind == Kind::Date && spec.references.is_none())
+            .map(|(name, _)| name.as_str())
+    }
+}
+
+/// A creation that has not finished can hold back the collections it touches (`ownership.current`).
+pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pending_collection_create'";
+
+/// The value of one top-level key of a manifest's header: `Some(None)` where the header lacks it, and none where this
+/// reading of its lines cannot be sure of it or has no time left (`Control::refusal`).
+pub(crate) fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Option<Y>> {
+    let (header, _) = read::split_frontmatter(manifest)?;
+    let (mut before, mut lines) = (Vec::new(), Vec::new());
+    let mut within = false;
+    for line in yaml::lines(header)? {
+        // Any other line opens the next key.
+        if !line.trim().is_empty() && !line.starts_with([' ', '#', '-']) {
+            within = yaml::split_key(line).ok()?.0 == wanted;
+            if within && !lines.is_empty() {
+                return None;
+            }
+        }
+        if within {
+            lines.push(line);
+        } else if lines.is_empty() {
+            before.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return Some(None);
+    }
+    // A quoted value can go on at the first column. So after a quote, only the text from the start tells a key from a
+    // part of that value.
+    if before.iter().any(|line| line.contains(['"', '\''])) {
+        before.append(&mut lines);
+        lines = before;
+    }
+    let value = yaml::parse_while(&lines.join("\n"), Mode::Frontmatter, &|| !control.late()).ok()?;
+    value.get(wanted).cloned().map(Some)
+}
+
+/// The text of one top-level key of a manifest's header.
+pub(crate) fn header_text(manifest: &str, name: &str, control: &Control) -> Option<String> {
+    text_of(&header_value(manifest, name, control)??)
+}
+
+fn text_of(value: &Y) -> Option<String> {
+    match value {
+        Y::Str(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Whether a manifest declares child tables, which say what links the rows inside a field hold and give a query more
+/// columns to name. None where this reading cannot be sure of it.
+pub(crate) fn child_tables(manifest: &str, control: &Control) -> Option<bool> {
+    Some(header_value(manifest, "record_presentation", control)?.is_some_and(|recipe| recipe.get("tables").is_some()))
+}
+
+/// The columns that `item_presentation` declares as long text.
+fn long_text(manifest: &str, control: &Control) -> Option<Vec<String>> {
+    let declared = header_value(manifest, "item_presentation", control)?;
+    match declared.as_ref().and_then(|recipe| recipe.get("long_text")) {
+        None => Some(Vec::new()),
+        Some(Y::Seq(items)) => items.iter().map(|item| text_of(item.get("field").unwrap_or(item))).collect(),
+        Some(_) => None,
+    }
+}
+
+/// A log's order. None where the heading of an entry holds a field that the schema does not declare, since Python
+/// shows it beside the declared ones.
+fn log(manifest: &str, control: &Control, declared: impl Fn(&str) -> bool) -> Option<Kept> {
+    let storage = header_value(manifest, "storage", control)??;
+    if let Some(note) = storage.get("item_heading")?.get("note").and_then(|note| note.get("field")) {
+        text_of(note).filter(|name| declared(name))?;
+    }
+    Some(Kept::Log { newest_first: storage.get("insertion") == Some(&Y::Str("newest-first".into())) })
+}
+
+/// The declared fields of a manifest in their written order, read from the lines of its header. The stored schema
+/// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
+pub(crate) fn field_order(manifest: &str) -> Option<Vec<String>> {
+    let (header, _) = read::split_frontmatter(manifest)?;
+    let mut order = Vec::new();
+    let mut top = String::new();
+    let mut schemas = 0;
+    // The indent of `item_schema`'s own keys, and of the fields below its `fields` key.
+    let (mut member, mut declared) = (None, None);
+    let mut within_fields = false;
+    for line in yaml::lines(header)? {
+        let text = line.trim_start_matches(' ');
+        let indent = line.len() - text.len();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        if indent == 0 && !text.starts_with("- ") && text != "-" {
+            let (key, rest) = yaml::split_key(text).ok()?;
+            if key == "item_schema" {
+                schemas += 1;
+                if !rest.trim().is_empty() {
+                    return None;
+                }
+            }
+            if key == "lifecycle" && rest.trim() != "active" {
+                return None;
+            }
+            top = key;
+        }
+        if top != "item_schema" || indent == 0 {
+            continue;
+        }
+        let member = *member.get_or_insert(indent);
+        if indent <= member {
+            if indent < member {
+                return None;
+            }
+            within_fields = false;
+            if !text.starts_with("- ") {
+                let (key, rest) = yaml::split_key(text).ok()?;
+                if key == "fields" {
+                    if declared.is_some() || !rest.trim().is_empty() {
+                        return None;
+                    }
+                    within_fields = true;
+                }
+            }
+        } else if within_fields {
+            let declared = *declared.get_or_insert(indent);
+            if indent < declared {
+                return None;
+            }
+            if indent == declared {
+                order.push(yaml::split_key(text).ok()?.0);
+            }
+        }
+    }
+    (schemas == 1).then_some(order)
+}
+
+/// A field's value as a row shows it, or none where the projection leaves the field out.
+fn visible(value: J, spec: Option<&Spec>, links: &Links) -> Option<J> {
+    let value = match spec {
+        Some(spec) => spec.project(value, links, false),
+        None => value,
+    };
+    match value {
+        J::Null => None,
+        J::Arr(items) if items.is_empty() => None,
+        value => Some(value),
+    }
+}
+
+/// One request's work on the store's connection.
+struct Query<'a> {
+    conn: &'a Connection,
+    control: &'a Control,
+    memo: Memo,
+    links: Links,
+    state: &'a State,
+    today: Day,
+}
+
+/// What the store says of a row beside its values.
+struct Head {
+    key: String,
+    row_version: i64,
+    payload_hash: String,
+    changed: String,
+    bounded: bool,
+    file: Option<String>,
+}
+
+/// The part of a page that a stored row fills.
+struct Shown {
+    row_version: i64,
+    row: Vec<(String, J)>,
+    /// The path and the version that the row names as its source.
+    source: (String, String),
+    changed: String,
+    /// The row's last change is only bounded: the legacy import carried it in.
+    bounded: bool,
+}
+
+/// What the scan of a collection found.
+struct Selection {
+    matched: usize,
+    /// The rows of the page, in answer order.
+    page: Vec<i64>,
+    /// The first rows in input order, whose links Python projects to infer the columns.
+    leading: Vec<i64>,
+}
+
+impl Query<'_> {
+    fn failed(&self, _error: rusqlite::Error) -> Reason {
+        self.control.stop_reason().unwrap_or(Reason::StoreError)
+    }
+
+    /// A cell that Python could read otherwise makes the page one that the port does not render.
+    fn fault(&self, fault: Fault) -> Reason {
+        match fault {
+            Fault::Cell(_) => Reason::PageUnported,
+            Fault::Sql(error) => self.failed(error),
+        }
+    }
+
+    fn exists(&self, sql: &str, bound: impl rusqlite::Params) -> Result<bool, Reason> {
+        self.conn
+            .query_row(&format!("SELECT EXISTS({sql})"), bound, |row| row.get(0))
+            .map_err(|error| self.failed(error))
+    }
+
+    /// The one records collection that carries the title (`collection_refs.resolve_collection`).
+    fn titled(&self, key: &str) -> Result<String, Reason> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT c.collection_id,m.manifest_text FROM collections c JOIN collection_manifests m \
+                 ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
+                 WHERE c.type_name='records'",
+            )
+            .map_err(|error| self.failed(error))?;
+        let mut rows = statement.query([]).map_err(|error| self.failed(error))?;
+        let mut found = None;
+        while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
+            let title = row
+                .get_ref(1)
+                .map_err(|error| self.failed(error))?
+                .as_str()
+                .ok()
+                .and_then(|manifest| header_text(manifest, "title", self.control))
+                .and_then(|title| fold::title_key(&title))
+                .ok_or_else(|| self.control.refusal(Reason::NameUnresolved))?;
+            if title == key {
+                let id = row.get(0).map_err(|error| self.failed(error))?;
+                if found.replace(id).is_some() {
+                    return Err(Reason::NameUnresolved);
+                }
+            }
+        }
+        found
+            .filter(|_| !self.state.file_titles.iter().any(|title| title == key))
+            .ok_or(Reason::NameUnresolved)
+    }
+
+    /// The collection that the caller names (`writer._collection`).
+    fn collection(&self, name: &Name) -> Result<Collection, Reason> {
+        if self.exists(PENDING_CREATE, [])? {
+            return Err(Reason::StoreClosed);
+        }
+        let (by, name) = match name {
+            Name::Id(id) => ("collection_id", id.clone()),
+            Name::Path(path) => ("manifest_path", path.clone()),
+            Name::Title(key) => ("collection_id", self.titled(key)?),
+        };
+        let found = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT c.collection_id,c.manifest_path,c.generation,c.audit_head,m.manifest_hash,m.manifest_text,\
+                     m.schema_json,c.encoding,c.source_path,c.layout,c.view_mode,c.type_name='records' AND NOT c.derived \
+                     FROM collections c JOIN collection_manifests m \
+                     ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version WHERE c.{by}=?"
+                ),
+                [name],
+                |row| {
+                    Ok((
+                        (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                        (row.get::<_, i64>(2)?, row.get::<_, Option<String>>(3)?),
+                        (row.get::<_, String>(4)?, row.get::<_, String>(5)?, row.get::<_, String>(6)?),
+                        (row.get::<_, String>(7)?, row.get::<_, String>(8)?),
+                        (row.get::<_, String>(9)?, row.get::<_, String>(10)?, row.get::<_, bool>(11)?),
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| self.failed(error))?;
+        let Some((
+            (id, path),
+            (generation, audit_head),
+            (hash, manifest, schema),
+            (encoding, source),
+            (layout, view_mode, ported),
+        )) = found
+        else {
+            return Err(Reason::NameUnresolved);
+        };
+        if !self.state.admitted.contains(&id) {
+            return Err(Reason::StoreClosed);
+        }
+        if !ported {
+            return Err(Reason::CollectionShape);
+        }
+        let Schema { fields: mut specs, natural_key } =
+            serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
+        // A child table declares the links of its rows and more columns that a query may name.
+        if child_tables(&manifest, self.control).ok_or_else(|| self.control.refusal(Reason::CollectionShape))? {
+            return Err(Reason::CollectionShape);
+        }
+        let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
+        let fields = order
+            .into_iter()
+            .map(|name| specs.remove(&name).map(|spec| (name, spec)))
+            .collect::<Option<Vec<_>>>()
+            .filter(|_| specs.is_empty())
+            .ok_or(Reason::CollectionShape)?;
+        if fields.iter().any(|(name, _)| name.contains('.') || SYSTEM.contains(&name.as_str())) {
+            return Err(Reason::CollectionShape);
+        }
+        let kept = match (layout.as_str(), view_mode.as_str()) {
+            ("markdown-items", "summary") => Some(Kept::Summary),
+            ("markdown-items", "items") => Some(Kept::Files),
+            ("markdown-log", "items") => log(&manifest, self.control, |name| fields.iter().any(|(field, _)| field == name)),
+            _ => None,
+        }
+        .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
+        // Summary rows ignore the recipes of a row's own file.
+        let long_text = match kept {
+            Kept::Files => long_text(&manifest, self.control)
+                .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?,
+            _ => Vec::new(),
+        };
+        let stored = Stored::open(self.conn, &id, &encoding)
+            .map_err(|error| self.failed(error))?
+            .ok_or(Reason::CollectionShape)?;
+        let snapshot = if kept == Kept::Summary || self.state.policy_empty {
+            token(&["exomem-collection-generation:v1", &id, &generation.to_string(), audit_head.as_deref().unwrap_or("")])
+        } else {
+            self.visible_snapshot(&id)?
+        };
+        Ok(Collection {
+            id,
+            path,
+            source,
+            kept,
+            manifest_hash: hash,
+            snapshot,
+            revision: generation,
+            natural_key,
+            fields,
+            long_text,
+            stored,
+        })
+    }
+
+    /// `governance.visible_snapshot` of rows with files under a policy that releases them all: a digest over the
+    /// manifest as a subject of the policy (`CanonicalGrantBasis.fingerprint`) and over the version of each row.
+    fn visible_snapshot(&self, id: &str) -> Result<String, Reason> {
+        let read = |row: &Row| -> rusqlite::Result<Option<J>> {
+            let text = |at: usize| Ok::<_, rusqlite::Error>(J::str(row.get_ref(at)?.as_str()?));
+            let (path, hash) = (text(0)?, text(2)?);
+            let metadata = J::from_canonical(row.get_ref(3)?.as_str()?);
+            let member = |name: &str| metadata.as_ref()?.get(name).cloned();
+            let (Some(projects), Some(tags), Some(classes)) = (member("projects"), member("tags"), member("classes"))
+            else {
+                return Ok(None);
+            };
+            let subject = J::obj([
+                ("path", path.clone()), ("refs", J::Arr(vec![path.clone()])), ("projects", projects), ("tags", tags),
+                ("types", J::Arr(vec![J::str("collection")])), ("classes", classes),
+            ]);
+            Ok(Some(J::obj([
+                // `released` allows no authorization session, which would name the vault here.
+                ("logical_vault_id", J::str("unbound")), ("store_id", text(8)?), ("identity", path),
+                ("version", J::Int(row.get(1)?)), ("payload_hash", hash.clone()), ("subject", subject),
+                ("default_audience", text(7)?), ("manifest_version", J::Int(row.get(1)?)), ("manifest_hash", hash),
+                ("type_name", text(4)?), ("type_version", J::Int(row.get(5)?)), ("declaration_hash", text(6)?),
+                ("domain", J::str("manifest")),
+            ])))
+        };
+        let manifest = self
+            .conn
+            .query_row(
+                "SELECT c.manifest_path,c.manifest_version,m.manifest_hash,m.governance_json,c.type_name,c.type_version,\
+                 t.declaration_hash,json_extract(t.declaration_json,'$.default_audience'),\
+                 (SELECT value FROM store_meta WHERE key='store_id') \
+                 FROM collections c JOIN collection_manifests m \
+                 ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
+                 JOIN collection_type_versions t ON t.name=c.type_name AND t.version=c.type_version \
+                 WHERE c.collection_id=?",
+                [id],
+                read,
+            )
+            .map_err(|error| self.failed(error))?
+            .ok_or(Reason::CollectionShape)?;
+        let rows: String = self
+            .conn
+            .query_row(
+                "SELECT json_group_array(json_array(row_id,row_version) ORDER BY row_id) FROM items WHERE collection_id=?",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|error| self.failed(error))?;
+        let manifest = token(&["exomem.collection-grant.manifest.v1", &manifest.canonical()]);
+        Ok(token(&["exomem.collection-visible.v1", &format!("[\"{manifest}\",{rows}]")]))
+    }
+
+    /// Whether every row of the collection is released alike, as `governance._summary_policy_release` decides it.
+    /// One tombstone that could name the collection, its folder or a row leaves the decision to Python.
+    fn released_whole(&self, collection: &Collection) -> Result<bool, Reason> {
+        let Some(tombstones) = &self.state.tombstones else {
+            return Ok(false);
+        };
+        let folder = collection.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        Ok(tombstones.is_empty()
+            || (links::untouched(tombstones, &collection.id, &[folder, &collection.source])
+                && !self.exists("SELECT 1 FROM held_candidates WHERE collection_id=?", [&collection.id])?))
+    }
+
+    /// A row's place in its collection's own order. A row outside the collection's own folder is one whose release
+    /// `released_whole` did not decide.
+    fn place<'r>(
+        &self, collection: &Collection, row: &'r Row, key: &'r str, row_id: i64,
+    ) -> Result<Place<&'r str>, Reason> {
+        let read = || -> rusqlite::Result<(Option<&str>, i64)> { Ok((row.get_ref(3)?.as_str_or_null()?, row.get(4)?)) };
+        let (file, created) = read().map_err(|error| self.failed(error))?;
+        match collection.kept {
+            Kept::Summary => Ok(("", key, 0, 0)),
+            Kept::Files => match file {
+                Some(file) if file != collection.source && links::under(&collection.source, file) => {
+                    Ok((file, key, 0, 0))
+                }
+                _ => Err(Reason::PageUnported),
+            },
+            Kept::Log { newest_first: true } => Ok(("", "", -created, -row_id)),
+            Kept::Log { newest_first: false } => Ok(("", "", created, row_id)),
+        }
+    }
+
+    /// `query_engine.sqlite.scan`: show `visit` the id and the place of each current row, and the value of `column` in
+    /// a row that the filters select.
+    fn scan(
+        &self, collection: &Collection, filters: &[Filter], column: Option<&str>,
+        mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
+    ) -> Result<(), Reason> {
+        let mut roots: Vec<&str> = filters.iter().map(|filter| filter.column.as_str()).collect();
+        roots.extend(column);
+        roots.sort_unstable();
+        roots.dedup();
+        let stored = &collection.stored;
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "SELECT i.row_id,i.item_key,{},i.view_path,i.created_txn,{} FROM {} \
+                 WHERE i.collection_id=? ORDER BY i.row_id",
+                stored.current(),
+                stored.columns(&roots),
+                stored.join()
+            ))
+            .map_err(|error| self.failed(error))?;
+        let mut rows = statement.query([&collection.id]).map_err(|error| self.failed(error))?;
+        while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
+            if self.control.late() {
+                return Err(Reason::Deadline);
+            }
+            let (row_id, key) = self.header(row)?;
+            let place = self.place(collection, row, key, row_id)?;
+            let cells = stored
+                .cells(row, 5, &roots, self.state.limits.max_row_bytes)
+                .map_err(|fault| self.fault(fault))?;
+            let value = |name: &str| {
+                let at = roots.binary_search(&name).expect("a selected root");
+                cells.value(self.conn, &self.memo, row, at, name).map_err(|fault| self.fault(fault))
+            };
+            let mut selected = true;
+            for filter in filters {
+                selected = filter.matches(&value(&filter.column)?).map_err(|_| Reason::ArgsUnported)?;
+                if !selected {
+                    break;
+                }
+            }
+            let shown = if selected { Some(column.map_or(Ok(J::Null), value)?) } else { None };
+            visit(row_id, place, shown)?;
+        }
+        Ok(())
+    }
+
+    /// `query_engine.sqlite.execute_legacy`: decide every current row, and keep the page's.
+    fn select(
+        &self, collection: &Collection, filters: &[Filter], sort_by: Option<&str>, descending: bool,
+        window: std::ops::Range<usize>, lead: usize,
+    ) -> Result<Selection, Reason> {
+        let (mut page, mut leading) = (Smallest::new(window.end), Smallest::new(lead));
+        let mut matched = 0;
+        self.scan(collection, filters, sort_by, |row_id, place, value| {
+            leading.push((None, place, row_id));
+            let Some(value) = value else { return Ok(()) };
+            matched += 1;
+            let order = match sort_by {
+                Some(_) => {
+                    let key = filters::sort_key(&value).map_err(|_| Reason::ArgsUnported)?;
+                    Some(Direction { key, descending })
+                }
+                None => None,
+            };
+            page.push((order, place, row_id));
+            Ok(())
+        })?;
+        let mut page = page.finish();
+        page.drain(..window.start.min(page.len()));
+        Ok(Selection { matched, page, leading: leading.finish() })
+    }
+
+    /// A scanned row's id and key. The stored cells must be of the row's own version.
+    fn header<'r>(&self, row: &'r Row) -> Result<(i64, &'r str), Reason> {
+        let read = || -> rusqlite::Result<(i64, &str, Option<bool>)> {
+            Ok((row.get(0)?, row.get_ref(1)?.as_str()?, row.get(2)?))
+        };
+        match read().map_err(|error| self.failed(error))? {
+            (row_id, key, Some(true)) => Ok((row_id, key)),
+            _ => Err(Reason::PageUnported),
+        }
+    }
+
+    /// The column that bounds dates when the query names none: `query_compat.DEFAULT_DATE_COLUMN`, when the first
+    /// rows hold it. Without it Python ignores the bounds and warns.
+    fn dated(&self, collection: &Collection) -> Result<&'static str, Reason> {
+        const DATE: &str = "date";
+        if !collection.field(DATE).is_some_and(Spec::selects) {
+            return Err(Reason::ArgsUnported);
+        }
+        let first = self.select(collection, &[], None, false, 0..0, self.state.limits.inference_rows)?;
+        let read: Vec<&str> = std::iter::once(DATE).chain(collection.linked()).collect();
+        match self.held(collection, &read, &first.leading)?[0] {
+            Some(_) => Ok(DATE),
+            None => Err(Reason::ArgsUnported),
+        }
+    }
+
+    /// The first of these rows that shows each of `fields`, by its place among them. It reads each link in them.
+    fn held(&self, collection: &Collection, fields: &[&str], row_ids: &[i64]) -> Result<Vec<Option<usize>>, Reason> {
+        let mut held = vec![None; fields.len()];
+        if fields.is_empty() {
+            return Ok(held);
+        }
+        let stored = &collection.stored;
+        let mut statement = self
+            .conn
+            .prepare(&format!("SELECT {} FROM {} WHERE i.row_id=?", stored.columns(fields), stored.join()))
+            .map_err(|error| self.failed(error))?;
+        for (place, row_id) in row_ids.iter().enumerate() {
+            statement
+                .query_row([row_id], |row| {
+                    let mut read = || {
+                        let cells = stored.cells(row, 0, fields, self.state.limits.max_row_bytes)?;
+                        for (at, name) in fields.iter().enumerate() {
+                            let value = cells.value(self.conn, &self.memo, row, at, name)?;
+                            let shown = visible(value, collection.field(name), &self.links).is_some();
+                            held[at] = held[at].or(shown.then_some(place));
+                        }
+                        Ok(())
+                    };
+                    Ok(read())
+                })
+                .map_err(|error| self.failed(error))?
+                .map_err(|fault| self.fault(fault))?;
+        }
+        Ok(held)
+    }
+
+    /// Refuse a page that shows a text of a link which names nothing for sure: Python can add a note on it.
+    fn proved(&self, parts: &[Shown]) -> Result<(), Reason> {
+        let targets = Targets {
+            conn: self.conn,
+            managed: &self.state.managed_prefix,
+            admitted: &self.state.admitted,
+            tombstones: self.state.tombstones.as_deref().ok_or(Reason::Governance)?,
+        };
+        for (_, value) in parts.iter().flat_map(|part| &part.row) {
+            if !self.links.prove(value, &targets).map_err(|error| self.failed(error))? {
+                return Err(Reason::ProjectedLinks);
+            }
+        }
+        Ok(())
+    }
+
+    /// The statement that `row` runs for each row of the page.
+    fn whole_row(&self, collection: &Collection) -> Result<Statement<'_>, Reason> {
+        self.conn
+            .prepare(&format!(
+                "SELECT i.item_key,i.row_version,i.payload_hash,t.committed_at,\
+                 t.operation='legacy_import' AND t.legacy_event_json IS NULL,i.view_path,{} \
+                 FROM {} JOIN txns t ON t.txn_id=i.updated_txn WHERE i.row_id=?",
+                collection.stored.row_columns(),
+                collection.stored.join()
+            ))
+            .map_err(|error| self.failed(error))
+    }
+
+    /// A row as the store holds it.
+    fn stored_row(&self, statement: &mut Statement, collection: &Collection, row_id: i64) -> Result<(Head, J), Reason> {
+        let mut rows = statement.query([row_id]).map_err(|error| self.failed(error))?;
+        let row = rows.next().map_err(|error| self.failed(error))?.ok_or(Reason::PageUnported)?;
+        let head = || -> rusqlite::Result<Head> {
+            Ok(Head {
+                key: row.get(0)?,
+                row_version: row.get(1)?,
+                payload_hash: row.get(2)?,
+                changed: row.get(3)?,
+                bounded: row.get(4)?,
+                file: row.get(5)?,
+            })
+        };
+        let head = head().map_err(|error| self.failed(error))?;
+        let stored = collection
+            .stored
+            .row(self.conn, &self.memo, row, 6, self.state.limits.max_row_bytes)
+            .map_err(|fault| self.fault(fault))?;
+        if !read::canonical_uuid(&head.key) || !bounded_json(&stored) {
+            return Err(Reason::PageUnported);
+        }
+        Ok((head, stored))
+    }
+
+    /// One row of the page: its released values, its key and its version (`record_formats._query_rows`,
+    /// `query_data.present_rows`), with its last change beside it (`row_ages`).
+    fn row(
+        &self, statement: &mut Statement, collection: &Collection, columns: Option<&[String]>, row_id: i64,
+    ) -> Result<Shown, Reason> {
+        let (head, stored) = self.stored_row(statement, collection, row_id)?;
+        let Head { key, row_version, payload_hash, changed, bounded, file } = head;
+        let version = token(&[
+            "exomem-collection-row:v1", &collection.id, &key, &row_version.to_string(), &payload_hash,
+        ]);
+        // A named column shows null where the projection leaves the value out.
+        let value = |name: &str| visible(stored.get(name)?.clone(), collection.field(name), &self.links);
+        let mut shown: Vec<(String, J)> = Vec::new();
+        match columns {
+            Some(columns) => {
+                for name in columns {
+                    if shown.iter().all(|(known, _)| known != name) {
+                        shown.push((name.clone(), value(name).unwrap_or(J::Null)));
+                    }
+                }
+            }
+            None => {
+                let held = collection.fields.iter().filter_map(|(name, _)| Some((name.clone(), value(name)?)));
+                shown.extend(held);
+            }
+        }
+        let admitted = |(name, value): &(String, J)| {
+            collection.field(name).is_some_and(|spec| spec.admits(value))
+        };
+        if !shown.iter().all(admitted) {
+            return Err(Reason::PageUnported);
+        }
+        let source = match collection.kept {
+            Kept::Summary => collection.path.clone(),
+            Kept::Files => file.ok_or(Reason::PageUnported)?,
+            Kept::Log { .. } => collection.source.clone(),
+        };
+        let source = (source, version.clone());
+        for (name, value) in [
+            (COLLECTION_ID, J::str(collection.id.as_str())),
+            (RECORD_ID, J::Str(key)),
+            (INFERRED, J::Bool(false)),
+            (AMBIGUOUS, J::Bool(false)),
+            (ITEM_VERSION, J::Str(version)),
+        ] {
+            shown.push((name.to_owned(), value));
+        }
+        Ok(Shown { row_version, row: shown, source, changed, bounded })
+    }
+
+    /// `record_currency.mark`: the row's last change, its basis, and a note for each date since then that passed.
+    fn mark(&self, collection: &Collection, shown: &Shown, row: &mut Vec<(String, J)>) -> Result<(), Reason> {
+        let slots: Vec<String> = ["changed", "changed_basis", "date_passed"]
+            .iter()
+            .map(|name| slot(name, |taken| collection.field(taken).is_some() || row.iter().any(|(key, _)| key == taken)))
+            .collect();
+        let mut notes = Vec::new();
+        for (name, value) in &shown.row {
+            let when = match value {
+                J::Str(text) if collection.dates().any(|date| date == name) => calendar::iso_date(text),
+                _ => None,
+            };
+            let Some(when) = when.filter(|when| when.ordinal() < self.today.ordinal()) else {
+                continue;
+            };
+            let last = self.local_day(&shown.changed)?;
+            if last.ordinal() < when.ordinal() {
+                notes.push(J::Str(format!(
+                    "{name} {} has passed since this row last changed ({})",
+                    when.iso(),
+                    last.iso()
+                )));
+            }
+        }
+        let [changed, basis, passed] = <[String; 3]>::try_from(slots).expect("three slots");
+        row.push((changed, J::str(shown.changed.as_str())));
+        if shown.bounded {
+            row.push((basis, J::str(AT_OR_BEFORE)));
+        }
+        if !notes.is_empty() {
+            row.push((passed, J::Arr(notes)));
+        }
+        Ok(())
+    }
+
+    /// The day of an instant in the owner's zone.
+    fn local_day(&self, instant: &str) -> Result<Day, Reason> {
+        const UNIX_EPOCH: i64 = 719_162 * 86_400;
+        let seconds = calendar::instant(instant)
+            .ok_or(Reason::PageUnported)?
+            .div_euclid(1_000_000);
+        let offsets = &self.state.day.offsets;
+        let after = offsets.partition_point(|(from, _)| *from <= seconds - UNIX_EPOCH);
+        let offset = after.checked_sub(1).ok_or(Reason::PageUnported)?;
+        Day::from_ordinal((seconds + offsets[offset].1).div_euclid(86_400) + 1).ok_or(Reason::PageUnported)
+    }
+}
+
+/// `row_ages.AT_OR_BEFORE`.
+const AT_OR_BEFORE: &str = "at_or_before";
+
+/// `record_currency._slot`: the first form of `name` that nothing in the row takes.
+fn slot(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = name.to_owned();
+    while taken(&name) {
+        name = format!("row_{name}");
+    }
+    name
+}
+
+/// `tokens._digest`.
+fn token(parts: &[&str]) -> String {
+    sha256::hex_digest(parts.join("\0").as_bytes())
+}
+
+/// `record_governance._json_value` for a stored row. Its strings are within the row bound already.
+fn bounded_json(value: &J) -> bool {
+    fn walk(value: &J, depth: usize, nodes: &mut usize) -> bool {
+        *nodes += 1;
+        // `_MAX_QUERY_NODES` and `_MAX_QUERY_DEPTH`, less the members that a query adds to a stored row.
+        if *nodes > 4_096 - SYSTEM.len() || depth > 8 {
+            return false;
+        }
+        match value {
+            J::Big(_) => false,
+            J::Arr(items) => items.iter().all(|item| walk(item, depth + 1, nodes)),
+            J::Obj(entries) => entries
+                .iter()
+                .all(|(key, value)| key.len() <= 512 && walk(value, depth + 1, nodes)),
+            _ => true,
+        }
+    }
+    walk(value, 0, &mut 0)
+}
+
+/// A sort key with its direction. Ties fall to the input order that follows it.
+struct Direction {
+    key: SortKey,
+    descending: bool,
+}
+
+/// Where a row stands in its collection's own order: its file, its key, and when it was added to a log.
+type Place<S> = (S, S, i64, i64);
+
+type Entry = (Option<Direction>, Place<String>, i64);
+
+/// The `size` smallest entries pushed (`query_engine.sqlite._Smallest`).
+struct Smallest {
+    size: usize,
+    entries: Vec<Entry>,
+    /// Entries past `size` are only a buffer; once this is set, an entry not below the last kept one is out.
+    full: bool,
+}
+
+fn before(left: (&Option<Direction>, Place<&str>), right: (&Option<Direction>, Place<&str>)) -> std::cmp::Ordering {
+    let order = match (left.0, right.0) {
+        (Some(left), Some(right)) => {
+            let order = left.key.partial_cmp(&right.key).expect("no stored number is NaN");
+            if left.descending { order.reverse() } else { order }
+        }
+        _ => std::cmp::Ordering::Equal,
+    };
+    order.then_with(|| left.1.cmp(&right.1))
+}
+
+fn borrowed((file, key, added, row): &Place<String>) -> Place<&str> {
+    (file, key, *added, *row)
+}
+
+impl Smallest {
+    fn new(size: usize) -> Smallest {
+        Smallest { size, entries: Vec::new(), full: false }
+    }
+
+    fn push(&mut self, (order, place, row_id): (Option<Direction>, Place<&str>, i64)) {
+        if self.size == 0 {
+            return;
+        }
+        if self.full {
+            let last = &self.entries[self.size - 1];
+            if before((&order, place), (&last.0, borrowed(&last.1))).is_ge() {
+                return;
+            }
+        }
+        let (file, key, added, row) = place;
+        self.entries.push((order, (file.to_owned(), key.to_owned(), added, row), row_id));
+        if self.entries.len() >= 2 * self.size {
+            self.trim();
+        }
+    }
+
+    fn trim(&mut self) {
+        self.entries.sort_unstable_by(|left, right| before((&left.0, borrowed(&left.1)), (&right.0, borrowed(&right.1))));
+        self.entries.truncate(self.size);
+        self.full = self.entries.len() == self.size;
+    }
+
+    fn finish(mut self) -> Vec<i64> {
+        self.trim();
+        self.entries.into_iter().map(|(_, _, row_id)| row_id).collect()
+    }
+}
+
+/// One predicate as the caller wrote it. A null operator is an error that Python words.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFilter {
+    column: String,
+    #[serde(default = "equal")]
+    op: Op,
+    #[serde(default)]
+    value: Value,
+}
+
+/// `query_compat.DEFAULT_OP`.
+fn equal() -> Op {
+    Op::Eq
+}
+
+const MAX_FILTERS: usize = 128;
+
+/// The filters of a query over columns that both sides read as they are stored.
+fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Option<(Vec<Filter>, J)> {
+    let written = J::Arr(raw.iter().map(from_value).collect::<Option<_>>()?);
+    if raw.len() > MAX_FILTERS || written.canonical().len() > max_bytes || !bounded_json(&written) {
+        return None;
+    }
+    let filters = raw
+        .iter()
+        .map(|raw| {
+            let raw: RawFilter = serde_json::from_value(raw.clone()).ok()?;
+            let spec = collection.field(&raw.column).filter(|spec| spec.selects())?;
+            Filter::new(raw.column, raw.op, &from_value(&raw.value)?, spec.kind == Kind::String).ok()
+        })
+        .collect::<Option<_>>()?;
+    Some((filters, written))
+}
+
+/// The reply around a page's rows (`record_governance.project_query_result`).
+struct Envelope<'a> {
+    collection: &'a Collection,
+    fingerprint: String,
+    mode: &'static str,
+    /// The long-text columns that a browse left out, and what it says about them.
+    omitted: Vec<&'a str>,
+    browse_hint: &'a str,
+    /// The page's columns whose field declares a unit, in their order, and the symbols by key.
+    measured: Vec<&'a str>,
+    symbols: &'a BTreeMap<String, String>,
+}
+
+impl Envelope<'_> {
+    /// `sources` are those of the rows, beside the manifest.
+    fn reply(
+        &self, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: usize, next: Option<usize>,
+    ) -> J {
+        let continuation = next.map_or(J::Null, |offset| {
+            J::Str(page::continuation(&self.collection.id, snapshot, &self.fingerprint, offset))
+        });
+        // `record_governance._page_projection`.
+        let mut projection = vec![("mode", J::str(self.mode)), ("omitted_columns", J::Int(self.omitted.len() as i64))];
+        if !self.omitted.is_empty() {
+            projection.push(("omitted", J::Arr(self.omitted.iter().map(|name| J::str(*name)).collect())));
+            projection.push(("hint", J::str(self.browse_hint)));
+        }
+        let units = self.units(&rows);
+        let query = J::obj([("fingerprint", J::str(self.fingerprint.as_str()))]);
+        let reply = reply_of(self.collection, snapshot, rows, sources, total_matched, continuation, J::Null, query);
+        let reply = reply.into_iter().chain(units);
+        J::obj(reply.chain([("projection", J::obj(projection))]))
+    }
+
+    /// `measurement_units.shown` for the columns of the page and for the fields that only its rows hold.
+    fn units(&self, rows: &[J]) -> Vec<(&'static str, J)> {
+        let mut names = self.measured.clone();
+        let declared: Vec<&str> = self.collection.measured().collect();
+        for row in rows {
+            // A row holds its fields in their declared order.
+            let late: Vec<&str> =
+                declared.iter().copied().filter(|name| !names.contains(name) && row.get(name).is_some()).collect();
+            names.extend(late);
+        }
+        let declared = names.into_iter().filter_map(|name| Some((name, self.collection.field(name)?.unit.as_deref()?)));
+        units_of(declared, self.symbols)
+    }
+}
+
+/// The members that every reply over one collection has, before its notes.
+#[allow(clippy::too_many_arguments)]
+fn reply_of(
+    collection: &Collection, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: usize,
+    continuation: J, aggregate: J, query: J,
+) -> [(&'static str, J); 12] {
+    let manifest = source(&collection.path, &collection.manifest_hash);
+    let truncated = continuation != J::Null;
+    let returned = J::Int(rows.len() as i64);
+    [
+        (COLLECTION_ID, J::str(collection.id.as_str())),
+        ("snapshot", J::str(snapshot)),
+        ("rows", J::Arr(rows)),
+        ("returned", returned),
+        ("total_matched", J::Int(total_matched as i64)),
+        ("truncated", J::Bool(truncated)),
+        ("continuation", continuation),
+        ("derived", J::Bool(true)),
+        ("aggregate", aggregate),
+        ("query", query),
+        ("source_versions", J::Arr([manifest].into_iter().chain(sources).collect())),
+        ("view", J::Null),
+    ]
+}
+
+/// `measurement_units.shown`: the symbols of the names that declare a unit, and the names whose unit is not known.
+fn units_of<'a>(
+    declared: impl IntoIterator<Item = (&'a str, &'a str)>, symbols: &BTreeMap<String, String>,
+) -> Vec<(&'static str, J)> {
+    let (mut known, mut unknown) = (Vec::new(), Vec::new());
+    for (name, key) in declared {
+        match symbols.get(key) {
+            Some(symbol) => known.push((name.to_owned(), J::str(symbol.as_str()))),
+            None => unknown.push((name.to_owned(), J::str(key))),
+        }
+    }
+    [("units", known), ("unresolved_units", unknown)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(member, names)| (member, J::Obj(names)))
+        .collect()
+}
+
+fn source(path: &str, hash: &str) -> J {
+    J::obj([("path", J::str(path)), ("hash", J::str(hash))])
+}
+
+/// `record_governance._age_bytes`: the most that a last change adds to one row, a comma per member included.
+fn age_bytes(collection: &Collection) -> usize {
+    let widest = age_members(collection);
+    let members = widest.len();
+    page::copy_cost(&J::Obj(widest)) - page::copy_cost(&J::Obj(Vec::new())) + 2 * members
+}
+
+/// `record_currency.widest`: the largest members that a last change adds to a row.
+fn age_members(collection: &Collection) -> Vec<(String, J)> {
+    let taken = |name: &str| collection.field(name).is_some();
+    let notes: Vec<J> = collection
+        .dates()
+        .map(|name| {
+            J::Str(format!("{name} 0000-00-00 has passed since this row last changed (0000-00-00)"))
+        })
+        .collect();
+    let mut widest = vec![
+        (slot("changed", taken), J::str("0000-00-00T00:00:00.000000+00:00")),
+        (slot("changed_basis", taken), J::str(AT_OR_BEFORE)),
+    ];
+    if !notes.is_empty() {
+        widest.push((slot("date_passed", taken), J::Arr(notes)));
+    }
+    widest
+}
+
+pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
+    let (reply, records) = match &admitted.work {
+        Work::List => list::serve(&admitted.state, window)?,
+        work => {
+            let control = window.control();
+            let query = Query {
+                conn: window.read(Path::new(STORE_FILE))?,
+                control: &control,
+                memo: Memo::default(),
+                links: Links::default(),
+                state: &admitted.state,
+                today: admitted.today,
+            };
+            match work {
+                Work::Query { args, collection } => page_of(&query, args, collection)?,
+                Work::Title(wanted) => {
+                    titles::serve(&query, admitted.state.titles.as_ref().ok_or(Reason::BadFrame)?, wanted)?
+                }
+                Work::List => unreachable!("a list opens its own reads"),
+            }
+        }
+    };
+    Ok(Reply {
+        id: Some(request.id.clone()),
+        status: Status::Served,
+        reason: None,
+        reply,
+        records,
+        intents: Vec::new(),
+        revision: window.revision,
+        timings: Default::default(),
+    })
+}
+
+/// One flat query over one collection.
+fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Record>), Reason> {
+    let (state, control) = (query.state, query.control);
+    let collection = query.collection(collection)?;
+    if !query.released_whole(&collection)? {
+        return Err(Reason::Governance);
+    }
+
+    let limits = &state.limits;
+    let raw = args.filters.as_deref().unwrap_or_default();
+    let (mut filters, written) = filters_of(&collection, raw, limits.page_bytes).ok_or(Reason::ArgsUnported)?;
+    let columns = args.columns.as_deref().filter(|columns| !columns.is_empty());
+    let sort_by = args.sort_by.as_deref();
+    let selectable = |name: &str| collection.field(name).is_some_and(Spec::selects);
+    let known = |columns: &[String]| {
+        columns.len() <= collection.fields.len() && columns.iter().all(|name| collection.field(name).is_some())
+    };
+    let date_column = args.date_column.as_deref();
+    if !sort_by.is_none_or(selectable) || !date_column.is_none_or(selectable) || !columns.is_none_or(known) {
+        return Err(Reason::ArgsUnported);
+    }
+    for (op, bound) in [(Op::Gte, &args.date_from), (Op::Lte, &args.date_to)] {
+        let Some(bound) = bound else { continue };
+        let column = match date_column {
+            Some(column) => column,
+            None => query.dated(&collection)?,
+        };
+        let as_string = collection.field(column).is_some_and(|spec| spec.kind == Kind::String);
+        let bound = Filter::new(column.to_owned(), op, &J::str(bound.as_str()), as_string);
+        filters.push(bound.map_err(|_| Reason::ArgsUnported)?);
+    }
+
+    let descending = args.descending.unwrap_or(false);
+    let dated = [&args.date_from, &args.date_to, &args.date_column].iter().any(|given| given.is_some());
+    let shaped = !raw.is_empty() || sort_by.is_some() || descending || dated;
+    let mode = match (columns, &args.detail) {
+        (Some(_), _) => "columns",
+        (None, Some(_)) => "full",
+        (None, None) if !shaped && !collection.long_text.is_empty() => "browse",
+        (None, None) => "default",
+    };
+    let left_out = if mode == "browse" { collection.long_text.as_slice() } else { &[] };
+    let named = |columns: &[String]| J::Arr(columns.iter().map(|name| J::str(name.as_str())).collect());
+    let given = |text: &Option<String>| text.as_deref().map_or(J::Null, J::str);
+    let repeated = |filters: J, aggregate: J| J::obj([
+        ("filters", filters),
+        ("columns", args.columns.as_deref().map_or(J::Null, named)),
+        ("sort_by", sort_by.map_or(J::Null, J::str)),
+        ("descending", J::Bool(descending)),
+        ("aggregate", aggregate),
+        ("date_from", given(&args.date_from)),
+        ("date_to", given(&args.date_to)),
+        ("date_column", given(&args.date_column)),
+        ("expand_children", J::Bool(false)),
+        ("expand_child", J::Null),
+    ]);
+    if let Some(aggregate) = &args.aggregate {
+        let reduction = state.aggregate.as_ref().ok_or(Reason::BadFrame)?;
+        let filters_shown = J::from_compact(&reduction.filters)
+            .filter(|shown| shown.canonical() == written.canonical())
+            .ok_or(Reason::BadFrame)?;
+        if args.columns.is_some() || args.detail.is_some() || args.continuation.is_some() {
+            return Err(Reason::ArgsUnported);
+        }
+        let repeated = repeated(filters_shown, J::str(aggregate.as_str()));
+        return aggregates::serve(query, &collection, reduction, aggregate, &filters, repeated);
+    }
+    let mut envelope = Envelope {
+        collection: &collection,
+        fingerprint: page::fingerprint(&collection.id, repeated(written, J::Null), mode),
+        mode,
+        omitted: Vec::new(),
+        browse_hint: &state.browse_hint,
+        // The columns that the caller names, or those that the first rows show, once they are read.
+        measured: columns
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .filter(|name| collection.field(name).is_some_and(|spec| spec.unit.is_some()))
+            .collect(),
+        symbols: &state.units,
+    };
+    let offset = match &args.continuation {
+        Some(token) => page::offset(token, &collection.id, &collection.snapshot, &envelope.fingerprint)
+            .ok_or(Reason::ArgsUnported)?,
+        None => 0,
+    };
+    let limit = match args.limit {
+        Some(limit) if limit > 0 => limits.max_rows.min(limit as usize),
+        _ => limits.default_rows,
+    };
+
+    // Python projects the first rows to infer the columns of a whole row.
+    let left_out: Vec<&str> = left_out.iter().map(String::as_str).collect();
+    let inferred: Vec<&str> =
+        left_out.iter().copied().chain(collection.measured()).chain(collection.linked()).collect();
+    let infers = columns.is_none() && !inferred.is_empty();
+    let lead = if infers { limits.inference_rows } else { 0 };
+    let found = query.select(&collection, &filters, sort_by, descending, offset..offset + limit, lead)?;
+    let total = found.matched;
+    // The columns of the page are those of the leading rows, whatever rows it shows.
+    let held = query.held(&collection, &inferred, &found.leading)?;
+    let (held_out, held) = held.split_at(left_out.len());
+    let mut omitted: Vec<bool> = held_out.iter().map(Option::is_some).collect();
+    let named =
+        |omitted: &[bool]| left_out.iter().zip(omitted).filter(|(_, held)| **held).map(|(name, _)| *name).collect();
+    envelope.omitted = named(&omitted);
+    if infers {
+        let place = |(name, place): (_, &Option<usize>)| Some(((*place)?, name));
+        let mut first: Vec<_> = collection.measured().zip(held).filter_map(place).collect();
+        // The sort keeps the order that a row has its fields in.
+        first.sort_by_key(|(place, _)| *place);
+        envelope.measured = first.into_iter().map(|(_, name)| name).collect();
+    }
+
+    let budget = limits.page_bytes.saturating_sub(limits.reserve);
+    let links_reserve =
+        if collection.fields.iter().any(|(_, spec)| spec.is_link()) { limits.links_reserve } else { 0 };
+    let empty = envelope.reply(&"0".repeat(64), Vec::new(), Vec::new(), 1_000_000, Some(1_000_000));
+    let mut fill = Fill {
+        room: budget as i64 - links_reserve as i64 - page::mcp_bytes(&empty) as i64,
+        row_overhead: limits.row_overhead,
+        rows: Vec::new(),
+        lookahead: false,
+    };
+    let mut parts = Vec::new();
+    let mut whole_row = query.whole_row(&collection)?;
+    for row_id in found.page {
+        if control.late() {
+            return Err(Reason::Deadline);
+        }
+        let mut shown = query.row(&mut whole_row, &collection, columns, row_id)?;
+        for (name, omitted) in left_out.iter().zip(&mut omitted) {
+            *omitted |= shown.row.iter().any(|(held, _)| held == name);
+        }
+        shown.row.retain(|(name, _)| !left_out.contains(&name.as_str()));
+        let (path, version) = &shown.source;
+        // Rows that share a source name it once.
+        let fresh = parts.iter().all(|part: &Shown| part.source.0 != *path);
+        let source = if fresh { page::copy_cost(&source(path, version)) + 2 } else { 0 };
+        let more = fill.take(J::Obj(shown.row.clone()), source);
+        parts.push(shown);
+        if !more {
+            break;
+        }
+    }
+    query.proved(&parts)?;
+
+    envelope.omitted = named(&omitted);
+    let sources = |count: usize| -> Vec<J> {
+        match collection.kept {
+            Kept::Summary => Vec::new(),
+            Kept::Files => parts[..count].iter().map(|part| source(&part.source.0, &part.source.1)).collect(),
+            Kept::Log { .. } => {
+                (count > 0).then(|| source(&collection.source, &collection.snapshot)).into_iter().collect()
+            }
+        }
+    };
+
+    // A row's id goes on before the count, its last change after it.
+    let marked: Vec<Vec<(String, J)>> = parts
+        .iter()
+        .map(|part| {
+            let mut row = part.row.clone();
+            let text = |name| match row.iter().find(|(key, _)| key == name) {
+                Some((_, J::Str(text))) => text.as_str(),
+                _ => unreachable!("each row carries its key and its version"),
+            };
+            let id = read::part_id(text(RECORD_ID), text(ITEM_VERSION));
+            // `page_ids.ROW_ID_SLOTS`; a row that holds both names gets no id.
+            let free = ["id", "row_id"].into_iter().find(|slot| row.iter().all(|(key, _)| key != slot));
+            if let Some(free) = free {
+                row.push((free.to_owned(), J::Str(id)));
+            }
+            row
+        })
+        .collect();
+    let next = |count: usize| Some(offset + count).filter(|next| *next < total);
+    let age = age_bytes(&collection);
+    let fitting = fill
+        .fitting(budget, |count| {
+            let rows = marked[..count].iter().cloned().map(J::Obj).collect();
+            page::mcp_bytes(&envelope.reply(&collection.snapshot, rows, sources(count), total, next(count))) + count * age
+        })
+        // A row larger than a page is cut into fragments.
+        .ok_or(Reason::PageUnported)?;
+    let mut rows = Vec::with_capacity(fitting);
+    let mut records = vec![Record {
+        path: collection.path.clone(),
+        unit: collection.id.clone(),
+        revision: collection.revision,
+        fragment: String::new(),
+        whole: false,
+    }];
+    for (part, mut row) in parts.iter().zip(marked).take(fitting) {
+        query.mark(&collection, part, &mut row)?;
+        let key = part.row.iter().find(|(name, _)| name == RECORD_ID);
+        if let Some((_, J::Str(key))) = key {
+            records.push(Record {
+                path: part.source.0.clone(),
+                unit: key.clone(),
+                revision: part.row_version,
+                fragment: String::new(),
+                whole: false,
+            });
+        }
+        rows.push(J::Obj(row));
+    }
+    Ok((envelope.reply(&collection.snapshot, rows, sources(fitting), total, next(fitting)), records))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Catches a manifest whose header is read to its end after the deadline, or is then refused for its shape.
+    #[test]
+    fn a_manifest_is_read_only_while_there_is_time() {
+        let manifest = "---\ntitle: Tides\nstorage:\n  insertion: newest-first\n---\n";
+        let asked = |control: &Control, key| {
+            header_text(manifest, key, control).ok_or_else(|| control.refusal(Reason::CollectionShape))
+        };
+        let late = Control::until(Instant::now());
+        assert_eq!(asked(&late, "title"), Err(Reason::Deadline));
+        let live = Control::until(Instant::now() + Duration::from_secs(60));
+        assert_eq!(asked(&live, "title"), Ok("Tides".into()));
+        assert_eq!(asked(&live, "storage"), Err(Reason::CollectionShape));
+    }
+}

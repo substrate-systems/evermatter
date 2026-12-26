@@ -258,6 +258,19 @@ class Outcome(Enum):
     RETRY = "retry"
 
 
+def _hidden(root: Path, rel: str) -> Outcome | None:
+    """None when the page is visible; ENDED when it is withheld; RETRY when its visibility could not be checked.
+
+    A check that could not read its store decided nothing, so ending the anchor then would drop it for good.
+    """
+    from ..governance import egress
+
+    answer = egress.page_visibility(root, rel)
+    if answer is egress.PageVisibility.VISIBLE:
+        return None
+    return Outcome.RETRY if answer is egress.PageVisibility.UNAVAILABLE else Outcome.ENDED
+
+
 def pending(tx: Connection, now: float) -> tuple[PendingAnchor, ...]:
     """Take the earliest due attempts, with request age breaking ties."""
     return tuple(PendingAnchor(*row) for row in tx.execute("""
@@ -394,7 +407,7 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
         vault,
     )
     from ..collection_store.edit_back import SETTLE_SECONDS
-    from ..governance import egress, policy
+    from ..governance import policy
     from . import ownership, projector, read, write
 
     unit_ref = request.unit_ref
@@ -430,8 +443,8 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
                 disk = projector.observe(filesystem, rel)
                 if disk is None or disk.version != version or disk.sha256 != manifest[0]:
                     return Outcome.RETRY
-            if not egress.quick_page_visible(root, rel):
-                return Outcome.ENDED
+            if (hidden := _hidden(root, rel)) is not None:
+                return hidden
             try:
                 before = page.body.decode("utf-8")
             except UnicodeDecodeError:
@@ -464,7 +477,7 @@ def prepare(root: Path, request: PendingAnchor, who: RequestPrincipal, now: floa
 
 def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: PreparedAnchor, expires_at: float | None):
     from .. import held_fs, request_budget, vault, vocabulary_auxiliaries
-    from ..governance import egress, policy
+    from ..governance import policy
     from . import batch, projector, write
 
     root = writer.root
@@ -483,8 +496,8 @@ def _publish(writer: CollectionWriter, request: PendingAnchor, prepared: Prepare
                 "SELECT 1 FROM store_unit_aliases WHERE old_ref = ?", (request.unit_ref,),
             ).fetchone():
                 return Outcome.ENDED
-            if not egress.quick_page_visible(root, rel):
-                return Outcome.ENDED
+            if (hidden := _hidden(root, rel)) is not None:
+                return hidden
             # A reference queued since preparation would turn stale when these anchors change the page.
             if _eligible_refs(writer.connection, request, prepared.unanchored, now) != prepared.eligible:
                 return Outcome.RETRY

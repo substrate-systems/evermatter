@@ -8,6 +8,7 @@ from conftest import held_link_index_warm, initialize_vault_state_offline
 from test_collection_store_summary import summary_text
 from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
 from test_collection_store_writer import store as store
+from test_record_memory_query_route import _stored
 
 from evermatter import commands, freshness, vault
 from evermatter.cli_ops import OpError
@@ -497,7 +498,7 @@ def test_schema_location_cannot_be_downgraded_by_leaf_coverage_or_extracted_alia
     assert "place" not in result["rows"][0] and "alias" not in result["rows"][0]
     owner = tool(store, "record_memory", action="query", collection=IMPORT_CID,
                  query={"version": 1, "select": ["place", "alias"]})
-    assert owner["rows"] == [{"place": {"label": "private-schema-location"}, "alias": "private-schema-location"}]
+    assert _stored(owner["rows"]) == [{"place": {"label": "private-schema-location"}, "alias": "private-schema-location"}]
 
 
 def test_nested_field_grant_does_not_release_a_literal_dotted_property_or_source_alias(store):
@@ -547,7 +548,7 @@ def test_nested_field_grant_does_not_release_a_literal_dotted_property_or_source
              query={"version": 1, "select": ["alias"]})
     owner = tool(store, "record_memory", action="query", collection=IMPORT_CID,
                  query={"version": 1, "select": ["place", "alias"]})
-    assert owner["rows"] == [{"place": place, "alias": "released-region"}]
+    assert _stored(owner["rows"]) == [{"place": place, "alias": "released-region"}]
 
 
 @pytest.mark.parametrize("classified", [False, True])
@@ -590,7 +591,7 @@ def test_time_output_classification_protects_source_aliases_and_shared_derivativ
             "alias": instant, "utc_offset": "+00:00", "local_date": "2026-03-01"}
     owner = tool(store, "record_memory", action="query", collection=IMPORT_CID,
                  query={"version": 1, "select": ["alias", "local_date"]})
-    assert owner["rows"] == [{"alias": instant, "local_date": "2026-03-01"}]
+    assert _stored(owner["rows"]) == [{"alias": instant, "local_date": "2026-03-01"}]
 
 
 @pytest.mark.parametrize(("target_kind", "protection"), [
@@ -648,8 +649,8 @@ def test_mapping_aliases_keep_transitive_dependency_protection(store, target_kin
         assert not {"utc_offset", "local_date"} & result.keys()
     else:
         assert result["utc_offset"] == "+02:00" and result["local_date"] == "2026-03-01"
-    assert tool(store, "record_memory", action="query", collection=IMPORT_CID,
-                query={"version": 1, "select": ["alias"]})["rows"] == [
+    assert _stored(tool(store, "record_memory", action="query", collection=IMPORT_CID,
+                        query={"version": 1, "select": ["alias"]})["rows"]) == [
                     {"alias": instant if target_kind == "time" else "derived"}]
 
 
@@ -699,8 +700,8 @@ def test_json_kind_guards_cannot_hide_protected_same_source_dependencies(store, 
             tool(store, "record_memory", who=GUEST, action="query", collection=IMPORT_CID,
                  query={"version": 1, "select": [name]})
         assert error.value.code == "QUERY_FIELD_UNAVAILABLE"
-    assert tool(store, "record_memory", action="query", collection=IMPORT_CID,
-                query={"version": 1, "select": ["numeric", "text"]})["rows"] == [{"text": "3"}]
+    assert _stored(tool(store, "record_memory", action="query", collection=IMPORT_CID,
+                        query={"version": 1, "select": ["numeric", "text"]})["rows"]) == [{"text": "3"}]
 
 
 def test_nested_dependency_protects_its_source_alias_without_hiding_reviewed_sibling(store):
@@ -766,8 +767,8 @@ def test_dependency_source_closure_spans_import_jobs_without_joining_their_sourc
     job = start(store, OWNER, mapping=first)
     run(store)
     assert status(store, job, OWNER)["rows"]["imported"] == 1
-    assert tool(store, "record_memory", who=GUEST, action="query", collection=IMPORT_CID,
-                query={"version": 1, "select": ["alias"]})["rows"] == [{"alias": "derived"}]
+    assert _stored(tool(store, "record_memory", who=GUEST, action="query", collection=IMPORT_CID,
+                        query={"version": 1, "select": ["alias"]})["rows"]) == [{"alias": "derived"}]
     second = deepcopy(MAPPING)
     second["fields"]["place"] = "shared"
     second["coverage"]["shared"] = {"classification": "location"}

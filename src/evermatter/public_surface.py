@@ -21,11 +21,13 @@ import typing
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from difflib import get_close_matches
+from pathlib import Path
 from typing import Any
 
 from . import operation_entries, wire_refusal
 from .operation_entries import Effect, Rendering
 from .public_tools import TOOLS, Context, Refusal, WireTool
+from .write_intake_settle import SETTLE_CALL, dismissal_help
 
 #: The tools that keep their grouped command's own spelling and arguments: the recall contract
 #: and the two Cloud transfer tools. They are listed as the command registry publishes them.
@@ -257,7 +259,12 @@ class PublicSurface:
                     wire = tool.model.model_validate(body).model_dump(exclude_none=True)
                 except Exception as error:  # noqa: BLE001 - pydantic's ValidationError; its input is withheld below
                     selected = _selected_call(tool, body, commands, translate=True)
-                    raise wire_refusal.refusal(name, error, tool=tool, tools=self.tools) from None
+                    raise wire_refusal.refusal(
+                        name, error, tool=tool, tools=self.tools, note_type=body.get("type"),
+                    ) from None
+                if blank := _blank_required_title(tool, wire):
+                    selected = _selected_call(tool, wire, commands, translate=True)
+                    raise _blank_title_refusal(name, tool, blank)
                 try:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
@@ -349,10 +356,12 @@ class PublicSurface:
         refusal.wire_arguments = {"operation": {"kind": kind}}
         raise refusal
 
-    def _checked(self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool) -> dict[str, Any]:
+    def _checked(
+        self, name: str, command: Any, leaf: dict[str, Any], *, strict: bool, stored_fields: frozenset[str] = frozenset(),
+    ) -> dict[str, Any]:
         """The leaf call after the grouped command's own argument rules and types accept it."""
         from .cli_ops import OpError
-        from .command_surface import _type_errors
+        from .command_surface import _type_errors, mcp_call_arguments
 
         operations = operation_entries.OPERATIONS.get(command.name)
         skip = ""
@@ -363,9 +372,16 @@ class PublicSurface:
             if entry is None:
                 raise OpError("INVALID_OPERATION", f"{name} has no operation for {operations.selector}={action!r}.")
             fields = {key: value for key, value in leaf.items() if key not in {operations.selector, "response_detail"}}
+            other_defaults = (fields.keys() - entry.fields) & stored_fields
+            if other_defaults:
+                # The MCP wrapper supplied defaults for inactive operations before custody kept the full leaf.
+                defaults = mcp_call_arguments(command, 2 if command.needs_schema else 1, {})
+                for key in other_defaults & defaults.keys():
+                    if type(fields[key]) is type(defaults[key]) and fields[key] == defaults[key]:
+                        del fields[key]
             command.argument_rules.validate(entry.action, fields)
             unexpected = sorted(key for key, value in fields.items() if value is not None and key not in entry.fields)
-            missing = sorted(key for key in entry.required if fields.get(key) is None)
+            missing = sorted(operation_entries.missing_boundary_fields(entry.action, entry.required, fields))
             if unexpected or missing:
                 raise self._unfit(name, unexpected, missing)
         wrong = _type_errors(command, leaf, skip=skip, strict=strict)
@@ -382,16 +398,11 @@ class PublicSurface:
         from .cli_ops import OpError
 
         tool = self.tools[name]
-        spelled = {leaf: wire for route in tool.routes for leaf, wire in route.inverse.items()}
-        derived = {leaf for route in tool.routes for leaf in route.derived}
-        bags = [route.bag for route in tool.routes if route.bag]
 
         def own(leaf: str) -> str | None:
-            wire = spelled.get(leaf, leaf)
-            if wire in tool.model.model_fields:
-                return wire
+            wire = tool.wire_field(leaf)
             # A field the caller sent in the tool's rare-settings bag keeps the bag's path.
-            return None if leaf in derived or not bags else f"{bags[0]}.{leaf}"
+            return wire if wire in tool.model.model_fields else tool.bag_path(leaf)
 
         no = [wire for leaf in unexpected if (wire := own(leaf))]
         needs = [wire for leaf in missing if (wire := own(leaf))]
@@ -515,6 +526,31 @@ def _ops_of(command: str):
     return operation_entries.register_operations(command)
 
 
+#: The one required text field of a typed save whose blank value the writers refuse after the call is kept
+#: (`INVALID_NOTE`, `INVALID_SOURCE`). A blank value says no more than an absent one, so it is refused the same way.
+_TITLE = "title"
+
+
+def _blank_required_title(tool: WireTool, wire: Mapping[str, Any]) -> list[str]:
+    """`[title]` when the tool requires a `title` and the call sent it empty or whitespace only."""
+    field = tool.model.model_fields.get(_TITLE)
+    value = wire.get(_TITLE)
+    return [_TITLE] if field is not None and field.is_required() and isinstance(value, str) and not value.strip() else []
+
+
+def _blank_title_refusal(name: str, tool: WireTool, blank: list[str]) -> Any:
+    """`MISSING_ARGUMENT` naming each blank required field, as the refusal of an absent one does."""
+    from .cli_ops import OpError
+
+    refusal = OpError(
+        "MISSING_ARGUMENT",
+        f"{name}: {wire_refusal.names(blank)} {'is' if len(blank) == 1 else 'are'} required, and the call sent it empty.",
+    )
+    refusal.remediation = None
+    refusal.writes = tool.effect == "write"
+    return refusal
+
+
 def _selected_call(
     tool: WireTool, call: Mapping[str, Any], commands: Sequence[Any], *, translate: bool,
 ) -> tuple[Any, dict[str, Any]] | None:
@@ -624,14 +660,14 @@ def _door_call(
 
 _IMPORT_GUIDE = (
     "Send a folder to a personal server as one archive, in three steps, from a client that can run a shell command or has a networked sandbox. "
-    "A client with neither cannot: give the person `evermatter import <folder>`. Evermatter Cloud refuses lane `import`; its folders go through `evermatter cloud import <folder>`. "
-    "1. From the folder's parent, pack the folder as one archive, such as `tar -czf folder.tgz folder`, and take its SHA-256, "
+    "A client with neither cannot: tell the person to stage the folder with the skill's import steps. Evermatter Cloud refuses lane `import`; its folders go through the skill's Cloud import steps. "
+    "1. From the folder's parent, pack the folder as one tar or zip archive, and take its SHA-256, "
     "exact size in bytes and file name. "
-    "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then run the `shell` line of "
-    "the reply's `next` send step, with `<token>` and `<archive>` filled in, to send the archive. "
-    "A larger archive gets `open`, `send` and `check` steps instead: run their `shell` lines in order. "
-    "The token is a secret: never show it to the person. "
-    "3. Call manage_memory with operation `imports.file` and arguments `{\"upload\": \"<token>\"}`, using the token of step 2, "
+    "2. Call upload_files with lane `import`, that expected_sha256, `size_bytes` and `filename`, then send the archive "
+    "with the skill's upload block, giving it the reply's `send.url` and `send.ticket`, the archive's path, lane `import` and its file name. "
+    "The block sends a larger archive in parts by itself. "
+    "The ticket is a secret: never show it to the person. "
+    "3. Call manage_memory with operation `imports.file` and arguments `{\"upload\": \"<ticket>\"}`, using the ticket of step 2, "
     "and repeat it until `filing` is `done`. A repeat, or a call that was cut short, carries on the same import and unpacks nothing again. "
     "A refused archive names the member and leaves nothing unpacked."
 )
@@ -640,17 +676,19 @@ _FILE_GUIDE = (
     "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
     "Keep one file on your disk in two steps; several files at once and an archive import keep the upload_files "
     "steps below. Call save_source or save_evidence "
-    "with `upload={path}`, the file's absolute path, and the save's usual arguments, then run `send.shell` "
-    "from the reply exactly as given, in sh or bash. The line sends the file, in parts when it is large, and the file is "
-    "saved on arrival with the call's arguments. Follow `send.run` to report the final outcome and any refusal reason. "
+    "with `upload={path}`, the file's absolute path, and the save's usual arguments, then send the file with the "
+    "skill's upload block, giving it the reply's `send.url` and `send.ticket` and the file's path. The block sends the file, "
+    "in parts when it is large, and the file is saved on arrival with the call's arguments. It prints the server's answer: "
+    "repeat that answer's `outcome` to the person. A skill that expects a command in the reply is out of date: the plugin needs an update. "
+    "If your client blocks the shell before the block runs, answer only: 'I couldn't save the file because this client blocked the upload.' "
     "If the outcome is unknown or an earlier attempt may have saved the file, read `inspect_memory` operation "
-    "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps, the command, "
+    "`uploads.status` with the reply's `diagnostics.status` before you answer. Leave out the steps "
     "and the file's hash and size. "
     "Do not measure or hash the file yourself. "
-    "The line carries a secret: never show it to the person. "
+    "The ticket is a secret: never show it to the person. "
     "Only when an older server refuses the `upload` argument, keep it in steps instead: call upload_files with "
     "`expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof), send "
-    "the bytes with the reply's send line or `evermatter attach <file> --handoff-file <json>`, then call "
+    "the bytes with the skill's upload block and the reply's `send` values, then call "
     "save_source or save_evidence with the returned `file` handle in `files`. A file larger than one request "
     "is sent in parts. "
     "The save's receipt proves the file is kept: check its `hash` against the file's digest before you tell "
@@ -696,6 +734,18 @@ def _import_examples() -> list[dict[str, Any]]:
     ]
 
 
+def _refresh_contract() -> dict[str, Any]:
+    from .source_refresh import contract
+
+    return contract()
+
+
+def _delivery_contract() -> dict[str, Any]:
+    from .list_delivery import contract
+
+    return contract()
+
+
 def _image_features() -> dict[str, Any]:
     from .image_view import features
 
@@ -705,10 +755,55 @@ def _image_features() -> dict[str, Any]:
 #: Worked examples that read_instructions adds to an operation whose argument is a whole plan.
 _EXAMPLES = {"curation.propose": _curation_examples, "records.import": _import_examples}
 #: A contract that read_instructions adds to an operation whose arguments live in a nested request.
-_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features}
+_CONTRACTS = {"records.import": _import_contract, "media.image": _image_features,
+              "records.refresh_source": _refresh_contract, "records.deliver_list": _delivery_contract}
 
 
-def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
+def _plan_argument_help(topic: str, arguments: dict[str, Any], vault_root: Path | None) -> None:
+    """Describe the caller's registry choices without changing the validators or shared listing."""
+    from .planning_values import PlanningValues
+    from .structured_collections import PLAN_REF_PREFIX
+
+    registry = PlanningValues(vault_root)
+    try:
+        fields = {name: registry.values(name) for name in registry.fields()}
+    except (OSError, UnicodeError):
+        registry = PlanningValues(None)
+        fields = {name: registry.values(name) for name in registry.fields()}
+    field_schemas = {
+        name: {"description": f"Declared {name} values: {', '.join(values)}."}
+        for name, values in fields.items()
+    }
+    parent_rules = []
+    for kind in fields["kind"]:
+        parents = registry.find("kind", kind).attributes["parents"]
+        allowed = ", ".join(dict.fromkeys(parents)) if parents else "no parent"
+        parent_rules.append(f"{kind}: {allowed}")
+    field_schemas["parent"] = {
+        "description": (
+            f"Use a {PLAN_REF_PREFIX}<collection-id>/<item-key> reference in the same collection. "
+            "An active committed item requires a parent if its kind takes one. Otherwise, a kind that takes a parent "
+            "can omit it. Active items need active parents. Parent and child must agree when both name an area. "
+            "Areas take neither a parent nor an area. Parent links cannot form a cycle. "
+            "Parent kinds by child kind: " + "; ".join(parent_rules) + "."
+        ),
+    }
+    key = "item" if topic == "add_plan_item" else "changes"
+    source = (
+        "Shipped values only. Vault values are unavailable."
+        if registry.dependency[0] != "effective" else "Values from the active Planning registry."
+    )
+    arguments[key].update(
+        description=f"{source} Set dates with window_start and window_end.",
+        properties=field_schemas,
+    )
+    if "status" in arguments:
+        arguments["status"]["description"] = (
+            field_schemas["status"]["description"] + " Valid moves depend on the item's current state."
+        )
+
+
+def help_for(topic: str | None, commands: Sequence[Any], *, vault_root: Path | None = None) -> dict[str, Any]:
     """The arguments and one example of a tool, a door or one door operation, from the tables that route it."""
     from .cli_ops import OpError
 
@@ -721,9 +816,13 @@ def help_for(topic: str | None, commands: Sequence[Any]) -> dict[str, Any]:
         }}
     if topic in surface.tools and topic in listed:
         tool = surface.tools[topic]
-        return {"tool": topic, "arguments": tool_schema(tool)["properties"],
+        arguments = tool_schema(tool)["properties"]
+        if topic in ("add_plan_item", "edit_plan_item"):
+            _plan_argument_help(topic, arguments, vault_root)
+        guide = dismissal_help() if topic == SETTLE_CALL else _GUIDES.get(topic)
+        return {"tool": topic, "arguments": arguments,
                 **({"example": dict(tool.example)} if tool.example else {}),
-                **({"guide": _GUIDES[topic]} if topic in _GUIDES else {})}
+                **({"guide": guide} if guide else {})}
     passthrough = next((command for command in commands
                         if PASSTHROUGH_COMMANDS.get(command.name) == topic and topic in listed), None)
     if passthrough is not None:
@@ -845,8 +944,11 @@ _DOOR_TEXT = {
     "read": ("Inspect memory",
              "Read what no other tool covers, such as files, schema, sharing rules, imports, connections, media, collections and plans. read_instructions gives an operation's arguments."),
     "write": ("Manage memory",
-              "Change files, schema, sharing, imports, repairs, connections, media, or collection "
+              "Change files (a skill's page and its reference files), schema, sharing, imports, repairs, "
+              "connections, media, or collection "
               "and plan structure when no other tool fits. "
+              "Pull new items from a connected service such as a listening history, or send a list to one "
+              "(records.refresh_source, records.deliver_list). "
               "Preview with the matching inspect_memory operation."),
 }
 
@@ -903,9 +1005,11 @@ def build_tools(commands: Sequence[Any]) -> dict[str, Any]:
         destructive = any(
             v.destructive for op in operations for r in surface._renderings[op.command] if r.name == op.rendering
             for v in r.variants if v.kind == op.kind)
+        # A door is open-world when any operation it serves reaches a service outside the vault.
+        open_world = any(operation_entries.reaches_outside(op.command, op.kind) for op in operations)
         publish(door, title, description, door_schema(door, operations),
                 ToolAnnotations(readOnlyHint=effect == "read",
-                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=False))
+                                destructiveHint=destructive, idempotentHint=effect == "read", openWorldHint=open_world))
     return tools
 
 
@@ -934,7 +1038,10 @@ def write_selectors() -> tuple[str, ...]:
     selectors = {name for name, tool in surface.tools.items() if tool.effect == "write" and tool.captures}
     for op in surface.doors[DOORS["write"]].values():
         operations = operation_entries.register_operations(op.command)
-        if operations is not None and operations.capture_write:
+        if operations is not None and operations.capture_write and any(
+            entry.kind == op.kind and entry.rendering == op.rendering and not entry.outward
+            for entry in operations.entries
+        ):
             selectors.add(f"{op.door}:{op.name}")
     return tuple(sorted(selectors))
 

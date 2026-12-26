@@ -5,7 +5,7 @@ The change `make-epistemic-language-dynamic` shipped the epistemic language: rel
 - Review queues by dimension (`list_review_items` filters and dimension annotations) are withheld until a real-model run shows that the item field helps an agent.
 - Current-turn subject precedence in the automatic working set is withheld until its own real-model gate passes, because it changes which subjects recall resolves.
 - Grouping and marks in the automatic working set (`recall_context`) and the retrieve-nudge hook stay withheld. The owner chose this on 2026-11-25 when the display check could not run.
-- The index-answered dimension filter still needs a typed-edge join on the single-store edge table, a production-sized latency proof, an independent review of the stored-family work, and cold whole-scope admission that parses no unreturned page.
+- The index-answered dimension filter still needs a typed-edge join on the single-store edge table, a production-sized latency proof and cold whole-scope admission that parses no unreturned page.
 - No run record proves the slices on real models. Pull request #2784 ran only two workflows: invalid-row repair and labelled-unit edits.
 
 This change carries that open work, so the shipped language could be archived into the canonical specs without describing behaviour that does not exist.

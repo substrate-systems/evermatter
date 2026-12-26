@@ -177,3 +177,14 @@ def unavailable_next_action(module: str | None = None) -> str:
     if module is not None:
         return f"install the media dependency that provides the {module} module, then retry"
     return "install the required media dependency, then retry"
+
+
+def model_name_next_action() -> str:
+    """The next action of a job whose model name the working directory holds."""
+    if cloud_cell.cloud_mode_enabled():
+        return unavailable_next_action()
+    # The end stays ", then retry": the action of a stopped reprocess replaces it (`media_jobs._status_job`).
+    return (
+        "start Evermatter from another folder, or give the model setting its full path "
+        "(only if that folder is your own, because its files can run code), then retry"
+    )

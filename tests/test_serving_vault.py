@@ -134,6 +134,9 @@ SHARED_RULE_PHRASES = {
     "rule 3, the bootstrap core": (
         "default connector first, even if", "read-only", "VAULT_READ_ONLY", "redirect", "store.vault_id values",
     ),
+    "rule 3, the tools that create an item": (
+        "writable connectors show different store.vault_id values", "ask which to use before writing",
+    ),
 }
 
 
@@ -145,6 +148,7 @@ def test_the_server_and_the_skills_state_the_same_routing_rules(monkeypatch) -> 
         "rule 1, the read-only refusal": serving_vault.refusal(None).message,
         "rule 2, every other failed write": serving_vault.FAILED_WRITE_RULE,
         "rule 3, the bootstrap core": serving_vault.WRITABLE_SERVERS_RULE,
+        "rule 3, the tools that create an item": serving_vault.NEW_ITEM_RULE,
     }
     # The block marks names as code; the server's plain text does not.
     block = " ".join(memory_connectors_block(SCHEMA_ROOT / "SKILL.md").replace("`", "").split())
@@ -795,6 +799,24 @@ def test_a_rest_read_only_refusal_matches_the_published_error_schema(vault: Path
     assert refused.json()["error"]["code"] == "VAULT_READ_ONLY"
     envelope = {**document["components"]["schemas"]["ErrorEnvelope"], "components": document["components"]}
     jsonschema.validate(refused.json(), envelope)
+
+
+def test_a_rest_outcome_reply_matches_its_published_success_schema(vault: Path, monkeypatch) -> None:
+    """Defect this prevents: an outcome reply carried the owner's reporting choice, which the published success
+    envelope did not declare, so a client that validates against /api/openapi.json rejected every reply."""
+    import jsonschema
+    from test_upload_endpoint import _client
+
+    http = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="rest-secret")
+    serving_vault.reset_for_tests()
+    headers = {"authorization": "Bearer rest-secret"}
+
+    document = http.get("/api/openapi.json", headers=headers).json()
+    found = http.post("/api/search_memory", headers=headers, json={"query": "field notes"})
+
+    assert found.status_code == 200 and found.json()["success"] is True
+    published = document["paths"]["/api/search_memory"]["post"]["responses"]["200"]["content"]["application/json"]
+    jsonschema.validate(found.json(), {**published["schema"], "components": document["components"]})
 
 
 def test_a_refusal_that_leaves_an_item_held_says_so_to_the_person(vault: Path, monkeypatch) -> None:

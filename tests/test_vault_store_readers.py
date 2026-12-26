@@ -762,6 +762,23 @@ def test_managed_recall_serves_stored_evidence_while_promotion_checks_file_ident
         reserved_paths.await_identity_catalogue_warm(stored, 10)
 
 
+def test_a_rule_that_names_a_unit_of_another_page_as_replaced_is_served(stored, writer, monkeypatch):  # noqa: F811
+    """A store-mode service keeps its page-name resolver under the store's checkpoint. Recall asked for it under the
+    file watcher's, found none, and so one such rule made every standing rule of the turn unavailable."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    write.commit(writer, put("Knowledge Base/Notes/Insights/lantern-rules.md", (
+        b"---\ntype: insight\nstatus: active\ntitle: Lantern rules\n---\n\n# Lantern rules\n\n"
+        b"Rules for the lantern.\n\n"
+        b"## Decision\n- id: lit\n- relations: supersedes: [[wick-rules#^dusk]]\n\nThe lantern stays lit until dawn.\n"
+    )))
+    project(writer, stored)
+    warmup.prime_recall_resolver(stored)  # as the service does at its start
+
+    block = _activate(stored, turn="What do the lantern rules say?", max_chars=8000)["standing_rules"]
+
+    assert (block["state"], [item["text"] for item in block["items"]]) == ("ready", ["The lantern stays lit until dawn."])
+
+
 def note_pages(root):
     """The pages that a find with a type filter and no query serves: it ranks the recall rows that
     the catalogue proves, without a per-page access check."""

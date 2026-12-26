@@ -47,11 +47,15 @@ def op_read_guarded_note(
         history_limit: Revision-history entries in this page.
         history_continuation: The continuation of the previous history page.
     """
-    from . import compiled_history, lifecycle_statuses, memory_refs
+    from . import compiled_history, lifecycle_statuses, memory_refs, source_corrections
     from . import page_names as page_names_module
     from .commands import _withheld_page_refusal, op_get
 
     resolved = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    try:
+        resolved = source_corrections.speaking_path(vault_root, resolved)
+    except source_corrections.SourceCorrectionUnavailable:
+        raise _withheld_page_refusal(vault_root, path, resolved) from None
     # The history and the links are read below, once each; the read itself is the page alone.
     page = op_get(
         vault_root, path=resolved, frontmatter_only=False, include_history=False, links=False,
@@ -72,8 +76,8 @@ def op_read_guarded_note(
         "status_class": lifecycle_statuses.Basis(vault_root).classify(
             status, path=page["path"], frontmatter=frontmatter
         ).lifecycle_class,
-        "supersedes": _linked_notes(vault_root, frontmatter.get("supersedes")),
-        "superseded_by": _linked_notes(vault_root, frontmatter.get("superseded_by")),
+        "supersedes": _linked_notes(vault_root, "supersedes", frontmatter.get("supersedes")),
+        "superseded_by": _linked_notes(vault_root, "superseded_by", frontmatter.get("superseded_by")),
         "revision_history": compiled_history.read(
             vault_root, path=page["path"], limit=history_limit, continuation=history_continuation
         ),
@@ -712,14 +716,19 @@ def _mapped(error: Exception, review: Mapping[str, Any], *, cause: BaseException
     return error
 
 
-def _linked_notes(vault_root: Path, value: Any) -> list[dict[str, str | None]]:
-    """Each note a supersession link names, as its path and ref; a link that does not resolve keeps a null ref."""
+def _linked_notes(vault_root: Path, field: str, value: Any) -> list[dict[str, str | None]]:
+    """Each note a supersession link names, as its path and ref; a link that does not resolve keeps a null ref.
+
+    A restricted caller reads the marker as the path of a note that it may not see, or that is not there.
+    """
     from . import find, memory_refs
+    from .governance import egress
     from .vault import normalize_wikilink, writer_link_visibility
 
     links = value if isinstance(value, list) else [value] if isinstance(value, str) and value.strip() else []
     visible = writer_link_visibility(vault_root)
     index = memory_refs.ReferenceIndex(vault_root)
+    by_view = egress.stored_values_by_view(vault_root)
     notes: list[dict[str, str | None]] = []
     for link in links:
         if not isinstance(link, str):
@@ -729,5 +738,9 @@ def _linked_notes(vault_root: Path, value: Any) -> list[dict[str, str | None]]:
         )
         target = canonical.split("#", 1)[0]
         target = target if target.endswith(".md") else f"{target}.md"
+        if by_view is not None and any(by_view.frontmatter(field, text) != text or text == egress.UNAVAILABLE_REFERENCE
+                                       for text in (link, target)):
+            notes.append({"path": egress.UNAVAILABLE_REFERENCE, "ref": None})
+            continue
         notes.append({"path": target, "ref": None if warning is not None else index.ref_for_path(target)})
     return notes

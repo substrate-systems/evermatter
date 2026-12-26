@@ -83,11 +83,6 @@ wheels:
     evidence: pdfium.txt
     libraries:
       libpdfium: {upstream: PDFium (binary build by pdfium-binaries), licence: BSD-3-Clause AND Apache-2.0 with the dependency licences that the wheel lists in BUILD_LICENSES, class: permissive}
-  pi-heif:
-    evidence: LICENSES_bundled.txt
-    libraries:
-      libheif: {upstream: libheif, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
-      libde265: {upstream: libde265, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
   torch:
     evidence: LICENSE
     libraries:
@@ -135,6 +130,12 @@ wheels:
       libheif: {upstream: libheif, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
       libde265: {upstream: libde265, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
       libx265: {upstream: x265, licence: GPL-2.0 (the wheel states GPLv2), class: strong-copyleft}
+  # Later releases carry this wheel, up to the first whose images build their own libheif.
+  pi-heif:
+    evidence: LICENSES_bundled.txt
+    libraries:
+      libheif: {upstream: libheif, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
+      libde265: {upstream: libde265, licence: LGPL-3.0 (the wheel states LGPLv3), class: weak-copyleft}
   # av 18.1.0 (cp311-abi3, manylinux_2_28, x86_64 and aarch64), read from the PyPI wheels
   # that the lock pins, on 2026-11-23. Both are configured with --enable-version3,
   # --enable-libx264 and --enable-libx265, without --enable-gpl, and each FFmpeg library's
@@ -191,6 +192,8 @@ other_libraries:
   - {stem: libavutil, upstream: FFmpeg (built by this image in its LGPL configuration), licence: LGPL-2.1-or-later, class: weak-copyleft, evidence: /usr/share/doc/ffmpeg-lgpl/COPYING.LGPLv2.1}
   - {stem: libswresample, upstream: FFmpeg (built by this image in its LGPL configuration), licence: LGPL-2.1-or-later, class: weak-copyleft, evidence: /usr/share/doc/ffmpeg-lgpl/COPYING.LGPLv2.1}
   - {stem: libswscale, upstream: FFmpeg (built by this image in its LGPL configuration), licence: LGPL-2.1-or-later, class: weak-copyleft, evidence: /usr/share/doc/ffmpeg-lgpl/COPYING.LGPLv2.1}
+  - {stem: libheif, upstream: "libheif (built by this image, decode only)", licence: LGPL-3.0-or-later, class: weak-copyleft, evidence: /usr/share/doc/heif-lgpl/COPYING.libheif}
+  - {stem: libde265, upstream: "libde265 (built by this image, decode only)", licence: LGPL-3.0-or-later, class: weak-copyleft, evidence: /usr/share/doc/heif-lgpl/COPYING.libde265}
 
 # Operating-system packages for which trivy reads no licence, because the Debian
 # copyright file states it as free text instead of `License:` fields. `evidence` is the

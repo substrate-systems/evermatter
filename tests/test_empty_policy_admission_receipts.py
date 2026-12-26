@@ -22,6 +22,7 @@ from pathlib import Path, PurePosixPath
 import httpx
 import pytest
 from test_collection_store_writer import manifest_path
+from test_governance_egress import write_rule, write_scope
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_surface import READ_INVOCATIONS, answer, clear_reader_caches, comparable
@@ -436,6 +437,61 @@ def test_an_api_placement_keeps_a_row_for_every_page_sent_to_the_provider(store_
     assert Counter(call for call in rule.calls if call.recorded) == Counter(
         call for call in baseline.calls if call.recorded)
     assert Counter(rule.reads) == Counter(baseline.reads)
+
+
+@pytest.mark.parametrize(
+    ("env", "judge", "inputs", "audience", "ceiling"),
+    [
+        (context_fit.CONTEXT_FIT_ENV, "interpret", "candidates", PROVIDER, egress.LEVEL_NONE),
+        (context_fit.METHOD_FIT_ENV, "select_methods", "carriers", PROVIDER, egress.LEVEL_NONE),
+        (context_fit.CONTEXT_FIT_ENV, "interpret", "candidates", OWNER_AUDIENCE, egress.LEVEL_EXCERPT),
+    ],
+    ids=["api-context-fit", "api-method-fit", "local-context-fit"],
+)
+def test_activation_rechecks_access_before_sending_to_a_model(
+    store_vault, tmp_path, monkeypatch, env, judge, inputs, audience, ceiling,
+):
+    """Access can narrow after activation has prepared full pages for judgment."""
+    config = api_config(tmp_path)
+    if audience == OWNER_AUDIENCE:
+        local = json.loads(config.read_text(encoding="utf-8"))
+        local.update(placement="local", runtime="ollama", endpoint="http://127.0.0.1:11434")
+        config.write_text(json.dumps(local), encoding="utf-8")
+    monkeypatch.setenv(env, str(config))
+    judge_sources = getattr(context_fit, judge)
+    offered = []
+    sent = []
+
+    def prepare(root, **kwargs):
+        offered.extend(kwargs[inputs])
+        if tightened:
+            write_scope(root, paths="**")
+            write_rule(root, audience=audience, ceiling=ceiling)
+        return judge_sources(root, **kwargs)
+
+    async def transport(_config, _template, data, _schema, _name, _timeout, _transport=None):
+        sent.append(json.loads(data))
+        raise httpx.ConnectError("fixture provider unavailable")
+
+    monkeypatch.setattr(context_fit, judge, prepare)
+    monkeypatch.setattr(context_fit, "_complete", transport)
+
+    def activate():
+        cold(store_vault)
+        value = answer(READ_INVOCATIONS["activate_context"], store_vault,
+                       REQUESTS["activate_context"], schema.load_source_schema(store_vault))
+        assert "refusal" not in value and not value["abstained"], value
+        assert offered
+
+    tightened = False
+    activate()
+    assert len(sent) == 1
+
+    offered.clear()
+    sent.clear()
+    tightened = True
+    activate()
+    assert sent == []
 
 
 @pytest.mark.parametrize("env", [context_fit.CONTEXT_FIT_ENV, context_fit.METHOD_FIT_ENV],

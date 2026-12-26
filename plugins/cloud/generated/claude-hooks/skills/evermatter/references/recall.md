@@ -9,8 +9,11 @@ recall, for a packet that leaves the turn open, and for retrieval diagnostics.
 fused into one ranking. A natural-language query reaches pages that do not contain its words.
 
 - **Exact lookups.** For a name, a code identifier or an exact phrase, use
-  `search_memory(query="<term>", options={"mode": "keyword"})`. It returns no hit rather than a fuzzy one.
-  The `vector` mode is a diagnostic aid.
+  `search_memory(query="<term>", options={"mode": "keyword"})`. Quote a phrase of two or more words:
+  a single word or a quoted phrase returns no hit rather than a fuzzy one, and unquoted words can match in part.
+  A quoted phrase that a page breaks over two lines does not match, so try without the quotes before you call it absent.
+  A hit without the literal query carries `match`: `partial`, or `successor` with the superseded page it
+  replaces in `of`. The `vector` mode is a diagnostic aid.
 - **Scope.** Search covers the managed root. `options={"scope": "vault"}` covers the whole vault,
   and `options={"widen_outside_kb": true}` keeps some places for pages outside it. Neither overrides
   governance.
@@ -48,8 +51,8 @@ Read diagnostics with care. A recall reply leads with `user_summary` and `limits
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
-  It names the stage responsible.
+- A `latency` block on a `read_instructions` reply means a command is slow on this service, or this
+  client's recent recalls were. It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
   A graph rebuild never stops ordinary recall.
 
@@ -114,6 +117,11 @@ after activation, use `search_memory` and then `read_page` on selected refs.
 - **Recorded positions.** A `positions` block holds the person's own recorded positions on the pages
   in reach. When the turn bears on one, follow the block's `about` passage. An empty or unavailable
   block does not mean that the person holds no position.
+- **Rules in force.** A `standing_rules` block holds the decisions, constraints and other rules recorded
+  on the pages the turn's leads reached, each with its page and, when it replaced an earlier entry there,
+  that entry as `replaced`. Follow the block's `about` passage. Apply a rule that settles the turn and
+  name its title and date; do not ask the question again. When `supersession` is `unchecked`, a later
+  change may not be shown. A `partial` or `unavailable` block means rules may exist that are not shown.
 - **Recent context.** `recent_context` leads every packet, abstained ones too. It is chosen by
   recency, not by the turn. Its date marks the last contact, not the event. A recap entry carries its
   `episode` key; open it with `read_page`. Pass `session` or `workspace` so that this conversation's
@@ -179,8 +187,9 @@ effort; if refresh is unavailable, keep ordinary reads within their bounds.
 A hook installed with an explicit memory binding reports a checkpoint controller: its arguments, an
 opaque `scope_id`, the limits and the coverage.
 
-1. Send the declaration on standard input through `controller.argv` and `controller.declare_args`.
-   Expect a checkpoint association.
+1. Send `controller.declare_input` as JSON on standard input through `controller.argv` and
+   `controller.declare_args`. Change its `task_revision` or `source_versions` only when they changed.
+   Expect a checkpoint association; a refusal names the field to change.
 2. Make the memory reads the gap needs. Expect each covered read to reserve its allowance first.
 3. End with `scope_id` and `checkpoint_id` through `controller.argv` and `controller.end_args`.
    Expect the association to clear; totals do not renew.

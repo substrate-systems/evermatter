@@ -55,6 +55,7 @@ from membench.skills_client import (
     CLIENT_TOOLS,
     INSTRUCTIONLESS_SERVER,
     SKILL_CLIENT_MODES,
+    core_skill,
     stage_skills,
     start_problem,
 )
@@ -427,6 +428,7 @@ def hook_env(work: Path, engagement: str, inject: str = DEFAULT_HOOK_INJECT) -> 
         "EVERMATTER_PROMINENCE": engagement,
         "EVERMATTER_HOOK_HOME": str(work / "hook-home"),
         "EVERMATTER_HOOK_CLIENT": "claude",
+        "EVERMATTER_CAPTURE_NUDGE_HEADLESS": "1",  # the closes stand for a person's session
         "EVERMATTER_RETRIEVE_INJECT": inject,
         "EVERMATTER_CONFIG_PATH": str(work / "exomem-config.json"),
         # Both modes fetch over REST (native mode for its session context), and the REST rung reads the user's
@@ -560,9 +562,9 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
         files["project_skill"] = stage_skills(client_mode, arm.root, work / "cwd")
         settings = {"disableAllHooks": True, "env": {"ENABLE_TOOL_SEARCH": "true"}}
     if client_mode == DEFAULT_CLIENT_MODE:
-        schema = arm.root / "src" / "evermatter" / "_scaffold" / "_Schema"
+        skill = core_skill(arm.root)
         files["skill"] = work / "skill.md"
-        files["skill"].write_text("\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
+        files["skill"].write_text("\n\n".join((skill / name).read_text(encoding="utf-8") for name in SKILL_FILES), encoding="utf-8")
         settings = {"hooks": plugin_hooks(arm.root)}
     files["settings"].write_text(json.dumps(settings), encoding="utf-8")
     return files

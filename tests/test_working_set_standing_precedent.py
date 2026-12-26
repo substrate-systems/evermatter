@@ -12,12 +12,14 @@ Invented names throughout.
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
 
 import pytest
 
 from evermatter import (
     lexstore,
+    source_corrections,
     working_set,
     working_set_index,
     working_set_resolve,
@@ -516,24 +518,10 @@ def test_before_we_ship_where_were_we_serves_no_conclusions_through_the_compiler
     assert not ({CONCLUSION, STANDING} & _paths(packet))
 
 
-def test_the_conclusion_pages_kept_are_the_newest_not_the_alphabetically_first(
-    study_vault: Path,
-) -> None:
+def _conclusions(study_vault: Path) -> frozenset[str]:
+    """The conclusion pages that the resolved entity reaches."""
     from evermatter import context_roles
 
-    for index in range(30):
-        _write(
-            study_vault,
-            f"Knowledge Base/Notes/Decisions/ab-old-{index:02d}.md",
-            _note(
-                f"Old {index:02d}",
-                f"- [decision] An old settled point number {index:02d}.",
-                block=f"old-{index}",
-                link=True,
-                updated="2020-01-01",
-            ),
-        )
-    _reindex(study_vault)
     index = working_set_index.WorkingSetIndex(study_vault)
     row = next(r for r in index.anchors() if r.path == ENTITY)
     anchor = working_set_resolve.ResolvedAnchor(
@@ -556,9 +544,47 @@ def test_the_conclusion_pages_kept_are_the_newest_not_the_alphabetically_first(
         registry=context_roles.load_roles(study_vault),
         index=index,
     )
+    return pages
+
+
+def test_the_conclusion_pages_kept_are_the_newest_not_the_alphabetically_first(
+    study_vault: Path,
+) -> None:
+    for index in range(30):
+        _write(
+            study_vault,
+            f"Knowledge Base/Notes/Decisions/ab-old-{index:02d}.md",
+            _note(
+                f"Old {index:02d}",
+                f"- [decision] An old settled point number {index:02d}.",
+                block=f"old-{index}",
+                link=True,
+                updated="2020-01-01",
+            ),
+        )
+    _reindex(study_vault)
+
+    pages = _conclusions(study_vault)
 
     assert CONCLUSION in pages
     assert len(pages) == working_set.ENTITY_CONCLUSION_PAGES
+
+
+def test_a_replaced_source_takes_no_place_among_the_conclusion_pages(study_vault: Path) -> None:
+    """Catches a limit that counts the pages a correction replaced, so a page that still speaks falls out."""
+    newer = [f"Knowledge Base/Sources/Sessions/2026-10-0{day}-tide-talk.md" for day in range(1, 8)]
+    receipts = source_corrections.receipt_root(study_vault)
+    for rel in newer:
+        text = _note("Tide talk", "- [decision] The tide panel meets at noon.", block="talk", link=True, updated=rel[-23:-13])
+        _write(study_vault, rel, text.replace("type: note", f"type: source\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, rel)}"))
+    _reindex(study_vault)
+    assert CONCLUSION not in _conclusions(study_vault), "control: the newer Sources fill every place"
+
+    receipts.mkdir(parents=True, exist_ok=True)
+    for rel in newer:
+        (receipts / f"{uuid.uuid5(uuid.NAMESPACE_URL, rel)}.json").write_bytes(b"")  # The file name alone silences it.
+    pages = _conclusions(study_vault)
+    assert CONCLUSION in pages and not pages & set(newer)
 
 
 def test_a_standing_unit_gets_no_allowance_past_the_preferred_size() -> None:

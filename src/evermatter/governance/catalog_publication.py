@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from .. import find_corpus, find_types, recall_space, reserved_paths, vault
+from .. import find_corpus, find_types, ocr_facts, recall_space, reserved_paths, vault
 from . import (
     authorization_custody,
     membership,
@@ -361,7 +361,7 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
     from .. import epistemic_graph
 
     fields = {"title": page.title}
-    sources = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+    sources = epistemic_graph.frontmatter_links(page.frontmatter.get("sources"))
     if sources:
         # This field supplies precedence only. It does not add searchable tokens.
         fields["sources"] = "\n".join(sources)
@@ -369,13 +369,17 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
         # The OCR words a media sidecar withheld from search, and its readings' history, stay out of the projected body too.
         ("body", find_types.searched_media_body(page.body, page.frontmatter)),
         ("status", page.frontmatter.get("status")),
-        ("type", page.page_type),
+        ("type", page.listed_type),
         ("updated", page.updated),
         ("media_type", page.frontmatter.get("media_type")),
         ("parent_media", page.frontmatter.get("parent_media")),
     ):
         if value:
             fields[name] = str(value)
+    if ocr_facts.ocr_text_incomplete(page.frontmatter.get("extracted_by")) and page.picture_label:
+        # A stopped reading labels its hits, as in an ordinary search. The label is no search text. Only such a page
+        # gets it: a page's stored projection never changes while its content is the same.
+        fields[projected_retrieval.LABEL_FIELD] = page.picture_label
     return fields
 
 

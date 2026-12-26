@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +20,17 @@ from . import deferred_index, foreground_priority, mode, process_memory, runtime
 log = logging.getLogger(__name__)
 SCAN_LIMIT = 64
 TURN_LIMIT = 8
+#: Quick retries after a concurrent receipt moved a recovery's proof, before the idle poll takes over.
+RECOVERY_CHANGED_RETRIES = 3
 TURN_OVERHEAD_SECONDS = 1.0
 IDLE_POLL_SECONDS = 30.0
 RETRY_POLL_SECONDS = 1.0
 MIN_WAKE_SECONDS = 0.05
 PROOF_LIMIT = 64
+# On an overloaded machine three parts rest to one part work leave most of the time to the person's own programs;
+# the limit keeps a very long turn from putting off the next one for hours.
+OVERLOAD_REST_FACTOR = 3.0
+OVERLOAD_REST_MAX_SECONDS = 15 * 60.0
 _LOCK = threading.Lock()
 _ACTIVE: dict[str, SemanticDrain] = {}
 _STORE_ACTIVE: dict[str, StoreVectorDrain] = {}
@@ -191,7 +198,9 @@ def start(root: Path) -> SemanticDrain | StoreVectorDrain | None:
     return StoreVectorDrain(root).start() if vectors.in_store_mode(root) else None
 
 
-def _store_vector_turn(root: Path, stop: threading.Event, *, pages: int | None = None) -> tuple[bool, bool, float]:
+def _store_vector_turn(
+    root: Path, stop: threading.Event, recoveries: Iterator[bool], *, pages: int | None = None,
+) -> tuple[bool, bool, float]:
     """One bounded store-mode vector turn, for either policy: (progressed, more work waiting, seconds to the next)."""
     from .vault_store import vectors
 
@@ -201,7 +210,48 @@ def _store_vector_turn(root: Path, stop: threading.Event, *, pages: int | None =
         return False, False, IDLE_POLL_SECONDS
     if report.blocked is not None:
         return False, False, IDLE_POLL_SECONDS  # the backend is off or cannot load: the work waits
-    return report.progressed, report.more, MIN_WAKE_SECONDS if report.more else IDLE_POLL_SECONDS
+    settling = not stop.is_set() and (report.embedded or not report.more) and next(recoveries, False)
+    return report.progressed, report.more, MIN_WAKE_SECONDS if report.more or settling else IDLE_POLL_SECONDS
+
+
+def _recovery_turns(root: Path, stop: threading.Event) -> Iterator[bool]:
+    from .governance import receipts
+    from .vault_store import governed
+
+    parked: dict[Path, tuple[Any, float, float]] = {}
+    changed = 0
+    failure: str | None = None
+    while not stop.is_set():
+        try:
+            for more in governed.recovery_turns(root, stop, TURN_LIMIT, parked):
+                if not more:
+                    changed, failure = 0, None  # a whole sweep finished
+                yield more
+        except receipts.RecoveryChanged:
+            # A concurrent receipt is ordinary traffic. Retry soon, then at the idle poll while receipts keep moving.
+            changed += 1
+            yield changed <= RECOVERY_CHANGED_RETRIES
+        except Exception as error:  # noqa: BLE001 - marker damage must not stall unrelated vector work
+            if repr(error) != failure:
+                failure = repr(error)
+                log.warning("a recovery stays staged for the next turn or owner reconcile", exc_info=True)
+            yield False
+
+
+def _load_average() -> float | None:
+    """The one-minute load average, or None where the system reports none (Windows)."""
+    try:
+        return os.getloadavg()[0]
+    except (AttributeError, OSError):
+        return None
+
+
+def _overload_rest(took: float) -> float:
+    """The seconds to rest after a turn of `took` seconds: none unless the machine is overloaded."""
+    load = _load_average()
+    if load is None or load <= runtime_resources.effective_online_cpus():
+        return 0.0
+    return min(OVERLOAD_REST_FACTOR * took, OVERLOAD_REST_MAX_SECONDS)
 
 
 class StoreVectorDrain:
@@ -216,6 +266,7 @@ class StoreVectorDrain:
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self._stop = threading.Event()
+        self._recoveries = _recovery_turns(self.root, self._stop)
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
         self._failure: str | None = None
@@ -247,20 +298,26 @@ class StoreVectorDrain:
             self._wake.clear()
             if self._stop.is_set():
                 break
-            interval = self._turn()
+            began = time.monotonic()
+            progressed, interval = self._turn()
+            rest = _overload_rest(time.monotonic() - began) if progressed else 0.0
+            if rest:
+                # Not on `_wake`: a commit must not end the rest. It stays set, so the commit is seen right after.
+                self._stop.wait(timeout=rest)
+                interval = max(0.0, interval - rest)
 
-    def _turn(self) -> float:
-        """One bounded drain turn; the seconds until the next one."""
+    def _turn(self) -> tuple[bool, float]:
+        """One bounded drain turn: (progressed, seconds until the next one)."""
         if mode.defer_expensive_indexes():
-            return IDLE_POLL_SECONDS  # quiet mode defers encoding, as the file watcher defers its embeds
+            return False, IDLE_POLL_SECONDS  # quiet mode defers encoding, as the file watcher defers its embeds
         try:
-            progressed, more, interval = _store_vector_turn(self.root, self._stop)
+            progressed, more, interval = _store_vector_turn(self.root, self._stop, self._recoveries)
         except Exception as error:  # noqa: BLE001 - the audit trail keeps the work; the next turn resumes it
             reason = f"{type(error).__name__}: {error}"
             if reason != self._failure:  # a poll every 30 s must not log the same failure each time
                 self._failure = reason
                 log.warning("store-mode vector turn failed: %s", reason, exc_info=True)
-            return IDLE_POLL_SECONDS
+            return False, IDLE_POLL_SECONDS
         self._failure = None
         if progressed:
             process_memory.trim_allocator()
@@ -269,7 +326,7 @@ class StoreVectorDrain:
         elif self._catching_up:
             self._catching_up = False
             log.info("store-mode vectors caught up with the store")
-        return interval
+        return progressed, interval
 
     def stop(self, *, timeout: float = 5.0) -> None:
         self._stop.set()
@@ -299,6 +356,7 @@ class SemanticDrain:
         self.root = Path(root)
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._recoveries = _recovery_turns(self.root, self._stop)
         self._small_active = False
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
@@ -529,10 +587,9 @@ class SemanticDrain:
     def _store_turn(self, *, pages: int | None = None) -> tuple[bool, float]:
         """A store-mode vault's turn. Its changes are the store's audit rows, not receipts.
 
-        The drain bounds its own turn, so this runs it inline: a page's bytes come from the store,
-        and nothing here reads or waits on a file.
+        Pages come from the store. Once vectors land, staged recoveries can settle on the store thread.
         """
-        progressed, _more, interval = _store_vector_turn(self.root, self._stop, pages=pages)
+        progressed, _more, interval = _store_vector_turn(self.root, self._stop, self._recoveries, pages=pages)
         return progressed, interval
 
     def _bulk(self, receipt, signature: str, policy: str) -> None:

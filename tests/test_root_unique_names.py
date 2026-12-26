@@ -7,6 +7,7 @@ the file names on disk, not the helper that chose them.
 
 from __future__ import annotations
 
+import datetime as dt
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +16,20 @@ import pytest
 from test_artifact_census_publication import _withhold_from_external
 from test_vault_store_readers import EXTERNAL
 
-from evermatter import commands, find, memory_refs, title_occupancy, vault
+from evermatter import (
+    adoption_run,
+    commands,
+    curation,
+    find,
+    lexstore,
+    memory_refs,
+    relocate,
+    title_occupancy,
+    vault,
+    writer_lease,
+)
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
@@ -296,3 +310,379 @@ def test_a_page_in_an_unmanaged_folder_holds_no_name_in_file_mode(root_vault: Pa
     second = _write(root_vault, "plan", note_type="insight")
 
     assert (taken, second) == ("Insights/Plan.md", "Insights/plan (2).md")
+
+
+MAINTAIN = next(command for command in commands.PRODUCT_COMMANDS if command.name == "maintain_memory")
+EDIT = next(command for command in commands.PRODUCT_COMMANDS if command.name == "edit_memory")
+NAME_DRIFT = next(command for command in commands.COMMANDS if command.name == "inspect_name_drift")
+RESTRICTED_WRITER = replace(EXTERNAL, administrative_ingress=True)
+
+
+def _retitled(vault: Path, old_title: str, new_title: str, note_type: str = "procedure") -> str:
+    """A page named after `old_title` whose frontmatter now says `new_title`: the file name has drifted."""
+    path = _write(vault, old_title, note_type=note_type)
+    page = vault / path
+    text = page.read_text(encoding="utf-8")
+    assert f"title: {old_title}" in text
+    page.write_text(text.replace(f"title: {old_title}", f"title: {new_title}"), encoding="utf-8")
+    find.clear_cache()
+    return path
+
+
+def _identity(vault: Path, path: str) -> str:
+    identity = memory_refs.identity_from_markdown((vault / path).read_text(encoding="utf-8"))
+    assert identity
+    return identity
+
+
+def _relocation(vault: Path, *pages: str) -> dict:
+    return writer_lease.invoke_command(MAINTAIN, vault, mode="curation", curation_action="relocate", pages=list(pages))
+
+
+def _apply(vault: Path, plan: dict) -> dict:
+    return writer_lease.invoke_command(
+        MAINTAIN, vault, mode="curation", curation_action="apply", run_id=plan["run_id"], plan_id=plan["plan_id"],
+        expected_plan_fingerprint=plan["plan_fingerprint"], why="the file name follows the title",
+    )
+
+
+def _planned_moves(vault: Path, *pages: str, run_id: str | None = None) -> dict[str, str]:
+    """The `from` and `to` of each move that a relocation of `pages`, or the stored plan `run_id`, holds."""
+    plan = _relocation(vault, *pages) if run_id is None else writer_lease.invoke_command(
+        MAINTAIN, vault, mode="curation", curation_action="preview", run_id=run_id)
+    return {move["from"]: move["to"] for move in plan["summary"]["moves"]["shown"]}
+
+
+@pytest.mark.parametrize("namesake", [False, True], ids=["alone", "beside-a-withheld-namesake"])
+def test_a_restricted_relocation_names_the_page_the_same_whether_a_withheld_page_holds_the_title(
+    root_vault: Path, namesake: bool
+) -> None:
+    """A ` (2)` given to a restricted caller would say that a page it cannot see already holds the title."""
+    with library_scope():
+        if namesake:
+            assert _write(root_vault, "Retry budget", note_type="insight") == "Insights/Retry budget.md"
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+        identity = _identity(root_vault, page)
+    _withhold_from_external(root_vault, "Insights/Retry budget.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        plan = _relocation(root_vault, page)
+
+    # The caller reads the marker in both cases. The owner sees the name that the plan holds.
+    assert [move["to"] for move in plan["summary"]["moves"]["shown"]] == ["[unavailable]"]
+    with library_scope():
+        moves = _planned_moves(root_vault, run_id=plan["run_id"])
+    assert moves == {page: f"Procedures/Retry budget ({identity.replace('-', '')[-16:]}).md"}
+
+
+LINKED_TITLE = "Review of [[Insights/Harbour budget]]"
+PATH_TITLE = "Private/closed/plan.md"
+
+
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
+@pytest.mark.parametrize("held", ["withheld", "absent"])
+def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_them(
+    root_vault: Path, held: str, title: str
+) -> None:
+    """The title names a hidden page. The new file name spelled that name in the plan of a rename, in the list of
+    pages whose file name follows no title, and as the page's own name once the caller applied the plan."""
+    with library_scope():
+        if held == "withheld":
+            assert _write(root_vault, "Harbour budget", note_type="insight") == "Insights/Harbour budget.md"
+            (root_vault / "Private/closed").mkdir(parents=True)
+            (root_vault / "Private/closed/plan.md").write_text("# Plan\n", encoding="utf-8")
+        page = _write(root_vault, "Old plan", note_type="procedure")
+        text = (root_vault / page).read_text(encoding="utf-8")
+        assert "title: Old plan" in text
+        (root_vault / page).write_text(
+            text.replace("title: Old plan", f'title: "{title}"'), encoding="utf-8",
+        )
+        find.clear_cache()
+        owners = _relocation(root_vault, page)
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        planned = _relocation(root_vault, page)
+        listing = writer_lease.invoke_command(NAME_DRIFT, root_vault)
+        with pytest.raises((OpError, ValueError)) as applied:
+            _apply(root_vault, owners)
+    row = next(row for row in listing["pages"] if row["current_name"] == "Old plan.md")
+    assert row["code"] == relocate.NO_DESTINATION and "planned_name" not in row
+    assert not planned["sealed"] and [refused["code"] for refused in planned["summary"]["refused"]["shown"]] == [
+        relocate.NO_DESTINATION
+    ]
+    for shown in (listing, planned, applied.value):
+        assert "Harbour" not in str(shown) and "closed" not in str(shown)
+    assert egress.TITLE_NOT_READABLE in str(applied.value)
+    assert (root_vault / page).is_file()
+    with library_scope():
+        assert _apply(root_vault, owners)["phase"] == "completed"
+    assert not (root_vault / page).is_file()
+
+
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
+def test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_they_do_not_read_whole(
+    root_vault: Path, title: str
+) -> None:
+    """The preview of the owner's plan shows the marker in the title. The new page's file name spelled what it hides."""
+    step = {"step_id": "s1", "kind": "create-note", "args": {
+        "title": title, "note_type": "insight", "content": UNIT, "relation_disposition": "reviewed_none",
+        "relation_review_reason": "The fixture has no page to relate it to."}}
+    with library_scope():
+        plan = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="propose",
+            plan={"version": 1, "title": "Add a page", "steps": [step]},
+        )
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
+
+    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as applied:
+        _apply(root_vault, plan)
+    assert egress.TITLE_NOT_READABLE in str(applied.value) and "arbour" not in str(applied.value)
+    with library_scope():
+        assert _apply(root_vault, plan)["phase"] == "completed"
+
+
+def test_a_restricted_caller_still_applies_a_rename_whose_title_they_read_whole(root_vault: Path) -> None:
+    with library_scope():
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+    _withhold_from_external(root_vault, "Insights/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _apply(root_vault, _relocation(root_vault, page))["phase"] == "completed"
+    assert not (root_vault / page).is_file()
+
+
+def test_a_plan_of_the_owner_names_no_folder_that_a_restricted_caller_cannot_see(root_vault: Path, monkeypatch) -> None:
+    """A stored plan can move a visible page to a folder that holds nothing the caller sees. The preview by its id
+    printed that place."""
+    with library_scope():
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+        run_id = _relocation(root_vault, page)["run_id"]
+    _withhold_from_external(root_vault, "Research/**")
+    derived = curation.derived_summary
+
+    def to_a_hidden_folder(plan):
+        summary = derived(plan)
+        for move in summary["moves"]["shown"]:
+            move["to"] = "Research/Secret project/Retry budget.md"
+        return summary
+
+    monkeypatch.setattr(curation, "derived_summary", to_a_hidden_folder)
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(root_vault, run_id=run_id) == {page: "[unavailable]"}
+
+
+def test_a_restricted_relocation_in_a_nested_vault_shows_no_number(tmp_path: Path) -> None:
+    """A `nested` vault numbers a name that any file of the folder holds, so the number would tell of a hidden page."""
+    nested = tmp_path / "nestedvault"
+    shutil.copytree(FIXTURE_VAULT, nested)
+    initialize_vault_state_offline(nested, source="nested relocation fixture")
+    with library_scope():
+        hidden = _write(nested, "Retry budget", note_type="procedure")
+        page = _retitled(nested, "Old plan", "Retry budget")
+    _withhold_from_external(nested, hidden)
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(nested, page) == {page: "[unavailable]"}
+
+
+def test_a_restricted_relocation_keeps_the_name_of_a_page_with_no_identity(root_vault: Path) -> None:
+    """Any suffix for a page with no identity would be made up, so the page stays as it is."""
+    with library_scope():
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+        text = (root_vault / page).read_text(encoding="utf-8")
+        (root_vault / page).write_text(
+            "".join(
+                line
+                for line in text.splitlines(keepends=True)
+                if not line.startswith(tuple(f"{key}:" for key in memory_refs.IDENTITY_KEYS))
+            ),
+            encoding="utf-8",
+        )
+        assert memory_refs.identity_from_markdown((root_vault / page).read_text(encoding="utf-8")) is None
+    find.clear_cache()
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(root_vault, page) == {}
+
+
+def test_a_relocation_numbers_a_title_that_a_page_in_another_folder_holds(root_vault: Path) -> None:
+    """The rename took the per-folder rule, so a second `Retry budget.md` appeared beside the one in `Insights`."""
+    with library_scope():
+        held = _write(root_vault, "Retry budget", note_type="insight")
+        first = _retitled(root_vault, "Old plan", "Retry budget")
+        second = _retitled(root_vault, "Older plan", "Retry budget", note_type="insight")
+
+        moves = _planned_moves(root_vault, first, second)
+
+    assert held == "Insights/Retry budget.md"
+    # The two pages that this plan renames are in different folders and take distinct names.
+    assert moves == {
+        first: "Procedures/Retry budget (2).md",
+        second: "Insights/Retry budget (3).md",
+    }
+
+
+def test_a_nested_relocation_keeps_the_dash_number(tmp_path: Path) -> None:
+    """Only a `root` vault numbers a relocated page ` (2)` and counts the vault: `nested` keeps `-2`."""
+    nested = tmp_path / "nestedvault"
+    shutil.copytree(FIXTURE_VAULT, nested)
+    initialize_vault_state_offline(nested, source="nested relocation fixture")
+
+    with library_scope():
+        _write(nested, "Retry budget", note_type="insight")
+        page = _retitled(nested, "Old plan", "Retry budget")
+
+        assert _planned_moves(nested, page) == {page: f"{page.rsplit('/', 1)[0]}/Retry budget-2.md"}
+
+
+def test_a_page_that_holds_its_numbered_name_keeps_it_in_a_relocation(root_vault: Path) -> None:
+    """The page's own file name is free for it, or each relocation would number it again."""
+    with library_scope():
+        _write(root_vault, "Retry budget")
+        numbered = _write(root_vault, "Retry budget", note_type="insight")
+
+        assert numbered == "Insights/Retry budget (2).md"
+        assert _planned_moves(root_vault, numbered) == {}
+
+
+@pytest.mark.parametrize("namesake", [False, True], ids=["alone", "beside-a-withheld-namesake"])
+def test_a_restricted_retitling_write_suggests_the_same_name_whether_a_withheld_page_holds_it(
+    root_vault: Path, namesake: bool
+) -> None:
+    """The rename that a write suggests goes back to the writer, so a ` (2)` in it would name a withheld page."""
+    with library_scope():
+        page = _write(root_vault, "Early plan")
+        identity = _identity(root_vault, page)
+        if namesake:
+            _write(root_vault, "Retry budget", note_type="insight")
+    _withhold_from_external(root_vault, "Insights/Retry budget.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        suggestion = writer_lease.invoke_command(
+            EDIT,
+            root_vault,
+            path=page,
+            operation={"kind": "patch_frontmatter", "field": "title", "value": "Retry budget"},
+            why="the page was retitled",
+            response_detail="full",
+        )["structure_suggestion"]
+
+    assert suggestion["planned_name"] == "[unavailable]"
+    assert "Rename it with this call" in suggestion["outcome"] and identity[-12:] not in suggestion["outcome"]
+
+
+ADOPTION_DAY = dt.date(2026, 7, 14)
+JOURNAL_RULE = {"path": "Coll/Journal", "adopt_as": "note", "note_type": "insight"}
+
+
+@pytest.fixture
+def journal_vault(root_vault: Path) -> Path:
+    """A `root` vault with a legacy folder outside its managed root, holding one Markdown file to adopt as a note."""
+    (root_vault / "_Schema" / "vault-layout.yaml").write_text(
+        "layout: root\nunmanaged:\n  - Coll\n", encoding="utf-8"
+    )
+    # Serving the vault again binds the process's managed root from the record, as the service does at start.
+    vault.resolve_vault()
+    journal = root_vault / "Coll" / "Journal"
+    journal.mkdir(parents=True)
+    (journal / "entry.md").write_text("---\ntitle: Entry\n---\n# Entry\n\nText.\n", encoding="utf-8")
+    assert lexstore.get_store(root_vault).rebuild_atomic()
+    return root_vault
+
+
+def _plan_journal(vault: Path) -> tuple[str, dict]:
+    run_id = adoption_run.start(vault, path="Coll", today=ADOPTION_DAY)["run_id"]
+    adoption_run.select(vault, run_id=run_id, include=[JOURNAL_RULE])
+    planned = adoption_run.plan(vault, run_id=run_id, today=ADOPTION_DAY)
+    while planned.get("continuation"):
+        planned = adoption_run.plan(vault, run_id=run_id, continuation=planned["continuation"], today=ADOPTION_DAY)
+    return run_id, planned
+
+
+def _apply_journal(vault: Path, run_id: str, plan_id: str) -> dict:
+    applied = adoption_run.apply(vault, run_id=run_id, plan_id=plan_id, today=ADOPTION_DAY)
+    while applied.get("continuation"):
+        applied = adoption_run.apply(
+            vault, run_id=run_id, plan_id=plan_id, continuation=applied["continuation"], today=ADOPTION_DAY
+        )
+    return applied
+
+
+def _planned_note(planned: dict) -> dict:
+    (item,) = planned["plan"]["items"]
+    return item["note"]
+
+
+@pytest.mark.parametrize("namesake", [False, True], ids=["alone", "beside-a-withheld-namesake"])
+def test_a_restricted_adoption_names_its_note_the_same_whether_a_withheld_page_holds_the_title(
+    journal_vault: Path, namesake: bool
+) -> None:
+    """A ` (2)` frozen into a restricted caller's plan would say that a page it cannot see holds the title."""
+    if namesake:
+        with library_scope():
+            assert _write(journal_vault, "Entry", note_type="insight") == "Insights/Entry.md"
+    _withhold_from_external(journal_vault, "Insights/Entry.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        run_id, planned = _plan_journal(journal_vault)
+        planned_note = _planned_note(planned)
+        applied = _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])
+
+    identity = planned_note["identity"]
+    assert planned_note["target_path"] == f"Insights/Entry ({identity.replace('-', '')[-16:]}).md"
+    assert "name_number" not in planned_note
+    outcome = applied["outcomes"]["Coll/Journal/entry.md"]["note"]
+    assert outcome["target_path"] == planned_note["target_path"]
+    written = (journal_vault / outcome["target_path"]).read_text(encoding="utf-8")
+    assert memory_refs.identity_from_markdown(written) == identity
+
+
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
+def test_a_restricted_caller_imports_no_file_whose_title_hides_something_from_them(journal_vault: Path, title: str) -> None:
+    """An import names the Source and the note after the title of the file, so both paths would show what it hides."""
+    (journal_vault / "Coll/Journal/entry.md").write_text(f'---\ntitle: "{title}"\n---\n# Entry\n\nText.\n', encoding="utf-8")
+    with library_scope():
+        owners_run, owners = _plan_journal(journal_vault)
+    _withhold_from_external(journal_vault, "Insights/Harbour budget.md", "Private/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        with pytest.raises(adoption_run.AdoptionRunError) as applied:
+            _apply_journal(journal_vault, owners_run, owners["plan"]["plan_id"])
+        _run_id, planned = _plan_journal(journal_vault)
+    assert planned["plan"]["items"] == []
+    assert egress.TITLE_NOT_READABLE in str(applied.value) and egress.TITLE_NOT_READABLE in str(planned)
+    assert "arbour" not in str(applied.value) and "arbour" not in str(planned)
+    with library_scope():
+        outcome = _apply_journal(journal_vault, owners_run, owners["plan"]["plan_id"])["outcomes"]["Coll/Journal/entry.md"]
+    assert (journal_vault / outcome["note"]["target_path"]).is_file()
+
+
+def test_a_plan_a_restricted_caller_made_is_refused_stale_when_the_owner_applies_it(journal_vault: Path) -> None:
+    """The owner's leaf takes no suffix, so it cannot land on the planned name; it says so without naming a withheld page."""
+    with library_scope():
+        assert _write(journal_vault, "Entry", note_type="insight") == "Insights/Entry.md"
+    _withhold_from_external(journal_vault, "Insights/Entry.md")
+    with request_scope(RESTRICTED_WRITER):
+        run_id, planned = _plan_journal(journal_vault)
+
+    with library_scope():
+        applied = _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])
+
+    refusal = applied["outcomes"]["Coll/Journal/entry.md"]
+    assert "PLAN_STALE" in str(refusal)
+    assert "Insights/Entry.md" not in str(refusal)
+    assert not (journal_vault / _planned_note(planned)["target_path"]).exists()
+
+
+def test_an_unrestricted_adoption_plan_records_no_identity_and_keeps_its_numbered_name(journal_vault: Path) -> None:
+    """Only a name that took the suffix depends on an identity; the owner's plan stays as it was."""
+    with library_scope():
+        assert _write(journal_vault, "Entry", note_type="insight") == "Insights/Entry.md"
+        run_id, planned = _plan_journal(journal_vault)
+        applied = _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])
+
+    planned_note = _planned_note(planned)
+    assert "identity" not in planned_note
+    assert planned_note["target_path"] == "Insights/Entry (2).md"
+    assert applied["outcomes"]["Coll/Journal/entry.md"]["note"]["target_path"] == "Insights/Entry (2).md"

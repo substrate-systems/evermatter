@@ -10,10 +10,11 @@ rename gives an existing page is unique across the vault in any vault, over ever
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
+from typing import Protocol
 
-from . import find, kbdir, layout, obsidian_links, readiness
+from . import access, find, kbdir, layout, obsidian_links, readiness
 from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
@@ -28,7 +29,7 @@ from .vault import (
     writer_link_visibility,
 )
 from .vault_store.mode import store_mode_for_reads
-from .vault_store.read import page_name_paths, snapshot
+from .vault_store.read import page_name_paths, page_names, snapshot
 
 #: The warning a write carries when no title index could answer. Same shape as
 #: `duplicates.unavailable_warning`: a code, then what could not run and what the write did instead.
@@ -43,26 +44,37 @@ def owned_pages(vault_root: Path) -> Callable[[str], bool]:
 
     A name or a title that a page outside the managed root holds never makes a new page's name unique. That page is
     a folder that the layout record lists as unmanaged, a dot folder or the import staging folder, and it is read-only
-    input. The record is read when the predicate first answers, so a write that asks nothing never reads it.
+    input. A page in an `excluded` folder of `_access.yaml` holds no name either: a number would tell that it is there.
+    Both records are read when the predicate first answers, so a write that asks nothing never reads them.
     """
     managed: kbdir.Managed | None = None
+    indexable: Callable[[str], bool] | None = None
 
     def owned(path: str) -> bool:
-        nonlocal managed
+        nonlocal managed, indexable
         if managed is None:
             managed = layout.managed_of(vault_root)
+            indexable = access.outside_excluded(vault_root, None)
         # The name key makes the unmanaged entries compare as the rest of the vault's names do.
         inside = kbdir.managed_split(
             path, key=vault_name_key, layout=managed.layout, unmanaged=managed.unmanaged
         )
-        return inside is not None and not in_excluded_scan_dir(path)
+        return inside is not None and not in_excluded_scan_dir(path) and (indexable is None or indexable(path))
 
     return owned
 
 
+class NameHolder(Protocol):
+    def __call__(self, file_name: str, *, excluding: str | None = None) -> bool: ...
+
+
+#: Distinct names one holder looks up one at a time before it reads the whole name index once instead.
+_LOOKUPS_BEFORE_ONE_READ = 16
+
+
 def name_holder(
     vault_root: Path, resolver: Callable[[], WikilinkResolver | None]
-) -> Callable[[str], bool]:
+) -> NameHolder:
     """For one write, the question whether an owned page anywhere in the vault has a file name, under `vault_name_key`.
 
     A file-mode vault answers from the link index that the resolver which `resolver` returns keeps in step
@@ -71,18 +83,35 @@ def name_holder(
     Both count the same pages: the ones under the managed root. A page in an unmanaged folder or a folder that no tool reads
     never takes a name. Every owned page counts, whatever the writer may see: a name that a withheld page
     holds would make a bare link ambiguous for its owner, and the number tells the writer only that the
-    name is taken.
+    name is taken. `excluding` names the vault path of a page being renamed: its own file name is free
+    for it.
     """
     owned = owned_pages(vault_root)
+    asked: dict[str, Collection[str]] = {}
+    every: list[Mapping[str, Collection[str]]] = []
 
-    def held(file_name: str) -> bool:
+    def stored(key: str) -> Collection[str]:
+        # One write asks about one name or a few; a relocation or a drift scan asks about one per page. After
+        # `_LOOKUPS_BEFORE_ONE_READ` distinct names, one read of the whole name index replaces a snapshot per name.
+        if every:
+            return every[0].get(key, ())
+        if key not in asked:
+            with snapshot(vault_root) as view:
+                if len(asked) < _LOOKUPS_BEFORE_ONE_READ:
+                    asked[key] = page_name_paths(vault_root, view, key)
+                else:
+                    every.append(page_names(vault_root, view))
+                    return every[0].get(key, ())
+        return asked[key]
+
+    def held(file_name: str, *, excluding: str | None = None) -> bool:
         key = obsidian_links.basename_key(file_name)
         if store_mode_for_reads(vault_root):
-            with snapshot(vault_root) as view:
-                candidates = page_name_paths(vault_root, view, key)
-            return any(owned(path) for path in candidates)
+            return any(owned(path) and path != excluding for path in stored(key))
         answerer = resolver()
-        return answerer is not None and any(owned(path) for path in answerer.link_index.get(key, ()))
+        return answerer is not None and any(
+            owned(path) and path != excluding for path in answerer.link_index.get(key, ())
+        )
 
     return held
 
@@ -160,12 +189,14 @@ class TitleCheck:
         self._rename = rename
         self._applies = not frozen and derived
         self._derived = derived and (title is None or title_filename(title) is not None)
-        self._identity = None if frozen else identity
+        # Kept when frozen: an import plan fixed this page's identity beside its name, so the leaf that applies the plan
+        # derives the same restricted suffix from it. A leaf that dropped it would land off the planned name.
+        self._identity = identity
         self._source = resolver or (page_index_source(self._root) if self.vault_wide else None)
         self._asked = False
         self._answerer: WikilinkResolver | None = None
         self._visible: Callable[[str], bool] | None = None
-        self._name_holder: Callable[[str], bool] | None = None
+        self._name_holder: NameHolder | None = None
         self._owned: Callable[[str], bool] | None = None
 
     def _resolver(self) -> WikilinkResolver | None:
@@ -224,7 +255,8 @@ class TitleCheck:
         A new name asks about the owned pages (`name_holder`). A rename's safe name asks about every page that a
         bare link to its stem resolves over: each page the resolver indexes, inside the managed root or not, by
         the exact stem or by Obsidian's file-name key, and each live page whose lineage holds that stem. The
-        writer's view filters none of them, as `name_holder` explains. `excluding` names the page being renamed.
+        writer's view filters none of them, as `name_holder` explains, but a page in an `excluded` folder of
+        `_access.yaml` holds no name for any writer. `excluding` names the page being renamed.
         """
         if self._rename:
             resolver = self._resolver()
@@ -234,13 +266,14 @@ class TitleCheck:
             pages = {f"{path}.md" for path in resolver.stems.get(stem, ())}
             pages.update(resolver.link_index.get(vault_name_key(stem), ()))
             pages.discard(excluding)
+            shown = access.outside_excluded(self._root, None)
             # A prior stem answers a bare link only when no live stem or title does, so it is asked last.
-            return bool(pages) or any(
-                page != excluding for page in prior_stem_pages(self._root, stem, resolver, visible=None)
+            return any(shown is None or shown(page) for page in pages) or any(
+                page != excluding for page in prior_stem_pages(self._root, stem, resolver, visible=shown)
             )
         if self._name_holder is None:
             self._name_holder = name_holder(self._root, self._resolver)
-        return self._name_holder(file_name)
+        return self._name_holder(file_name, excluding=excluding)
 
     @functools.cached_property
     def restricted_name_suffix(self) -> str:

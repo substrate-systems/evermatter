@@ -30,6 +30,7 @@ from epistemic.journeys.f27_replay import (
     fault_reason,
     refuse_unsafe_out_dir,
 )
+from membench.skills_client import core_skill
 from membench.trackc.witness_join import parse_stream_json_transcript
 
 from evermatter import prominence
@@ -47,7 +48,7 @@ from .scripted_replies import (
     tool_specs,
 )
 
-#: The skill files an agent is shown, relative to a checkout's `_Schema`. The import suite adds the importing reference.
+#: The skill files an agent is shown, relative to the packaged core skill. The import suite adds the importing reference.
 SKILL_FILES = {
     DEFAULT_SUITE: ("SKILL.md", "references/importing.md"),
     "write-narration": ("SKILL.md",),
@@ -80,8 +81,8 @@ def skill_text(root: Path = REPO_ROOT, suite: str = DEFAULT_SUITE) -> str:
     """The skill as a user has it from one checkout: SKILL.md, then the suite's reference files."""
     if suite not in SKILL_FILES:
         raise SystemExit(f"suite {suite!r} has no skill files listed; the runner knows {sorted(SKILL_FILES)}")
-    schema = root / "src" / "evermatter" / "_scaffold" / "_Schema"
-    return "\n\n".join((schema / name).read_text(encoding="utf-8") for name in SKILL_FILES[suite])
+    skill = core_skill(root)
+    return "\n\n".join((skill / name).read_text(encoding="utf-8") for name in SKILL_FILES[suite])
 
 
 def mcp_config(

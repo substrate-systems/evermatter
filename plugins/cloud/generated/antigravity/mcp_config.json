@@ -1,0 +1,90 @@
+{
+  "mcpServers": {
+    "evermatter": {
+      "serverUrl": "https://mcp.evermatter.ai/mcp",
+      "tools": {
+        "search_memory": {
+          "eager": true
+        },
+        "read_page": {
+          "eager": true
+        },
+        "read_instructions": {
+          "eager": true
+        },
+        "create_note": {
+          "eager": true
+        },
+        "add_observation": {
+          "eager": true
+        },
+        "edit_note": {
+          "eager": true
+        },
+        "supersede_note": {
+          "eager": true
+        },
+        "save_source": {
+          "eager": true
+        },
+        "save_evidence": {
+          "eager": true
+        },
+        "save_episode": {
+          "eager": true
+        },
+        "upload_files": {
+          "eager": true
+        },
+        "download_files": {
+          "eager": true
+        },
+        "cancel_uploads": {
+          "eager": true
+        },
+        "query_records": {
+          "eager": true
+        },
+        "add_record": {
+          "eager": true
+        },
+        "edit_record": {
+          "eager": true
+        },
+        "query_plan_items": {
+          "eager": true
+        },
+        "add_plan_item": {
+          "eager": true
+        },
+        "edit_plan_item": {
+          "eager": true
+        },
+        "list_review_items": {
+          "eager": true
+        },
+        "decide_review_item": {
+          "eager": true
+        },
+        "memory_settings": {
+          "eager": true
+        },
+        "inspect_memory": {
+          "eager": true
+        },
+        "manage_memory": {
+          "eager": true
+        },
+        "recall_context": {
+          "eager": true
+        },
+        "observe_transfer": {
+          "eager": true
+        },
+        "transfer_memory": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

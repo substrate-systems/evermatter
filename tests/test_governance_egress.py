@@ -26,7 +26,7 @@ import pytest
 from evermatter import commands, curation, referent_resolution, referent_runtime
 from evermatter import find as find_module
 from evermatter import query_data as query_data_module
-from evermatter.find_types import GraphProvenance, Hit
+from evermatter.find_types import GraphProvenance, Hit, SemanticUnitHit
 from evermatter.governance import (
     authorization_session_authority,
     authorization_session_lifecycle,
@@ -1433,6 +1433,8 @@ def test_personal_and_delegated_overlap_meets_across_every_product_family(
         path = str(kwargs["path"])
         fingerprint = str(kwargs["fingerprint"])
         scope_ids = tuple(kwargs["scope_ids"])
+        if not scope_ids:  # the search also judges the other pages that it ranked, and they are in neither scope
+            return (), "session-grants-overlap"
         assert scope_ids == tuple(sorted((SCOPE_ID, delegated_scope)))
         session_grant_paths.append(path)
         return (
@@ -1911,7 +1913,7 @@ def test_a_raw_read_never_names_a_page_that_the_read_withheld(vault: Path) -> No
     with request_scope(owner_principal()):
         owner = commands.op_get(vault, path=OPEN_PATH, include_raw=True)
 
-    assert "sources" not in shown["frontmatter"]
+    assert shown["frontmatter"]["sources"] == [egress.UNAVAILABLE_REFERENCE]
     assert RESTRICTED_STEM not in json.dumps(shown, default=str)
     assert owner["content"] == cited
 
@@ -2497,7 +2499,7 @@ def test_nested_mixed_case_resource_text_still_filters_withheld_references(vault
     payload = {"sections": [{"ReSoUrCe_text": {"description": f"Read [[{RESTRICTED_PATH}]] next."}}]}
     with request_scope(_external()):
         out = egress.postfilter("list_directory", payload, vault)
-    assert out == {"sections": [{"ReSoUrCe_text": {"description": f"Read {egress.WITHHELD_REFERENCE} next."}}]}
+    assert out == {"sections": [{"ReSoUrCe_text": {"description": f"Read {egress.UNAVAILABLE_REFERENCE} next."}}]}
 
 
 def test_no_artifact_text_still_scrubs_credentials(vault: Path) -> None:
@@ -4092,6 +4094,99 @@ def test_inbound_links_to_a_withheld_target_reads_as_no_links(vault: Path, targe
         )
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[[kill-switch-for-risky-releases]]",
+        "[[kill-switch-for-risky-releases|the stance page]]",
+        "![[kill-switch-for-risky-releases]]",
+        RESTRICTED_PATH,
+    ],
+)
+def test_a_released_page_and_its_search_excerpt_name_no_withheld_page(vault: Path, link: str) -> None:
+    """A restricted reader reads a visible page whose body links a withheld one, in each form a body
+    writes a link. The body, its links and units, and the search result keep their prose and carry the
+    fixed marker where the link stood; the owner reads the body as written."""
+    from evermatter.governance.principal import library_scope, request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    visible = "Knowledge Base/Notes/Insights/links-out.md"
+    (vault / visible).parent.mkdir(parents=True, exist_ok=True)
+    (vault / visible).write_text(
+        f"---\ntype: insight\n---\n- [decision] See {link} for the rollback stance. ^stance\n", encoding="utf-8"
+    )
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    with request_scope(_external()):
+        page = call("read_memory", path=visible, include_raw=True, links=True, units=True)
+        found = call("find", query="rollback stance", limit=5)
+        units = call("find", query="rollback stance", limit=5, result_level="unit", detail="full")
+    answer = json.dumps(page) + json.dumps(found) + json.dumps(units)
+    assert f"See {egress.UNAVAILABLE_REFERENCE} for the rollback stance." in page["body"]
+    assert "content" not in page
+    assert [hit["excerpt"] for hit in found if hit["path"] == visible] == [
+        f"- [decision] See {egress.UNAVAILABLE_REFERENCE} for the rollback stance. ^stance"
+    ]
+    assert f"See {egress.UNAVAILABLE_REFERENCE} for the rollback stance." in [hit.get("content") for hit in units]
+    assert "kill-switch" not in answer and "the stance page" not in answer
+    with library_scope():
+        owner = call("read_memory", path=visible)
+    assert link in owner["body"]
+
+
+def test_a_guest_on_an_ungoverned_vault_cannot_write_its_gated_view_back(vault: Path) -> None:
+    """A guest reads a protected source reference as the marker on a vault with no policy, so it has no write
+    ceiling; writing that read back must still leave the owner's reference in the file."""
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    page = "Knowledge Base/Notes/Insights/raw-reference.md"
+    raw = "Sources/__exomem_raw_v1__deadbeef/contract.pdf"
+    (vault / page).parent.mkdir(parents=True, exist_ok=True)
+    (vault / page).write_text(f"---\ntype: insight\n---\nIntro line.\nOriginal: {raw}\nOutro line.\n", encoding="utf-8")
+    _reset_caches()
+    with request_scope(_external()):
+        read = call("read_memory", path=page)
+        with pytest.raises(ValueError, match="WRITE_REFUSED: this text puts"):
+            call("edit_memory", path=page, why="Add a closing line.", operation={
+                "kind": "replace_body", "new_body": read["body"] + "More.\n", "expected_hash": read["content_hash"]})
+    assert egress.UNAVAILABLE_REFERENCE in read["body"] and raw not in json.dumps(read)
+    assert f"Original: {raw}" in (vault / page).read_text(encoding="utf-8")
+
+
+def test_a_visible_page_that_shares_a_withheld_pages_filename_keeps_its_own_path(vault: Path) -> None:
+    """The gate reads a restricted answer whole, so a visible page named like a withheld one must still come back
+    under its own path, title and reference, in a read and in a search."""
+    from evermatter.governance.principal import request_scope
+    from evermatter.writer_lease import invoke_command
+
+    def call(name: str, **kwargs):
+        command = next(c for c in (*commands.PRODUCT_COMMANDS, *commands.COMMANDS) if c.name == name)
+        return invoke_command(command, vault, **kwargs)
+
+    twin = "Knowledge Base/Notes/Insights/kill-switch-for-risky-releases.md"
+    (vault / twin).parent.mkdir(parents=True, exist_ok=True)
+    (vault / twin).write_text("---\ntype: insight\n---\nA visible quorn note about releases.\n", encoding="utf-8")
+    write_scope(vault)
+    write_rule(vault, ceiling=egress.LEVEL_NONE)
+    _reset_caches()
+    with request_scope(_external()):
+        page = call("read_memory", path=twin)
+        found = call("find", query="quorn releases", limit=5)
+    assert page["path"] == twin and page["body"] == "A visible quorn note about releases.\n"
+    assert egress.UNAVAILABLE_REFERENCE not in json.dumps(page) + json.dumps(found)
+    assert [hit["path"] for hit in found] == [twin]
+
+
 def test_inbound_links_withheld_matches_the_no_links_shape(vault: Path) -> None:
     """Byte-identical to a target that genuinely has no inbound links."""
     _link_to_restricted(vault)
@@ -5094,12 +5189,12 @@ def test_traversal_that_escapes_the_root_is_still_rejected(vault: Path, value: s
 # --------------------------------------------------------------------------
 
 
-def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
+def test_an_outbound_link_that_no_visible_page_answers_is_left_out(
     vault: Path,
 ) -> None:
-    """`links.outbound` lists the stems the body links. A stem only a withheld
-    page answers is listed exactly as it is when no page answers it: the body
-    already shows it, and dropping it would mark the stem as a withheld page."""
+    """`links.outbound` lists the stems the body links. A restricted reader's list leaves out
+    a stem that no page it may see answers, whether a withheld page answers it or none does,
+    so its absence tells the reader nothing about a withheld page."""
     source = vault / "Knowledge Base" / "Notes" / "Insights" / "links-out.md"
     source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text(
@@ -5116,6 +5211,8 @@ def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
             page = commands.op_read_memory(
                 vault, path="Knowledge Base/Notes/Insights/links-out.md", links=True
             )
+            # The dispatcher's terminal filter drops the name.
+            page = egress.postfilter("read_memory", page, vault)
         return page.get("links")
 
     withheld = links()
@@ -5123,7 +5220,7 @@ def test_an_outbound_link_only_a_withheld_page_answers_is_listed_unresolved(
     absent = links()
 
     assert withheld == absent
-    assert "kill-switch-for-risky-releases" in json.dumps(withheld, default=str)
+    assert withheld["outbound"] == []
 
 
 def test_outbound_links_keep_permitted_stems(vault: Path) -> None:
@@ -6120,7 +6217,7 @@ def test_nested_artifact_references_share_one_lifecycle_capture_per_pass(vault, 
     with request_scope(_external()):
         after = egress.gate_artifact_references(vault, payload, scan_all=True)
     assert RESTRICTED_PATH not in str(after)
-    assert egress.WITHHELD_REFERENCE in str(after)
+    assert egress.UNAVAILABLE_REFERENCE in str(after)
     assert len(captures) == 1
 
 
@@ -6761,3 +6858,59 @@ def test_held_part_inherits_from_same_physical_parent_as_ordinary_membership(vau
         vault, child.rel_path, dependency, compiled, parents=parents,
     )
     assert own | live == ordinary
+
+
+def test_a_unit_s_every_category_is_released_with_its_primary_and_withheld_with_it() -> None:
+    hit = SemanticUnitHit(
+        unit_ref="notes/gate.md#gate", form="compact", category_raw="requirement", category_key="requirement",
+        category="requirement", kind="observation", content="The gate stays shut at night",
+        excerpt="The gate stays shut at night", tags=[], context=None, source_anchor="gate", source_span={},
+        source_hash="0" * 64, parent_path="notes/gate.md", parent_ref=None, parent_title="Gate",
+        parent_type="insight", parent_status="active", parent_updated="2026-07-27",
+        categories=["requirement", "constraint"],
+    )
+
+    for level in (egress.LEVEL_EXCERPT, egress.LEVEL_FULL):
+        released = egress.project(hit, level)
+        assert released is not None
+        assert (released["category"], released["categories"]) == ("requirement", ["requirement", "constraint"])
+    for level in range(egress.LEVEL_NOTICE, egress.RELEASE_FLOOR):
+        withheld = egress.project(hit, level, rule_ids=("rule-1",), scope_label="private")
+        assert withheld is not None
+        assert "category" not in withheld and "categories" not in withheld
+        assert "constraint" not in json.dumps(withheld)
+
+
+def test_a_visibility_check_that_could_not_read_its_store_is_unavailable_not_hidden(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused store read used to answer "not visible", the answer a withheld page gets.
+
+    A caller then reported the page absent during a store outage. The check now says it could not
+    decide and still withholds the page. Outside a store request, as in a background walk, the outage
+    used to log one warning per page; it now logs one line per interval with the pages withheld since.
+    """
+    from evermatter import document_containers
+
+    who = owner_principal()
+    assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.VISIBLE
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise OSError("store read refused")
+
+    monkeypatch.setattr(document_containers, "parent_for_path", refused)
+    monkeypatch.setattr(egress, "_unavailable_logged_at", None)
+    monkeypatch.setattr(egress, "_unavailable_unlogged", 0)
+    with caplog.at_level("WARNING", logger="evermatter.governance.egress"):
+        assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.UNAVAILABLE
+        assert egress.quick_page_visible(vault, OPEN_PATH, principal=who) is False
+        assert egress.quick_page_visible(vault, OPEN_PATH, principal=who) is False
+        # The interval ends: the next outage logs, counting the two withheld without a line.
+        monkeypatch.setattr(egress, "_unavailable_logged_at",
+                            egress._unavailable_logged_at - egress._UNAVAILABLE_LOG_INTERVAL_SECONDS)
+        assert egress.page_visibility(vault, OPEN_PATH, principal=who) is egress.PageVisibility.UNAVAILABLE
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "event=page_visibility outcome=unavailable action=withheld pages=1",
+        "event=page_visibility outcome=unavailable action=withheld pages=3",
+    ]

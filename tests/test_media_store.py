@@ -430,6 +430,7 @@ def test_delete_preview_and_path_or_access_refusals_do_not_materialize(vault: Pa
         with pytest.raises(delete_directory.DeleteDirectoryError) as directory_catalog:
             delete_directory.delete_directory(vault, path=path.parent.relative_to(vault).as_posix(), confirm=True, recursive=True)
         assert directory_catalog.value.code == "GOVERNANCE_CATALOG_PUBLICATION_BLOCKED"
+    monkeypatch.setattr(egress, "caller_restricted", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(egress, "restricted_release_filter", lambda *_args, **_kwargs: lambda _path: False)
     with pytest.raises(delete_file.DeleteFileError) as withheld:
         delete_file.delete_file(vault, path=relative, confirm=True)
@@ -1335,6 +1336,99 @@ def test_the_restart_scan_queues_the_pending_extraction_of_an_evicted_original(v
     assert report.with_name(report.name + ".md").read_bytes() == companion
 
 
+def test_a_start_finishes_an_extraction_that_a_stale_result_failed_behind_a_pending_page(
+    vault: Path, selected_store, monkeypatch
+):
+    """Defect: an earlier release failed an extraction whose page changed under it and left the page pending, and
+    nothing ran it again, so the evicted original never got its text. The start scan must run it once, and the claim
+    must fetch the evicted original back."""
+    import base64
+    import os
+
+    from evermatter import (
+        extract,
+        media_jobs,
+        media_processing,
+        media_store,
+        media_worker,
+        preserve,
+    )
+
+    ledger = media_jobs.MediaJobStore(vault)
+    report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
+                                       content_base64=base64.b64encode(b"pending pdf bytes").decode()).path
+    sidecar = report.with_name(report.name + ".md")
+    media_processing.reconcile_media(vault, report)
+    _offload(vault, report)
+    claimed = ledger.claim_next()
+    assert claimed is not None and claimed.binary_path == report and claimed.do_ocr
+    assert ledger.record_result(
+        claimed, kind="extraction",
+        sidecar_before_hash=hashlib.sha256(b"the page before the offload").hexdigest(),
+        binary_identity=media_worker._result_binary_identity(media_worker._binary_identity(report)),
+        payload={"text": "Text from a stale read.", "engine": "test"},
+    )
+    [stale] = ledger.pending_results()
+    legacy_error = "stale media result: sidecar content changed"  # what earlier releases wrote, word for word
+    assert ledger.terminalize_result(stale, state=media_jobs.FAILED, error=legacy_error)
+    assert media_store.evict(vault, report)
+    assert "extracted_by: pending" in sidecar.read_text(encoding="utf-8")
+
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    assert worker._scan_pending_ocr() == 1
+    assert worker._scan_pending_ocr() == 0
+    rearmed = ledger.get(claimed.id)
+    assert rearmed.state == media_jobs.PENDING and rearmed.attempts == 0 and rearmed.last_error is None
+
+    monkeypatch.setattr(extract, "extract_text", lambda *_args, **_kwargs: extract.ExtractResult(
+        text="Words read from the report.", media_type="pdf", engine="test"))
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    page = sidecar.read_text(encoding="utf-8")
+    assert "Words read from the report." in page and "processing_state: completed" in page
+
+
+def test_a_failure_waiting_to_publish_keeps_its_original_under_pressure(vault: Path, selected_store, monkeypatch):
+    """Defect: eviction removed the original that a failed job's result still waited to publish against. The parent
+    could not read it, set the page to pending and queued the job again with no wait, and every later run fetched the
+    original back and failed the same way. The original must stay until the result is published."""
+    import base64
+    import os
+
+    from evermatter import (
+        extract,
+        media_jobs,
+        media_processing,
+        media_store,
+        media_worker,
+        preserve,
+    )
+
+    ledger = media_jobs.MediaJobStore(vault)
+    report = vault / preserve.preserve(vault, scope="Test", category="documents", filename="report.pdf",
+                                       content_base64=base64.b64encode(b"damaged pdf bytes").decode()).path
+    sidecar = report.with_name(report.name + ".md")
+    media_processing.reconcile_media(vault, report)
+    _offload(vault, report)
+    assert media_store.evict(vault, report)  # the run fetches the original back from the store
+
+    def damaged(*_args, **_kwargs):
+        raise RuntimeError("corrupt container")
+
+    monkeypatch.setattr(extract, "extract_text", damaged)
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    assert ledger.pending_result_count() == 1
+    monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 9_000, report))
+    assert media_store.evict_to_target(vault) == 0  # the failure still waits to publish against these bytes
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+
+    failed = ledger.get_by_binary(report)
+    assert (failed.state, failed.attempts) == (media_jobs.FAILED, 1) and "corrupt container" in failed.last_error
+    assert "corrupt container" in sidecar.read_text(encoding="utf-8")
+    assert media_store.evict_to_target(vault) == 1  # published, the failure holds the original no longer
+
+
 def test_hydration_reservation_bounds_concurrency(vault: Path, selected_store, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
@@ -1661,6 +1755,41 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
 
     assert usage.used_bytes == len(b"original bytes")
     assert listed == [path.relative_to(vault).as_posix()]
+
+
+@pytest.mark.parametrize(
+    ("name", "listed"), [("_access.yaml", False), ("Notes/spare.yaml", True)]
+)
+def test_a_page_that_names_the_access_file_adds_no_rules_to_an_export(
+    vault: Path, selected_store, monkeypatch, name, listed
+):
+    """A page there can carry the stored copy of any original of the vault."""
+    from evermatter import media_allowance, media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    original = path.relative_to(vault).as_posix()
+    page = path.with_name(f"{path.name}.md").read_text(encoding="utf-8")
+    named = vault / f"Knowledge Base/{name}.md"
+    named.write_text(page.replace(original, f"Knowledge Base/{name}"), encoding="utf-8")
+    binding = originals.binding_for(vault)
+    assert binding is not None
+
+    members = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert original in members
+    assert (f"Knowledge Base/{name}" in members) is listed
+
+    # A page that cannot be read binds nothing, and the ledger's row names the original instead.
+    monkeypatch.setattr(media_allowance, "bound_references", lambda *_args, unreadable: iter(
+        unreadable(f"Knowledge Base/{name}.md", ValueError("unreadable")) or ()))
+    monkeypatch.setattr(media_store, "_logical_cache_members", lambda *_args: (
+        "SELECT ? AS binary_rel, reference, sha256, size FROM media_cache LIMIT 1", (f"Knowledge Base/{name}",)))
+
+    rows = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert rows == ([f"Knowledge Base/{name}"] if listed else [])
 
 
 def test_a_page_recovered_alone_from_its_withheld_original_keeps_offloads_working(
@@ -3302,8 +3431,10 @@ def test_the_ledger_queries_of_each_eviction_pass_and_claim_read_through_an_inde
         }[query]
         plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql, parameters)]
 
-    # SQLite's plan names a read of a whole table or index SCAN, and a lookup through an index SEARCH.
-    assert not [step for step in plan if step.startswith("SCAN ")], plan
+    # SQLite's plan names a read of a whole table or index SCAN, and a lookup through an index SEARCH. The one scan
+    # allowed reads the results that wait for the parent's next publication, which drive their pin read
+    # (`media_store._WAITING_RESULT_JOBS`): driven from `jobs`, that read visits every unclaimed job.
+    assert not [step for step in plan if step.startswith("SCAN ") and step != "SCAN waiting"], plan
 
 
 def test_a_store_outage_ends_the_eviction_pass_at_its_first_head(vault: Path, selected_store, monkeypatch):

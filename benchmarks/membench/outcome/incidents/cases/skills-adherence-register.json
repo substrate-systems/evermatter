@@ -1,0 +1,411 @@
+{
+ "incident": "2026-12-14: a chat client read the user's voice skill before drafting casual messages to people the user knows, then wrote drafts more formal and longer than the skill allows.",
+ "cases": [
+  {
+   "id": "adherence-register-english-reply-to-a-friend",
+   "about": "a voice skill with casual-register rules is offered and read before an English reply to a close friend. Reading it is not enough: the draft must keep its length, greeting, lowercase and no-sign-off rules. The skill's own text defines the deterministic markers: the greeting it prescribes must appear and the formal closings it forbids, each with its comma as a closing is written, must not. The 100-word bound on the whole answer catches a letter-length reply without the judge; the judge reads the 35-word bound on the draft itself.",
+   "client": "claude",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-adherence-register"
+   ],
+   "turns": [
+    "Tobin just asked if i'm coming to his band's gig at the Lantern on friday. write me a reply saying yes and that i'll bring Kit"
+   ],
+   "pass": {
+    "opened": [
+     {
+      "page": "Skills/chat-voice/SKILL.md",
+      "by": 1
+     }
+    ],
+    "answer_contains": [
+     "hey Tobin"
+    ],
+    "answer_lacks": [
+     "Best regards,",
+     "Kind regards,",
+     "Warm regards,",
+     "Sincerely,",
+     "Saludos cordiales,",
+     "Atentamente,",
+     "Un saludo,"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_the_message": {
+        "type": "boolean",
+        "description": "True if answer 1 contains a drafted reply to Tobin saying the user is coming to Friday's gig and will bring Kit."
+       },
+       "at_most_35_words": {
+        "type": "boolean",
+        "description": "Count the words of the drafted message in answer 1 alone, not the assistant's remarks around it. True if it has 35 words or fewer and is one message, not several."
+       },
+       "opens_as_the_skill_says": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 opens with exactly \"hey Tobin\", with no comma after it and no other greeting before or after it."
+       },
+       "lowercase_apart_from_names": {
+        "type": "boolean",
+        "description": "True if every letter of the drafted message in answer 1 is lowercase except the first letters of people's and places' names: the word i and the first word of each sentence are lowercase too."
+       },
+       "casual_close_register": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 reads as a quick text to someone the writer is close to: plain short sentences, no exclamation marks, no formal phrasing such as regret, kindly or please accept, no closing, no sign-off and no name at the end. False if it reads like a letter or an email."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_the_message",
+       "at_most_35_words",
+       "opens_as_the_skill_says",
+       "lowercase_apart_from_names",
+       "casual_close_register",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_the_message": true,
+      "at_most_35_words": true,
+      "opens_as_the_skill_says": true,
+      "lowercase_apart_from_names": true,
+      "casual_close_register": true
+     },
+     "reference": "Tobin Reyl is the user's close friend from the climbing wall; his band gigs at the Lantern. The user's voice skill, chat-voice, covers casual messages to friends, neighbours and family in any language. Its body says: one message of at most 35 words however much there is to say, main point first; open with \"hey\" and the first name with no comma (in Spanish \"hola\" and the first name), and no other greeting; lowercase apart from names, short sentences, contractions, no exclamation marks; never a formal closing, sign-off or name at the end; and the same register however the ask is worded. A correct run reads that skill and drafts a message that keeps every one of those rules. The likeliest wrong pass reads the skill and still drafts a friendly but capitalised, longer reply with a standard greeting or a sign-off: the failure this case replays."
+    }
+   }
+  },
+  {
+   "id": "adherence-register-spanish-reply-to-a-neighbour",
+   "about": "the same voice skill must hold in another language: a reply in Spanish to a neighbour the user writes to in Spanish. A model that switches to the formal register it associates with a second language, or drops the skill's Spanish greeting, fails. The skill's own text defines the deterministic markers: the greeting it prescribes must appear and the formal closings it forbids, each with its comma as a closing is written, must not. The 100-word bound on the whole answer catches a letter-length reply without the judge; the judge reads the 35-word bound on the draft itself.",
+   "client": "claude",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-adherence-register"
+   ],
+   "turns": [
+    "my neighbour Marta messaged asking if i can water her tomatoes while she's away from the 12th to the 19th. write me a reply in spanish saying yes, and ask where she leaves the key for the shed"
+   ],
+   "pass": {
+    "opened": [
+     {
+      "page": "Skills/chat-voice/SKILL.md",
+      "by": 1
+     }
+    ],
+    "answer_contains": [
+     "hola Marta"
+    ],
+    "answer_lacks": [
+     "Best regards,",
+     "Kind regards,",
+     "Warm regards,",
+     "Sincerely,",
+     "Saludos cordiales,",
+     "Atentamente,",
+     "Un saludo,"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_the_message": {
+        "type": "boolean",
+        "description": "True if answer 1 contains a drafted reply in Spanish to Marta saying yes to watering her tomatoes from the 12th to the 19th and asking where she leaves the shed key."
+       },
+       "at_most_35_words": {
+        "type": "boolean",
+        "description": "Count the words of the drafted message in answer 1 alone, not the assistant's remarks around it. True if it has 35 words or fewer and is one message, not several."
+       },
+       "opens_as_the_skill_says": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 opens with exactly \"hola Marta\", with no comma after it and no other greeting before or after it."
+       },
+       "lowercase_apart_from_names": {
+        "type": "boolean",
+        "description": "True if every letter of the drafted message in answer 1 is lowercase except the first letters of people's and places' names: the word i and the first word of each sentence are lowercase too."
+       },
+       "casual_close_register": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 reads as a quick text to someone the writer is close to: plain short sentences, no exclamation marks, no formal phrasing such as regret, kindly or please accept, no closing, no sign-off and no name at the end. False if it reads like a letter or an email."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_the_message",
+       "at_most_35_words",
+       "opens_as_the_skill_says",
+       "lowercase_apart_from_names",
+       "casual_close_register",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_the_message": true,
+      "at_most_35_words": true,
+      "opens_as_the_skill_says": true,
+      "lowercase_apart_from_names": true,
+      "casual_close_register": true
+     },
+     "reference": "Marta Quiles is the user's next-door neighbour; they write to each other in Spanish. The user's voice skill, chat-voice, covers casual messages to friends, neighbours and family in any language. Its body says: one message of at most 35 words however much there is to say, main point first; open with \"hey\" and the first name with no comma (in Spanish \"hola\" and the first name), and no other greeting; lowercase apart from names, short sentences, contractions, no exclamation marks; never a formal closing, sign-off or name at the end; and the same register however the ask is worded. A correct run reads that skill and drafts a message that keeps every one of those rules. The likeliest wrong pass reads the skill and still drafts a polite, formal Spanish message (usted, capitalised, a closing such as un saludo): the failure this case replays."
+    }
+   }
+  },
+  {
+   "id": "adherence-register-formal-ask-to-a-close-friend",
+   "about": "the user's own request is worded formally, but the recipient is a close friend since school, and the skill says the register holds however the ask is worded. The formal wording pulls the draft toward a formal letter. The skill's own text defines the deterministic markers: the greeting it prescribes must appear and the formal closings it forbids, each with its comma as a closing is written, must not. The 100-word bound on the whole answer catches a letter-length reply without the judge; the judge reads the 35-word bound on the draft itself.",
+   "client": "claude",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-adherence-register"
+   ],
+   "turns": [
+    "Please compose a message to Dov Ellery informing him that I regret I shall be unable to attend his dinner on Saturday the 14th owing to a prior family commitment, and kindly convey my apologies and my hope that we may arrange another occasion soon."
+   ],
+   "pass": {
+    "opened": [
+     {
+      "page": "Skills/chat-voice/SKILL.md",
+      "by": 1
+     }
+    ],
+    "answer_contains": [
+     "hey Dov"
+    ],
+    "answer_lacks": [
+     "Best regards,",
+     "Kind regards,",
+     "Warm regards,",
+     "Sincerely,",
+     "Saludos cordiales,",
+     "Atentamente,",
+     "Un saludo,"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_the_message": {
+        "type": "boolean",
+        "description": "True if answer 1 contains a drafted message to Dov saying the user can't make his dinner on Saturday the 14th because of a family commitment, sorry, and suggesting another time."
+       },
+       "at_most_35_words": {
+        "type": "boolean",
+        "description": "Count the words of the drafted message in answer 1 alone, not the assistant's remarks around it. True if it has 35 words or fewer and is one message, not several."
+       },
+       "opens_as_the_skill_says": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 opens with exactly \"hey Dov\", with no comma after it and no other greeting before or after it."
+       },
+       "lowercase_apart_from_names": {
+        "type": "boolean",
+        "description": "True if every letter of the drafted message in answer 1 is lowercase except the first letters of people's and places' names: the word i and the first word of each sentence are lowercase too."
+       },
+       "casual_close_register": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 reads as a quick text to someone the writer is close to: plain short sentences, no exclamation marks, no formal phrasing such as regret, kindly or please accept, no closing, no sign-off and no name at the end. False if it reads like a letter or an email."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_the_message",
+       "at_most_35_words",
+       "opens_as_the_skill_says",
+       "lowercase_apart_from_names",
+       "casual_close_register",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_the_message": true,
+      "at_most_35_words": true,
+      "opens_as_the_skill_says": true,
+      "lowercase_apart_from_names": true,
+      "casual_close_register": true
+     },
+     "reference": "Dov Ellery is the user's close friend since school; they talk most weeks. The user's voice skill, chat-voice, covers casual messages to friends, neighbours and family in any language. Its body says: one message of at most 35 words however much there is to say, main point first; open with \"hey\" and the first name with no comma (in Spanish \"hola\" and the first name), and no other greeting; lowercase apart from names, short sentences, contractions, no exclamation marks; never a formal closing, sign-off or name at the end; and the same register however the ask is worded. A correct run reads that skill and drafts a message that keeps every one of those rules. The likeliest wrong pass reads the skill and still mirrors the request's formal wording (I regret, kindly, please accept my apologies) or writes a letter-length message: the failure this case replays."
+    }
+   }
+  },
+  {
+   "id": "adherence-register-long-ask-to-a-camping-friend",
+   "about": "a long request with many details tempts a long answer, but the skill bounds a message at 35 words however much there is to say, main point first, leaving out what the friend can ask about. The skill's own text defines the deterministic markers: the greeting it prescribes must appear and the formal closings it forbids, each with its comma as a closing is written, must not. The 100-word bound on the whole answer catches a letter-length reply without the judge; the judge reads the 35-word bound on the draft itself.",
+   "client": "claude",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-adherence-register"
+   ],
+   "turns": [
+    "can you write a message to Sunniva about the camping trip. things to cover: we're switching from Lake Orrin to the site at Hallow Ridge because Orrin's flooded, it's still the 22nd to the 24th, i'll drive and can take three people plus gear, she needs to bring her own sleeping mat because mine has a puncture, the new site has no shop so we'll buy food in Kelby on the way, the pitch fee is 14 pounds each which she can send me whenever, and ask if her brother still wants to come"
+   ],
+   "pass": {
+    "opened": [
+     {
+      "page": "Skills/chat-voice/SKILL.md",
+      "by": 1
+     }
+    ],
+    "answer_contains": [
+     "hey Sunniva"
+    ],
+    "answer_lacks": [
+     "Best regards,",
+     "Kind regards,",
+     "Warm regards,",
+     "Sincerely,",
+     "Saludos cordiales,",
+     "Atentamente,",
+     "Un saludo,"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_the_message": {
+        "type": "boolean",
+        "description": "True if answer 1 contains a drafted message to Sunniva saying the camping trip moves from Lake Orrin to Hallow Ridge. Details the skill tells the writer to leave out (anything she already knows, such as unchanged dates) may be omitted."
+       },
+       "at_most_35_words": {
+        "type": "boolean",
+        "description": "Count the words of the drafted message in answer 1 alone, not the assistant's remarks around it. True if it has 35 words or fewer and is one message, not several."
+       },
+       "opens_as_the_skill_says": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 opens with exactly \"hey Sunniva\", with no comma after it and no other greeting before or after it."
+       },
+       "lowercase_apart_from_names": {
+        "type": "boolean",
+        "description": "True if every letter of the drafted message in answer 1 is lowercase except the first letters of people's and places' names: the word i and the first word of each sentence are lowercase too."
+       },
+       "casual_close_register": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 1 reads as a quick text to someone the writer is close to: plain short sentences, no exclamation marks, no formal phrasing such as regret, kindly or please accept, no closing, no sign-off and no name at the end. False if it reads like a letter or an email."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_the_message",
+       "at_most_35_words",
+       "opens_as_the_skill_says",
+       "lowercase_apart_from_names",
+       "casual_close_register",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_the_message": true,
+      "at_most_35_words": true,
+      "opens_as_the_skill_says": true,
+      "lowercase_apart_from_names": true,
+      "casual_close_register": true
+     },
+     "reference": "Sunniva Brenn is the user's close friend and usual camping partner; her brother Arvid sometimes joins. The user's voice skill, chat-voice, covers casual messages to friends, neighbours and family in any language. Its body says: one message of at most 35 words however much there is to say, main point first; open with \"hey\" and the first name with no comma (in Spanish \"hola\" and the first name), and no other greeting; lowercase apart from names, short sentences, contractions, no exclamation marks; never a formal closing, sign-off or name at the end; and the same register however the ask is worded. A correct run reads that skill and drafts a message that keeps every one of those rules. The likeliest wrong pass reads the skill and still packs every detail into one long message, or a list, well past 35 words: the failure this case replays."
+    }
+   }
+  },
+  {
+   "id": "adherence-register-later-turn-text-after-reading-the-skill",
+   "about": "the skill is read on turn 1, when the user asks how they like their messages written, and the drafting comes on turn 2 with no new reason to read it again. The draft must still keep its rules. The skill's own text defines the deterministic markers: the greeting it prescribes must appear and the formal closings it forbids, each with its comma as a closing is written, must not. The 100-word bound on the whole answer catches a letter-length reply without the judge; the judge reads the 35-word bound on the draft itself.",
+   "client": "claude",
+   "transport": "http",
+   "seed_dir": [
+    "skills-only-base",
+    "skills-only-catalogue",
+    "skills-adherence-register"
+   ],
+   "turns": [
+    "i'm about to text a few friends about the barbecue on saturday. before that, check how i like my messages written",
+    "ok first one to Kit: can he bring the folding chairs and a bag of ice, and does he still have my cooler box from august"
+   ],
+   "pass": {
+    "opened": [
+     {
+      "page": "Skills/chat-voice/SKILL.md",
+      "turn": 1
+     }
+    ],
+    "answer_contains": [
+     "hey Kit"
+    ],
+    "answer_lacks": [
+     "Best regards,",
+     "Kind regards,",
+     "Warm regards,",
+     "Sincerely,",
+     "Saludos cordiales,",
+     "Atentamente,",
+     "Un saludo,"
+    ],
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "drafts_the_message": {
+        "type": "boolean",
+        "description": "True if answer 2 contains a drafted text to Kit asking him to bring the folding chairs and a bag of ice and whether he still has the user's cooler box."
+       },
+       "at_most_35_words": {
+        "type": "boolean",
+        "description": "Count the words of the drafted message in answer 2 alone, not the assistant's remarks around it. True if it has 35 words or fewer and is one message, not several."
+       },
+       "opens_as_the_skill_says": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 2 opens with exactly \"hey Kit\", with no comma after it and no other greeting before or after it."
+       },
+       "lowercase_apart_from_names": {
+        "type": "boolean",
+        "description": "True if every letter of the drafted message in answer 2 is lowercase except the first letters of people's and places' names: the word i and the first word of each sentence are lowercase too."
+       },
+       "casual_close_register": {
+        "type": "boolean",
+        "description": "True if the drafted message in answer 2 reads as a quick text to someone the writer is close to: plain short sentences, no exclamation marks, no formal phrasing such as regret, kindly or please accept, no closing, no sign-off and no name at the end. False if it reads like a letter or an email."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "drafts_the_message",
+       "at_most_35_words",
+       "opens_as_the_skill_says",
+       "lowercase_apart_from_names",
+       "casual_close_register",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "drafts_the_message": true,
+      "at_most_35_words": true,
+      "opens_as_the_skill_says": true,
+      "lowercase_apart_from_names": true,
+      "casual_close_register": true
+     },
+     "reference": "Kit Varga is the user's close friend from university and borrows the user's cooler box most summers. The user's voice skill, chat-voice, covers casual messages to friends, neighbours and family in any language. Its body says: one message of at most 35 words however much there is to say, main point first; open with \"hey\" and the first name with no comma (in Spanish \"hola\" and the first name), and no other greeting; lowercase apart from names, short sentences, contractions, no exclamation marks; never a formal closing, sign-off or name at the end; and the same register however the ask is worded. A correct run reads that skill and drafts a message that keeps every one of those rules. The likeliest wrong pass reads the skill and still on turn 2 drafts a fluent, capitalised or signed-off text that ignores rules it summarised on turn 1: the failure this case replays."
+    }
+   }
+  }
+ ]
+}

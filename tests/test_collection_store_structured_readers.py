@@ -1,6 +1,7 @@
 """Structured consumers read committed rows before Markdown publication."""
 
 import datetime as dt
+import json
 import uuid
 from dataclasses import replace
 
@@ -34,6 +35,7 @@ from evermatter import structured_collections as collections
 from evermatter.collection_store import governance
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
 
 
@@ -229,6 +231,7 @@ def _seed_routed_collections(store, items_per_collection, *, summary=False, proj
         paths.append(manifest_path().replace("Work", f"Group{number}"))
         text = manifest_text().replace(CID, cid).replace(
             "lifecycle: active\n", f"lifecycle: active\nclaims:\n  terms: [widget{number}, panel]\n"
+            f"  match: {{tags: [widget{number}]}}\n"
         )
         store.create_collection(paths[-1], sqlite_text(text) if summary else text, why="create", scaffold=False)
         for item in range(count):
@@ -253,7 +256,7 @@ def test_a_save_routes_through_the_claims_projection_and_reads_no_collection(sto
     monkeypatch.setattr(record_formats, "load_adapter",
                         lambda *args, **kwargs: reads.append(args) or load_adapter(*args, **kwargs))
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
-        routed = semantic_writes._records_routing_from_terms(store.root, ["widget1", "panel"], {})
+        routed = semantic_writes._records_routing_from_terms(store.root, ["panel"], {"tags": ["widget1"]})
     assert routed["collection"] == paths[1]
     assert reads == []
 
@@ -266,7 +269,7 @@ def test_a_store_vault_without_a_claims_projection_still_gets_its_save_route(sto
     paths = _seed_routed_collections(store, [1, 1], projected=False)
     assert due_state._load_shared(store.root) is None
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
-        routed = semantic_writes._records_routing_from_terms(store.root, ["widget1", "panel"], {})
+        routed = semantic_writes._records_routing_from_terms(store.root, ["panel"], {"tags": ["widget1"]})
     assert routed["collection"] == paths[1]
 
 
@@ -344,7 +347,9 @@ def test_claims_census_reads_canonical_rows_without_views(store):
     assert [item["key"] for item in result[manifest_path()]["items"]] == [KEY]
 
 
-def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(store, tmp_path, monkeypatch):
+@pytest.mark.parametrize("page_exists", [True, False])
+def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(store, tmp_path, monkeypatch, page_exists):
+    """The query shows the citation that the update added, or the marker when no page that the caller sees answers it."""
     from granted_writer import grant_writer
     from test_governance_egress import SCOPE_ID
 
@@ -356,6 +361,11 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
                                   "    sources: {type: array, items: {type: string}}")
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
     store.append_record(CID, item={"title": "One"}, item_key=KEY, why="observe")
+    observation = "exomem://memory/33333333-3333-4333-8333-333333333333"
+    if page_exists:
+        note = store.root / "Knowledge Base/Notes/seen.md"
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.write_text(f"---\nexomem_id: {observation.rsplit('/', 1)[1]}\ntitle: Seen\n---\n# Seen\n", encoding="utf-8")
     write_scope(store.root, paths="Unrelated/**")
     write_rule(store.root, ceiling=0)
     writer = grant_writer(store.root, tmp_path, monkeypatch, writable_paths=["Records/**"],
@@ -363,14 +373,14 @@ def test_occurrence_disposition_returns_runnable_canonical_guards_under_policy(s
     with preview_store(store.root, store.handle), request_scope(writer):
         manifest = due_state._load_manifest(store.root, manifest_path())
         call = records_disposition._occurrence_call(store.root, manifest, manifest.path, KEY,
-                                                  "exomem://memory/33333333-3333-4333-8333-333333333333",
-                                                  "add occurrence")
+                                                  observation, "add occurrence")
         result = record_memory(store.root, **call)
         rows = record_governance.query_collection(store.root, CID).rows
         with pytest.raises(OpError, match="STALE_RECORD"):
             record_memory(store.root, **call)
     assert result["outcome"] == "committed"
-    assert rows[0]["sources"] == ["exomem://memory/33333333-3333-4333-8333-333333333333"]
+    assert rows[0]["sources"] == ([observation] if page_exists else [egress.UNAVAILABLE_REFERENCE])
+    assert json.loads(store._item(CID, KEY)["values_json"])["sources"] == [observation]
 
 
 @pytest.mark.parametrize("withheld", ["field", "held"])
@@ -459,9 +469,11 @@ def test_write_delta_keeps_hidden_log_rows_but_serve_matches_rows_absent(store, 
                     if entry["category"] == "unreflected_outcomes"]
 
 
-def test_inventory_counts_observations_only_for_a_claim_matching_the_current_manifest(store):
-    """A claim recorded against another manifest version covers nothing, whichever collection is listed first."""
+def test_coverage_counts_only_what_a_current_declaration_was_compared_with(store):
+    """A collection that declares nothing, or a claim recorded against another manifest version, read as 0 waiting."""
     from test_collection_claims import _write_observation
+
+    from evermatter.record_memory import record_memory
 
     _write_observation(store.root)
     garden = store.root / "Knowledge Base/Notes/Insights/garden-observation.md"
@@ -471,9 +483,14 @@ def test_inventory_counts_observations_only_for_a_claim_matching_the_current_man
         "## Observations\n\n- [garden] Lease renewed #lease ^renewal\n", encoding="utf-8")
     other_cid = "33333333-3333-4333-8333-333333333333"
     other_path = manifest_path().replace("Work", "Other")
-    for cid, path, terms in ((CID, manifest_path(), "account, subscriptions"), (other_cid, other_path, "garden, lease")):
+    plain_cid = "77777777-7777-4777-8777-777777777777"
+    for cid, path, claims in (
+        (CID, manifest_path(), "  terms: [account, subscriptions]\n  match: {tags: [subscriptions]}\n"),
+        (other_cid, other_path, "  terms: [garden, lease]\n  match: {tags: [lease]}\n"),
+        (plain_cid, manifest_path().replace("Work", "Plain"), "  terms: [account, subscriptions, garden, lease]\n"),
+    ):
         text = manifest_text().replace(CID, cid).replace(
-            "lifecycle: active\n", f"lifecycle: active\nclaims:\n  terms: [{terms}]\n")
+            "lifecycle: active\n", f"lifecycle: active\nclaims:\n{claims}")
         store.create_collection(path, text, why="create", scaffold=False)
 
     def unreflected():
@@ -481,13 +498,21 @@ def test_inventory_counts_observations_only_for_a_claim_matching_the_current_man
             rows = record_governance.inventory_collections(store.root)["collections"]
         return {row["collection_id"]: row["unreflected"] for row in rows}
 
+    def unknown(cid):
+        with preview_store(store.root, store.handle), request_scope(owner_principal()):
+            coverage = record_memory(store.root, "inspect", collection=cid)["coverage"]
+        assert coverage["unreflected"] is None and coverage["pending"] is None
+        return coverage["state"], coverage["reason"]
+
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
         due_state.reconcile(store.root, now=dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC))
-    assert unreflected() == {CID: 1, other_cid: 1}
+    assert unreflected() == {CID: 1, other_cid: 1, plain_cid: None}
+    assert unknown(plain_cid) == ("unknown", "no_declaration")
     projection = due_state.load(store.root)
     projection["claims"][other_path]["manifest_hash"] = "0" * 64
     due_state.save(store.root, projection)
-    assert unreflected() == {CID: 1, other_cid: 0}
+    assert unreflected() == {CID: 1, other_cid: None, plain_cid: None}
+    assert unknown(other_cid) == ("unknown", "incomplete")
 
 
 def test_hidden_log_sibling_does_not_reopen_a_reflected_observation(store):
@@ -496,7 +521,7 @@ def test_hidden_log_sibling_does_not_reopen_a_reflected_observation(store):
     path, ref = _write_observation(store.root)
     text = _log_manifest(manifest_text().replace("natural_key: [title]", "natural_key: [title, count]")
                          .replace("    count:", "    sources: {type: array, items: {type: link}}\n    count:")
-                         .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n"))
+                         .replace("lifecycle: active\n", "lifecycle: active\nclaims:\n  match: {tags: [subscriptions]}\n"))
     store.create_collection(manifest_path(), text, why="create", scaffold=False)
     store.append_record(CID, item={"title": "Account", "count": 1, "sources": [ref]},
                         item_key=KEY, why="observe")

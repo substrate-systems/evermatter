@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from _public_call import public_call
 
-from evermatter import server, serving_vault
+from evermatter import server, serving_vault, write_intake_kept
 
 
 def test_edit_refusal_over_mcp_carries_its_code(
@@ -46,7 +46,8 @@ def test_edit_refusal_over_mcp_carries_its_code(
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
     assert error["message"].startswith("Not saved:")
-    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}. {serving_vault.FAILED_WRITE_RULE}")
+    assert error["message"].endswith(f"{write_intake_kept.INPUT_KEPT} {serving_vault.FAILED_WRITE_RULE}")
+    assert error["kept"]["ref"] not in error["message"]
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(
@@ -105,9 +106,8 @@ def _merge_retry(arguments: dict, retry_arguments: dict) -> dict:
     return merged
 
 
-@pytest.mark.parametrize("missing", ["category", "text"])
 def test_an_existing_observation_preview_names_only_its_missing_public_field(
-    tmp_path: Path, monkeypatch, missing: str,
+    tmp_path: Path, monkeypatch,
 ) -> None:
     """An agent can follow a missing-field retry without losing its unit or preview."""
     _, call = _serve(tmp_path, monkeypatch)
@@ -125,19 +125,18 @@ def test_an_existing_observation_preview_names_only_its_missing_public_field(
     proposal = {
         "note": before["id"], "why": "The release day changed.",
         "action": "edit_observation", "observation": before["units"][0]["id"],
-        "category": "claim", "text": "The release ships on Monday.", "preview": True,
+        "category": "claim", "preview": True,
         "unlinked_reason": "No other conclusion concerns this release schedule.",
     }
-    value = proposal.pop(missing)
 
     refused = call("edit_note", proposal)["error"]
 
     assert refused["code"] == "INVALID_OBSERVE_INPUT"
     retry = refused["retry"]
     assert retry["tool"] == "edit_note"
-    assert set(retry["arguments"]) == {missing}
+    assert set(retry["arguments"]) == {"text"}
     corrected = _merge_retry(proposal, retry["arguments"])
-    corrected[missing] = value
+    corrected["text"] = "The release ships on Monday."
     preview = call(retry["tool"], corrected)
     assert "error" not in preview, preview
     unchanged = call("read_page", {"page": "Release timing", "part": "units"})
@@ -326,6 +325,7 @@ def test_a_pending_acknowledgement_says_the_save_is_unknown() -> None:
 
 def test_composed_refusal_text_passes_the_identifier_gate() -> None:
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -373,6 +373,7 @@ def test_an_invalid_record_audit_refusal_names_the_repair(tmp_path: Path, monkey
     assert error["diagnostics"]["producer_message"].casefold() == "collection audit head is invalid."
 
     from test_agent_text_plain import _all_tool_allowed, _check
+
     from evermatter import commands, public_surface
 
     ctx = {
@@ -482,3 +483,139 @@ def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: 
         writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
 
     assert refused.value.code == "SOURCE_KIND_REQUIRED"
+
+
+def test_a_refusal_of_a_typed_note_tool_names_its_fields_as_the_tool_spells_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Defect: create_note refused an unsupported `type` in the command's words (`note_type`), so an agent moved
+    the type into `fields`, was refused again, and needed a third call. The same leak named `path` for edit_note's
+    `note` and `old_path` for supersede_note's `note`; an unmatched edit named `old_string` for edit_note's
+    `old_text`, and a missing experiment field was named bare where create_note takes it inside `fields`."""
+    _, call = _serve(tmp_path, monkeypatch)
+    page = {"title": "Retry policy", "type": "procedure", "content": "## Observations\n\n- [step] Retry twice.\n"}
+    assert "error" not in call("create_note", page)
+    wrong_type = {"title": "Retry policy v2", "type": "note", "content": page["content"]}
+
+    created = call("create_note", wrong_type)["error"]
+    superseded = call("supersede_note", {**wrong_type, "note": "Retry policy", "why": "The policy changed."})["error"]
+    edited = call("edit_note", {
+        "note": "Missing page", "why": "A typo.", "action": "replace_text", "old_text": "a", "new_text": "b",
+    })["error"]
+
+    for refusal in (created, superseded):
+        assert refusal["code"] == "INVALID_NOTE"
+        assert "note_type" not in refusal["message"]
+        assert "(missing: ['type'])" in refusal["message"]
+    assert edited["code"] == "NOT_FOUND"
+    assert "(missing: ['note'])" in edited["message"]
+
+    experiment = call("create_note", {"title": "Cache test", "type": "experiment", "content": page["content"]})["error"]
+    unmatched = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "Absent text", "new_text": "b",
+    })["error"]
+
+    assert "fields.domain" in experiment["message"]
+    assert "'domain'" not in experiment["message"]
+    assert unmatched["code"] == "STRING_NOT_FOUND"
+    assert "old_string" not in unmatched["message"]
+    assert "(missing: ['old_text'])" in unmatched["message"]
+
+    no_op = call("edit_note", {
+        "note": "Retry policy", "why": "A typo.", "action": "replace_text", "old_text": "twice", "new_text": "twice",
+    })["error"]
+    assert "`new_text` equals `old_text`" in no_op["message"]
+    assert "old_string" not in no_op["message"] and "new_string" not in no_op["message"]
+
+
+def test_a_research_note_sent_one_project_in_the_plural_list_files_under_that_project(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Defect: a research note files by its one `project`; sent `projects` with that one key, it was refused as
+    missing the project it named, and the kept save could not be redeemed without rewriting it. Two keys still name
+    no single project, so that save keeps its refusal."""
+    vault, call = _serve(tmp_path, monkeypatch)
+    note = {"title": "Pump findings", "type": "research-note", "content": "## Observations\n\n- [finding] It holds.\n"}
+
+    saved = call("create_note", {**note, "projects": ["project-alpha"]})
+    refused = call("create_note", {**note, "title": "Valve findings", "projects": ["project-alpha", "project-beta"]})
+
+    assert "error" not in saved, saved
+    page = vault / "Knowledge Base/Notes/Research/Project Alpha/Pump findings.md"
+    assert "project: project-alpha" in page.read_text(encoding="utf-8")
+    assert any("was applied as project: project-alpha" in warning for warning in saved["warnings"])
+    assert refused["error"]["code"] == "INVALID_NOTE"
+    assert "(missing: ['project'])" in refused["error"]["message"]
+
+
+def test_a_recap_sent_one_line_as_text_instead_of_a_list_is_saved_as_that_line(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a recap whose `decided`, `open` or `said` held one line as text was refused as not a list, and the
+    whole recap was lost with it, though the one line was plain."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "decided": "Raise the north bed first.", "open": "Which soil mix to buy.", "said": "The north bed floods.",
+    })
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    for line in ("- Raise the north bed first.", "- Which soil mix to buy.", "- The north bed floods."):
+        assert line in recap
+
+
+def test_a_recap_section_sent_as_the_text_of_a_list_is_saved_as_its_items(tmp_path: Path, monkeypatch) -> None:
+    """Defect: a section sent as the JSON text or the Markdown text of a list was saved as one garbled line. Its items
+    are saved; text of several lines that is no list, or of a list that is no JSON, can mean one item or several, so it
+    is refused."""
+    vault, call = _serve(tmp_path, monkeypatch)
+
+    saved = call("save_episode", {
+        "summary": "Planned the garden beds.", "subject": "garden beds",
+        "worked_on": "- Measured the plot.\n- Drew the beds.", "decided": '["Raise the north bed.", "Buy soil."]',
+        "open": "- Which soil mix to buy.", "said": "2026. was a dry year.",
+    })
+    unclear = [call("save_episode", {"summary": "Planned the paths.", "subject": "garden paths", "decided": decided})
+               for decided in ("Lay the gravel\nUse the old stones", "['Lay the gravel', 'Use the old stones']")]
+
+    assert "error" not in saved, saved
+    recap = "\n".join(path.read_text(encoding="utf-8") for path in (vault / "Knowledge Base").rglob("*.md"))
+    lines = recap.splitlines()
+    for item in ("Measured the plot.", "Drew the beds.", "Raise the north bed.", "Buy soil.",
+                 "Which soil mix to buy.", "2026. was a dry year."):
+        assert f"- {item}" in lines, item
+    assert all("error" in reply for reply in unclear) and "Lay the gravel" not in recap
+
+
+def test_a_missing_or_blank_title_and_a_rejected_edit_each_name_their_argument(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """An agent told only 'title is empty' or 'invalid edit' resent the same call, because no argument was named."""
+    vault, call = _serve(tmp_path, monkeypatch)
+    rel = "Knowledge Base/Notes/Research/Taste/scratch-taste.md"
+    page = vault / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(
+        "---\ntype: research-note\nproject: taste\nstatus: active\ncreated: 2026-05-29\nupdated: 2026-05-29\n"
+        "tags: [taste]\n---\n# Scratch\n\n## Intro\n\nbody text here.\n",
+        encoding="utf-8",
+    )
+    content = "## Observations\n\n- [decision] Retry twice.\n"
+
+    titles = [
+        call("create_note", {"type": "procedure", "content": content, "preview": True}),
+        call("create_note", {"title": "   ", "type": "procedure", "content": content, "preview": True}),
+        call("save_source", {"title": "", "content": "The terms.", "source_kind": "session"}),
+    ]
+    edit = {"note": rel, "why": "A typo.", "preview": True}
+    edits = [
+        call("edit_note", {**edit, "action": "replace_section", "heading": "A\nB", "new_text": "x", "create_missing": True}),
+        call("edit_note", {**edit, "why": "  ", "action": "replace_text", "old_text": "body", "new_text": "text"}),
+    ]
+
+    # A blank title is a missing one: the same code that the absent title gets, naming the argument.
+    assert [reply["error"]["code"] for reply in titles] == ["MISSING_ARGUMENT"] * 3
+    assert all("`title`" in reply["error"]["message"] for reply in titles)
+    assert [reply["error"]["code"] for reply in edits] == ["INVALID_EDIT", "INVALID_EDIT"]
+    assert "`heading`" in edits[0]["error"]["message"]
+    assert "`why`" in edits[1]["error"]["message"]

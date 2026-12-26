@@ -19,6 +19,7 @@ The Cloud image ships the CLIP image tower and its multilingual query tower as p
 
 HEIC images use the maintained Pillow decoder shared by OCR and personal image embeddings.
 The Cloud image gate includes a real HEIC sample with known text and runs without networking.
+It runs twice, the second time as a Cloud cell, where the HEIC sample must be read; see [HEIC photos](#heic-photos).
 The decoder stays inside the existing media worker and its resource limits.
 The measurements below predate HEIC support; they do not qualify an owner-sized HEIC backlog.
 
@@ -193,6 +194,7 @@ The brakes stop media from taking the serving process down. They run only in Clo
 - **Pressure stop.** While a child runs, the supervisor reads the `memory.pressure` 10-second averages. Above the threshold, it kills the child and the tools it started, and returns the job to the queue. Where pressure is unreadable, the supervisor stops the child when anonymous memory reaches the admission ceiling.
 - **Watchdog.** The supervisor kills a child that runs longer than the job timeout. A watchdog stop spends the file's time budget, not memory, so it counts apart from memory stops. After the stop limit of watchdog stops, each in a fresh child, the file is over budget. A stop counts only when the job made no progress. A speech job whose transcript advanced since its last stop is re-queued without spending a stop, and continues from its last finished window. So a hang, or a file that is not resumable speech, holds the queue for at most the stop limit times the job timeout, 45 minutes with the defaults. A resumed recording is claimed only when no fresh job waits, so it delays a new upload by at most one job timeout.
 - **Job crash.** On every install, a child that dies while it still holds its runtime record counts one job crash against its job. The cause is a signal other than SIGTERM, SIGINT and SIGHUP, or an exit status other than 0 and 75 to 81. A stop by the supervisor is not a job crash, and neither is a PDF abort that counts as a memory stop. Job crashes add up under one release. At the stop limit the job is blocked as `child_crashed`. A retry returns it; a reprocess, which a retry leaves alone, returns on a new reprocess request. The first start under another release returns it too, with one try left.
+- **Reading limit.** On every install, each OCR pass over a picture may use half an hour of processor time and all of them together one hour, and a pass that does no work for about ten minutes is ended. Under the brakes the OCR of a picture also ends after three quarters of the job timeout, so that it ends by itself, before the watchdog, and what it read is stored. When it read nothing in two tries, or in the one that a person asked for, the file is over budget, as after watchdog stops, and returns when the job timeout grows. A personal install has no watchdog and no such end. A scanned document has the processor-time limits for each page, but no end of its own before the watchdog. A picture that used half an hour or more and gave no text, or whose passes hung in two tries, is blocked as `reading_limit`, and so is a document of which no page could be read. A retry returns it with four times the processor time; a reprocess returns on a new reprocess request. The status counts the restarts that cut a reading in `readings_cut`: the file waits behind the others, and from the third such restart a picture is read by its detected script.
 
 The brakes fail closed. When the cgroup does not read as a Cloud cell's (cgroup v1, a missing file, no `anon` entry, an unreadable `memory.max`, or no memory limit), no media child starts. Runtime status shows `media_brakes` as `unavailable` with the reason, and `evermatter doctor` warns "media brakes unavailable: <reason>". Media waits until the cgroup reads correctly again. Personal installs have no brakes, and runtime status shows them as `off`.
 
@@ -385,13 +387,33 @@ A PyAV release that needs a newer FFmpeg major version moves both pins in one ch
 
 ## HEIC photos
 
-The `media-cpu` and `embeddings` extras share the pinned `pi-heif` decoder through `image-codecs`.
-Its wheels bundle only the LGPL libheif and libde265 libraries and carry no encoder.
+Every install reads HEIC photos with the `pillow-heif` package, which the `media-cpu` and `embeddings` extras share through `image-codecs`.
+A pip installation gets its PyPI wheel, which bundles libheif, libde265 and the x265 encoder (GPL). Evermatter only decodes HEIC and never calls the encoder.
+The `cloud`, `ml` and `cuda` images carry no such wheel. They hold the build of the `heif-lgpl` stage of the `Dockerfile`: libheif 1.23.7 and libde265 1.1.3 from their release sources, and the `pillow-heif` 1.9.0 binding from its source distribution.
+That build decodes HEVC only. It has no encoder, no uncompressed codec and no plug-in loading.
+The libraries are separate files in `/opt/heif-lgpl/lib`. Their licences, source addresses, checksums and build options are in `/usr/share/doc/heif-lgpl/`.
+Each of the three image builds runs `scripts/check-heif-codec.py`, which decodes a sample, prints the loaded versions and refuses a libheif below 1.23.7, a libde265 below 1.1.3, an encoder, or any library of the PyPI wheel.
 The decoder registers only when a HEIC image opens, with one decoding thread.
+Decoding needs libheif 1.23.7 or newer, on every install; `image_codecs` compares the version of the loaded library.
+With an older one, a HEIC picture waits, whatever its file name. The original stays stored and downloadable.
+A decoder that is installed but does not load counts as an older one. A personal install without the package still answers with the missing extra.
+Its text job waits with the reason `decoder_withheld`, which Runtime status counts in `media.decoder_waiting_count`.
+Each start compares the version once for all waiting jobs. The first start with a newer library returns them, and queues the image vectors, faces and previews that are missing.
 OCR still requires the selected OCR engine; image embeddings keep their existing switch.
-Distributed packages retain upstream notices and corresponding-source links under `exomem/_licenses/pi-heif-1.4.0/`.
+Distributed packages retain upstream notices and corresponding-source links under `exomem/_licenses/pillow-heif-1.9.0/`.
 Those software licence terms do not establish patent clearance.
 
+The workflow `source-build-releases.yml` compares libheif and libde265 with their makers' newest releases once a day, and FFmpeg with the newest release of its major version, because PyAV is built for one. It keeps one issue open for each library that can move. It does not report the end of a major version of FFmpeg.
+
+To move to a new libheif or libde265 release:
+
+1. Download the `.tar.gz` from the maker's GitHub release page. The release has no signature file, so compare its SHA-256 with a second source, such as the conda-forge recipe of that library.
+2. Set the version and the SHA-256 together in the `heif-lgpl` stage.
+3. Read the new release's `CMakeLists.txt` for a codec that is on by default, and turn it off in `LIBHEIF_OPTIONS`.
+4. To refuse the older library from then on, raise its entry in `MINIMUM` in `scripts/check-heif-codec.py`. For libheif, raise `_MIN_LIBHEIF` in `image_codecs` too if an installation must not use the older one either.
+5. Build `--target cloud` and `--target ml`.
+
+A new `pillow-heif` release moves in one change: `uv.lock`, and its version and source checksum in the `heif-lgpl` stage. A test compares them.
 
 ## Camera raw photos
 

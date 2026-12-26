@@ -2,7 +2,7 @@
 
 ### Requirement: The recall reply leads with its outcome
 
-A `recall_context` reply SHALL lead with `user_summary`: at most two plain sentences, plus, when memory searched and `limits` is not empty, one sentence saying it could not search everything; all from closed packet states. They SHALL tell apart three outcomes: found leads (up to three titles), found nothing in the searched part, or did not search (with the plain reason). A reply SHALL NOT state or imply that the person has none of something. MCP, REST and CLI replies SHALL carry it.
+A `recall_context` reply SHALL lead with `user_summary`: at most two plain sentences, plus, when memory searched and `limits` is not empty, one sentence saying it could not search everything; all from closed packet states. They SHALL tell apart: found leads (up to three titles), found nothing in a finished search, did not finish and found nothing, or did not search (and why). A reply SHALL NOT state or imply that the person has none of something. MCP, REST and CLI replies SHALL carry it.
 
 #### Scenario: Leads are found
 - **WHEN** recall finds task-context candidates, turn-slice items or recorded positions
@@ -23,7 +23,7 @@ A recall reply SHALL carry `limits` when part of memory was not checked: one pla
 #### Scenario: Recall runs out of time
 - **WHEN** a recall reaches its request deadline before the task context finishes
 - **THEN** `limits` says that memory ran out of time and part of it was not searched
-- **AND** `user_summary` adds that memory could not search everything
+- **AND** `user_summary` adds that memory could not search everything, or opens with that when the recall found no lead
 
 #### Scenario: Collections that the turn reached are named
 - **WHEN** the packet names a collection among the turn's items

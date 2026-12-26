@@ -172,13 +172,14 @@ def test_a_policy_bound_entity_page_still_refuses(tmp_path: Path, tier: str) -> 
     )
     before = page.read_bytes()
 
-    with pytest.raises(ValueError, match="OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE") as raised:
+    code = "NOT_FOUND" if tier == "excluded" else "OBSERVE_TARGET_NOT_WRITABLE_COMPILED_PAGE"
+    with pytest.raises(ValueError, match=code) as raised:
         commands.op_observe_memory(
             tmp_path, path=ENTITY_PAGE, operation="add",
             category="vendors", content="Policy refusal.",
         )
 
-    assert tier in str(raised.value)
+    assert (tier in str(raised.value)) is (tier == "readonly")
     assert page.read_bytes() == before
 
 

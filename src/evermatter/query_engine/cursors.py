@@ -10,7 +10,7 @@ from dataclasses import asdict, fields, is_dataclass, replace
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from ..collection_store import native_identity, query_freshness
+from ..collection_store import native_identity, query_freshness, row_ages
 from ..collection_store.native_projections import NativeProjectionPlan
 from ..issued_cursor import issued_cursor
 from ..structured_collections import _MAX_ITEM_KEY_BYTES
@@ -233,8 +233,15 @@ def binding_digests(session, field_bindings) -> dict[str, str]:
 def _binding(admitted: AdmittedQuery):
     admitted.check()
     dependencies = set(admitted.compiled.dependency_paths) | set(admitted.fields)
+    visible = _visible(admitted, dependencies)
+    if admitted.query.order_by.last_change:
+        # A write can change the order without changing a selected field. The first indexed key is its watermark.
+        latest = admitted.session.connection.execute(
+            f"SELECT p.updated_txn FROM {indexed_relation(admitted)} ORDER BY {admitted.compiled.order_sql} LIMIT 1"
+        ).fetchone()
+        visible = _hash([visible, latest])
     return {**caller_binding(admitted.session, admitted.query), "schema": _hash(admitted.schema_identity),
-            "visible": with_rows(admitted.session, admitted.query.source.ref, _visible(admitted, dependencies))}
+            "visible": with_rows(admitted.session, admitted.query.source.ref, visible)}
 
 
 def _resume(admitted, payload):
@@ -243,7 +250,8 @@ def _resume(admitted, payload):
     columns = ",".join(column for column, _ in admitted.compiled.order_terms)
     membership = admitted.membership_sql.replace("i.row_id", "p.row_id")
     key = payload["boundary"]
-    if isinstance(admitted.projection, NativeProjectionPlan):
+    # The last-change relation holds the canonical TEXT key even on a native collection.
+    if isinstance(admitted.projection, NativeProjectionPlan) and not admitted.query.order_by.last_change:
         try:
             key = native_identity.encode(key, admitted.projection.layout.identity)
         except (ValueError, UnicodeError) as error:
@@ -287,7 +295,8 @@ def execute_page(session, query, *, as_of=None):
     if payload is not None:
         codec.verify(payload, binding)
         admitted = _resume(admitted, payload)
-    page = execute_rows(admitted)
+    ages = row_ages.for_page(session, query.source.ref, admitted.items)
+    page = execute_rows(admitted, row_reserve_bytes=ages.reserve_bytes)
     boundary_position = next(n for n, (column, _) in enumerate(admitted.compiled.order_terms) if column == "p.item_key")
     # Only a native projection has an identity codec; typed-v1 and json-v1 layouts have none.
     ordered = (isinstance(admitted.projection, NativeProjectionPlan)
@@ -303,6 +312,7 @@ def execute_page(session, query, *, as_of=None):
               "truncated": page.has_more,
               "truncation_reason": ("bytes" if len(page.rows) < query.page.limit else "limit") if page.has_more else None,
               "mode": query.mode, "execution_profile": session.limits.profile}
+    result.update(ages.mark(page.rows, page.row_ids))
     session.check()
     if wire_bytes(result) > MAX_RESULT_BYTES:
         raise QueryError("QUERY_RESULT_TOO_LARGE")

@@ -5,7 +5,8 @@ its seed directories and its file's ``incident`` line; the arms' commits and cou
 class, the model and the repeats. The runner refuses a case whose digest has no ``run: admission``
 line, except in an ``--admit`` run, which prints the line for the author to commit. A fix pull
 request adds a ``run: fix`` line that records the same case's counts on the arm without the fix
-and on the fix arm.
+and on the fix arm. A replay set that ``--cases-dir`` reads from outside the repository keeps its own
+``admissions.jsonl`` inside that directory (``record_for``).
 
 The line rules — a case is admitted on the current product, not the version that was live at
 the incident:
@@ -36,6 +37,14 @@ KINDS = ("regression", "open", "fix", "legacy")
 #: Keys of the case dict that are resolved at load time and never authored: the seed directories
 #: the digest covers file by file instead.
 RESOLVED_KEYS = ("seed_dirs", "digest")
+
+
+def record_for(cases_dir: Path, default_cases_dir: Path) -> Path:
+    """The admission record of a cases directory: this file for the runner's own cases, else one inside the directory.
+
+    A replay set kept outside the repository keeps its record beside its cases, so no line of it lands here.
+    """
+    return ADMISSIONS_FILE if cases_dir.resolve() == default_cases_dir.resolve() else cases_dir / "admissions.jsonl"
 
 
 def case_digest(case: dict) -> str:

@@ -68,6 +68,37 @@ def test_a_local_server_lists_exactly_the_agent_tools(build) -> None:
     assert len(names) == len(LISTED)
 
 
+def test_a_direct_save_uses_the_reporting_choice_after_another_client_resets_it(build) -> None:
+    from evermatter import reporting_detail
+
+    mcp = build()
+
+    async def scenario(chat):
+        async with Client(mcp) as settings:
+            await _call(settings, "memory_settings", {"change": {"reporting_detail": "technical"}})
+            recalled = await _call(chat, "recall_context", {
+                "turn": "What did we decide about the depot?", "max_chars": 500,
+            })
+            assert recalled["reporting_detail"] == reporting_detail.CHOICES["technical"]
+            await _call(settings, "memory_settings", {"reset": ["reporting_detail"]})
+
+        saved = await _new_note(chat, "Depot access")
+        assert saved.get("user_summary") and "error" not in saved, saved
+        assert saved["reporting_detail"] == reporting_detail.CHOICES["plain"]
+        refused = await _call(chat, "add_observation", {
+            "note": "A note that does not exist", "category": "observation", "text": "The depot opened on Monday.",
+        })
+        assert refused["error"]
+        assert refused["reporting_detail"] == reporting_detail.CHOICES["plain"]
+        unnamed = await _call(chat, "edit_note", {
+            "note": "Depot access", "action": "replace_text", "old_text": "a", "new_text": "b",
+        })
+        assert unnamed["error"]["code"] == "MISSING_ARGUMENT"
+        assert unnamed["reporting_detail"] == reporting_detail.CHOICES["plain"]
+
+    _session(mcp, scenario)
+
+
 def test_an_agent_restricts_a_search_to_images(build, vault) -> None:
     from evermatter import preserve
 
@@ -596,9 +627,23 @@ def test_a_note_without_an_observation_is_refused_with_the_syntax_to_add(build, 
 
     refused = _session(build(), scenario)
 
-    assert refused["error"]["code"] == "missing_semantic_unit"
+    assert refused["error"]["code"] == "MISSING_SEMANTIC_UNIT"
     assert "## Observations" in refused["error"]["message"] and "- [" in refused["error"]["message"]
     assert _vault_text(vault, "Plain prose") == ""
+
+
+def test_a_note_without_a_unit_or_a_link_is_refused_with_an_upper_case_code_and_both_fixes(build, vault) -> None:
+    """Defect: a new note with neither a unit nor a link was refused with the lower-case code `missing_semantic_unit`,
+    and its remediation named the unit only, so the corrected call was refused again for the link."""
+    async def scenario(client):
+        return await _call(client, "create_note", {
+            "title": "Bare prose", "type": "insight", "content": "# Bare prose\n\nJust prose.\n"})
+
+    error = _session(build(), scenario)["error"]
+
+    assert error["code"] == "MISSING_SEMANTIC_UNIT"
+    assert "## Observations" in error["message"] and "unlinked_reason" in error["message"]
+    assert _vault_text(vault, "Bare prose") == ""
 
 
 def test_a_notice_change_through_memory_settings_shows_in_the_read_door(build) -> None:
@@ -853,3 +898,25 @@ def test_a_correction_missing_every_field_is_refused_once_with_all_of_them(build
 
     assert refusal["code"] == "INVALID_ARGUMENT"
     assert all(field in refusal["message"] for field in ("supersedes", "expected_hash", "reason"))
+
+
+def test_a_new_field_sent_with_its_type_is_refused_with_the_accepted_shape(build) -> None:
+    """Defect: agents sent `new_fields` as names with types and got "Input should be a valid list", so each retry
+    guessed another shape and one gave up and put the measured numbers in prose."""
+    async def scenario(chat):
+        await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Pears", "dried_on": "2026-11-14"},
+            "new_collection": {"natural_key": ["batch"]}, "why": "A batch the person reported.",
+        })
+        typed = await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Apples", "dried_on": "2026-11-23", "fresh_g": 405},
+            "options": {"new_fields": {"fresh_g": {"type": "number"}}}, "why": "A batch the person reported.",
+        })
+        assert 'new_fields is a list of the new field names, such as ["weight_g"' in typed["error"]["message"]
+        named = await _call(chat, "add_record", {
+            "collection": "Drying batches", "item": {"batch": "Apples", "dried_on": "2026-11-23", "fresh_g": 405},
+            "options": {"new_fields": ["fresh_g"]}, "why": "A batch the person reported.",
+        })
+        assert named.get("user_summary") and "error" not in named, named
+
+    _session(build(), scenario)

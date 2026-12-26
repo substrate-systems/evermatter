@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from fastmcp import Client
 from test_activate_context_maps import _activate
+from test_activate_context_surface import _surface_server
 from test_activate_context_turn_slice import SLED_TURN, _structured
 from test_activation_log import _rows
 from test_activation_log import activation_log as activation_log  # noqa: F401 (the pytest fixture)
@@ -344,6 +347,33 @@ def test_a_refresh_the_budget_cut_again_points_at_search_and_not_at_another_refr
     assert "recall again" in again["say"]
 
 
+def test_a_cut_recall_without_a_lead_does_not_tell_the_agent_that_nothing_matches(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Agents repeat the first sentence, so a search that the deadline cut reached the person as "memory has nothing"."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    _lead_linking_to_a_long_page(vault, POSITION)
+    _ready(vault)
+    mcp = _surface_server(monkeypatch)
+
+    def recall() -> dict:
+        async def call() -> dict:
+            async with Client(mcp) as client:
+                # Only a page's body answers this, so no name match gives the cut recall a lead.
+                return (await client.call_tool("recall_context", {"turn": "How slowly should celadon cool?"})).structured_content
+
+        return asyncio.run(call())
+
+    assert recall()["user_summary"].startswith("Memory found")
+    _starve(monkeypatch, "working_set.task_context")
+    reply = recall()
+
+    assert recall_summary._LIMIT_OUT_OF_TIME in reply["limits"]
+    assert reply["user_summary"].startswith("Memory did not finish searching, so it cannot say whether it holds this")
+    assert "Nothing" not in reply["user_summary"] and "search_memory" in reply["user_summary"]
+    assert reply["next_action"]["tool"] == "search_memory" and "recall_context" not in reply["next_action"]["say"]
+
+
 def test_a_method_reset_outranks_the_refresh(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A reset says the held methods are gone, which the agent must act on before it asks again for what was cut."""
     method, first = _held_method(vault, monkeypatch)
@@ -505,14 +535,14 @@ def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _alignment_pages(vault, count=1)
-    quick_page_visible = egress.quick_page_visible
+    page_visibility = egress.page_visibility
     guard = context_task.guarded
     hidden = [False]
 
     def hidden_once_guarded(*args, **kwargs):
         if hidden[0]:
-            return False
-        return quick_page_visible(*args, **kwargs)
+            return egress.PageVisibility.HIDDEN
+        return page_visibility(*args, **kwargs)
 
     def guard_after_access_changes(*args, **kwargs):
         hidden[0] = True
@@ -521,7 +551,7 @@ def test_a_page_invisible_before_the_light_recheck_withholds_as_absent(
         finally:
             hidden[0] = False
 
-    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_guarded)
+    monkeypatch.setattr(egress, "page_visibility", hidden_once_guarded)
     monkeypatch.setattr(context_task, "guarded", guard_after_access_changes)
     with caplog.at_level("WARNING", logger="evermatter.context_task"):
         task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
@@ -594,7 +624,7 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EVERMATTER_ACTIVATION_TURN_SLICE", "off")
     _alignment_pages(vault, count=1)
-    quick_page_visible = egress.quick_page_visible
+    page_visibility = egress.page_visibility
     guard = context_task.guarded
     armed = [False]
     spent = [False]
@@ -602,8 +632,8 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
     def hidden_once_while_guarded(*args, **kwargs):
         if armed[0] and not spent[0]:
             spent[0] = True
-            return False
-        return quick_page_visible(*args, **kwargs)
+            return egress.PageVisibility.HIDDEN
+        return page_visibility(*args, **kwargs)
 
     def guard_with_one_hidden_answer(*args, **kwargs):
         armed[0] = True
@@ -612,7 +642,7 @@ def test_a_recheck_that_passes_when_reasked_withholds_as_absent_flapped(
         finally:
             armed[0] = False
 
-    monkeypatch.setattr(egress, "quick_page_visible", hidden_once_while_guarded)
+    monkeypatch.setattr(egress, "page_visibility", hidden_once_while_guarded)
     monkeypatch.setattr(context_task, "guarded", guard_with_one_hidden_answer)
     with caplog.at_level("WARNING", logger="evermatter.context_task"):
         task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]

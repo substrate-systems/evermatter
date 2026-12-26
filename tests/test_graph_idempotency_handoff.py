@@ -980,7 +980,7 @@ def test_lease_manager_preserves_graph_thread_start_failure(
     """A scheduler-thread start failure is a stable terminal graph handle."""
     from types import SimpleNamespace
 
-    from evermatter import graph_sync
+    from evermatter import file_watcher, graph_sync
     from evermatter.vault import PlannedWrite, batch_atomic_write
     from evermatter.writer_lease import LeaseConfig, LeaseManager
 
@@ -991,6 +991,9 @@ def test_lease_manager_preserves_graph_thread_start_failure(
         def start(self) -> None:
             raise RuntimeError("thread start refused")
 
+    # The patch refuses every thread of the process. The publisher of self-writes starts once for each process, so it
+    # starts here: else this test fails whenever no earlier test of its process wrote a page.
+    file_watcher._self_write_publish_queue()  # noqa: SLF001
     monkeypatch.setattr(graph_sync.threading, "Thread", BrokenThread)
     vault = tmp_path / "vault"
     note = vault / "Knowledge Base/Notes/thread-start.md"

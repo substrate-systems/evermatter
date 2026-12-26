@@ -60,7 +60,9 @@ def _resolve(root: Path, custody: operation_entries.Custody, leaf: Mapping[str, 
     supplied = leaf.get(field)
     if not isinstance(supplied, str) or not supplied:
         return None
-    named = page_names.resolve_page(root, supplied, prefer=page_names.prefer_editable, field=field)
+    named = page_names.resolve_page(
+        root, supplied, prefer=page_names.prefer_editable, field=field, by_stem=True,
+    )
     if custody.binding == "observation":
         return _observation(root, named, leaf)
     page = _page(root, named)

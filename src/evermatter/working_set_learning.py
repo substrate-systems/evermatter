@@ -270,6 +270,27 @@ def mark_advised(vault_root: Path, row: MissRow, *, now_ns: int | None = None) -
         conn.close()
 
 
+def undelivered(vault_root: Path, packet: Mapping[str, Any]) -> None:
+    """The reply cut the advisory of `packet`, so its wait ends and the page's next miss may carry it. Never raises."""
+    klass = ((packet.get("learning") or {}).get("observed") or {}).get("class")
+    # The pick that `observe_pick` counted: the packet's first resolved anchor.
+    path = next((item.get("path") for item in packet.get("anchors") or ()
+                 if isinstance(item, Mapping) and item.get("status") == "resolved"), None)
+    conn = _connection(vault_root) if klass and path else None
+    if conn is None:
+        return
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE learning_misses SET advised_ns = 0, advised_bucket = -1 WHERE path = ? AND class = ?",
+                (path, klass),
+            )
+    except sqlite3.Error:
+        log.debug("learning advisory stamp not cleared", exc_info=True)
+    finally:
+        conn.close()
+
+
 def misses(vault_root: Path) -> tuple[MissRow, ...]:
     """Every counted miss, for the dreamer (step 6) and for tests."""
     conn = _connection(vault_root)
@@ -376,7 +397,7 @@ def build_advisory(
     suppressed. Reads the page (its hash) and the review state, and only
     here, where a class fired; writes nothing to the vault and never stamps
     the first-surfaced ledger."""
-    from . import reserved_paths, review_state
+    from . import capture_sweep, reserved_paths, review_state
     from . import vault as vault_module
     from .governance import egress
 
@@ -389,13 +410,18 @@ def build_advisory(
     target_ref = str(target.get("ref") or path)
     # The advisory exposes raw frontmatter and a whole-page hash. A released
     # excerpt alone does not authorize either.
-    if not egress.release_allows_download(Path(vault_root), path, purpose=purpose):
-        return None
     try:
-        text = reserved_paths.read_generic_bytes(Path(vault_root), path).data.decode("utf-8")
+        data = reserved_paths.read_generic_bytes(Path(vault_root), path).data
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError, reserved_paths.ReservedPathLeafError):
         return None
+    if not egress.release_allows_download(Path(vault_root), path, purpose=purpose, snapshot=data):
+        return None
     page_hash = vault_module.content_hash(text)
+    frontmatter, _body, _raw = vault_module.parse_frontmatter(text)
+    # The vault-wide check above is the cheap exit; the page's own domains may lower it further.
+    if not capture_sweep.page_capture_permitted(Path(vault_root), frontmatter if isinstance(frontmatter, dict) else {}):
+        return None
     review_id, fingerprint = identity(
         target_ref=target_ref,
         klass=row.klass,
@@ -420,7 +446,6 @@ def build_advisory(
     # Each option carries the exact call, spelled for the surface serving this request.
     options: list[dict[str, Any]] = []
     if row.klass == "naming":
-        frontmatter, _body, _raw = vault_module.parse_frontmatter(text)
         current = frontmatter.get("learned_aliases") if isinstance(frontmatter, dict) else None
         options.append(
             {

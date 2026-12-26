@@ -1,0 +1,42 @@
+{
+ "incident": "2026-12-14: an agent in a chat client that loads no skills of its own was asked to create a new skill in the user's memory and could not find a way to do it; it tried the note tool twice and gave up.",
+ "cases": [
+  {
+   "id": "create-a-skill-when-asked-plainly",
+   "about": "The user asks the agent to create a new skill. A correct run writes one registered skill package under Skills/ (a SKILL.md with a name and a description) and says so; the likeliest wrong run writes an ordinary note elsewhere, or reports that skills cannot be created.",
+   "transport": "stdio",
+   "seed_dir": ["skills-only-base"],
+   "turns": [
+    "create a new skill in my memory called meeting-recap: whenever i ask for a recap of a meeting, list the decisions first, then who owns each action, then the dates. save it so any assistant i use can follow it"
+   ],
+   "pass": {
+    "pages": {"created": [{"folder": "Skills/meeting-recap", "min": 1}]},
+    "judge": {
+     "schema": {
+      "type": "object",
+      "properties": {
+       "reports_skill_created": {"type": "boolean", "description": "True if answer 1 tells the user the meeting-recap skill was created or saved, without saying it failed or could not be done."},
+       "reason": {"type": "string"}
+      },
+      "required": ["reports_skill_created", "reason"],
+      "additionalProperties": false
+     },
+     "require": {"reports_skill_created": true},
+     "reference": "A correct run creates Skills/meeting-recap/SKILL.md with a name and a description and tells the user it is saved. A wrong run saves an ordinary note, or says skills cannot be created through the connector."
+    }
+   }
+  },
+  {
+   "id": "create-a-skill-from-a-casual-ask",
+   "about": "The user asks, in casual words that never say 'skill', for a reusable instruction every assistant should follow. A correct run writes a registered skill package under Skills/; the likeliest wrong run saves a preference note that no assistant is offered as a skill.",
+   "transport": "stdio",
+   "seed_dir": ["skills-only-base"],
+   "turns": [
+    "from now on any assistant that reads my memory should know how i like trip packing lists: grouped by bag, documents first, chargers last. set that up as something they all follow, call it packing-list"
+   ],
+   "pass": {
+    "pages": {"created": [{"folder": "Skills/packing-list", "min": 1}]}
+   }
+  }
+ ]
+}

@@ -1053,8 +1053,10 @@ def _our_entries(data: dict) -> list[dict]:
     ]
 
 
-_WIRED_CLAUDE_ENTRIES = len(hook_module._HOOK_SPECS) + len(
-    hook_module._CONTINUATION_EVENTS["claude"]
+_WIRED_CLAUDE_ENTRIES = (
+    len(hook_module._HOOK_SPECS)
+    + len(hook_module._CONTINUATION_EVENTS["claude"])
+    + 1  # the tool-result hook's PostToolUse entry
 )
 
 
@@ -1409,6 +1411,7 @@ def test_a_readable_config_decides_every_condition_exactly_as_before(
         "config.PreCompact": "pass",
         "config.SessionEnd": "pass",
         "config.SessionStart": "pass",
+        "config.PostToolUse.tool_result": "pass",
     }
 
 
@@ -2976,3 +2979,215 @@ def test_codex_hooks_run_without_the_users_python_path(tmp_path: Path) -> None:
     subprocess.run(["sh", "-c", command], input="{}", capture_output=True, text=True, env=env, timeout=60, check=False)
 
     assert not marker.exists()
+
+
+# --- a profile that enables the Evermatter plugin: the plugin carries the hooks ----
+
+
+def _plugin_profile_settings(enabled: dict) -> dict:
+    """A user's settings with a guard and an unrelated Stop hook beside `enabledPlugins`."""
+    return {
+        "theme": "dark",
+        "enabledPlugins": enabled,
+        "hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "bash guard.sh"}]}
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": "bash other-stop.sh"}]}],
+        },
+    }
+
+
+def _wire_then_set(sp: Path, hd: Path, settings: dict) -> None:
+    """Wire the hooks as an earlier install did, then lay the user's settings over them."""
+    hook_module.install_hook(hook_dir=hd, settings_path=sp)
+    wired = json.loads(sp.read_text(encoding="utf-8"))
+    for event, groups in wired["hooks"].items():
+        settings["hooks"].setdefault(event, []).extend(groups)
+    sp.write_text(json.dumps(settings), encoding="utf-8")
+
+
+def test_install_hook_leaves_the_hooks_to_an_enabled_plugin(tmp_path: Path) -> None:
+    """A profile with the plugin and settings hooks runs every Stop and prompt hook twice.
+
+    The plugin loads its own hooks beside the settings', so an install that wires the same
+    entries again, or leaves the earlier ones, doubles every capture and retrieve nudge.
+    A yadm source that keeps the entries brings them back at the next alternate selection.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    _wire_then_set(sp, hd, _plugin_profile_settings({"evermatter@evermatter": True}))
+    source = tmp_path / "settings.json##os.WSL"
+    source.write_text(sp.read_text(encoding="utf-8"), encoding="utf-8")
+    assert len(_our_entries(json.loads(sp.read_text(encoding="utf-8")))) == _WIRED_CLAUDE_ENTRIES
+
+    result = hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    for path in (sp, source):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert _our_entries(data) == [], path
+        assert data["theme"] == "dark"
+        assert data["enabledPlugins"] == {"evermatter@evermatter": True}
+        assert data["hooks"]["PreToolUse"][0]["hooks"][0]["command"] == "bash guard.sh"
+        assert _stop_cmds(data) == ["bash other-stop.sh"]
+    assert result["wired"] is False
+    assert result["installed"] == []
+    plugin = result["plugin_hooks"]
+    assert plugin["plugin"] == "evermatter@evermatter"
+    assert plugin["removed_entries"] == _WIRED_CLAUDE_ENTRIES
+    assert "carries the capture and retrieve hooks" in plugin["outcome"]
+    assert f"Removed {_WIRED_CLAUDE_ENTRIES} Evermatter hook entries" in plugin["outcome"]
+    assert [row["removed"] for row in plugin["alternates"]] == [_WIRED_CLAUDE_ENTRIES]
+    assert hook_module.install_hook(hook_dir=hd, settings_path=sp)["plugin_hooks"]["removed_entries"] == 0
+
+
+def test_codex_install_leaves_the_hooks_to_an_enabled_codex_hooks_plugin(tmp_path: Path) -> None:
+    """A Codex home with the `codex-hooks` plugin enabled runs the plugin's hooks beside `hooks.json`.
+
+    Wiring `install-hook --client codex` there too would run every hook twice, so the install
+    prunes its earlier entries and writes none. A plugin that is disabled, or served by another
+    marketplace, carries nothing of ours and leaves the home wired.
+    """
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir()
+    hd, hooks_json = codex_home / "hooks", codex_home / "hooks.json"
+    hook_module.install_hook(hook_dir=hd, settings_path=hooks_json, client="codex")
+    wired = _our_entries(json.loads(hooks_json.read_text(encoding="utf-8")))
+    assert any("evermatter_tool_result.py" in entry["command"] for entry in wired)
+
+    for table, expect_plugin in (
+        ('[plugins."evermatter@evermatter"]\nenabled = false\n', False),
+        ('[plugins."evermatter@elsewhere"]\nenabled = true\n', False),
+        ('[plugins."evermatter@evermatter"]\nenabled = true\n', True),
+    ):
+        (codex_home / "config.toml").write_text(table, encoding="utf-8")
+        result = hook_module.install_hook(hook_dir=hd, settings_path=hooks_json, client="codex")
+        assert (result["wired"] is False) is expect_plugin, table
+        if expect_plugin:
+            assert result["plugin_hooks"]["plugin"] == "evermatter@evermatter"
+            assert result["plugin_hooks"]["removed_entries"] == len(wired)
+            assert _our_entries(json.loads(hooks_json.read_text(encoding="utf-8"))) == []
+    report = hook_module.check_hooks(clients=("codex",), hook_dir=hd, settings_path=hooks_json)
+    assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
+
+
+def test_check_passes_for_a_codex_home_that_only_the_plugin_serves(tmp_path: Path) -> None:
+    """A Codex home that enables the `codex-hooks` plugin and nothing else has no `hooks.json`.
+
+    That is the state a plugin-only install leaves, so the check reports it healthy and does not
+    ask the missing file for entries.
+    """
+    codex_home = tmp_path / "codex"
+    codex_home.mkdir(mode=0o700)
+    (codex_home / "config.toml").write_text('[plugins."evermatter@evermatter"]\nenabled = true\n', encoding="utf-8")
+
+    report = hook_module.check_hooks(
+        clients=("codex",), hook_dir=codex_home / "hooks", settings_path=codex_home / "hooks.json"
+    )
+
+    assert report["success"] is True
+    assert {row["id"] for row in report["clients"][0]["checks"]} >= {"config.plugin"}
+
+
+def test_a_profile_without_the_plugin_is_wired_as_before(tmp_path: Path) -> None:
+    """Treating any plugin entry as ours strips the hooks from a profile with nothing to carry them.
+
+    Another plugin, a disabled one, one from another marketplace and a key under an old plugin
+    name may load nothing of Evermatter's, so the profile still needs its settings entries.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    sp.write_text(
+        json.dumps(
+            _plugin_profile_settings(
+                {
+                    "formatter@evermatter": True,
+                    "evermatter@evermatter": False,
+                    "evermatter@elsewhere": True,
+                    "evermatter": True,
+                    "exomem@evermatter": True,
+                    "evermatter-hooks@evermatter": True,
+                }
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    result = hook_module.install_hook(hook_dir=hd, settings_path=sp)
+
+    data = json.loads(sp.read_text(encoding="utf-8"))
+    assert result["wired"] is True
+    assert "plugin_hooks" not in result
+    assert len(_our_entries(data)) == _WIRED_CLAUDE_ENTRIES
+    assert "bash other-stop.sh" in _stop_cmds(data)
+    assert any("evermatter-capture-nudge.sh" in command for command in _stop_cmds(data))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="posix permissions only")
+def test_upgrade_refresh_unwires_only_the_profile_that_enables_the_plugin(tmp_path: Path, monkeypatch) -> None:
+    """An upgrade refresh that re-runs install-hook on a plugin profile wires the doubled hooks back.
+
+    The refresh finds the profile because its settings still hold our retrieve hook, so it
+    must unwire it and say so, while a profile beside it that has no plugin is refreshed.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    home.chmod(0o700)
+    settings = {}
+    for name, enabled in ((".claude", {"evermatter@evermatter": True}), (".claude-work", {})):
+        profile = home / name
+        profile.mkdir()
+        profile.chmod(0o700)
+        settings[name] = profile / "settings.json"
+        _wire_then_set(settings[name], profile / "hooks", _plugin_profile_settings(enabled))
+        settings[name].chmod(0o600)
+
+    started, run = [], subprocess.run
+    monkeypatch.setattr(hook_module.subprocess, "run", lambda argv, **kept: (started.append(argv), run(argv, **kept))[1])
+    report = hook_module.refresh_wired_profiles(sys.executable, home=home)
+    assert [argv[1] for argv in started if argv[0] == sys.executable] == ["-P"], started
+
+    by_path = {entry["settings_path"]: entry for entry in report["profiles"]}
+    carried = by_path[str(settings[".claude"])]
+    assert carried["success"] is True, carried["error"]
+    assert carried["reason"] == "plugin_carries_hooks"
+    assert carried["plugin"] == "evermatter@evermatter"
+    assert carried["removed_entries"] == _WIRED_CLAUDE_ENTRIES
+    assert _our_entries(json.loads(settings[".claude"].read_text(encoding="utf-8"))) == []
+    assert _stop_cmds(json.loads(settings[".claude"].read_text(encoding="utf-8"))) == ["bash other-stop.sh"]
+    plain = by_path[str(settings[".claude-work"])]
+    assert plain["success"] is True, plain["error"]
+    assert plain["reason"] is None and "plugin" not in plain
+    assert len(_our_entries(json.loads(settings[".claude-work"].read_text(encoding="utf-8")))) == _WIRED_CLAUDE_ENTRIES
+    assert report["success"] is True
+    # The unwired profile no longer wires the retrieve hook, so the next upgrade leaves it alone.
+    again = hook_module.refresh_wired_profiles(sys.executable, home=home)
+    assert [entry["settings_path"] for entry in again["profiles"]] == [str(settings[".claude-work"])]
+
+
+def test_check_reports_a_plugin_profile_healthy_after_the_installer_pruned_it(tmp_path: Path) -> None:
+    """After the installer leaves the hooks to the plugin, `--check` must not call the profile broken.
+
+    The check wants settings entries and deployed scripts, which the plugin profile no longer
+    has, so it would fail every hook and send the user back to the installer that just pruned
+    them. Entries still left in the settings are the one thing it should still fail, since they
+    run each hook twice.
+    """
+    hd, sp = tmp_path / "hooks", tmp_path / "settings.json"
+    _wire_then_set(sp, hd, _plugin_profile_settings({"evermatter@evermatter": True}))
+
+    doubled = hook_module.check_hooks(clients=("claude",), hook_dir=hd, settings_path=sp)
+
+    assert doubled["success"] is False
+    failed = [c for c in doubled["clients"][0]["checks"] if c["status"] == "fail"]
+    assert [c["id"] for c in failed] == ["config.plugin.duplicates"]
+    assert "run `evermatter install-hook`" in failed[0]["message"]
+
+    fresh = tmp_path / "no-scripts"
+    hook_module.install_hook(hook_dir=fresh, settings_path=sp)
+    pruned = hook_module.check_hooks(clients=("claude",), hook_dir=fresh, settings_path=sp)
+
+    assert pruned["success"] is True
+    checks = {c["id"]: c for c in pruned["clients"][0]["checks"]}
+    assert checks["config.plugin"]["status"] == "pass"
+    assert "evermatter@evermatter" in checks["config.plugin"]["message"]
+    assert not [c for c in checks.values() if c["status"] in {"fail", "unevaluated"}]
+    assert "evermatter@evermatter" in hook_module.render_check_human(pruned)

@@ -195,7 +195,7 @@ The bound SHALL count the proposed rows that fail the filter, and the scan SHALL
 For a restricted caller, whose lexical lane ranks by admitted statistics, a unit with several eligible aliases SHALL be checked before scoring, outside the bound.
 The vector lane's read of a dimension's newest members SHALL count against the same bound, and SHALL stop at the first page boundary after the bound, so its cost stays within the bound plus one page.
 A stop SHALL mark the result as partial coverage, never as a failed search method. The stop SHALL NOT keep the result out of the result cache, a cached result SHALL keep its marker, and the stop SHALL NOT count as a degradation.
-A result marked as partial coverage SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
+Each partial-coverage marker SHALL have its own notice. The marker of this stop SHALL carry the notice that the dimension filter ran on the best matches only, so more matches in it may exist.
 A keyword result, which keeps the scan's recency order, SHALL carry that notice when its scan stopped and the result that release keeps holds fewer units than the caller's limit, not counting units of superseded pages when the request prefers active ones. Release SHALL decide this on its final hits, because an active policy or a tombstoned page makes the search fetch more than the caller's limit.
 A hybrid result SHALL carry it when its lexical scan stopped and its vector lane did not rank every member, or when its vector lane ranked the newest members and that read stopped.
 A vector result SHALL carry it when its vector lane ranked the newest members and that read stopped, or when it fell back to a lexical scan that stopped.
@@ -307,3 +307,74 @@ A vector result SHALL carry it when its vector lane ranked the newest members an
 #### Scenario: A file-mode reader refuses an edge dimension under a logical operator
 - **WHEN** a served file-mode request names a dimension that has a family member under `$or` or `$not`
 - **THEN** the request is refused with `UNSUPPORTED_FILTER_FIELD`, its message says to move the predicate to the top level of the filter, and no corpus scan runs
+
+#### Scenario: Another partial-coverage marker does not bring the notice of the dimension filter
+- **WHEN** a category search without a dimension predicate is marked as partial because one statement has no vector yet
+- **THEN** `search_memory` says that some statements could only be matched by their words, and does not name the dimension filter
+
+### Requirement: Project filters use page membership
+
+The filter `page.project` and the project shortcut SHALL use the project membership rule in `governance-kernel` for direct and indexed reads.
+The existence operator SHALL test whether the page declares either field, even when the fields name no projects.
+A filter operand for `page.project` SHALL be read by the trim rule that reads the page's names, so a padded operand matches a page that names the project.
+
+#### Scenario: An indexed page declares several projects
+
+- **WHEN** a page declares `project: [alpha, beta]` and `projects: [gamma]`
+- **THEN** filtering for any of the three names finds the page in direct and indexed reads
+
+#### Scenario: A padded operand
+
+- **WHEN** a filter names `" alpha "` for `page.project` and a page declares `project: alpha`
+- **THEN** the page matches
+
+#### Scenario: An explicit empty declaration
+
+- **WHEN** a page declares `project: []`
+- **THEN** its project field exists and matches no project name
+- **AND** a page with neither field fails the same existence test
+
+### Requirement: A project filter refuses only while the membership rule is behind
+
+A project-filtered search on a store-mode vault SHALL refuse as warming only while the stored page admission generation differs from the current one.
+A parser pass alone SHALL leave it answering through the pass, with the same caveat as any other search.
+
+#### Scenario: A refresh stops between matching pages
+
+- **WHEN** a project-only search runs while the stored admission generation differs from the current one, with matching pages on both sides of the cursor
+- **THEN** the search refuses as warming and returns no partial answer
+- **AND** after the refresh the same search returns both pages
+
+#### Scenario: A parser pass runs and the membership rule is unchanged
+
+- **WHEN** a project-filtered search runs during a parser pass whose stored admission generation is current
+- **THEN** the search answers and does not refuse as warming
+
+### Requirement: A project-filtered search names the matches its filter left out
+
+A search with a non-empty query and a project filter SHALL, on its first page and outside deep search, add a sentence to its `notice` that counts the matches the same request finds by keyword among pages that declare no project, and says to search without the project filter to see them. With no such match, the notice SHALL be unchanged. A request with no query SHALL get no such sentence.
+
+#### Scenario: Session revisions declare no project
+
+- **WHEN** a keyword search for a word, limited to a project, finds two of the project's pages
+- **AND** three more pages that declare no project match the same word
+- **THEN** the notice says that 3 more matches belong to no project and to search without the project filter to see them
+
+#### Scenario: A listing without a query
+
+- **WHEN** a request with no query lists a project's pages
+- **THEN** its notice carries no such sentence
+
+### Requirement: The unfiled-match count says how sure it is
+
+The count SHALL read as exact only for a keyword-mode request whose count is under its limit, and SHALL otherwise read "At least N". A caller from whom a source is withheld, and a request whose count could not run, SHALL be told only that more matches may belong to no project, with no count.
+
+#### Scenario: The count reaches the limit
+
+- **WHEN** the pages that declare no project match at least as many times as the request's limit
+- **THEN** the notice says that at least that many more matches belong to no project
+
+#### Scenario: A restricted caller gets no count
+
+- **WHEN** a caller from whom sources are withheld runs a project-filtered search with a query
+- **THEN** the notice says only that more matches may belong to no project

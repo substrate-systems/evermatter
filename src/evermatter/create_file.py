@@ -27,12 +27,14 @@ from typing import Any
 from . import (
     access,
     indexes,
+    lifecycle_statuses,
     memory_refs,
     note_types,
     relation_review,
     semantic_contract,
     semantic_writes,
     temporal,
+    vault_skills,
 )
 from . import vault as vault_module
 from .reserved_paths import ReservedPathLeafError, inspect_generic_path
@@ -131,6 +133,9 @@ def create_file(
     except ValueError as error:
         raise CreateFileError(code="WRITE_REFUSED", reason="target is unavailable") from error
 
+    # Before the probe below, whose refusal tells what stands at the path.
+    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+        raise CreateFileError(code="READONLY_PROTECTED", reason=protected)
     kept: str | None = None
     try:
         inspect_generic_path(vault_root, rel_path)
@@ -152,12 +157,6 @@ def create_file(
             ),
         )
 
-    # Read-only protection: a subtree marked `readonly`/`excluded` in
-    # _access.yaml is a hard refusal (no override). This replaces the old
-    # hardcoded curated-tree list (now empty) — see `vault.CURATED_TREES`.
-    access_reason = access.writable_reason(vault_root, rel_path)
-    if access_reason is not None:
-        raise CreateFileError(code="READONLY_PROTECTED", reason=access_reason)
     # After the refusals no caller can override, so the rename it names never meets one; before curated's override.
     if kept is not None:
         raise CreateFileError(code="UNSAFE_PATH", reason=kept)
@@ -182,7 +181,9 @@ def create_file(
 
     existing_text: str | None = None
     existing_guard: vault_module.PathGuard | None = None
-    existing_file = abs_path.exists()
+    # The store answers for its own pages: a saved page is taken before its file is written, and a file that no
+    # page owns takes no path. The projector keeps the bytes of such a file for a review.
+    existing_file = store_read.page_exists(vault_root, rel_path)
     if not existing_file:
         from . import prior_claims
 
@@ -204,7 +205,7 @@ def create_file(
                     f"`append_to_file` for surgical changes."
                 ),
             )
-        if not abs_path.is_file():
+        if not store_read.holds_file(vault_root, rel_path):
             raise CreateFileError(
                 code="NOT_A_FILE",
                 reason=f"{rel_path} exists but is not a regular file",
@@ -308,6 +309,18 @@ def create_file(
             _field, reason = excluded
             raise CreateFileError(code=EXCLUDED_FIELD_CODE, reason=reason)
 
+    if is_markdown and vault_skills.is_skill_file(rel_path):
+        stored_frontmatter = vault_module.parse_frontmatter(existing_text)[0] if existing_text is not None else None
+        written_frontmatter = vault_module.parse_frontmatter(full_text)[0]
+        refusal = vault_skills.policy_refusal(written_frontmatter, stored_frontmatter)
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_KEYS", reason=refusal)
+        refusal = vault_skills.status_refusal(
+            lifecycle_statuses.Basis(vault_root), rel_path, written_frontmatter, stored_frontmatter
+        )
+        if refusal is not None:
+            raise CreateFileError(code="INVALID_SKILL_STATUS", reason=refusal)
+
     if existing_file and overwrite and is_markdown and existing_text is not None:
         _guard_tier2_stable_identity(existing_text, full_text, note_types.Basis(vault_root))
 
@@ -324,8 +337,12 @@ def create_file(
             .resolve(semantic_contract.normalized_compiled_type(fm.get("type")))
             .require()
         )
-        # A pack tracks a created skill through moves even when the skill has no compiled note type.
-        if _assign_identity or (definition is not None and note_types.compiled(definition)):
+        # A pack tracks a created skill through moves even when the skill has no compiled note type. Any skill page
+        # and any Markdown in a skill's folder carries an id too, so its history records each change for a revert.
+        skill_page = vault_skills.tracked_page(vault_root, rel_path, fm)
+        if skill_page:
+            full_text = vault_skills.with_frontmatter(full_text)
+        if _assign_identity or skill_page or (definition is not None and note_types.compiled(definition)):
             try:
                 full_text, identity = memory_refs.add_id_to_markdown(
                     full_text, identity or _assign_identity or memory_refs.new_id()
@@ -393,9 +410,7 @@ def create_file(
         except semantic_writes.SemanticWriteError as error:
             raise CreateFileError(error.code, error.reason) from error
         if draft_hash is not None and preflight.draft_hash != draft_hash:
-            raise CreateFileError(
-                "DRAFT_HASH_MISMATCH", "draft requires fresh validation"
-            )
+            raise CreateFileError("DRAFT_HASH_MISMATCH", relation_review.STALE_DRAFT_REASON)
         if validate_only:
             return preflight
         auxiliary: list[PlannedWrite] = []
@@ -497,7 +512,7 @@ def create_file(
             operation="file_create_commit",
             holder_kind="command",
         ):
-            if not existing_file and not overwrite and abs_path.exists():
+            if not existing_file and not overwrite and store_read.page_exists(vault_root, rel_path):
                 # Re-check under the boundary: a concurrent create landed
                 # after the pre-boundary existence check.
                 raise CreateFileError(

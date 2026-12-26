@@ -113,6 +113,11 @@ class FillRowOperation(_GuardedSemanticEditOperation):
     overwrite: bool = False
 
 
+class RevertOperation(_GuardedSemanticEditOperation):
+    kind: Literal["revert"]
+    revision: str = Field(description="A revision's `version` from a read with part history; the page as it stood before that change is restored.")
+
+
 EditOperation = Annotated[
     ReplaceBodyOperation
     | ReplaceTagsOperation
@@ -120,13 +125,14 @@ EditOperation = Annotated[
     | BatchReplaceOperation
     | EditSectionOperation
     | PatchFrontmatterOperation
-    | FillRowOperation,
+    | FillRowOperation
+    | RevertOperation,
     Field(discriminator="kind"),
 ]
 
 EDIT_OPERATION_ADAPTER = TypeAdapter(EditOperation)
 #: Each operation model by its `kind`, read from the discriminated union itself.
-_OPERATION_MODELS: dict[object, type[BaseModel]] = {
+OPERATION_MODELS: dict[object, type[BaseModel]] = {
     get_args(model.model_fields["kind"].annotation)[0]: model
     for model in get_args(get_args(EditOperation)[0])
 }
@@ -153,6 +159,7 @@ LEGACY_EDIT_FIELDS = frozenset(
         "relation_disposition",
         "relation_review_hash",
         "relation_review_reason",
+        "revision",
     }
 )
 
@@ -212,7 +219,7 @@ def _required_field_rule(location: tuple[object, ...], item: dict[str, Any]) -> 
     # Only a top-level field of an operation: a deeper error belongs to its own location.
     if len(location) != 2 or not (item.get("type") == "missing" or item.get("input") is None):
         return None
-    model = _OPERATION_MODELS.get(location[0])
+    model = OPERATION_MODELS.get(location[0])
     field = model.model_fields.get(str(location[1])) if model is not None else None
     if field is None or not field.is_required():
         return None
@@ -259,18 +266,22 @@ def _legacy_operation(legacy: dict[str, Any]) -> dict[str, Any]:
         or ("new_string" in legacy and not section_selected)
     ):
         modes.append("replace_string")
+    if "revision" in legacy:
+        modes.append("revert")
     if not modes and "tags" in legacy:
         modes.append("replace_tags")
 
     if len(modes) > 1:
         raise ValueError(
             "INVALID_EDIT: ambiguous legacy edit modes: " + ", ".join(modes)
+            + "; the fields sent select more than one: " + ", ".join(f"`{name}`" for name in sorted(legacy))
+            + ". Send the fields of one mode"
         )
     if not modes:
         raise ValueError(
             "INVALID_EDIT: legacy flat edit must select exactly one mode; use nested "
             "`operation` with kind replace_body, replace_tags, replace_string, "
-            "batch_replace, edit_section, patch_frontmatter, or fill_row"
+            "batch_replace, edit_section, patch_frontmatter, fill_row, or revert"
         )
 
     operation = {"kind": modes[0], **legacy}
@@ -297,7 +308,9 @@ def _resolve_edit_operation(
     unknown = set(raw) - _TOP_LEVEL_EDIT_FIELDS - LEGACY_EDIT_FIELDS
     if unknown:
         raise ValueError(
-            "INVALID_EDIT: unknown top-level field(s): " + ", ".join(sorted(unknown))
+            "INVALID_EDIT: unknown top-level field(s): " + ", ".join(f"`{name}`" for name in sorted(unknown))
+            + "; this call takes " + ", ".join(f"`{name}`" for name in sorted(_TOP_LEVEL_EDIT_FIELDS))
+            + " and, inside `operation`, the fields of its `kind`"
         )
 
     # Taken out before the mode analysis below: a shared modifier selects no mode,

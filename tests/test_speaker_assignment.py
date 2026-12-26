@@ -68,3 +68,21 @@ def test_voices_past_the_twenty_sixth_continue_the_letters_in_one_closed_shape()
     labels = [item["speaker"] for item in merged]
     assert labels[24:] == ["Speaker Y", "Speaker Z", "Speaker AA", "Speaker AB"]
     assert len(set(labels)) == 28
+
+
+def test_words_outside_every_turn_carry_no_voice_label():
+    # Such words were labelled `Speaker A`, the label of the first anonymous voice, so the page put
+    # them in that voice's mouth; here that voice is the second one heard, after a named voice.
+    segments = [
+        SimpleNamespace(text="hello", start=0.0, end=1.0),
+        SimpleNamespace(text="between turns", start=1.2, end=2.5),
+        SimpleNamespace(text="goodbye", start=3.0, end=4.0),
+    ]
+    turns = [Turn(0.0, 1.0, "SPEAKER_00"), Turn(3.0, 4.0, "SPEAKER_01")]
+
+    text, merged = label_transcript(segments, turns, resolved_labels={"SPEAKER_00": "Alex"})
+
+    assert text.splitlines() == ["[Alex]: hello", "between turns", "[Speaker A]: goodbye"]
+    assert [turn["speaker"] for turn in merged] == ["Alex", "Speaker A"]
+    timed, _ = label_transcript(segments, turns, resolved_labels={"SPEAKER_00": "Alex"}, timed=True)
+    assert timed.splitlines()[1] == "[0:01] between turns"

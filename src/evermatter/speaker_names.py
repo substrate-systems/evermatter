@@ -201,7 +201,7 @@ def with_names(
 ) -> str | None:
     """The `speaker_verification` after naming: `human-verified` only when a person named every label."""
     labels = list(text_labels)
-    given = {entry["name"] for entry in entries if entry.get("basis") == BASIS_PERSON}
+    given = {entry.get("name") for entry in entries if entry.get("basis") == BASIS_PERSON}
     if labels and all(label in given for label in labels):
         return "human-verified"
     return current
@@ -210,13 +210,18 @@ def with_names(
 def rename_entries(
     entries: Iterable[Mapping[str, str]], renames: Mapping[str, str]
 ) -> list[dict[str, str]]:
-    """`speaker_names` after a person renamed labels: each name keeps the label it first replaced."""
+    """`speaker_names` after a person renamed labels: each name keeps the label it first replaced.
+
+    Each rename is looked up among the names as they stood before the call, so a swap keeps both.
+    """
     result = [dict(entry) for entry in entries]
+    named: dict[str, dict[str, str]] = {}
+    for entry in result:
+        named.setdefault(entry.get("name", ""), entry)  # an entry edited by hand can lack its name
     for current, new in renames.items():
-        for entry in result:
-            if entry["name"] == current:
-                entry["name"], entry["basis"] = new, BASIS_PERSON
-                break
-        else:
+        entry = named.get(current)
+        if entry is None:
             result.append({"name": new, "label": current, "basis": BASIS_PERSON})
+        else:
+            entry["name"], entry["basis"] = new, BASIS_PERSON
     return result

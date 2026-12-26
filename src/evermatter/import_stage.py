@@ -11,11 +11,12 @@ import dataclasses
 import json
 import os
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
 
-from . import private_state, state_migration, state_paths, vault
+from . import access, private_state, state_migration, state_paths, vault
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
@@ -494,6 +495,26 @@ def staged_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
             except OSError:
                 continue
     return found
+
+
+def caller_view(vault_root: Path) -> Callable[[str], bool] | None:
+    """The files that an import may show to this caller and copy for them, or None when all are.
+
+    An import copies what it takes into a page that its caller can read, so a file that a rule or `_access.yaml` hides
+    from the caller counts as absent in each of its steps.
+    """
+    from .governance import egress
+
+    keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    return access.outside_excluded(vault_root, keep)
+
+
+def seen_files(vault_root: Path, import_id: str) -> list[tuple[str, int]]:
+    """`staged_files` in this caller's view: what an import reads, derives and counts comes from this list."""
+    found, sees = staged_files(vault_root, import_id), caller_view(vault_root)
+    if sees is None:
+        return found
+    return [(path, size) for path, size in found if sees(f"{STAGE_DIR}/{import_id}/{path}")]
 
 
 def residual_member(path: str, size: int, code: str) -> dict:

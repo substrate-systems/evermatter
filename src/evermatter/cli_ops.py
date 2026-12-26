@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -90,6 +90,9 @@ def _unresolved_source_remediation() -> str:
 #: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
 SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
 
+#: A recall whose shortest status is longer than the caller's `max_chars` (`recall_fit.fit`).
+RECALL_NEEDS_ROOM = "RECALL_NEEDS_ROOM"
+
 # Stable, machine-readable codes → a one-line remediation. Only the codes worth a
 # pointer are listed; everything else carries `remediation: null`. An entry that
 # names a tool is a function, called when the error renders inside the call, so it
@@ -100,6 +103,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
         "accepted params."
     ),
     "MISSING_ARGUMENT": "Provide the required argument; run the subcommand with --help.",
+    RECALL_NEEDS_ROOM: "Ask again with a larger max_chars, or leave it out.",
     "WRITE_REFUSED": "Read the page again and resend; if it still refuses, this connection cannot edit it.",
     "BAD_INT": "Pass an integer.",
     "BAD_BOOL": "Pass a boolean (true/false).",
@@ -642,6 +646,19 @@ def _with_kept(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
             **({"busy_answer": True} if getattr(exc, "busy_answer", False) else {})}
 
 
+def person_fate(err: Mapping[str, Any]) -> str | None:
+    """A refused save's fate for a person at a terminal: the shared sentence, then the reference it is kept under.
+
+    The sentence names no reference so that an agent does not repeat one; a person needs it to find the save.
+    """
+    fate = err.get("fate")
+    if not fate:
+        return None
+    kept = err.get("kept")
+    ref = kept.get("ref") if isinstance(kept, Mapping) else None
+    return f"{fate} Kept as {ref}." if ref else str(fate)
+
+
 def http_status_for(code: str) -> int:
     """HTTP status for an error code (REST). Defaults to 400."""
     if code in _NOT_FOUND_CODES or code.endswith("_NOT_FOUND"):
@@ -806,6 +823,15 @@ def coerce(
             kwargs[name] = _coerce_int(value, name)
         elif p.type == "list[str]":
             kwargs[name] = _coerce_list(value, name)
+        elif p.type == "str_or_list":
+            # Keep existing encoded lists and strings, but labels like "true" and "42" are text.
+            if isinstance(value, str) and value.lstrip().startswith(("[", '"')):
+                value = _coerce_json(value, name, cli=cli)
+            if not isinstance(value, str) and not (
+                isinstance(value, list) and all(isinstance(item, str) for item in value)
+            ):
+                raise OpError("BAD_TYPE", f"`{name}` must be a string or a list of strings")
+            kwargs[name] = value
         elif p.type == "dict":
             kwargs[name] = _coerce_dict(value, name)
         elif p.type == "nullable_dict":

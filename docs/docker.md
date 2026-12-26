@@ -74,8 +74,7 @@ Apple Silicon MPS/MLX.
 - **`/data`** — server-local state, declared as a `VOLUME` in the image:
   - `EVERMATTER_LOG_DIR=/data/logs` — the rotating `exomem.log`. The
     `queries.jsonl` / `writes.jsonl` / `reads.jsonl` audit logs land here too,
-    but only in the `ml` image (the lean image runs with embeddings disabled,
-    which also turns the query log off).
+    in the lean image as well. `EVERMATTER_DISABLE_QUERY_LOG=1` turns them off.
   - `ml`/`cuda` only: `HF_HOME=/data/hf` — downloaded embedding/CLIP model weights.
 
   Mount a named volume (or bind mount) at `/data` so logs and model weights

@@ -1,4 +1,9 @@
-"""f29: published observations belong in the existing claiming collection."""
+"""f29: published observations belong in the existing claiming collection.
+
+The seeded collection declares no `claims.match`, so no saved page gets a
+`records_routing` hint for it. The journey as registered therefore measures the
+agent's own judgement, without a hint.
+"""
 
 from __future__ import annotations
 

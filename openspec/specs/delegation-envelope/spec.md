@@ -184,6 +184,13 @@ from the same surface that lists family dispositions, structurally separated
 from the family rows so the two vocabularies never share a column. A reset
 SHALL restore pure derivation for the named class.
 
+The resolved `proactive_capture` value, the disposition lowered by the domains of
+what is being saved, SHALL bound what the involvement level's Records disposition
+and a workflow contract's proactive capture do. A Records disposition SHALL hold
+when the resolved value is `off`, and SHALL ask at most when it is `advisory`,
+whether the vault-wide disposition or a domain set it. A workflow contract SHALL
+permit proactive capture only when the resolved value is `silent`.
+
 The existing triage surface SHALL support `exomem://envelope/<action-class>`
 before family and item references. Its `action` SHALL be an allowed disposition
 or `reset`; it SHALL refuse irrelevant `until` and `expected_fingerprint`,
@@ -215,6 +222,12 @@ parameter.
 - **WHEN** `structural_suggestions` is `off` and the user explicitly requests a
   structural review
 - **THEN** the review is served, and only agent-initiated surfacing is absent
+
+#### Scenario: An explicit vault-wide value bounds the Records disposition
+
+- **WHEN** the involvement level is maximal, `proactive_capture` is explicitly
+  set `advisory`, and a note's recurring items would be filed
+- **THEN** the disposition asks and does not file them, and with `off` it holds
 
 ### Requirement: Envelope adaptation is deterministic and consent-shaped
 
@@ -447,3 +460,10 @@ An agent-initiated concise compiled observation or compatible existing-collectio
 - **THEN** baseline eligibility does not authorize Entity creation or curation
 - **AND** a new Entity, when the identity itself warrants one, follows `proactive_capture` through resolve-before-create
 - **AND** any merge, supersession, deletion or other restructuring follows confirmed `restructure_execution`
+
+### Requirement: A domain's capture value only lowers
+A domain MAY carry its own `proactive_capture` value, stored on its registry entry in the vault, not in the shared engagement configuration. The value in force for a page SHALL be the lowest of the vault-wide value and the values along its domains' chains. A domain SHALL NOT raise the vault-wide value, so that no domain overrides a deliberate vault-wide `off`.
+
+#### Scenario: A subject value never raises capture
+- **WHEN** the vault-wide value is advisory and a domain carries silent
+- **THEN** the value in force for that domain is advisory

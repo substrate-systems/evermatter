@@ -48,6 +48,9 @@ class AsrFacts:
     voting_windows: int | None = None
     #: The decoding path the backend ran; None when the backend does not say.
     decoding: str | None = None
+    #: How many stretches of detected speech carry a mark in the transcript because no sure text came of them;
+    #: None when the engine did not measure it.
+    unread_stretches: int | None = None
     #: Seconds of audio that held speech, after the engine removed silence.
     speech_seconds: float | None = None
     duration_seconds: float | None = None
@@ -95,9 +98,10 @@ class AsrFacts:
             )
         ):
             raise ValueError("ASR fact 'languages' must map each language code to seconds")
-        votes = value.get("voting_windows")
-        if votes is not None and (isinstance(votes, bool) or not isinstance(votes, int) or votes < 0):
-            raise ValueError("ASR fact 'voting_windows' must be a count")
+        for key in ("voting_windows", "unread_stretches"):
+            count = value.get(key)
+            if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
+                raise ValueError(f"ASR fact {key!r} must be a count")
         rule = value.get("language_rule")
         if rule is not None and not set(rule.split(",")) <= set(language_runs.RULES):
             raise ValueError("ASR fact 'language_rule' is not a known rule")

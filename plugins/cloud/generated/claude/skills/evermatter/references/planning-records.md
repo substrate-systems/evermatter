@@ -39,7 +39,17 @@ Raw Records items do not appear in search.
    declared fields.
 4. For recall, return the matching rows. For an authorized correction, call
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
-   returned into `record`.
+   returned into `record`; a record key or a label is not a row id.
+
+For a store collection, these rows carry `changed`, when the row last changed: each row under a reply's `rows`, a
+`latest` row, an exact-title match, and each row that recall shows under `records` or `subject_records`. A SQL result,
+a timeline and a related row show no age. A title match and a `subject_records` row carry no row id. To correct a row
+that shows no id, or to see an age it lacks, query it by the key in its `record_ref` or `ref`:
+`filters=[{"column": "record_id", "op": "eq", "value": <key>}]`. `changed_basis: "at_or_before"` marks an imported
+row whose time is only an upper bound. For a collection kept in files and for a derived collection, the reply's `row_ages` says once
+that ages are unknown. `date_passed` lists each date field whose value passed since the row last changed. It is a
+fact about the row, not an outcome: say the date passed and was not confirmed since, never that something renewed or
+ended. No write is needed to clear it; revise the row only when a newer note or the person shows what happened.
 
 A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
 `more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
@@ -48,21 +58,31 @@ one reply arrives as a `fragment` with an empty `rows`: join the `text` of the f
 the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
 queries keep their own reply formats and bounds.
 
-**A question that spans collections or computes.** For a join, a computed value, a window or a set operation,
-send one read-only SQL statement with no collection:
-`query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can read is a table
-named by its title and by `ref:<collection id>`. `{"version": 1, "describe": {}}` in place of `sql` lists the
-tables and the rules, and
-`inspect_memory(operation="schema.inspect", arguments={"subject": "query-engine", "name": "sql"})` holds the
-whole contract. Keep the JSON grammar for paged listing, saved views and telling a null from a missing field:
-SQL reads both as NULL. Supported personal Linux installs enable SQL by default. Cloud and Hosted require
-an explicit opt-in. The machine's owner can disable SQL with `{"collections": {"sql_queries": false}}`.
-If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar and explain any part it cannot answer.
-On platforms without verified memory and file size limits, including Windows and macOS, one SQL statement can
-exhaust the service's memory.
-A result holds only the rows you may read, and it cannot show whether others exist. Never tell the user that nothing
-was withheld, and never offer a readable row as the one they asked about. When they ask for an entry that does not
-appear, say that it is not available to you.
+**A question that spans collections or computes.** Follow a declared link first: a field that declares `references`
+names a row of another collection. `query_records(collection=..., options={"query": {"version": 1, "select":
+["title", "run.run_key"], "related": ["run"], "where": {"field": "run.run_key", "op": "eq", "value": "r-1"}}})`
+filters through it and brings the linked row along; a plain `filters` entry does not follow a link. Use SQL for what
+links cannot answer: no declared link, a computed value, a window or a set operation. Send one read-only statement
+with no collection: `query_records(options={"query": {"version": 1, "sql": "SELECT ..."}})`. Each collection you can
+read is a table named by its title and by `ref:<collection id>`; `{"version": 1, "describe": {}}` in place of `sql`
+lists them and the rules. Keep the JSON grammar for paged listing, saved views and telling a null from a missing
+field: SQL reads both as NULL. SQL is on for supported personal Linux installs and opt-in elsewhere
+(`collections.sql_queries`). If SQL returns `QUERY_UNAVAILABLE`, use the JSON grammar
+and explain what it cannot answer. On Windows and macOS one statement can exhaust the service's memory. A result
+holds only the rows you may read and cannot show whether others exist: never tell the user that nothing was withheld
+or offer a readable row as the one they asked about, and when an entry they ask for does not appear, say it is not
+available to you.
+
+**A calculation that is asked for again.** Where SQL is on, save it once as a view on the collection it is about:
+`manage_memory(operation="records.save_view", arguments={"collection": ..., "name": "cost_per_kg", "sql": "SELECT
+... FROM \"ref:<collection id>\"", "description": ...})`, naming every table by its `ref:` alias. Later, read it
+with `query_records(collection=..., options={"view": "cost_per_kg"})`, or as the table `"cost_per_kg@<title>"` in
+another statement, rather than computing it again: every session then reads the same formula over the current rows.
+When recall serves a collection's rows, it lists each saved view with the call that runs it, and the unit of each
+value: run that call for the figure, and read each value in its unit.
+A view you save unasked carries `"automatic": true`. Under `silent` it is saved; otherwise it is refused with the
+view to propose, and after the user confirms you send the save without `automatic`. Where SQL is off, a save is
+refused with `QUERY_UNAVAILABLE`: answer the calculation with the JSON grammar each time instead.
 
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
@@ -85,18 +105,20 @@ The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-u
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
-`edit_plan_item` takes `status` for a status move, or `changes` and `body` for a field edit, never both and never
-neither. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
+`edit_plan_item` takes `status` for a status move, and `changes` and `body` for other fields, in one call when both
+move. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
 completed outcome is `edit_plan_item(collection=..., plan_item=..., status="completed", why=...)`. A candidate
 becomes planned only with considering or committed intent and a non-inbox horizon. Set `status`, `commitment` and
-`horizon` together in one `changes` call, for example
+`horizon` together in one call, for example
 `changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Completion requires
-committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. Inspect the
+committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. An inbox item
+with no parent that the person reports done takes one call:
+`status="completed", changes={"commitment": "committed", "horizon": "week", "lifecycle": "archived"}`. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
 **Dates the agenda reads.** `recall_context` carries the owner's agenda: what is dated today, what is waiting on
-someone, what is overdue, and what comes in the next seven days. A vault that keeps its plans and records in files
+someone, what is overdue, what comes in the next seven days, and up to three agreed follow-ups with no date. A vault that keeps its plans and records in files
 has no agenda: read them with `query_plan_items` and `query_records`. The agenda reads three kinds of date field:
 
 - A plan's `window_start` and `window_end` (a single day sets both) and its deadline. A deadline goes in the plan's
@@ -111,12 +133,46 @@ has no agenda: read them with `query_plan_items` and `query_records`. The agenda
   a plan item in `waiting`, and it shows whatever its date.
 
 **Who follows up a row.** A plan or Records collection may declare `follow_up` in its manifest, beside `dated`.
-`owner` names the `string` or `enum` field that says who acts on a row; it is required. `deferred_until` names a
+`owner` names the `string` or `enum` field that says who acts on a row. `deferred_until` names a
 `date` or `datetime` field that says until when the row is put off. `deferral_note` names a `string` field that
 says why, and needs `deferred_until`. For example: `follow_up: {owner: assignee, deferred_until: snooze_until}`.
 A derived collection declares none, and no collection type supplies one. Add it with `plans.revise` or
 `records.revise`; the revise rewrites no row. A create or revise that names a missing field, a `link` field or a
 field of the wrong type is refused, naming what to change.
+
+**Agreed follow-ups.** The agenda part `agreed_undated` holds the owner's agreed plan items that have no date from
+today on and are not put off. A plan says whose items are the owner's with two `follow_up` keys:
+
+- `vault_owner` lists the owner values that name the vault owner, for example
+  `follow_up: {owner: assignee, vault_owner: [me]}`. Each value is a choice of the owner field.
+- `vault_owner_default: true` counts an item with no owner value as the owner's. It needs no `owner` field.
+- `vault_owner: []` says that the plan holds none of the owner's follow-ups. It needs no `owner` field either.
+
+A plan that declares none of these keys lists no follow-ups: the agenda counts its agreed items under
+`gaps.owner_not_declared`, and the part's `declare` line asks you to settle it. Ask the person once, never in a
+crisis turn or an autonomous or agent-only session, which of those plans hold their own items and which owner values
+mean them. Then revise each plan's `follow_up`: `vault_owner` for those values, `vault_owner_default: true` for items
+with no owner value, or `vault_owner: []` for a plan that holds none of theirs. Never decide it for them. Records collections take neither key. Keep a follow-up in a plan item, not in a Records
+row. When you save an agreed item in a plan that has an owner field, set the owner value, so that the plan's list
+or default can place the item. An owner value matches the plan's list exactly, so "Me" is not "me": prefer an
+`enum` owner field, and write the value as the list spells it.
+
+Raise the served follow-ups once in a conversation with the person, whatever the first topic is. Never raise them in
+a crisis turn, or in an autonomous or agent-only session. When the person says "not now" and names no date or period, stop the
+reminders for that conversation and write nothing. When the person asks you to stop the reminders, ask whether the
+item is done, dropped, or put off to a date or period. When they name neither, or it is unclear which they chose, write nothing,
+not even a far-off placeholder date, and say that the item may come up in a later conversation. Record what the
+person decides:
+
+- Done or dropped: set a status of the `done` or `dropped` class (shipped: `completed` or `cancelled`).
+- Put off to a date or a period: write the date, or the period's first day, to the plan's `deferred_until` field, and
+  the person's words to its `deferral_note` field when the plan declares one. "Next month" is the first of that month.
+- Put off, in a plan with no `deferred_until`: write the plan's start field alone. That is `dated.starts` when the
+  plan declares it, else `window_start` when the plan declares no `dated.ends`. Set no end, even for a single day:
+  with an end, the item would sit in `ended_open` after that day.
+- No start field, or the product refuses the write: tell the person, and write nothing.
+
+Never invent a date. A date or period comes from the person.
 
 Update the item or row in the turn where the person says they did, dropped or moved it. When the agenda lists
 overdue or ended items, ask once per conversation whether they happened. The date prompts the question and the
@@ -133,6 +189,9 @@ guards, and never replay an obsolete intent blindly.
 - Write plans: `manage_memory` with `plans.create`, `plans.revise` or `plans.rebaseline`.
 - Write Records: `records.create`, `records.revise`, `records.rebaseline`, `records.retract`, `records.discard`,
   `records.bulk_upsert` and `records.import`.
+- Connected sources: `records.refresh_source` saves a source's new items into its collection, and
+  `records.deliver_list` hands a list to a destination and returns its link. `read_instructions(topic=<operation>)` names
+  the providers this service offers.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
@@ -156,8 +215,14 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
-**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
-tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+**A saved file that holds tables.** When a save reply lists `tables`, the capture setting in force
+says which tables to keep. Apply only its own line:
+
+- Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person said not to file or enter anything from the file; a request to keep or save the file is not that.
+- Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and send the calls after they confirm. Leave lookup lists and settings alone.
+- Capture is off: keep a table as Records only when the person asks.
+
+Capture scopes outrank this for a table in a subject the owner lowered: follow them there. To keep one, send the table's `preview`, then the
 calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
 rows.
 
@@ -213,7 +278,7 @@ graph sidecars, schema blocks or supersession internals, unless that detail chan
 |---|---|---|
 | `ask` | "what do I know," "find what I concluded," "show the context" | Reuse turn context; `search_memory` for gaps, then `read_page` or `search_memory(deep=true)` as needed ([recall](recall.md)) |
 | `create_note` | "remember this," "save this conclusion," "write this decision" | `create_note`; use `supersede_note` when it supersedes old knowledge |
-| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments), and `upload={path}` on either save for a file on disk when the client has no file handles |
+| `capture` | "save this article/source/transcript," "keep this receipt/record/proof" | Pick the lane first, then the transport. Raw material -> `save_source` (`content` for text, `files` for attachments). Proof-bearing -> `save_evidence` (`text` with `name` for text, `files` for attachments). A file with no handle: [the upload-block reference](upload-block.md) |
 | `plan` | "save this feature idea," "file this bug for later," "what matters this week" | `query_plan_items` or `add_plan_item` for intended future state in a configured Planning collection |
 | `record` | "a dated measurement," "a completed session," "a transaction," "the current mileage" | `query_records` or `add_record` for observed state in a configured Record collection |
 | `review` | "review stale knowledge," "what needs attention," "what sources are unprocessed" | `list_review_items` and `decide_review_item`; explicit dismiss, snooze or reopen through `decide_review_item` |
@@ -244,14 +309,17 @@ gets no collection. Narrative and synthesis stay in Notes.
 5. Backfill the items the conversation already established, each with its date and who said what.
 6. Report the collection and the rows in your reply.
 
-A minimal collection is a Records collection with a declared natural key, a short list of fields, and no saved
-views, references or rollups. You author no schema for it:
+A minimal collection is a Records collection with a declared natural key, a short list of fields, references only
+to collections that already exist, and no saved views or rollups. You author no schema for it:
 
 - `silent`: call `add_record` with the collection's title in `collection`, the first row in `item` and
   `new_collection={"natural_key": [<the item fields that identify a row>]}`. The server makes one field per key of
   `item`, typed from its value (a string, number, boolean or ISO date), creates the collection and adds the row.
   Report both in the same reply. Give every field a plain value: a null, list or object cannot be typed from one
-  row.
+  row. Write a measurement as `{"value": 3.92, "unit": "kg"}`: its field becomes a number in that unit, and
+  `{"value": null, "unit": "g"}` declares a measurement that is still to come. When a row belongs to a row of an
+  existing collection (a batch of a recipe run), add `"references": {<field>: <that collection's title>}` to
+  `new_collection`, and give the parent row's key as the field's value.
 - `advisory`: propose the named collection in the user's own terms. After one inline confirmation, create it with
   `manage_memory(operation="records.create", arguments={...})` (no `automatic`), then call `add_record`.
 - `off`: initiate nothing. A creation the user asks for is served as before.
@@ -270,11 +338,15 @@ created.
 A collection is never complete at its first row. When a later fact has no field (an outside claim that arrives on a
 later turn, a date, a measurement), add the field in the same call: `add_record` or `edit_record` with
 `options={"new_fields": [<the fields of item or changes that the collection does not declare>]}`. Under `silent`,
-the server adds each field, typed from its value, and writes the row, and the reply names the fields it added.
+the server adds each field, typed from its value, and writes the row, and the reply names the fields it added. A
+measurement `{value, unit}` types a number field in that unit, and `options.references` maps an added field to an
+existing collection it links to. A later value in another unit of the same quantity is converted to the field's
+unit, and the reply's `conversions` says so; a unit of another quantity is refused.
 Never put the fact into another field, such as a status: that mixes who said what. Under `advisory`, or when an
-automatic collection would pass 12 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
+automatic collection would pass 24 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
-candidate. A write that names an undeclared field without `new_fields` is refused with the same next step.
+candidate. At the field bound, also save the rest of the row now and tell the user each field that was not added
+and its value, so a correction never disappears. A write that names an undeclared field without `new_fields` is refused with the same next step.
 
 Keep who said what in separate fields: the user's own feedback, your proposals, and findings from outside sources.
 When the user has not resolved whether two names are the same item, keep two rows and record the ambiguity. Never
@@ -287,16 +359,17 @@ reference. Fix the named field and resume with `add_record(..., held=<reference>
 loop, and do not preserve diagnostic breadcrumbs as Evidence. A resumed call's `item` or `changes` override the held
 values, and a null removes a field. Pass `hold=false` to refuse instead of holding.
 
-A committed Note or Evidence write may return `records_routing` when its authored terms have one clear existing
-Records home. Read the observation before you append under the active capture disposition, and resume a returned
+A committed Note or Evidence write may return `records_routing` when the page fits what one Records collection
+declares. Read the observation before you append under the active capture disposition, and resume a returned
 held candidate when needed. The advisory never writes a record by itself. A strong `collection_candidate` is
 likewise a proposal. Under `silent` capture, create it with `add_record` and `new_collection`. When a bound
 refuses, or under `advisory` capture, ask one question in the user's domain language and create only after that
 inline confirmation. Backfill only exactly dated evidence units, citing each unit or artifact in `sources`. Prose
 notes stay where they are.
 
-A Records collection says what belongs in it through its manifest's `claims` block: `tags` and `terms` name its
-vocabulary, and an optional `match` block declares membership outright from a page's frontmatter:
+A Records collection says what belongs in it through its manifest's `claims` block. `match` declares which saved
+pages belong, by their frontmatter. `tags` and `terms` name the collection's vocabulary, which helps a turn find it.
+On a saved page, shared words alone never suggest a collection.
 
 ```yaml
 claims:
@@ -307,21 +380,27 @@ claims:
     project: [example-product]
 ```
 
-Every key under `match` must hold on the page (`type`, `category`, `project` or `tags`; `category` also reads the
-page's unit categories), and any value listed under a key may match. A page that satisfies every predicate routes
-to the collection as strong, even when its words share nothing with the claims. A page silent about a key can still
-route by shared words. A page whose `type` or `project` contradicts the declaration (another project, say) never
-routes there. Other `tags` or `category` values, or an Evidence page's `type: source`, do not count against it.
-When several collections' predicates all hold, the one holding the most predicates wins, then the one sharing more
-words. A full tie stays silent. Words come from the title and tags only, compared in a folded form, so
-`failure`/`failures` and `regression`/`regressions` meet, and function words such as "not" or "after" never count
-as shared vocabulary.
+When pages will feed a collection, declare `match` with the `type`, `category`, `project` or page `tags` that those
+pages carry. One distinctive tag is often enough. `tags` reads only the page's own tags, not the tags of its units.
+When only units carry the topic, declare a page tag, the project or a unit category: `category` also reads the
+page's unit categories.
 
-A declaration also decides when only part of it holds. When no collection's whole `match` holds, a collection the
-page does not contradict is still preferred by how many of its declared predicates the page holds (a page silent
-about `project` can hold `type`), and shared words only rank the collections that tie on that count. A partly held
-declaration never makes a route `strong` by itself, and the collection still needs the shared words that any word
-route needs.
+Every key under `match` must hold on the page, and any value listed under a key may match. Such a route is `strong`
+and lists its `matched_predicates`. When several collections' whole `match` holds, the one holding the most keys
+wins, then the one sharing more claim words. A full tie stays silent.
+
+A page that lost a field can still reach its collection as `moderate`. It holds at least one declared key, states no
+value for any other declared key, and shares two words with the manifest's `tags` and `terms`. A page that states
+another project, category, type or tag does not belong. An Evidence page's `type: source` counts as no type, unless
+the declaration lists `source`. Words come from the title, the tags and an artifact's description, compared in a
+folded form, so `failure`/`failures` and `regression`/`regressions` meet. Function words such as "not" or "after"
+never count.
+
+An automatic create refuses `claims`, because a declaration is the owner's choice. After one, when pages feed the
+collection, propose its `match` to the owner, and write it with `records.revise` after they confirm it once. Do the
+same for any collection that pages feed and that declares none. Until then `records.inspect` reads its coverage as
+`unknown` with the reason `no_declaration` and null counts: no page is compared with it, so never call it complete.
+The reason `incomplete` means that the next recompute ends it, and needs no action.
 
 A collection may also name how to capture into it:
 
@@ -364,24 +443,27 @@ time, or a collection is still indexing: say so the same way.
 A turn that reaches a Records collection also carries a `records` block. Each entry names the `collection`, how the
 turn `reached_by` it, and a `summary` sentence to repeat as it stands: how many rows, of how many, in what order, read
 at what time, and the call that reads them again. A `ready` or `partial` entry holds the newest rows, newest first,
-with their key, plain values and, for a collection ordered by last change, when each row changed. A `partial` entry
-has no total: say so. A row shows the fields the caller may read, not its links, and a count of rows or fields left
-out. Treat the rows as true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
+with their key, plain values and `changed`, when the row last changed. A row carries its `id` only when the owner
+reads it on a connection that no connector limits; to edit another row, take its `id` from `query_records` first. A
+dataset row has no `id` anywhere: it cannot be edited. A `partial` entry has no total: say so. When rows were cut,
+`next_action` names the `query_records` call that returns them: run it before you answer about the whole collection.
+A row shows the fields the caller may read, not its links, and a count of rows or fields left out. Treat the rows as
+true as of the read time. An entry with state `header`, `unavailable`, `omitted` or `no_room`
 holds no rows: its `summary` says why and gives the `query_records` call that reads the collection. Run that call
 before you say what the person has, and report a total that is not given as unknown, never as zero. A collection
 reached only loosely, such as a partial or ambiguous match, always has a header.
 
-A strong route that a declared `match` produced carries a `disposition`, whatever the note's type, set by the
-user's prominence:
+A route that lists `matched_predicates` carries a `disposition`, whatever the note's type, set by the user's
+prominence. Any other route is only a hint:
 
 - `file`: perform the ready `add_record` call without asking.
 - `append_occurrence`: perform the ready update payload, which adds the note to the existing item it recurs.
 - `ask`: put the one precomposed question once, and act only on yes.
 - `hold`: leave it for review.
 
-Editing a note that is already filed raises none of these again. Creating a collection, or changing its claims,
-raises one grouped item naming the existing notes it now covers. Ask the user about it once, at any prominence, and
-file nothing from it without a yes.
+Editing a note that is already filed raises none of these again. Declaring a `match`, or changing the claims beside
+it, raises one grouped item naming the existing notes that satisfy it. Ask the user about it once, at any prominence,
+and file nothing from it without a yes.
 
 For a Planning or Records collection stored as Markdown items, YAML frontmatter is the sole canonical value source
 and the UUID remains the durable identity. A manifest may declare `item_filename` and `item_presentation` (or the
@@ -405,8 +487,8 @@ Examples:
   `save_source(files=[...])`, classified on both axes. Do not reach for `save_evidence` because the file handle was
   convenient. The lane is what the artifact is for. A Source can be promoted to Evidence later when it turns out to
   be proof, while the reverse is refused.
-- "Keep this receipt for the warranty case" -> `save_evidence` (with `upload={path}` for a file on disk when
-  the client has no file handle), not a general note.
+- "Keep this receipt for the warranty case" -> `save_evidence` (for a file with no
+  handle, see [the upload-block reference](upload-block.md)), not a general note.
 - "I completed a dated training session" -> resolve exactly one compatible collection before `add_record(...)`.
   Keep the session as an observed Record, not a compiled conclusion. If none fits, `add_record` with
   `new_collection` creates a minimal collection under the served capture disposition, as above.

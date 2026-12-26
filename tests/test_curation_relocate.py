@@ -611,6 +611,19 @@ def test_a_proposal_that_runs_short_goes_on_from_its_prepared_steps_to_the_same_
     assert at_once["run_id"] == result["run_id"]
 
 
+@pytest.mark.parametrize("tier", ["excluded", "readonly"])
+def test_a_move_into_a_protected_folder_does_not_tell_whether_the_name_is_taken(vault: Path, tier: str) -> None:
+    page = _relocation_vault(vault)["pages"][0]  # type: ignore[index]
+    _write(vault, "Knowledge Base/_access.yaml", f"{tier}:\n  - Notes/Research/Lantern\n")
+    answers = []
+    for _taken in (False, True):
+        with pytest.raises(Exception) as refused:  # noqa: PT011 - the text is compared
+            propose_relocation(vault, pages=[page], to_project="lantern")
+        answers.append(str(refused.value))
+        _write(vault, f"{RESEARCH}/Lantern/Tide gauge reading 1.md", "---\ntype: research-note\n---\n\n# Another title\n")
+    assert "READONLY_PROTECTED" in answers[0] and answers[0] == answers[1]
+
+
 def test_a_page_that_changes_after_its_step_was_kept_refuses_the_seal(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

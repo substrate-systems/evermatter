@@ -22,6 +22,8 @@ import anyio
 
 from . import (
     env_compat,
+    fastmcp_env,
+    folder_settings,
     foreground_priority,
     media_engines,
     media_jobs,
@@ -142,9 +144,11 @@ def initialize_runtime(
     A placement setting that the process environment or the file sets under two
     names refuses the start.
     """
-    from . import cloud_cell, managed_runtime, managed_stop
+    from . import cloud_cell, managed_runtime, managed_stop, read_door
 
     env_compat.refuse_process_conflicts()
+    # For the processes this one starts: the file's settings reach them through the environment.
+    fastmcp_env.ignore_working_folder()
     cloud_cell.resource_policy()
     launch_placement = None
     if managed_socket is not None:
@@ -173,13 +177,18 @@ def initialize_runtime(
         # directory. The documented repo-root .env is explicitly cwd-relative
         # for both checkout and wheel installs. It is never read from inside a
         # vault, whose files remote writers can plant.
-        dotenv_path = working_directory_dotenv()
+        dotenv_path = working_directory_dotenv(takes=folder_settings.SERVER_TAKES)
+        for left_out in folder_settings.reported():
+            # stderr reaches only the app that started a stdio server; the person looks in this log.
+            log.warning("%s", left_out)
         if dotenv_path is not None:
             if managed_socket is None:
                 load_dotenv_func(dotenv_path=dotenv_path, override=True)
             else:
                 load_dotenv_func(dotenv_path=dotenv_path, override=True, use_placement=False)
     env_compat.promote_legacy()
+    if read_door.in_door():
+        read_door.forget_secrets()
     from .writer_lease import refuse_unsupported_settings
 
     # The first point where the `.env` settings are in place, and before any vault work: a standby starts no
@@ -275,8 +284,10 @@ class LocalRuntimeActivation:
         self.media_replicas: threading.Thread | None = None
         self.review_pass: threading.Thread | None = None
         self.vault_backup: threading.Thread | None = None
+        self.receipt_warmup: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
+        self.latency_judge: threading.Thread | None = None
         self.graph_cleanup_attempted = False
         # Set when this process builds an HTTP app, the only thing that serves
         # `/upload/sessions`; a stdio server never resumes their commits.
@@ -358,6 +369,8 @@ class LocalRuntimeActivation:
         # last minutes after an upgrade. A busy save is queued only while the drainer runs.
         self._start_component("write intake", self._start_write_intake)
         self._start_component("dead-claim sweep", self._start_claim_sweep)
+        self._start_component("latency judge", self._start_latency_judge)
+        self._start_component("read engine", self._start_read_engine_tries)
         self._start_component("derived drain", self._start_derived_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -443,8 +456,11 @@ class LocalRuntimeActivation:
             ("source removal", self._start_source_removal),
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
+            ("receipt history", self._start_receipt_warmup),
             ("import filer", self._start_import_filer),
             ("link acquirer", self._start_link_acquirer),
+            ("source schedule", self._start_source_schedule),
+            ("Records word index", self._start_record_word_index),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -600,11 +616,16 @@ class LocalRuntimeActivation:
             lexstore,
             link_acquisition,
             maintenance_jobs,
+            record_word_index,
+            source_schedule,
             working_set_runtime,
             write_intake,
         )
 
-        # First, so no queued save starts a replay while the workers below stop; a replay in
+        # Before the save queue stops, so no scheduled refresh starts a save that the queue no longer takes; a run in
+        # flight stops at its next yield and its slot runs once after the restart.
+        source_schedule.stop(self.vault_root)
+        # Then, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
         if self.write_intake is not None:
             write_intake.stop(self.vault_root, worker=self.write_intake)
@@ -613,6 +634,7 @@ class LocalRuntimeActivation:
         # Likewise: a fetch in flight stops at its next read and its open record resumes after the restart.
         link_acquisition.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
+        record_word_index.stop(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
         producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
         with self._lock:
@@ -688,6 +710,8 @@ class LocalRuntimeActivation:
                 log.warning("dreamer runtime shutdown failed", exc_info=True)
         self._vocabulary_stop.set()
         self._join_vocabulary_recovery()
+        if self.receipt_warmup is not None:  # ends at its next checkpoint, and can hold the receipt lock until then
+            self.receipt_warmup.join(timeout=VOCABULARY_WATCHER_JOIN_SECONDS)
         if self.graph_drain is not None and self.graph_drain.is_alive():
             raise RuntimeError("graph drain is still running during shutdown")
         if self.write_intake is not None and self.write_intake.alive:
@@ -701,7 +725,7 @@ class LocalRuntimeActivation:
         return producers_stopped and all(
             worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
             for worker in (self.original_fixity, self.media_replicas, self.review_pass,
-                           self.vault_backup, self.vocabulary_recovery, self.dreamer)
+                           self.vault_backup, self.vocabulary_recovery, self.dreamer, self.receipt_warmup)
         )
 
     def _join_vocabulary_recovery(self) -> None:
@@ -725,7 +749,7 @@ class LocalRuntimeActivation:
 
     def _start_media_worker(self, vault_root: Path) -> None:
         self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
-        self.media_worker = _start_media_worker(vault_root)
+        self.media_worker = _start_media_worker(vault_root, stop=self._shutdown)
         if self.media_worker is not None:
             from . import face_scan
 
@@ -759,7 +783,7 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper,
+            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -805,6 +829,19 @@ class LocalRuntimeActivation:
 
         self.review_pass = review_pass.start(vault_root)
 
+    def _start_receipt_warmup(self, vault_root: Path) -> None:
+        """Verify the receipt history ahead of the first delete or recovery, in the serving HTTP runtime only."""
+        if not self.serves_upload_sessions:
+            return
+        from .governance import receipts
+
+        thread = threading.Thread(
+            target=receipts.warm_kept_files, args=(vault_root, self._shutdown),
+            name="exomem-receipt-warmup", daemon=True,
+        )
+        thread.start()
+        self.receipt_warmup = thread
+
     def _resume_upload_sessions(self, vault_root: Path) -> None:
         """Resume interrupted uploads and own their expiry while serving HTTP."""
         if not self.serves_upload_sessions:
@@ -831,6 +868,30 @@ class LocalRuntimeActivation:
         from . import write_intake
 
         self.write_intake = write_intake.start(vault_root)
+
+    def _start_latency_judge(self, vault_root: Path) -> None:
+        """Judge the sub-second commands from the call ledger, in the serving HTTP runtime only."""
+        if not self.serves_upload_sessions:
+            return
+        from . import latency_watch
+
+        judge = threading.Thread(
+            target=latency_watch.run_judge, args=(self._shutdown,), name="latency-judge", daemon=True
+        )
+        judge.start()
+        self.latency_judge = judge
+
+    def _start_read_engine_tries(self, vault_root: Path) -> None:
+        """Fetch the read engine that the service manager waits for, in the serving HTTP runtime only."""
+        from . import read_engine_client
+
+        if not self.serves_upload_sessions or not read_engine_client.awaited():
+            return
+        from . import read_engine_install
+
+        threading.Thread(
+            target=read_engine_install.try_later, args=(self._shutdown,), name="read-engine-tries", daemon=True
+        ).start()
 
     def _start_claim_sweep(self, vault_root: Path) -> None:
         """Keep the input of a keyed save whose process died mid-call.
@@ -867,6 +928,21 @@ class LocalRuntimeActivation:
         from . import link_acquisition
 
         link_acquisition.start(vault_root)
+
+    def _start_source_schedule(self, vault_root: Path) -> None:
+        """Run the connected sources' scheduled refreshes, in the serving HTTP runtime only (as the import filer)."""
+        if not self.serves_upload_sessions:
+            return
+        from . import source_schedule
+
+        source_schedule.start(vault_root)
+
+    def _start_record_word_index(self, vault_root: Path) -> None:
+        """Bring the word index over Records rows to the store. The pass runs only while this process holds the lease."""
+        from . import record_word_index, record_word_recall
+
+        if record_word_recall.enabled():
+            record_word_index.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""
@@ -1531,8 +1607,12 @@ def _start_compute_runtime(
     auto_quiet.start_if_enabled()
 
 
-def _start_media_worker(vault_root: Path) -> Any | None:
-    """Start the optional off-request media extraction worker."""
+def _start_media_worker(vault_root: Path, *, stop: threading.Event | None = None) -> Any | None:
+    """Start the optional off-request media extraction worker.
+
+    ``stop`` is the runtime's shutdown. It ends the start-up reconcile and the start-up scan's walks, each
+    between two files, and nothing else: the worker, once started, is returned on every path.
+    """
     from . import media_store
 
     try:
@@ -1590,17 +1670,20 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 holder_kind="background",
             )
 
-        media_processing.reconcile_all_media(
-            vault_root,
-            limit=media_processing.DEFAULT_RECONCILE_LIMIT,
-            reconcile_one=lambda binary: media_processing.reconcile_media(
+        # A bulk pass: its yields park for a recall in flight, which they do not outside `bulk()`. A
+        # stretch that holds a mutation guard never parks (`foreground_priority._holds_a_boundary`).
+        with foreground_priority.bulk(stop=stop):
+            media_processing.reconcile_all_media(
                 vault_root,
-                binary,
-                explicit=False,
-                commit_guard=reconcile_commit_guard,
-                enqueue_preview=False,
-            ),
-        )
+                limit=media_processing.DEFAULT_RECONCILE_LIMIT,
+                reconcile_one=lambda binary: media_processing.reconcile_media(
+                    vault_root,
+                    binary,
+                    explicit=False,
+                    commit_guard=reconcile_commit_guard,
+                    enqueue_preview=False,
+                ),
+            )
         if unavailable_reason is not None and unavailable_action is not None:
 
             def unavailable_commit_guard():
@@ -1616,6 +1699,11 @@ def _start_media_worker(vault_root: Path) -> Any | None:
                 next_action=unavailable_action,
                 commit_guard=unavailable_commit_guard,
             )
+    except foreground_priority.BulkCancelled:
+        # A shutdown ended the reconcile between two files; the next start finishes it. The worker
+        # started above still belongs to the runtime, which stops it.
+        log.info("media worker startup discovery stopped by shutdown")
+        return worker
     except Exception as exc:  # noqa: BLE001 - startup discovery is best-effort
         log.warning("media worker startup discovery failed: %s", exc)
     if worker is None:
@@ -1631,7 +1719,9 @@ def _start_media_worker(vault_root: Path) -> Any | None:
     except Exception as exc:  # noqa: BLE001 - media must never deny the core service
         log.warning("media worker startup requeue failed: %s", exc)
     try:
-        worker.scan_pending()
+        worker.scan_pending(stop=stop)
+    except foreground_priority.BulkCancelled:
+        log.info("media worker startup scan stopped by shutdown; the next start finishes it")
     except Exception as exc:  # noqa: BLE001 - startup scan is best-effort
         log.warning("media worker startup scan failed: %s", exc)
     return worker

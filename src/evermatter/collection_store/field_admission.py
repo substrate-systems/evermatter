@@ -52,6 +52,9 @@ def _spec(spec):
     if spec.references is not None:
         # A declaration change must stale every cursor that could resolve through it.
         result["references"] = spec.references.collection
+        if spec.references.key:
+            # Only a declared mapping adds an entry, so the digest of every collection without one is unchanged.
+            result["reference_key"] = [list(part) for part in spec.references.key]
     return result
 
 
@@ -314,6 +317,16 @@ class FieldPlan:
     def admits_member_path(self, names):
         return admits_member(self.fields, names)
 
+    def admits_reference(self, declaration):
+        """Whether the caller reads every field of a row that this reference depends on.
+
+        A composite reference resolves through each mapped field, so a withheld one would show its value
+        through the target row it picks; one field that the caller cannot read refuses the reference.
+        """
+        # The declaring field is the declaration's own path, which may name a member of an object or array.
+        return self.admits_member_path(declaration.path) and all(
+            self.admits_member_path((part.source,)) for part in declaration.key)
+
     def binding(self, paths):
         requested = [(path,) if path in self.fields else tuple(path.split(".")) for path in paths]
         relevant = [grant for grant in self.grants if any(
@@ -400,7 +413,10 @@ def resolve(operation, manifest, *, catalogue: CatalogueFields | None = None):
     else:
         key_scheme = catalogue.key_scheme
     key_withheld = len(visible.schema.natural_key) < len(manifest.schema.natural_key)
-    spelled = key_scheme == item_keys.ORDERED_V1 and key_withheld
+    # A link names its page by a bare word too, which nothing in the key's text shows to be a link.
+    spelled = key_scheme == item_keys.ORDERED_V1 and (
+        key_withheld or any(manifest.schema.fields[name].type == "link" for name in manifest.schema.natural_key
+                            if name in manifest.schema.fields))
     return FieldPlan(MappingProxyType(selected), visible, False, grants, item_key_withheld=spelled,
                      natural_key_withheld=key_withheld)
 

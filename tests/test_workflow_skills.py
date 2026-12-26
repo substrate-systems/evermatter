@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from evermatter import semantic_authoring, workflow_skills
+from evermatter import package_skills, semantic_authoring, workflow_skills
 
 EXPECTED_WORKFLOW_SKILLS = [
     "evermatter-continue",
@@ -170,87 +170,20 @@ def test_workflow_skill_frontmatter_is_valid_yaml() -> None:
         assert isinstance(parsed["description"], str)
 
 
-def test_skill_contract_stamps_cover_the_canonical_skill_sources(tmp_path: Path) -> None:
+def test_every_packaged_skill_carries_the_release_that_the_server_compares(tmp_path: Path) -> None:
+    # A skill without it never gets the session reply; a value written into a source goes stale at the next release.
+    for name in ("evermatter", *EXPECTED_WORKFLOW_SKILLS):
+        text = package_skills.skill_payload(name)["SKILL.md"]
+        metadata = yaml.safe_load(text.removeprefix("---\n").split("\n---\n", 1)[0])["metadata"]
+        assert metadata["skill_contract"] == workflow_skills.skill_contract()
+
     schema = tmp_path / "_Schema"
     shutil.copytree(workflow_skills.WORKFLOW_SKILLS_DIR.parent, schema)
-    expected = workflow_skills.skill_contract(schema)
-
-    assert len(expected) == 64
-    for _, source in workflow_skills.contract_sources(schema):
-        if source.name == "SKILL.md":
-            frontmatter = source.read_text(encoding="utf-8").split("\n---\n", 1)[0]
-            assert yaml.safe_load(frontmatter.removeprefix("---\n"))["metadata"][
-                "skill_contract"
-            ] == expected
-
-    for index, (source, old, new) in enumerate((
-        (schema / "SKILL.md", "Load only the tools", "Load every tool"),
-        (schema / "references" / "engagement.md", "reports the effective level", "reports a changed effective level"),
-        (
-            schema / "workflow-skills" / "evermatter-capture" / "SKILL.md",
-            "Save durable material once",
-            "Keep durable material once",
-        ),
-    )):
-        copied = tmp_path / f"changed-{index}"
-        shutil.copytree(schema, copied)
-        changed = copied / source.relative_to(schema)
-        assert old in changed.read_text(encoding="utf-8")
-        changed.write_text(changed.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
-        assert workflow_skills.skill_contract(copied) != expected
-        with pytest.raises(ValueError, match="skill contract stamp"):
-            workflow_skills.validate_skill_contract(copied)
-
-
-def test_skill_contract_normalizes_crlf_and_refreshes_stamps(tmp_path: Path) -> None:
-    schema = tmp_path / "_Schema"
-    shutil.copytree(workflow_skills.WORKFLOW_SKILLS_DIR.parent, schema)
-    expected = workflow_skills.skill_contract(schema)
-    core = schema / "SKILL.md"
-    core.write_bytes(core.read_bytes().replace(b"\n", b"\r\n"))
-
-    assert workflow_skills.skill_contract(schema) == expected
-    workflow_skills.refresh_skill_contract_stamps(schema)
     workflow_skills.validate_skill_contract(schema)
-
-
-def test_skill_contract_hashes_body_examples_without_rewriting_them(tmp_path: Path) -> None:
-    schema = tmp_path / "_Schema"
-    shutil.copytree(workflow_skills.WORKFLOW_SKILLS_DIR.parent, schema)
-    expected = workflow_skills.skill_contract(schema)
-    body_example = "\nContract example:\n  skill_contract: first-version\n"
-    core = schema / "SKILL.md"
-    reference = schema / "references" / "engagement.md"
-
-    core.write_text(core.read_text(encoding="utf-8") + body_example, encoding="utf-8")
-    first_body_digest = workflow_skills.skill_contract(schema)
-    assert first_body_digest != expected
-    core.write_text(
-        core.read_text(encoding="utf-8").replace("first-version", "second-version"),
-        encoding="utf-8",
-    )
-    assert workflow_skills.skill_contract(schema) != first_body_digest
-    core.write_text(
-        core.read_text(encoding="utf-8").replace(
-            f"  skill_contract: {expected}\n", "", 1
-        ),
-        encoding="utf-8",
-    )
-    workflow_skills.refresh_skill_contract_stamps(schema)
-    assert "  skill_contract: second-version" in core.read_text(encoding="utf-8")
-
-    stamped = workflow_skills.skill_contract(schema)
-    reference.write_text(
-        reference.read_text(encoding="utf-8") + body_example,
-        encoding="utf-8",
-    )
-    first_reference_digest = workflow_skills.skill_contract(schema)
-    assert first_reference_digest != stamped
-    reference.write_text(
-        reference.read_text(encoding="utf-8").replace("first-version", "second-version"),
-        encoding="utf-8",
-    )
-    assert workflow_skills.skill_contract(schema) != first_reference_digest
+    source = schema / "workflow-skills" / "evermatter-capture" / "SKILL.md"
+    source.write_text(source.read_text(encoding="utf-8").replace(package_skills.RELEASE_PLACEHOLDER, "0.1.0", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="evermatter-capture.*skill_contract"):
+        workflow_skills.validate_skill_contract(schema)
 
 
 def test_workflow_skill_docs_route_through_published_tools() -> None:

@@ -373,12 +373,17 @@ class CommitResult:
 
 @dataclass(frozen=True, slots=True)
 class LayoutTransfer:
-    """The two ownership views of a move planned under the offline owner lease."""
+    """The two ownership views of a move planned under the offline owner lease.
+
+    `paths` maps each moved file to its new path. `links` holds each link whose text the move changes: the old path
+    of its page, the old text and the new text.
+    """
 
     source: Managed
     destination: Managed
     revision: int
     paths: Mapping[str, str]
+    links: tuple[tuple[str, str, str], ...] = ()
     collections: Transfer | None = None
 
 
@@ -461,10 +466,14 @@ def _lexical_allocation_bytes(rows: lexstore.PageRows | None) -> int:
     structure_size = len((rows.structure_json or "").encode())
     records = sum(_record_bytes(unit.values()) for unit in units) + structure_size
     # Key rows hold short values once in the table and once in each index over it: `unit_row_keys`
-    # has its primary key and one index, `wikilink_keys` its primary key and three indexes.
+    # and `unit_categories` have their primary key and one index, `wikilink_keys` its primary key and three indexes.
     records += sum(
         3 * (9 + _record_bytes((unit.columns["parent_path"], unit.columns["unit_ref"], key)))
         for unit in rows.units for key in unit.row_keys
+    )
+    records += sum(
+        3 * (9 + _record_bytes((unit.columns["parent_path"], unit.columns["unit_ref"], position, category)))
+        for unit in rows.units for position, category in enumerate(unit.categories, start=1)
     )
     path = rows.columns["path"]
     records += 5 * (9 + _record_bytes((path, *vault.wikilink_keys(path, rows.columns["title"]))))
@@ -650,7 +659,7 @@ _LEXICAL_SOURCE_TABLES = (("pages", "path"), ("semantic_units", "parent_path"), 
 _GRAPH_SOURCE_TABLES = (
     ("graph_nodes", "path"), ("graph_parent_refs", "path"), ("graph_edges", "source_path"),
     ("graph_dependencies", "source_path"), ("graph_dependency_coverage", "source_path"),
-    ("graph_unit_links", "source_path"),
+    ("graph_unit_links", "source_path"), ("graph_unit_categories", "path"),
 )
 
 
@@ -1058,7 +1067,7 @@ def commit(
     # unless it changes a registry or the access policy, which a collection's release also reads.
     overlay_paths = change.paths
     if layout_transfer is not None:
-        # A registry moved byte for byte still has the same rules. Its derived rows are rekeyed below.
+        # A registry moved byte for byte still has the same rules.
         unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
         overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
     overlay = rederive.changes_overlay(writer.root, overlay_paths)
@@ -1120,7 +1129,12 @@ def commit(
                        prepared=prepared.get(move.dst))
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
-        removed_binaries = [*(binary.rel for binary in change.binary_deletes), *(move.src for move in change.binary_moves)]
+        # A relayout gives a moved file's lineage to its new path (`relayout_rows.rekey`), so the file is not removed
+        # there: a class retired under its name would outlive the label that gave it.
+        removed_binaries = [
+            *(binary.rel for binary in change.binary_deletes),
+            *(move.src for move in change.binary_moves if layout_transfer is None),
+        ]
         if removed_binaries:
             from . import sensitivity_lineage
 
@@ -1181,19 +1195,28 @@ def commit(
             relationship_paths = [*taken.related, *taken.linking]
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if settle:
-            # The overlay job settles the rows that the registries under ``_Schema`` derive.
+        if settle or layout_transfer is not None:
+            # A relayout moves no derived row: the pass writes each one again from the stored bytes, a page's that
+            # neither moved nor changed too, because a link in it can name a moved page.
             rederive.record_overlay_change(tx, revision)
         page_paths = change.page_paths
         if layout_transfer is not None:
             from . import relayout_rows
 
-            relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
+            relayout_rows.rekey(
+                tx, layout_transfer.paths, layout_transfer.links, layout_transfer.source, layout_transfer.destination,
+            )
             page_paths = (
                 *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
                 *(move.dst for move in change.moves if move.body is not None),
             )
         _enqueue(tx, audit.intents, revision, now)
+        if layout_transfer is not None:
+            # A page that stays still names a moved one in its relationships block. It is queued here, so the
+            # projection that the relayout drains writes it; the derivation queue below asks for none.
+            relationships.reproject_moved(
+                tx, tuple(move.dst for move in change.moves), revision=revision, at=now,
+            )
         _enqueue_folders(tx, change.vacated_folders, revision, now)
         # An original's rows, and those of the path that a move of one vacates, draw on the floor.
         metered = frozenset((
@@ -1203,8 +1226,9 @@ def commit(
         derivation.enqueue(
             tx, list(dict.fromkeys((*page_paths, *relationship_paths))),
             [*change.refresh, *collection_refresh], revision, now, metered,
+            # The pass that a relayout owes derives every linking page, so its moves ask for none here.
             moved=frozenset((
-                *(move.dst for move in change.moves),
+                *(move.dst for move in change.moves if layout_transfer is None),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )

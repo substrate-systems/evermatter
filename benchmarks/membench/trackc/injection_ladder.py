@@ -180,6 +180,25 @@ def make_evermatter_shim(bin_dir: Path) -> Path:
     return shim
 
 
+def lift_time_limits(home: HookHome) -> None:
+    """Let the installed hook wait as long as the driver does, so a slow machine is not a failed injection.
+
+    The hook gives up on a slow command on purpose, and falls back to the reminder. A busy CI runner
+    starts Python too slowly for that limit, which says nothing about what the hook injects. Only this
+    home's installed copy changes.
+    """
+    from evermatter._hooks import evermatter_retrieve_nudge as nudge
+
+    script = home.hooks_dir / Path(nudge.__file__).name
+    text = script.read_text(encoding="utf-8")
+    for name in ("CLI_TIMEOUT_SECONDS", "INJECT_BUDGET_SECONDS"):
+        shipped = f"\n{name} = {getattr(nudge, name)}\n"
+        if text.count(shipped) != 1:
+            raise AssertionError(f"{script.name} does not set {name} once")
+        text = text.replace(shipped, f"\n{name} = {HOOK_TIMEOUT_SECONDS}\n")
+    script.write_text(text, encoding="utf-8")
+
+
 def run_injection(
     home: HookHome,
     seeded: SeededVault,

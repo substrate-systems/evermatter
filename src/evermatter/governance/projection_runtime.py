@@ -945,20 +945,13 @@ def _external_custody_requires_projected_boundary(root: Path) -> bool:
 def _unsupported_schema_requires_projected_boundary(root: Path) -> bool:
     if _external_custody_requires_projected_boundary(root):
         return True
-    legacy: sqlite3.Connection | None = None
     try:
-        legacy = store.open_readonly_connection(root)
-        if legacy is not None:
-            return False
-    except (OSError, RuntimeError, sqlite3.Error):
+        # None: no store yet, or one that `open_connection` is creating. Neither holds authority.
+        version = store.authorization_session_schema_version(root, refuse_unfinished=True)
+    except store.GovernanceStoreUnreadable:
+        # Present and not readable is unknown authority, not "ungoverned".
         return True
-    finally:
-        if legacy is not None:
-            legacy.close()
-    # The exact v3 opener intentionally maps corrupt and future schemas to
-    # ``None``.  Their physical presence therefore means "unknown authority",
-    # not "ungoverned".
-    return os.path.lexists(store.sidecar_path(root))
+    return version not in (None, store.SCHEMA_USER_VERSION)
 
 
 def requires_projected_read_boundary(vault_root: Path) -> bool:
@@ -1197,6 +1190,9 @@ def _wire_hit(
         outside_kb=not inside_kb,
         media_type=fields.get("media_type"),
         status=fields.get("status"),
+        label=fields.get(projected_retrieval.LABEL_FIELD),
+        # Keyword mode ranks by BM25 only when no page holds the query literally.
+        match_kind="partial" if keyword and "bm25" in ranks else None,
         snapshot_hash=selection.content_hash,
         decision=decision,
         **passage,
@@ -1763,29 +1759,41 @@ def _find_projected_hits_pinned(
             window=candidate_depth,
         )
 
-    lane_hits = {
-        lane: _retain_projected_scope_lane(
-            hits,
-            scope=scope,
-            candidate_depth=candidate_depth,
-            outside_depth=limit,
-        )
-        for lane, hits in lane_hits.items()
-    }
     from .egress import container_parent_allows
 
-    # Admit only retained windows before their passages reach graph seeds or scoring.
-    candidate_access = {
-        identity: container_parent_allows(
-            Path(vault_root), identity, policy=runtime.snapshot.policy,
-            principal=principal, purpose=declared_purpose,
-        )
-        for identity in {hit.item_identity for hits in lane_hits.values() for hit in hits}
-    }
-    lane_hits = {
-        lane: tuple(hit for hit in hits if candidate_access[hit.item_identity])
-        for lane, hits in lane_hits.items()
-    }
+    candidate_access: dict[str, bool] = {}
+
+    def admit_windows(
+        lanes: dict[str, tuple[projected_retrieval.ProjectedLexicalHit, ...]],
+    ) -> dict[str, tuple[projected_retrieval.ProjectedLexicalHit, ...]]:
+        # Admit only retained windows before their passages reach graph seeds or scoring.
+        retained = {
+            lane: _retain_projected_scope_lane(
+                hits,
+                scope=scope,
+                candidate_depth=candidate_depth,
+                outside_depth=limit,
+            )
+            for lane, hits in lanes.items()
+        }
+        candidate_access.update({
+            identity: container_parent_allows(
+                Path(vault_root), identity, policy=runtime.snapshot.policy,
+                principal=principal, purpose=declared_purpose,
+            )
+            for identity in {hit.item_identity for hits in retained.values() for hit in hits} - candidate_access.keys()
+        })
+        return {
+            lane: tuple(hit for hit in hits if candidate_access[hit.item_identity])
+            for lane, hits in retained.items()
+        }
+
+    lane_hits = admit_windows(lane_hits)
+    # Decided on the admitted windows, as `find` does: a withheld literal match must not hold back the answer.
+    if mode == "keyword" and not lane_hits["keyword"] and (words := find_policy.question_words(query)):
+        lane_hits = admit_windows({
+            "bm25": runtime.lexical_index.search_bm25(retrieval_authorization, words, k=lane_depth),
+        })
     withheld = withheld | frozenset(identity for identity, allowed in candidate_access.items() if not allowed)
 
     graph_degrees: dict[str, int] = {}

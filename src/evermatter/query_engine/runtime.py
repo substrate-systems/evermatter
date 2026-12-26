@@ -402,11 +402,15 @@ class ReadSession:
         self._admitted = {}
         self._lookups = {}
         self._field_plans = {}
+        # Per admitted collection: whether the caller's field plan reads every field of the full manifest.
+        self._every_field = {}
         self._queries = {}
         self._cursors = set()
         self._estimated_visits = 0
         # Fields the projection can change; `project_with` is the only way to install one.
         self._projected_fields = frozenset()
+        self._by_view = None
+        self._by_view_read = False
         # The `record_governance.LinkText` that `route.run` shares among this session's link projectors,
         # related rows' included, so the reply lists every value shown as text and the reader is decided once.
         self.link_text = None
@@ -447,6 +451,22 @@ class ReadSession:
 
         self._project_values = project
         self._projected_fields = fields
+
+    @property
+    def by_view(self):
+        """How a restricted caller reads the values of stored rows (`egress.stored_values_by_view`), else None. Every
+        session has it, so a new caller cannot print a row without it by leaving it out."""
+        if not self._by_view_read:
+            from ..governance import egress
+
+            policy = None if self._authorization is None else self._authorization.policy
+            self._by_view = egress.stored_values_by_view(self._root, policy=policy, rows=True)
+            self._by_view_read = True
+        return self._by_view
+
+    def read_by_view(self, value):
+        """`value`, a stored value or a map of them, as this caller reads it: with its unanswered references marked."""
+        return value if self.by_view is None else self.by_view([value])[0]
 
     def check(self) -> None:
         if self._failure is not None:
@@ -561,7 +581,6 @@ class ReadSession:
         if collection_id in self._admitted:
             result = self._admitted[collection_id]
             return result
-        operation = self._authorization
         paid = None  # the rows that this admission's own summary release charged, which it then reuses
         if self.limits.profile == "records":
             # A count left by an earlier release, such as one on a superseded snapshot, pays for nothing here.
@@ -569,7 +588,7 @@ class ReadSession:
         try:
             with self._manifest(
                 collection_id, visit_rows=self._visit_summary_rows and not self.queued_records,
-            ) as (manifest, _, subjects, uniform):
+            ) as (manifest, _, uniform):
                 fields = tuple(manifest.schema.fields)
                 grammar = record_formats.log_grammar_tokens(manifest)
                 if grammar is not None and grammar.note_field is not None and grammar.note_field not in fields:
@@ -593,17 +612,7 @@ class ReadSession:
                     predicate = "1"
                 else:
                     self.connection.execute("CREATE TEMP TABLE IF NOT EXISTS query_admitted(row_id INTEGER PRIMARY KEY)")
-                    count, admitted = 0, []
-                    for subject in subjects:
-                        self.check()
-                        if operation.decision(subject).level >= 6:
-                            count += 1
-                            if count > self._visits_remaining():
-                                raise QueryError("QUERY_COST_LIMIT")
-                            admitted.append(subject.row_id)
-                            if len(admitted) == _ADMISSION_BATCH:
-                                self._insert_admitted(admitted)
-                    self._insert_admitted(admitted)
+                    count = self.write_released(collection_id, "query_admitted", self._visits_remaining())
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
                 if count is not None and paid is None:
                     self.charge_visits(count)
@@ -618,13 +627,16 @@ class ReadSession:
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
 
-    def _insert_admitted(self, row_ids: list) -> None:
-        """Write a batch of admitted row ids in one statement and empty the batch."""
-        if row_ids:
-            self.connection.execute("INSERT INTO temp.query_admitted SELECT value FROM json_each(?)",
-                                    (json.dumps(row_ids),))
-            row_ids.clear()
+    def write_released(self, collection_id: str, table: str, most: int) -> int:
+        """Write the id of every row that this session releases into a TEMP table; more than ``most`` rows refuse."""
+        released = self._authorization.released_versions(collection_id, visit=self.check)
+        if len(released) > most:
+            raise QueryError("QUERY_COST_LIMIT")
+        for offset in range(0, len(released), _ADMISSION_BATCH):
+            batch = json.dumps([row_id for row_id, _version in released[offset:offset + _ADMISSION_BATCH]])
+            self.connection.execute(f"INSERT INTO temp.{table} SELECT value FROM json_each(?)", (batch,))
             self.check_temp()
+        return len(released)
 
     def admit_lookup(self, collection_id: str, *, visit_rows: bool = True) -> LookupAdmission:
         """Admit a collection for lookups by key, under the decision `admit` makes and without counting its rows.
@@ -638,7 +650,7 @@ class ReadSession:
         self.check()
         found = self._lookups.get(collection_id)
         if found is None:
-            with self._manifest(collection_id, visit_rows=visit_rows) as (manifest, basis, _, uniform):
+            with self._manifest(collection_id, visit_rows=visit_rows) as (manifest, basis, uniform):
                 plan = self._field_plans[collection_id]
             source = self.row_source(collection_id)
             layout = source.layout or self.typed_layout(collection_id)
@@ -659,6 +671,34 @@ class ReadSession:
         if self.limits.profile == "records":
             return self._deadline.remaining_record_visits(self.limits.max_row_visits)
         return max(0, self.limits.max_row_visits - self._estimated_visits)
+
+    def reads_every_field(self, collection_id: str) -> bool:
+        """Whether the caller's field plan for an admitted collection withholds no field of its full manifest."""
+        return self._every_field.get(collection_id, False)
+
+    def full_fields(self, collection_id: str):
+        """The declared fields of an admitted collection whose field plan withholds none; None otherwise."""
+        plan = self._field_plans.get(collection_id)
+        return plan.manifest.schema.fields if plan is not None and self.reads_every_field(collection_id) else None
+
+    def holds_records(self, collection_id: str) -> bool:
+        """Whether an admitted collection is a Records one; Planning collections share the query engine."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.manifest.semantic_profile == "records"
+
+    def owns(self, collection_id: str) -> bool:
+        """Whether the caller reads an admitted collection as its owner, so that its row ids name the stored version."""
+        plan = self._field_plans.get(collection_id)
+        return plan is not None and plan.owner
+
+    @property
+    def vault_root(self) -> Path:
+        return self._root
+
+    @property
+    def authorization(self):
+        """The session's read authorization, for a release decision a reader makes beside the engine's own."""
+        return self._authorization
 
     def lookup_values(self, collection_id: str, row_id: int, fields) -> dict:
         """The named top-level values of one row of a collection admitted for lookup, under its field plan."""
@@ -697,13 +737,14 @@ class ReadSession:
                     raise QueryError("COLLECTION_NOT_FOUND")
                 plan = operation.field_plan(manifest)
                 self._field_plans[collection_id] = plan
+                self._every_field[collection_id] = plan.holds_every_field(manifest)
                 manifest = plan.manifest
                 # An admitted manifest proves uniformity only without any
                 # row-varying policy, grant, exclusion or session context, or
                 # for a summary collection by its one representative decision.
                 uniform = operation.uniform_release() or _summary_released(
                     operation, collection_id, check=self.check, visit_rows=visit_rows)
-                yield manifest, subject.basis, subjects, uniform
+                yield manifest, subject.basis, uniform
         except (ValueError, TypeError, StopIteration, collections.CollectionError) as error:
             raise QueryError("COLLECTION_NOT_FOUND") from error
 
@@ -843,11 +884,13 @@ class SharedSnapshot:
     that admits a query on the same snapshot would meet the first one's tables.
     """
 
-    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1) -> None:
+    def __init__(self, store_path: Path, *, limits: QueryLimits, deadline: Deadline, leave_free: int = 1,
+                 by_view=None) -> None:
         self._store, self._limits, self.deadline, self._leave_free = Path(store_path), limits, deadline, leave_free
         self._stack = ExitStack()
         self._snapshot: QuerySnapshot | None = None
         self._refusal: QueryError | None = None
+        self._by_view = by_view  # A restricted caller's reader that the request made ready before the deadline began.
 
     def __enter__(self) -> SharedSnapshot:
         return self
@@ -875,6 +918,8 @@ class SharedSnapshot:
         """A read session over the shared snapshot, bound to the shared deadline."""
         with read_session(root, self._store, limits=self._limits, deadline=self.deadline,
                           snapshot=self._open()) as session:
+            if self._by_view is not None and self._by_view.policy == session._authorization.policy:
+                session._by_view, session._by_view_read = self._by_view, True
             yield session
 
 

@@ -15,10 +15,26 @@ Read the affected claims and their evidence before you choose the writer.
 - **Supersede one claim** when a single claim is stale and the page still fits (see below).
 - **Supersede the page** when another page should become the current answer.
 - **Archive** when the page is no longer relevant and nothing replaces it: the topic was dropped or
-  the project pivoted.
+  the project pivoted. Archive also the second of two notes that say the same, once the first holds
+  everything: `supersede_note` would write a third. The merge workflow gives the steps.
 
-Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. When
-the history of a false claim matters, keep the claim and record its verdict.
+Refutation and contradiction do not imply supersession, and they do not lower a claim's rank. A
+claim that the person shows to be false keeps its verdict: when the history of a false claim
+matters, keep the claim and record its verdict with `assess_observation`.
+
+## A standing choice
+
+A decision, rule or plan that the person replaces is superseded: write the new one with
+`edit_note(action="supersede_observation")` on the earlier unit's page ([one claim](#supersede-one-claim)),
+so recall serves the new one and shows what it replaced.
+
+A save that records a standing choice (a decision or rule that holds until replaced) returns
+`possible_supersedes`: the earlier choices still in force on the same subject, each with its
+ref, line and page. A committed reply, a `preview` and a queued receipt carry it alike, so save
+the choice and read the list from its reply. When the new choice replaces a listed one, supersede
+that one on its own page; the note you saved keeps its copy. Name a candidate to the person when
+you are unsure that it is replaced or its page is not writable. A reply whose warning says the
+subject was not checked, or only partly, means you search the subject before you decide.
 
 ## Supersede a page
 
@@ -62,5 +78,6 @@ to supersede them too. Never cascade a supersession on your own.
 1. Move the page into an `_archive` folder beside it with `files.move` ([tools](tools.md)).
 2. Set its status to archived with `edit_note(note="<page>", action="set_fields", fields={"status": "archived"}, why="<why>")`.
 
-An archived page carries no `superseded_by` and stays searchable. Audit checks such as orphan
-detection skip it.
+An archived page carries no `superseded_by`. Search and audit checks such as orphan detection
+skip the `_archive` folder. Recall can still name an archived hub or entity, ranked lower. `read_page` still
+opens the page.

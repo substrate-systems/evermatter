@@ -636,7 +636,7 @@ async def protected_members(journey: Journey, owner: Session, recipient: Session
             try:
                 await recipient.call("read_memory", path=candidate)
             except Refused as refusal:
-                expect(refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ") == "[withheld]",
+                expect(refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ") == "[unavailable]",
                        "the member read disclosed a protected path or existence", refusal.message)
             else:
                 raise RuntimeError("the recipient read a protected member or manifest")
@@ -1677,7 +1677,7 @@ async def field_release_journey(journey: Journey) -> None:
                     except Refused as refusal:
                         # The terminal RAW gate serves this fixed opaque token on MCP, including errors.
                         message = refusal.message.removeprefix(f"Error calling tool '{refusal.tool}': ")
-                        expect(refusal.code == "UNKNOWN" and message == "[withheld]",
+                        expect(refusal.code == "UNKNOWN" and message == "[unavailable]",
                                "the RAW read did not return its opaque refusal", refusal.message)
                         messages.append(refusal.message)
                     else:
@@ -1881,6 +1881,8 @@ STORAGE_IDENTITY = frozenset({
     "timeline_indexes",
     # A row's `id` ends with its item version, so it differs between the two modes as `item_version` does.
     "id",
+    # The store knows when each row last changed; a file collection says once that it does not.
+    "changed", "changed_basis", "date_passed", "row_ages",
 })
 #: Bound for the service's background view work (an item's view file, the start census adopting an edit).
 EDIT_BACK_WINDOW = 30.0

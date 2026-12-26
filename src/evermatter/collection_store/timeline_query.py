@@ -293,14 +293,16 @@ def _remedied(remediation: str):
 
 
 class _Shown:
-    """A link field's values as the caller sees them: a link the caller may not follow reads as absent.
+    """A field's values as the caller sees them: a link the caller may not follow reads as absent, and a text of a
+    restricted caller has its unanswered references marked (`by_view`).
 
     Deciding a link may check its page's access, and a read can meet a link per row, so every decision of one
     read spends that read's Records `deadline` and stops it past the budget.
     """
 
-    def __init__(self, field: str, links, deadline) -> None:
+    def __init__(self, field: str, links, deadline, by_view=None) -> None:
         self.field, self.links, self.keys, self.deadline = field, links, {}, deadline
+        self.by_view = by_view
 
     def key(self, tag: int, key: str) -> tuple[int, str]:
         if self.links is None or tag != scalars.LINK_TAG:
@@ -312,8 +314,10 @@ class _Shown:
 
     def value(self, value: Any) -> Any:
         """`value` as the caller reads it: a ref in the current scheme, as a row shows it, or MISSING."""
-        if self.links is None or type(value) is not str:
+        if type(value) is not str:
             return value
+        if self.links is None:
+            return value if self.by_view is None else self.by_view([value])[0]
         _within(self.deadline)
         shown = self.links({self.field: value}).get(self.field)
         return timeline.MISSING if shown is None else shown
@@ -388,7 +392,7 @@ def _links(writer, manifest, field: str, filters, columns):
     return links, linked
 
 
-def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list[tuple[dict, dict]]:
+def _current(writer, manifest, row_ids: list[int], snapshot: str, links, by_view) -> list[tuple[dict, dict]]:
     """Each row's `items` record and its current values as the caller reads them, with the system columns."""
     operation = writer._operation
     cursor = writer.connection.execute(
@@ -404,6 +408,8 @@ def _current(writer, manifest, row_ids: list[int], snapshot: str, links) -> list
     for item, values in loaded:
         if links is not None:
             values = links(values)
+        if by_view is not None:
+            values = by_view([values])[0]
         version = item.get("public_version") or writer._version(item)
         found.append((item, {**values, "collection_id": manifest.collection_id, key_column: item["item_key"],
                              "item_version": version}))
@@ -464,7 +470,7 @@ def _scanned(writer, manifest, filters, strings: frozenset[str]) -> tuple[list[i
 
 
 def _selection(writer, manifest, filters, released: Callable[[int, str], bool], snapshot: str,
-               links, deadline) -> tuple[list[tuple[int, int]], bool]:
+               links, deadline, by_view) -> tuple[list[tuple[int, int]], bool]:
     """(row_id, row_version) of each current row the caller may read that `filters` select, by row id, and
     whether they are every current row of the collection.
 
@@ -499,7 +505,7 @@ def _selection(writer, manifest, filters, released: Callable[[int, str], bool], 
             # Reading a link value decides its page's access, so each batch spends the read's budget.
             _within(deadline, remediation)
             for item, values in _current(writer, manifest, [row for row, _ in rows[offset:offset + _SELECT_BATCH]],
-                                         snapshot, links):
+                                         snapshot, links, by_view):
                 if all(match(values, predicate, as_string=as_string) for predicate, as_string in checks):
                     kept.append((item["row_id"], versions[item["row_id"]]))
     return kept, False
@@ -601,8 +607,9 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
                 "descending": bool(descending), "limit": limit}
     offset = record_formats._continuation_offset(continuation, readable, snapshot, identity)
     links, linked = _links(writer, readable, request.field, filters, columns)
-    shown = _Shown(request.field, links if kind == "link" else None, deadline)
-    rows, every = _selection(writer, readable, filters, released, snapshot, links, deadline)
+    by_view = egress.stored_values_by_view(writer.root, policy=operation.policy, rows=True)
+    shown = _Shown(request.field, links if kind == "link" else None, deadline, by_view)
+    rows, every = _selection(writer, readable, filters, released, snapshot, links, deadline, by_view)
     decide = _decider(request, readable, shown)
     # An owner may open every page, so it reads each change as it was made; only another caller's hidden links merge.
     from ..governance import raw_protection
@@ -677,7 +684,7 @@ def _read(writer, readable, request: Request, deadline, *, filters, columns, des
         spans = [(row_id, runs[(row_id, *span.start.order)][1] if runs else span) for row_id, span in spans]
     except KeyError as error:
         raise RuntimeError("the timeline index disagrees with the versions it was built from") from error
-    current = {item["row_id"]: values for item, values in _current(writer, readable, page_rows, snapshot, links)}
+    current = {item["row_id"]: values for item, values in _current(writer, readable, page_rows, snapshot, links, by_view)}
     whole = _whole(writer, cid, page_rows)
     whys, sources = _provenance(writer, [(row_id, span) for row_id, span in spans if row_id in whole])
     # A source's release depends on its path alone, so each distinct source on the page is decided once.

@@ -1996,3 +1996,85 @@ def test_only_the_cached_writers_own_store_gets_its_pool(runtime, tmp_path):
     assert runtime.reader_pool() is runtime._handle.readers
     assert runtime.reader_pool(runtime.path) is runtime._handle.readers
     assert runtime.reader_pool(tmp_path / "another.sqlite") is None
+
+
+def test_the_replica_watch_does_not_open_the_replica_while_publication_holds_it(runtime, monkeypatch):
+    # On Windows the watch's hash open has no share-delete, so publication's delete-access open of
+    # the same file failed with IO_REFUSED whenever the two overlapped.
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    runtime.record_admission(token)
+    publisher = runtime._publisher
+    publisher.signature = None
+    hashed = []
+    real_state = runtime.replica_state
+    monkeypatch.setattr(runtime, "replica_state", lambda signature: hashed.append(signature) or real_state(signature))
+
+    with replica._alone(runtime.root, time.monotonic() + 5):
+        publisher.watch()
+    assert hashed == []
+    assert publisher.signature is None
+
+    publisher.watch()
+    assert len(hashed) == 1
+    assert publisher.signature is not None
+
+
+def test_a_due_copy_that_meets_a_running_publication_is_tried_again_at_once(runtime, monkeypatch):
+    # Defect: the publisher took the running publication for a failed one and paused for the whole publish
+    # interval, so a new collection or a pack install waited about a minute for a copy that could start at once.
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    _create(runtime)
+    runtime.record_admission(runtime.manager._fencing_token)
+    publisher = runtime._publisher
+    publisher.due_now()
+    with replica._alone(runtime.root, time.monotonic() + 5):
+        publisher.tick()
+        assert publisher.dirty is not None and publisher.urgent
+        assert publisher.retry - time.monotonic() < store_runtime.WATCH_SECONDS
+    publisher.retry = None
+    publisher.tick()
+    assert publisher.dirty is None and runtime.replica_current()
+
+
+def test_a_publication_that_starts_while_the_replica_watch_hashes_waits_for_it_and_publishes(runtime, monkeypatch):
+    # The watch once held the publication's own serial lock while it hashed, so a coalesced
+    # publication that started then gave up its whole window as "another publication is running".
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    runtime.record_admission(token)
+    publisher = runtime._publisher
+    publisher.signature = None
+    outcome = []
+
+    def publish():
+        try:
+            outcome.append(manager._publish_collection_store(token, deadline=time.monotonic() + 10))
+        except (connection.CollectionStoreError, OpError) as error:
+            outcome.append(error)
+
+    started, waited = [], []
+    real_signature = takeover.replica_watch_signature
+
+    def hashing(root):
+        # The publication starts mid-hash. One that gave up, or that took a gate the watch does not
+        # hold, has finished before the hash ends; one that waits for the hash is still running.
+        started.append(threading.Thread(target=publish))
+        started[0].start()
+        started[0].join(timeout=1.0)
+        waited.append(started[0].is_alive())
+        return real_signature(root)
+
+    monkeypatch.setattr(takeover, "replica_watch_signature", hashing)
+    publisher.watch()
+    started[0].join(timeout=15)
+
+    assert waited == [True]
+    assert len(outcome) == 1
+    assert not isinstance(outcome[0], Exception), outcome[0]
+    assert outcome[0] is not None

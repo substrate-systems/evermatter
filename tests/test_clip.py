@@ -108,6 +108,19 @@ def test_clip_search_ranks_only_the_allowed_artifact_set(vault) -> None:
     assert [hit[0] for hit in hits] == ["allowed.jpg"]
 
 
+def test_equally_similar_pictures_rank_by_path_wherever_the_cut_falls(vault, monkeypatch) -> None:
+    monkeypatch.setenv("EVERMATTER_SEARCH_PICTURE_WORDS", "on")
+    idx = embeddings.ClipIndex(vault)
+    for number in reversed(range(40)):
+        idx.upsert(f"photo-{number:02}.jpg", _unit(0) if number % 2 else _unit(1), 1.0)
+    every = {f"photo-{number:02}.jpg" for number in range(40)}
+
+    hits = idx.search(_unit(0), k=25, allowed_paths=every)
+
+    odd, even = ([f"photo-{number:02}.jpg" for number in range(first, 40, 2)] for first in (1, 0))
+    assert [hit[0] for hit in hits] == [*odd, *even[:5]]
+
+
 def test_clip_enabled_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_DISABLE_CLIP", "1")
     assert embeddings.clip_enabled() is False

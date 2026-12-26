@@ -14,7 +14,18 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from evermatter import call_ledger, capabilities, commands, edit, find, freshness, writer_lease
+from evermatter import (
+    access,
+    call_ledger,
+    capabilities,
+    commands,
+    edit,
+    find,
+    freshness,
+    picture_pointers,
+    read_door,
+    writer_lease,
+)
 from evermatter import server as server_module
 from evermatter.vault import (
     TitleLinkView,
@@ -125,6 +136,22 @@ def test_a_withheld_target_keeps_the_stored_link_and_shows_no_title(vault: Path)
     view = _view(vault, body, visible=lambda path: "secret-slug" not in path)
 
     assert view.text == f"See [[{withheld}]] and [[Open Title]].\n"
+
+
+def test_an_excluded_target_keeps_the_stored_link_for_the_owner(vault: Path) -> None:
+    """Catches the title of a page that the owner excluded, which a resolver built before the rule still holds."""
+    hidden = _page(vault, "quay-slug", "Hidden Title")
+    shown = _page(vault, "open-slug", "Open Title")
+    body = f"See [[{hidden}]] and [[{shown}]].\n"
+    resolver = WikilinkResolver(vault)
+    control = render_title_links(body, vault, resolver=resolver)
+    assert control.text == "See [[Hidden Title]] and [[Open Title]].\n"
+    rule = f"{hidden.removeprefix('Knowledge Base/')}.md"
+    (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(f"excluded: [{rule!r}]\n", encoding="utf-8")
+
+    for held in (resolver, WikilinkResolver(vault)):
+        view = render_title_links(body, vault, resolver=held)
+        assert view.text == f"See [[{hidden}]] and [[Open Title]].\n"
 
 
 def test_a_link_in_code_is_left_as_written(vault: Path) -> None:
@@ -430,6 +457,27 @@ def test_an_agent_reads_a_title_link_and_edits_the_span_it_copied(build, vault, 
     )["body"]
 
 
+def test_a_read_that_has_no_titles_yet_says_so_to_the_shadow_that_compares_it(vault) -> None:
+    """Catches a shadow that counts a starting server's stored links as a fault of the engine, which shows titles."""
+    page = {"frontmatter": {"type": "insight"}, "body": f"As in [[{_page(vault, 'cap', 'Backoff ceiling')}]]."}
+    note = f"{_page(vault, 'policy', 'Retry policy')}.md"
+
+    def read() -> tuple[str, list[str]]:
+        marks: list[str] = []
+        token = read_door._LEFT.set(marks)
+        try:
+            shown = commands._show_links_by_title(vault, page)["body"]
+            pictures = picture_pointers.for_note(vault, note, page["body"])  # a miss here starts the resolver's rebuild
+            assert pictures.unchecked == picture_pointers.NOT_READY or not marks
+            return shown, marks
+        finally:
+            read_door._LEFT.reset(token)
+
+    assert read() == (page["body"], [read_door.mark({"kind": read_door.COLD_TITLES})] * 2)
+    _resident_resolver(vault)
+    assert read() == ("As in [[Backoff ceiling]].", [])
+
+
 def test_an_observation_written_with_a_title_link_stores_the_path_form(build, vault, monkeypatch) -> None:
     monkeypatch.setenv("EVERMATTER_FILENAME_STYLE", "slug")
 
@@ -460,3 +508,37 @@ def test_an_observation_written_with_a_title_link_stores_the_path_form(build, va
     assert "Still bounded by [[Knowledge Base/Notes/Insights/backoff-ceiling]]" in stored
     assert "[[Backoff ceiling]]" not in stored
     assert "Still bounded by [[Backoff ceiling]]" in str(units["units"])
+
+
+@pytest.mark.parametrize(("short_link", "clear"), [(False, False), (True, False), (False, True)])
+def test_editing_categories_with_the_text_from_read_page_keeps_evidence_unless_cleared(build, vault, short_link, clear):
+    source = _page(vault, "schedule", "Harbor timetable")
+    link = "schedule" if short_link else source
+    note = _page(vault, "arrival", "Ferry arrival")
+    path = vault / f"{note}.md"
+    with path.open("a") as stream:
+        stream.write(
+            f"\n## Claim\n- id: ferry\n- category: fact\n- relations: evidenced_by: [[{source}]]\n\n"
+            f"The ferry follows [[{link}]].\n"
+        )
+    _resident_resolver(vault)
+
+    async def scenario(client):
+        read = await _call(client, "read_page", {"page": "Ferry arrival", "part": "units"})
+        unit, = read["units"]
+        assert unit["text"] == "The ferry follows [[Harbor timetable]]."
+        change = {
+            "note": "Ferry arrival", "action": "edit_observation", "why": "Classify the constraint.",
+            "observation": unit["id"], "text": unit["text"], "category": ["fact", "constraint"],
+        }
+        if clear:
+            change["links"] = []
+        preview = await _call(client, "edit_note", {**change, "preview": True})
+        assert "error" not in preview, preview
+        return await _call(client, "edit_note", change)
+
+    result = _session(build(), scenario)
+    stored = path.read_text()
+    assert f"The ferry follows [[{link}]]." in stored
+    assert "category: fact, constraint" in stored, result
+    assert ("evidenced_by" in stored) is not clear

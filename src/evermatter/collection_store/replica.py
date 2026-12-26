@@ -47,6 +47,8 @@ class PublicationResult:
     reason: str | None = None
     #: A ``retry_pending`` attempt that stopped at its time limit or was cancelled, which a later copy can finish.
     stopped: bool = False
+    #: Nothing was tried, because this process already runs another publication of the replica.
+    running: bool = False
 
 
 #: Each publication's private workspace beside the replica is this prefix and its intent token.
@@ -738,16 +740,18 @@ class _Publisher:
     def preserve(self, foreign, leaf, parent, marker):
         """Keep foreign bytes aside, no-clobber; this seam retains every other authority check."""
         self.check(allow_diverged=True)
+        self.expect(self.leaf_relative(marker["foreign_leaf"]))
         self.filesystem.rename(foreign, self.parent, marker["foreign_leaf"], replace=False).require()
         self.forget(leaf, parent)
         self.check(allow_diverged=True)
         with self.file(marker["foreign_leaf"], required=True) as preserved:
+            # Before the hash, which lets other owners go on meanwhile: whatever file it is, the name is private.
+            self.record(marker["foreign_leaf"], preserved.identity)
             if (
                 not held_fs._same_file_identity(foreign.identity, preserved.identity)
                 or self.digest(preserved, allow_diverged=True) != marker["sha256"]
             ):
                 raise _Diverged("foreign preservation identity changed; all bytes retained")
-            self.record(marker["foreign_leaf"], preserved.identity)
         self.record(leaf, None, parent=parent)
         for directory in (self.parent, self.workspace):
             if directory is not None:
@@ -809,6 +813,11 @@ class _Publisher:
             else self.relative / leaf
         )
 
+    def expect(self, relative):
+        """Log a name that the next effect makes, before it does. The step can end before ``record``, and a walk for the
+        private files that this step crosses reads only the logged names again."""
+        reserved_paths._note_identity_changes(self.root, _DESCRIPTOR, (relative.as_posix(),))
+
     def record(self, leaf, identity, *, parent=None):
         reserved_paths._replace_published_owner_path(
             self.root, _DESCRIPTOR, self.leaf_relative(leaf, parent), identity
@@ -850,6 +859,7 @@ class _Publisher:
     def rename(self, file, leaf, *, parent=None, capture=False):
         parent = parent or self.parent
         self.check()
+        self.expect(self.leaf_relative(leaf, parent))
         result = self.filesystem.rename(file, parent, leaf, replace=False)
         if result.error is not None and result.error.code == "DESTINATION_EXISTS":
             unexpected = self.file(leaf, parent=parent)
@@ -878,6 +888,8 @@ class _Publisher:
     def open_workspace(self, pending, *, create=False):
         self.check()
         self.workspace_relative = self.relative / pending["workspace_leaf"]
+        if create:
+            self.expect(self.workspace_relative)
         result = self.filesystem.parent(
             self.workspace_relative.as_posix(), create=create, exclusive=create, access="mutate"
         )
@@ -1178,6 +1190,7 @@ class _Publisher:
             self.filesystem = filesystem
             self.kb_parent = kb_parent
             self.check()
+            self.expect(self.relative)
             with filesystem.parent(
                 self.relative.as_posix(), create=True, access="mutate"
             ).require() as parent:
@@ -1732,11 +1745,14 @@ def publish_replica_concurrently(
     root = Path(vault_root).resolve()
     serial = _serial(root)
     if not serial.lock.acquire(blocking=False):
-        return PublicationResult("retry_pending", reason="another replica publication is running")
+        return PublicationResult("retry_pending", reason="another replica publication is running", running=True)
     publisher = None
+    unwatched = ExitStack()
     try:
         def stop():
             return serial.waiters > 0 or (cancelled is not None and cancelled())
+
+        unwatched.enter_context(_unwatched(serial, deadline, stop))
 
         with reserved_paths._subsystem_authority_scope(_OWNER):
             with ExitStack() as steps:
@@ -1776,7 +1792,7 @@ def publish_replica_concurrently(
             raise
         return PublicationResult("retry_pending", reason=error.code, stopped=_stopped(error))
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))
     except OpError as error:
         # Either step's authority check: the lease manager fenced this token or could not
         # reach the coordinator. The copy is abandoned like a lost lease; the next window retries.
@@ -1784,6 +1800,7 @@ def publish_replica_concurrently(
     finally:
         if publisher is not None:
             publisher.writer = publisher.authority_check = None
+        unwatched.close()
         serial.lock.release()
 
 
@@ -1793,6 +1810,8 @@ class _Serial:
     def __init__(self):
         self.lock = threading.Lock()
         self.waiters = 0
+        #: Held by a publication for its whole run, and by the replica watch while it hashes the replica.
+        self.watch_gate = threading.Lock()
 
 
 _SERIAL_GUARD = threading.Lock()
@@ -1805,6 +1824,16 @@ def _serial(root):
         if serial is None:
             serial = _SERIALS[root] = _Serial()
         return serial
+
+
+def _reason(error):
+    """The error's text, with the system error number of a held refusal's cause when it has one.
+
+    A refusal's text names no path; the number tells a sharing violation from a denied access.
+    """
+    cause = getattr(error, "cause", None) if isinstance(error, held_fs.HeldFsError) else None
+    code = getattr(cause, "winerror", None) or getattr(cause, "errno", None)
+    return f"{error} (system error {code})" if code else str(error)
 
 
 @contextmanager
@@ -1821,9 +1850,54 @@ def _alone(root, deadline):
     if not acquired:
         raise _Retry("a concurrent replica copy did not stop")
     try:
-        yield
+        with _unwatched(serial, deadline):
+            yield
     finally:
         serial.lock.release()
+
+
+#: How often a publication waiting out the watch's hash checks its deadline and its stop.
+_GATE_POLL_SECONDS = 0.05
+
+
+@contextmanager
+def _unwatched(serial, deadline, stopped=None):
+    """Keep the replica watch's hash out of one publication, waiting out a hash already running.
+
+    On Windows the hash's open has no share-delete, so a publication's delete-access open of the
+    replica is refused while it runs. The publication waits instead of skipping its window: the
+    watch takes this gate without blocking, so it never makes a publication give up. The wait ends
+    at the deadline or when ``stopped`` says so, such as an orderly publication waiting.
+    """
+    while not serial.watch_gate.acquire(
+            timeout=min(_GATE_POLL_SECONDS, max(0.0, deadline - time.monotonic()))):
+        # Both end the attempt as a stop, which a later copy finishes, as a stop between steps does.
+        if time.monotonic() >= deadline:
+            raise _Stopped("publication deadline elapsed")
+        if stopped is not None and stopped():
+            raise _Stopped("publication was cancelled")
+    try:
+        yield
+    finally:
+        serial.watch_gate.release()
+
+
+@contextmanager
+def watch_turn(root):
+    """Yield whether the replica watch may hash ``root``'s replica now, holding the gate if so.
+
+    True holds the gate that every publication of this vault holds for its run; False means one
+    is running. The gate's owner stays referenced here while it is held: ``_SERIALS`` keeps an
+    owner only while someone references it, and a freed owner gives the next publication a new gate.
+    """
+    serial = _serial(Path(root).resolve())
+    if not serial.watch_gate.acquire(blocking=False):
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        serial.watch_gate.release()
 
 
 def _run(root, writer, authority_check, deadline, cancelled, *, stage_new, force=False):
@@ -1858,4 +1932,4 @@ def _outcome(writer, attempt, *, metadata=None):
     except (_Retry, TimeoutError, held_fs.HeldFsError, OSError, sqlite3.OperationalError) as error:
         if schema.META_REPLICA_DIVERGENCE in (metadata() if metadata else _metadata(writer)):
             return PublicationResult("diverged", reason=f"foreign preservation pending: {error}")
-        return PublicationResult("retry_pending", reason=str(error), stopped=_stopped(error))
+        return PublicationResult("retry_pending", reason=_reason(error), stopped=_stopped(error))

@@ -233,8 +233,9 @@ def test_an_answer_may_point_at_a_core_question_under_any_of_its_headings(
     [
         # FLIPS 12: `research_question` was (1, 1) before it carried the `question` trait.
         # FLIPS 12: `question` was (1, 0) while the census read the literal.
-        (False, (1, 0), (1, 1)),
-        (True, (1, 0), (1, 1)),
+        # FLIPS 15: a `## Question` block's category defaults to the shipped `question`, which carries the trait.
+        (False, (1, 0), (1, 0)),
+        (True, (1, 0), (1, 0)),
     ],
     ids=["page", "unit"],
 )

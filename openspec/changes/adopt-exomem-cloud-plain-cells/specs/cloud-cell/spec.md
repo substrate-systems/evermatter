@@ -288,6 +288,25 @@ For each node, cellctl SHALL publish `cell_slots`, equal to the provider's per-s
 - **WHEN** non-deleted cell rows equal the published `cell_slots`
 - **THEN** no further cell is admitted until a node is added or a cell is deleted
 
+### Requirement: Memory, CPU and the pod limit bound the published places
+
+A node's `cell_slots` SHALL be at most the cells whose memory requests, whose CPU requests and whose pods fit what the node can allocate. Each count SHALL first subtract what other pods take, what a committed cell asks for above a new cell, whether or not that cell runs at the moment, and a fixed reserve for maintenance. A node whose resources are not observed SHALL publish zero.
+
+#### Scenario: Disks are free but memory is not
+
+- **WHEN** a node has free volume attachments and no unreserved memory for one more cell's request
+- **THEN** its free places are zero, and no further cell is admitted
+
+#### Scenario: A backup does not change the count
+
+- **WHEN** a cell with a raised memory request stops for its backup and starts again while nothing else changes
+- **THEN** the published `cell_slots` stays the same throughout
+
+#### Scenario: A stuck pod fits nowhere
+
+- **WHEN** a pod waits that asks for more than a node can allocate
+- **THEN** that node's `cell_slots` does not change
+
 ### Requirement: The Cloud lifecycle sweep remains scheduled
 
 The platform chart SHALL retain the `exomem-reconcile` and `exomem-access-delivery` scheduler jobs. While `cellctl.enabled` or `cloudGateway.enabled` is true, it SHALL keep both jobs active. With both controls false, it SHALL suspend both jobs. The signed scheduler contract SHALL continue to define their exact schedules and external authentication.

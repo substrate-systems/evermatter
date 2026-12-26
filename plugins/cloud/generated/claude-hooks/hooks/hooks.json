@@ -14,11 +14,36 @@
               "--hook-home-env",
               "CLAUDE_PLUGIN_DATA",
               "--activation-mode",
-              "mcp"
+              "mcp",
+              "--account-level"
             ],
             "timeout": 5
           }
         ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/evermatter_tool_result.py",
+              "--client",
+              "claude",
+              "--hook-home-env",
+              "CLAUDE_PLUGIN_DATA",
+              "--activation-mode",
+              "mcp",
+              "--account-level",
+              "--level-tools",
+              "mcp__plugin_evermatter_evermatter__"
+            ],
+            "timeout": 5
+          }
+        ],
+        "matcher": "mcp__.*(?:[Ee]vermatter|[Ee]xomem).*"
       }
     ],
     "Stop": [
@@ -34,7 +59,8 @@
               "--hook-home-env",
               "CLAUDE_PLUGIN_DATA",
               "--activation-mode",
-              "mcp"
+              "mcp",
+              "--account-level"
             ],
             "timeout": 5
           }

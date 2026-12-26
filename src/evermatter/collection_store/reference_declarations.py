@@ -11,18 +11,66 @@ from __future__ import annotations
 from .. import structured_collections as collections
 
 
-def require_targets(operation, proposed: collections.CollectionManifest,
-                    current: collections.CollectionManifest | None = None) -> None:
-    """Refuse a new or changed declaration of ``proposed`` whose target cannot be referenced.
+def require_declarations(operation, proposed: collections.CollectionManifest,
+                         current: collections.CollectionManifest | None = None) -> None:
+    """Refuse a manifest whose declared references cannot work, naming what to change.
 
-    A declaration ``current`` already holds is not checked again, so a target that has since
-    been deleted or withheld from the author never blocks a revise that leaves it unchanged.
+    The source side, the fields that a composite reference maps, is checked on every create and revise:
+    a revise that removes a mapped field would otherwise leave a declaration that no read can resolve.
+    The target side is checked for a new or changed declaration only, so a target that has since been
+    deleted or withheld from the author never blocks a revise that leaves the declaration unchanged.
+    A changed type of a mapped field changes the declaration, because the declaration holds those types.
     ``operation`` is the writer's authorization, which decides what the author may read.
     """
+    _require_mapped_fields(proposed)
     held = set() if current is None else set(collections.declared_references(current.schema))
     for declaration in collections.declared_references(proposed.schema):
         if declaration not in held:
             _require_target(operation, declaration)
+    # After the target, because a key that misses a target key field is best answered with the target's key fields.
+    _require_declaring_field_mapped(proposed)
+
+
+def require_sources(manifest: collections.CollectionManifest) -> None:
+    """Refuse a composite reference that maps a field the manifest lacks, or one that holds several values.
+
+    It reads the manifest alone, so create, revise and pack preview run the same check.
+    """
+    _require_mapped_fields(manifest)
+    _require_declaring_field_mapped(manifest)
+
+
+def _source_error(declaration: collections.ReferenceDeclaration, problem: str, expected: str):
+    example = (f"key: {{{declaration.key[0].key}: {declaration.path[0]}}} maps a key field of the target "
+               "to a top-level field of this collection")
+    return collections.CollectionError(
+        "INVALID_FIELD_REFERENCE", f"the reference {declaration.dotted!r} {problem}",
+        {"field": f"{declaration.location}.references.key",
+         "received": {item.key: item.source for item in declaration.key}, "expected": expected, "example": example})
+
+
+def _require_mapped_fields(manifest: collections.CollectionManifest) -> None:
+    schema = manifest.schema
+    for declaration in collections.declared_references(schema):
+        for part in declaration.key:
+            spec = schema.fields.get(part.source)
+            if spec is None:
+                problem = f"maps {part.key!r} to {part.source!r}, which this collection does not declare"
+            elif spec.type not in collections.NON_LINK_SCALAR_TYPES:
+                problem = (f"maps {part.key!r} to {part.source!r}, which is of type {spec.type} "
+                           "and does not hold one value")
+            else:
+                continue
+            raise _source_error(declaration, problem,
+                                "every mapped field is a top-level, single-valued field of this collection")
+
+
+def _require_declaring_field_mapped(manifest: collections.CollectionManifest) -> None:
+    for declaration in collections.declared_references(manifest.schema):
+        if declaration.key and declaration.path[0] not in {part.source for part in declaration.key}:
+            raise _source_error(
+                declaration, f"maps no key field to {declaration.path[0]!r}, the field that declares it",
+                f"one key field mapped to {declaration.path[0]!r}")
 
 
 def _readable(operation, cid: str) -> collections.CollectionManifest | None:
@@ -54,33 +102,61 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
     target = None if row is None else _readable(operation, cid)
     if target is None:
         raise generic
-    require_target_shape(target, derived=bool(row[0]), field=field)
+    require_target_shape(target, declaration, derived=bool(row[0]), field=field)
 
 
-def require_target_shape(target: collections.CollectionManifest, *, derived: bool, field: str) -> None:
-    """Refuse a target that a reference cannot resolve through, by its manifest alone.
+def require_target_shape(target: collections.CollectionManifest, declaration: collections.ReferenceDeclaration,
+                         *, derived: bool, field: str) -> None:
+    """Refuse a target that a reference cannot resolve through, by its manifest and the declaration alone.
 
-    A reference matches one text value, so the target keeps one natural-key field typed string, date
-    or datetime, and is not derived. Create calls this for a stored target and pack preview calls it
-    for a pack part's own manifest, so preview refuses every target that create would.
+    A reference matches text, so every natural-key field of the target is typed string, date or
+    datetime, and the target is not derived. A one-field key takes the short form and refuses ``key``.
+    A several-field key needs ``key`` to map every field to a field of the row, the declaring field
+    among them, and each field other than the declaring one has the type of the key field it supplies.
+    Create calls this for a stored target and pack preview calls it for a pack part's own manifest, so
+    preview refuses every target that create would.
     """
     key = target.schema.natural_key
-    unsupported = {"field": field, "expected": "a collection whose natural key is one field of type "
-                   f"{', '.join(collections.REFERENCE_KEY_TYPES[:-1])} or {collections.REFERENCE_KEY_TYPES[-1]}",
-                   "example": "pick a collection that keeps one natural-key field, such as a code or an id"}
-    if len(key) != 1:
+    types = {name: target.schema.fields[name].type for name in key}
+    mapped = {part.key: part for part in declaration.key}
+    unsupported = {"field": field, "expected": "a collection whose natural key fields are each of type "
+                   f"{', '.join(collections.REFERENCE_KEY_TYPES[:-1])} or {collections.REFERENCE_KEY_TYPES[-1]}, "
+                   "mapped by key when there are several",
+                   "example": "pick a collection that keeps one natural-key field, such as a code or an id, or add "
+                              "key: {<target key field>: <field of this collection>, ...} for every key field"}
+    if len(key) == 1 and mapped:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",
-            "a reference matches one text value, so the target's natural key must be a single field",
-            {**unsupported, "received": list(key)},
+            f"the target's natural key is the single field {key[0]!r}, so the reference takes no key",
+            {**unsupported, "received": {name: part.source for name, part in mapped.items()},
+             "expected": f"no key, because {key[0]!r} is the target's only natural-key field"},
         )
-    key_type = target.schema.fields[key[0]].type
-    if key_type not in collections.REFERENCE_KEY_TYPES:
-        raise collections.CollectionError(
-            "UNSUPPORTED_REFERENCE_TARGET",
-            "a reference matches text, so the target's natural-key field must be a string, date or datetime",
-            {**unsupported, "received": key_type},
-        )
+    if len(key) > 1:
+        unmapped = [name for name in key if name not in mapped]
+        declaring = declaration.path[0]
+        mistyped = [name for name in key if name in mapped and mapped[name].source != declaring
+                    and mapped[name].type != types[name]]
+        unknown = [name for name in mapped if name not in key]
+        if unmapped or mistyped or unknown:
+            problems = [f"no source for {', '.join(repr(name) for name in unmapped)}" if unmapped else "",
+                        "; ".join(f"{name!r} needs a field of type {types[name]}, and {mapped[name].source!r} is "
+                                  f"{mapped[name].type or 'not a field of this collection'}" for name in mistyped),
+                        f"{', '.join(repr(name) for name in unknown)} is not a natural-key field of the target"
+                        if unknown else ""]
+            raise collections.CollectionError(
+                "UNSUPPORTED_REFERENCE_TARGET",
+                f"the target's natural key has the fields {', '.join(key)}, so the reference must map each "
+                f"of them in key to a field of this collection: {'; '.join(item for item in problems if item)}",
+                {**unsupported, "received": {name: part.source for name, part in mapped.items()} or list(key),
+                 "key_fields": list(key), "without_valid_source": [*unmapped, *mistyped, *unknown]},
+            )
+    for key_type in types.values():
+        if key_type not in collections.REFERENCE_KEY_TYPES:
+            raise collections.CollectionError(
+                "UNSUPPORTED_REFERENCE_TARGET",
+                "a reference matches text, so the target's natural-key field must be a string, date or datetime",
+                {**unsupported, "received": key_type},
+            )
     if derived:
         raise collections.CollectionError(
             "UNSUPPORTED_REFERENCE_TARGET",

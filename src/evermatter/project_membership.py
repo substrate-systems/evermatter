@@ -38,6 +38,15 @@ def _names(value: object) -> set[str]:
     return out
 
 
+# A change to this rule (what `all_projects` or `single_project` reads as a page's projects)
+# leaves rows derived under the old rule in every store. Move each generation that holds such
+# rows, or older rows keep answering until their page changes:
+#   - `page_admission.FACTS_VERSION`: the stored admission facts. It also gates project filters
+#     on a store-mode vault while the stored version differs.
+#   - the lexical catalogue identity, `lexstore.catalog_semantic_identity`: it moves with
+#     `lexstore.SCHEMA_VERSION` or `semantic_index.PARSER_VERSION`.
+#   - `context_catalogue.SCHEMA_VERSION`: the context catalogue.
+#   - `working_set_index.SCHEMA_VERSION`: the working-set index.
 def all_projects(fm: Mapping[Any, Any]) -> set[str]:
     """Every project a page's `project` and `projects` keys name.
 

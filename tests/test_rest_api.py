@@ -43,20 +43,43 @@ def test_rest_disabled_without_key(vault, monkeypatch: pytest.MonkeyPatch) -> No
     }
 
 
-def test_rest_wrong_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rest_wrong_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    """A refused key used to leave only the access log's 401; the server log now says a key was refused."""
     client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
-    r = client.post(
-        "/api/ask_memory",
-        json={"query": "metabolism", "mode": "keyword", "detail": "full"},
-        headers={"Authorization": "Bearer wrong"},
-    )
+    with caplog.at_level("INFO", logger="evermatter.server_rest"):
+        r = client.post(
+            "/api/ask_memory",
+            json={"query": "metabolism", "mode": "keyword", "detail": "full"},
+            headers={"Authorization": "Bearer wrong-key-text"},
+        )
     assert r.status_code == 401, r.text
+    assert "event=rest_key_presented outcome=rejected" in caplog.messages
+    assert "wrong-key-text" not in caplog.text
 
 
-def test_rest_missing_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
-    r = client.post("/api/ask_memory", json={"query": "metabolism", "mode": "keyword", "detail": "full"})
+def test_rest_refused_access_assertion_is_logged_as_rejected(
+    vault, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Defect: a refused Cloudflare Access assertion sent without a bearer key was logged as no credential at all."""
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret",
+                     EVERMATTER_CF_ACCESS_TEAM_DOMAIN="fixture.invalid", EVERMATTER_CF_ACCESS_AUD="fixture-aud")
+    with caplog.at_level("INFO", logger="evermatter.server_rest"):
+        r = client.post(
+            "/api/ask_memory",
+            json={"query": "metabolism", "mode": "keyword", "detail": "full"},
+            headers={"Cf-Access-Jwt-Assertion": "refused-assertion-text"},
+        )
     assert r.status_code == 401, r.text
+    assert "event=rest_key_presented outcome=rejected" in caplog.messages
+    assert "refused-assertion-text" not in caplog.text
+
+
+def test_rest_missing_key_unauthorized(vault, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    client = _client(vault, monkeypatch, EVERMATTER_REST_API_KEY="sekret")
+    with caplog.at_level("INFO", logger="evermatter.server_rest"):
+        r = client.post("/api/ask_memory", json={"query": "metabolism", "mode": "keyword", "detail": "full"})
+    assert r.status_code == 401, r.text
+    assert "event=rest_key_presented outcome=missing" in caplog.messages
 
 
 def test_rest_ask_memory_roundtrip_matches_leaf_shape(vault, monkeypatch: pytest.MonkeyPatch) -> None:

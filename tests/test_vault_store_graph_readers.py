@@ -11,6 +11,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import hashlib
+import inspect
 import io
 import json
 import os
@@ -53,6 +54,7 @@ from evermatter import (
     epistemic_graph,
     find,
     foreground_priority,
+    freshness,
     graph_read_publication,
     graph_sync,
     held_fs,
@@ -65,6 +67,7 @@ from evermatter import (
     sidecar_store,
     warmup,
     working_set,
+    working_set_runtime,
     writer_lease,
 )
 from evermatter import vault as vaults
@@ -220,6 +223,43 @@ def comparable_graph(root, value):
     return compare(value)
 
 
+#: The freshness module's functions that only fold a number, reading neither the registry nor the disk, so a
+#: store-mode read that calls one consults no file-mode witness.
+FRESHNESS_ARITHMETIC = frozenset({"stored_file_number"})
+
+#: The seams through which a reader asks for a file-mode repair, lexical or graph, beyond the
+#: `machinery` seams that `record_store_reads` stubs; each still runs into those stubs.
+REPAIR_REQUESTS = (
+    (lexstore, "request_repair"),
+    (lexstore, "request_lag_repair"),
+    (lexstore, "_schedule_runtime_catalog_repair"),
+    (lexstore, "ensure_fresh"),
+    (epistemic_graph, "_record_graph_repair_demand"),
+    (working_set_runtime, "_defer_lexical_repair"),
+)
+
+#: The package's source folder; code objects name their file by this absolute path.
+_SOURCE = os.path.dirname(find.__file__) + os.sep
+
+
+def census_call(sink, name, function):
+    """`function`, recording each call from outside its own module with the nearest source frame."""
+    own = function.__code__.co_filename
+
+    def recorded(*arguments, **keywords):
+        frame = sys._getframe(1)
+        if frame.f_code.co_filename != own:
+            while frame is not None and not frame.f_code.co_filename.startswith(_SOURCE):
+                frame = frame.f_back
+            where = "tests" if frame is None else (
+                f"{frame.f_code.co_filename[len(_SOURCE):]}:{frame.f_lineno} {frame.f_code.co_name}"
+            )
+            sink.append((name, where, threading.get_ident()))
+        return function(*arguments, **keywords)
+
+    return recorded
+
+
 class _ReadListing:
     """A folder listing that the recorder read whole to count it: it iterates, and closes as a
     context manager, as the iterator of `os.scandir` does."""
@@ -263,7 +303,7 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
     """
     events = {name: [] for name in (
         "page_io", "sidecars", "snapshots", "snapshot_threads", "request_threads", "machinery",
-        "checkpoints", "protected_reads", "listings", "entries", "stats",
+        "checkpoints", "protected_reads", "listings", "entries", "stats", "witnesses", "repairs",
     )}
 
     bases = (Path(root), Path(root).resolve())
@@ -454,6 +494,18 @@ def record_store_reads(root, monkeypatch, *, page_paths=None):
             )
         for owner_module, name in watched_calls:
             patch.setattr(owner_module, name, watching(getattr(owner_module, name), name))
+        # Every entry into the file-mode freshness witnesses, and every repair request, with the
+        # source frame that asked; each still answers (3.2).
+        for name, function in vars(freshness).items():
+            if name in FRESHNESS_ARITHMETIC:
+                continue
+            if inspect.isfunction(function) and function.__module__ == freshness.__name__:
+                patch.setattr(freshness, name, census_call(events["witnesses"], name, function))
+        for owner_module, name in REPAIR_REQUESTS:
+            patch.setattr(
+                owner_module, name,
+                census_call(events["repairs"], name, getattr(owner_module, name)),
+            )
         patch.setattr(filesystem_type, "parent", held_parent(filesystem_type.parent))
         patch.setattr(filesystem_type, "file", held_file(filesystem_type.file))
         patch.setattr(filesystem_type, "children", held_listing("children", filesystem_type.children))
@@ -963,6 +1015,7 @@ def linked_page(index, *, pages=None):
 #: withholds a labelled quarter of the pages and the quarter that cites them.
 CLASS_CALLERS = {"class hub": "health", "class dense": "financial"}
 CLASS_HUB = "Knowledge Base/Notes/Keeper Health Log.md"
+CLASS_GROUP = 64
 CLASS_HUB_PAGE = b"---\ntitle: Keeper Health Log\ntype: note\nsensitivity: [health]\n---\n# Keeper Health Log\n"
 
 
@@ -971,11 +1024,14 @@ def with_class_layouts(index, body, *, pages, hub_links):
 
     By index modulo 4: 0 holds `financial` and cites pages of residue 3, 1 cites pages of residue 0 and so
     inherits it, 2 cites residue 3 and 3 cites residue 2. Half the pages stay released for the dense caller,
-    so its answers are not empty. A page past the hub's links also cites the class hub.
+    so its answers are not empty. A page past the hub's links also cites the class hub. A class passes along every
+    citation, so a page cites only its own group of `CLASS_GROUP` pages: one label withholds one group, not the vault.
     """
     cited = {0: 3, 1: 0, 2: 3, 3: 2}[index % 4]
-    quarter = max(pages // 4, 1)
-    targets = [f"[[Page-{((index // 4 + step * 97) % quarter) * 4 + cited:04d}]]" for step in (1, 2, 3)]
+    place, width = index // 4, CLASS_GROUP // 4
+    first = place - place % width
+    width = max(min(width, pages // 4 - first), 1)
+    targets = [f"[[Page-{(first + (place - first + step) % width) * 4 + cited:04d}]]" for step in (1, 2, 3)]
     if hub_links is not None and index >= hub_links:
         targets.append("[[Keeper Health Log]]")
     body = body.replace(b"sources: []", f"sources: {json.dumps(targets)}".encode())
@@ -2018,14 +2074,14 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
     real_span = call_spans.span
 
     @contextlib.contextmanager
-    def observing_span(name, fields=None):
+    def observing_span(name, fields=None, **options):
         nonlocal phase, prepared
         family = name in {"dimension.prepare", "dimension.display"}
         if family:
             phase += 1
             prepared += 1
         try:
-            with real_span(name, fields) as measured:
+            with real_span(name, fields, **options) as measured:
                 yield measured
         finally:
             if family:
@@ -2051,6 +2107,7 @@ def test_stored_dimension_resolves_an_unreturned_author_without_parsing_its_page
     record_testsuite_property("stored_dimension_family_phase_parsed_pages", len(family_parsed))
     assert prepared > 0
     assert set(family_parsed) <= {target}
+    assert set(parsed) <= {target}
 
 
 def test_dimension_preparation_reuses_facts_only_inside_the_same_live_snapshot(stored, writer):  # noqa: F811
@@ -2560,6 +2617,16 @@ def drill_subprocess_env():
     return {**{key: value for key, value in os.environ.items() if key != "EVERMATTER_DISABLE_WARMUP"}, "PYTHONPATH": path}
 
 
+def drill_subprocess(arguments):
+    """Run one cold cell's new interpreter; a failure shows that process's own error."""
+    import subprocess
+
+    ran = subprocess.run([sys.executable, "-c", *arguments], capture_output=True, text=True, timeout=1800,
+                         env=drill_subprocess_env())
+    assert ran.returncode == 0, ran.stderr[-4000:]
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
 def service_warm_up(root):
     """The warm-up a store-mode service runs at its start: the background warm, then the request-path warm.
 
@@ -2731,6 +2798,14 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
             "cpu_pressure_avg10": cpu_pressure()}
 
 
+def assert_answered(root, sample, caller, operation, state):
+    """A cell times a real answer: every caller of the drill may read pages that match."""
+    cell = f"{caller}/{operation}/{state}"
+    if caller in CLASS_CALLERS:
+        assert_class_cell(root, sample, cell)
+    assert sample["result_count"] > 0, f"{cell}: an empty answer measures no read"
+
+
 def assert_class_cell(root, sample, cell):
     """A class cell speaks for lineage only when the store proves it and the answer holds a released page."""
     # Imported here: the workflow runs this module on main's code too, where no class caller is declared.
@@ -2742,11 +2817,29 @@ def assert_class_cell(root, sample, cell):
     assert sample["result_count"] > 0, f"{cell}: an empty answer measures no lineage read"
 
 
-def settle_class_lineage(root, writer):  # noqa: F811
-    from evermatter.vault_store import rederive, sensitivity_lineage
+def run_owed_work(root, writer):  # noqa: F811
+    """Run what a service's store thread owes after a change: derivation, class lineage, then the stored scope sets.
 
+    A page that waits for its scope set is absent for a restricted caller, so a read before this times an empty answer.
+    """
+    from evermatter.vault_store import scope_pass, sensitivity_lineage
+
+    derivation.drain(root, writer)
     while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
         pass
+    retry = scope_pass.Retry()
+    while scope_pass.pending(writer.connection, root, retry) == rederive.READY:
+        scope_pass.settle(root, writer, retry)
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        assert reader.execute("SELECT COUNT(*) FROM scope_set_queue").fetchone() == (0,)
+
+
+def end_registry_pass(writer):  # noqa: F811
+    """End the pass that the registry cells began. No registry changed, so the pages it did not reach are current too."""
+    with writer.handle.transaction() as tx:
+        overlay = tx.execute("SELECT value FROM store_meta WHERE key = ?", (rederive.OVERLAY_REVISION,)).fetchone()[0]
+        rederive._set(tx, rederive.REGISTRY_REVISION, overlay)
+        tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.PASS,))
 
 
 def declared_store_load_cells(contract):
@@ -3810,7 +3903,6 @@ def test_a_stored_ranking_row_with_a_mistyped_text_field_declines_a_slim_read_as
 def test_restricted_admission_drill(stored, writer):  # noqa: F811
     """Measure a realistic hub before and after commits and owner-pass revision bumps."""
     import statistics
-    import subprocess
 
     from evermatter.governance import membership
     from evermatter.request_latency_contract import load_contract
@@ -3864,6 +3956,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         for operation in operations:
             for state in states:
                 samples = []
+                run_owed_work(stored, writer)
                 if state in ("first after commit", "first after policy change"):
                     # A caller view this process has not seen yet is the cold cell's cost, not this one's.
                     admission_sample(stored, caller, operation)
@@ -3871,8 +3964,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     if state in ("cold process", "cold service"):
                         # A new process: nothing is memoised. A service has also run the warm-up that its
                         # start runs, whose seconds the sample reports beside the read's own.
-                        result = subprocess.run([
-                            sys.executable, "-c",
+                        samples.append(drill_subprocess([
                             "import json,sys; from pathlib import Path; "
                             "from test_vault_store_graph_readers import admission_sample, service_warm_up; "
                             "root=Path(sys.argv[1]); "
@@ -3880,10 +3972,8 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                             "print(json.dumps({**admission_sample(root,sys.argv[2],sys.argv[3]),"
                             "'warm_up_seconds':warmed,'warm_up_steps':steps}))",
                             str(stored), caller, operation, state.split()[1],
-                        ], check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env())
-                        samples.append(json.loads(result.stdout.splitlines()[-1]))
-                        if caller in CLASS_CALLERS:
-                            assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
+                        ]))
+                        assert_answered(stored, samples[-1], caller, operation, state)
                         continue
                     if state == "first after commit":
                         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode() + f"\n{repeat}\n".encode()))
@@ -3910,15 +4000,16 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                         admission_sample(stored, caller, operation)
                     membership.clear_memo()
                     samples.append(admission_sample(stored, caller, operation))
-                    if caller in CLASS_CALLERS:
-                        assert_class_cell(stored, samples[-1], f"{caller}/{operation}/{state}")
+                    assert_answered(stored, samples[-1], caller, operation, state)
                     if state == "first after policy change":
                         scope.write_text(head + selected)
                     elif state in ("first after a class change", "first after a class removal"):
                         if state == "first after a class change":
                             write.commit(writer, put(rel, body))
                         # The store thread's recheck releases the citers, so the next repeat starts from the same lineage.
-                        settle_class_lineage(stored, writer)
+                        run_owed_work(stored, writer)
+                if state == "registry pass":
+                    end_registry_pass(writer)
                 report["samples"][f"{caller}/{operation}/{state}"] = samples
                 report_path.write_text(json.dumps(report, indent=2))
     # The passes and the selector census below measure the last tag caller's policy, as they did before the class
@@ -4039,11 +4130,7 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
                     "pstats.Stats(p,stream=out).sort_stats('cumulative').print_stats(65); "
                     "out.close(); print(json.dumps(sample))"
                 )
-                profiled = subprocess.run(
-                    [sys.executable, "-c", script, str(stored), caller, operation, target, state.split()[1]],
-                    check=True, capture_output=True, text=True, timeout=1800, env=drill_subprocess_env(),
-                )
-                sample = json.loads(profiled.stdout.splitlines()[-1])
+                sample = drill_subprocess([script, str(stored), caller, operation, target, state.split()[1]])
             else:
                 admission_sample(stored, caller, operation)
                 if state == "first after commit":
@@ -4073,3 +4160,41 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
     if os.environ.get("EVERMATTER_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])
+
+
+def test_dimension_membership_follows_both_stored_unit_endpoints_across_a_warm_edit(
+    served, writer, encoder,  # noqa: F811
+):
+    """A relationship-only commit changes both eligible sets without changing either Markdown page."""
+    from evermatter.vault_store import relationships
+
+    paths = [f"Knowledge Base/Notes/{title}.md" for title in ("Bearing", "Compass")]
+    puts = tuple(write.PagePut(path, (
+        f"# Route {index}\n\n## Claim\n- id: point\n\nBeacon route {index}.\n\n"
+        "## Claim\n- id: noise\n\nBeacon beacon beacon.\n"
+    ).encode()) for index, path in enumerate(paths))
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the route.", puts=puts))
+    catch_up(served)
+    selected = {"unit.dimension": {"$eq": "provenance"}}
+
+    def query(mode, filters):
+        with library_scope():
+            result = commands.op_ask_memory(
+                served, query="beacon", scope="kb-only", mode=mode, result_level="unit",
+                filters=filters, limit=2, graph=False,
+            )
+        return {(hit["parent_path"], hit["unit_ref"].split("#")[-1]) for hit in result["hits"]}
+
+    assert not query("keyword", selected)
+    vaults.batch_atomic_write(
+        (), vault_root=served, _relationship_change=relationships.Change(
+            actor="owner",
+            identities=tuple(relationships.UnitIdentity(f"point-{i}", path, "point") for i, path in enumerate(paths)),
+            added=(relationships.Relationship("route-edge", "point-0", "derived_from", "point-1"),),
+            reason="Attribute the route to its evidence.",
+        ),
+    )
+    catch_up(served)
+    for search_mode in ("keyword", "hybrid", "vector"):
+        assert query(search_mode, selected) == {(path, "point") for path in paths}
+        assert query(search_mode, {"$not": selected}) == {(path, "noise") for path in paths}

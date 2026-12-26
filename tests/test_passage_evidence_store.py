@@ -17,8 +17,17 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_write_cost import grow
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, embeddings, find_corpus, memory_refs, schema, semantic_contract
+from evermatter import (
+    commands,
+    embeddings,
+    find,
+    find_corpus,
+    memory_refs,
+    schema,
+    semantic_contract,
+)
 from evermatter import vault as vault_module
+from evermatter.governance import page_admission
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault_store import read, write
 
@@ -74,6 +83,33 @@ def test_passage_results_return_keys_from_store_without_a_projection(served, enc
     assert reply["withheld_chunks"] == 0
 
 
+def test_a_replaced_source_supplies_no_passage_in_store_mode(served, encoder):
+    """A replaced source whose passages still rank would quote what its successor left out."""
+    source_schema = schema.load_source_schema(served)
+
+    def save(key, text, **options):
+        path = commands.op_capture_source(
+            served, source_schema, title="Harbour week", source_kind="session",
+            passages=[{"key": key, "text": text}], **options,
+        )["source"]["path"]
+        catch_up(served)
+        semantic_contract.warm_corpus_context(served)
+        return path
+
+    def found():
+        reply = commands.op_ask_memory(served, query="lantern choir oil", result_level="passage", limit=1)
+        return [(hit["path"], hit["passage_key"]) for hit in reply["hits"]]
+
+    old = save("old/1", "The lantern choir burns oil.")
+    assert found() == [(old, "old/1")]
+    with read.snapshot(served) as snapshot:
+        text = snapshot.page(old).body.decode()
+    new = save("new/1", "The keeper orders oil.", correction={
+        "supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Asked to leave the choir out.",
+    })
+    assert found() == [(new, "new/1")]
+
+
 def test_keys_give_no_lexical_text_vector_or_score_signal_in_store_mode(served, encoder):
     """Store-derived lexical rows must strip declarations without a Markdown projection."""
     paths = []
@@ -108,6 +144,43 @@ def test_keys_give_no_lexical_text_vector_or_score_signal_in_store_mode(served, 
     assert reply["hits"][0]["score"] == reply["hits"][1]["score"]
     lexical = commands.op_ask_memory(served, query="opaque:first", mode="keyword")
     assert lexical["hits"] == []
+
+
+@pytest.mark.parametrize(
+    ("filters", "answers_before"),
+    [
+        ({"projects": ["harbour"]}, True),
+        ({"filters": {"$not": {"page.project": {"$contains": "harbour"}}}}, False),
+    ],
+    ids=["project", "negated-project"],
+)
+def test_a_project_filtered_passage_search_refuses_while_stored_membership_is_stale(
+    served, writer, encoder, monkeypatch, filters, answers_before
+):
+    """Defect this guards: with a published passage index and project rows of an earlier
+    membership rule, a project filter and its negation answered wrongly and said nothing. Both
+    refuse as warming until the refresh ends."""
+    saved = commands.op_capture_source(
+        served, schema.load_source_schema(served), title="Harbour log", source_kind="session",
+        projects=["harbour"], passages=[{"key": "log/1", "text": "The lantern burns oil."}],
+    )
+    path = saved["source"]["path"]
+    catch_up(served)
+    semantic_contract.warm_corpus_context(served)
+
+    def ask():
+        return commands.op_ask_memory(
+            served, query="lantern", result_level="passage", limit=5, **filters
+        )
+
+    # The index is published, so the search answers before the rule changes.
+    assert bool(ask()["hits"]) is answers_before
+    # The stored rows still hold what the earlier rule derived: no project for the page.
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE pages SET projects_json = '[]' WHERE path = ?", (path,))
+    monkeypatch.setattr(page_admission, "FACTS_VERSION", page_admission.FACTS_VERSION + 1)
+    with pytest.raises(find.RetrievalIndexWarming):
+        ask()
 
 
 def test_bound_store_passages_read_only_the_selected_sources(

@@ -17,7 +17,8 @@ queue's whole state, and main's branch protection requires it:
    calls `verdict`. A failure first reruns the failed jobs once, so a flaky test
    fails nothing. On success, each member's status names the tested tree, and
    auto-merge lands the members. A batch that still fails sends each member to
-   a retest alone, so one breaking change holds only itself.
+   a retest alone, so one breaking change holds only itself. A run that ends
+   without a verdict has its failed jobs rerun too.
 3. `tested` runs in a push to main. It reports whether the merged pull
    request's queue run passed on the same tree, so main's run can skip the core
    and harness shards that would repeat those tests on the same files.
@@ -51,6 +52,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 
 from ci_change_scope import docs_only
 from release_evidence import MERGE_QUEUE_CONTEXT as CONTEXT
@@ -73,6 +75,9 @@ PUSHES_WORKFLOWS = "MERGE_QUEUE_PUSHES_WORKFLOWS"
 BATCH_LIMIT = 4
 #: A queue run takes about 25 minutes. A testing status older than this lost its run.
 TESTING_TIMEOUT = timedelta(minutes=120)
+#: A run that ended without a verdict is rerun up to this attempt. Past it, the verdict job
+#: itself is broken, and only TESTING_TIMEOUT keeps the queue from rerunning it without end.
+LOST_VERDICT_ATTEMPTS = 4
 #: Auto-merge lands a passed member within seconds; the next batch waits for it to land.
 MERGE_WAIT = timedelta(minutes=15)
 #: ci.yml's verdict job. It is still running when the verdict asks what failed,
@@ -483,29 +488,60 @@ def run_id(url: str) -> str:
     return url.rstrip("/").rsplit("/", 1)[-1]
 
 
-def rerun_failed_jobs(pulls: list[PullRequest]) -> None:
-    """Rerun the failed jobs of each queue run whose verdict asked for it, once its run has finished."""
-    pending = {}
+def queue_run(url: str) -> dict | None:
+    """The run behind a testing status: advance() links its branch's runs, and verdict() the run itself."""
+    branch = parse_qs(urlsplit(url).query).get("query", [""])[0].removeprefix("branch:")
+    if not branch:
+        return api(f"actions/runs/{run_id(url)}")
+    runs = api(f"actions/workflows/ci.yml/runs?branch={branch}&per_page=1")["workflow_runs"]
+    return runs[0] if runs else None
+
+
+def lost_verdict(run_: dict | None, now: datetime) -> bool:
+    """True when the run ended without its verdict, as when the network drops under both.
+
+    `now` is from before the statuses were read. A verdict posts before its run ends, so a run
+    that had ended by then had posted every status it ever will.
+    """
+    return (
+        run_ is not None
+        and run_["status"] == "completed"
+        and _time(run_["updated_at"]) < now
+        and run_["run_attempt"] < LOST_VERDICT_ATTEMPTS
+    )
+
+
+def rerun_failed_jobs(pulls: list[PullRequest], now: datetime) -> bool:
+    """Rerun the failed jobs of each queue run whose verdict asked for it or never arrived; True when one was."""
+    reran = False
+    testing: dict[str, list[PullRequest]] = {}
     for pull in pulls:
-        if _is(pull.queue, "pending", TESTING) and pull.queue.description.endswith(RERUN):
-            pending.setdefault(pull.queue.target_url, []).append(pull)
-    for url, members in pending.items():
-        identifier = run_id(url)
+        if _is(pull.queue, "pending", TESTING):
+            testing.setdefault(pull.queue.target_url, []).append(pull)
+    for url, members in testing.items():
+        asked = any(pull.queue.description.endswith(RERUN) for pull in members)
         try:
+            run_ = queue_run(url)
+            if not asked and not lost_verdict(run_, now):
+                continue
+            identifier = str(run_["id"])
             # The verdict job asks for the rerun as the run's last step; the run finishes seconds later.
             for _ in range(30):
-                if api(f"actions/runs/{identifier}")["status"] == "completed":
+                if run_["status"] == "completed":
                     break
                 time.sleep(10)
+                run_ = api(f"actions/runs/{identifier}")
             run("gh", "run", "rerun", identifier, "--failed", "--repo", repository())
-        except (subprocess.CalledProcessError, KeyError, ValueError) as error:
+        except (subprocess.CalledProcessError, KeyError, TypeError, ValueError) as error:
             # The testing status times out and queues the members again; the rest of the queue moves on.
-            print(f"Could not rerun run {identifier}: {getattr(error, 'stderr', error)}", file=sys.stderr)
+            print(f"Could not rerun the queue run at {url}: {getattr(error, 'stderr', None) or error}", file=sys.stderr)
             continue
         for pull in members:
             description = pull.queue.description.removesuffix(RERUN).rstrip(": ")
-            set_status(pull.head, "pending", description, url)
-        print(f"Reran the failed jobs of run {identifier}.")
+            set_status(pull.head, "pending", description, run_["html_url"])
+        print(f"Reran the failed jobs of run {identifier}{'' if asked else ', which ended without a verdict'}.")
+        reran = True
+    return reran
 
 
 def wake() -> None:
@@ -716,7 +752,11 @@ def advance() -> int:
     now = datetime.now(timezone.utc)
     main, pulls = open_pulls()
 
-    rerun_failed_jobs(pulls)
+    if rerun_failed_jobs(pulls, now):
+        # `pulls` still holds the statuses from before the rerun. One past TESTING_TIMEOUT would queue
+        # the same members beside the run that just restarted.
+        wake()
+        return 0
     for pull in reconciles(pulls):
         set_status(pull.head, "success", f"{PASSED} on main {main[:7]} without a queue run: release metadata that the cut checks")
         print(f"#{pull.number} passed without a queue run: a release reconcile.")

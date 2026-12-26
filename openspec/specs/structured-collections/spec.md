@@ -1025,3 +1025,85 @@ Link projection SHALL project a link that an object field holds, directly or in 
 
 - **WHEN** a caller filters on an object field that holds a link
 - **THEN** the query follows its own link-field rule: the version 1 query grammar refuses it, and the flat Records query refuses it only while the link index warms
+
+### Requirement: A collection declares who follows up a row
+A collection manifest MAY declare `follow_up`. `owner` SHALL name a field of type `string` or `enum` and is
+required. `deferred_until` MAY name a field of type `date` or `datetime`. `deferral_note` MAY name a `string`
+field and SHALL require `deferred_until`. A derived collection SHALL NOT declare it. Create and revise SHALL refuse
+a manifest that breaks this, and nothing SHALL be saved. A collection type SHALL NOT supply a default
+declaration; each collection declares its own.
+
+#### Scenario: An owner field of the wrong type
+- **WHEN** a manifest declares `follow_up: {owner: due_on}` and `due_on` is a date field
+- **THEN** the manifest is refused with a message that names `due_on` and the allowed types
+
+#### Scenario: A note without a date
+- **WHEN** a manifest declares `follow_up: {owner: assignee, deferral_note: why}`
+- **THEN** the manifest is refused with a message that asks for `deferred_until`
+
+#### Scenario: A revise adds an invalid declaration
+- **WHEN** a revise adds `follow_up` naming a field that the schema does not declare
+- **THEN** the revise is refused and the stored manifest is unchanged
+
+#### Scenario: A valid declaration
+- **WHEN** a manifest declares `follow_up: {owner: assignee, deferred_until: snooze_until, deferral_note: why}`
+  with a string, a date and a string field
+- **THEN** the manifest is accepted
+
+#### Scenario: An existing plan gains the declaration
+- **WHEN** the owner revises an existing plan to add an optional `assignee` field and
+  `follow_up: {owner: assignee}`
+- **THEN** the revise is accepted and no stored row of the plan is rewritten
+
+### Requirement: A follow-up declaration is read when rows are served
+A reader SHALL read a collection's `follow_up` fields from each row when it serves the row. No index SHALL hold
+them. A change of the declaration SHALL take effect on the next read. A manifest stored with an invalid
+`follow_up` SHALL stay readable, its rows SHALL serve no owner values, and a reader that reports coverage SHALL
+name the declaration as invalid rather than absent.
+
+#### Scenario: A declaration is added
+- **WHEN** the owner revises a plan to declare `follow_up` and reads the census straight after
+- **THEN** the census serves the plan's owner values with no warming entry
+
+#### Scenario: An older invalid declaration
+- **WHEN** a stored manifest carries a `follow_up` that names a missing field
+- **THEN** its collection still reads, its rows serve null owner values, the census names it as
+  `invalid_follow_up`, and its next create or revise refuses
+
+### Requirement: A Records update can remove fields from an item
+
+The Records update SHALL accept `delete_fields`, a list of declared field names, and SHALL remove those fields from the item with the ordinary update guards and history. It SHALL refuse a name that the schema does not declare, and an update that would leave a required field absent. When an update resumes a held candidate, a name in the call's own `delete_fields` or `changes` SHALL win over the same name in the candidate.
+
+#### Scenario: An update removes an optional field
+- **WHEN** a caller updates an item with `delete_fields` naming an optional field that the item holds as an empty string
+- **THEN** the item reads back without the field, with its other values unchanged and a new audited version
+
+#### Scenario: A resumed update removes a field that the held candidate sets
+
+- **GIVEN** a refused update that is held and sets an optional field `note`
+- **WHEN** an update resumes it with a correction and `delete_fields: ["note"]`
+- **THEN** the item holds the correction and no `note`
+
+#### Scenario: An update cannot remove a required field
+- **WHEN** a caller updates an item with `delete_fields` naming a required field
+- **THEN** the update refuses and the item is unchanged
+
+### Requirement: A revise refused by a removed field names the remedy
+
+A store-mode revise refused because a removed field is held by some current item SHALL keep `SCHEMA_UNKNOWN_FIELD` and SHALL name the field, how many items hold it, at most ten of their item keys, a Records `query` that lists them (the `is_missing` filter on a filterable field, else a select of the field) and the call that removes the field for that collection. For a required field it SHALL say to make the field optional with a revise first.
+
+#### Scenario: The refusal leads to a revise that commits
+- **WHEN** a store-mode Records revise removing an optional field is refused because two items hold it, and the caller removes it from the items that the named query lists with the named call
+- **THEN** a revise of the same manifest, with fresh guards from validate, commits
+
+#### Scenario: A field held only as blanks refuses with the remedy
+- **WHEN** a store-mode Records revise removes an optional field that current items hold only as empty strings or `null`
+- **THEN** the revise refuses before any write, changes nothing, and names the items and the `delete_fields` update
+
+#### Scenario: A required field asks for the optional step
+- **WHEN** a store-mode revise removes a required field that items hold
+- **THEN** the refusal says to make the field optional with a revise first
+
+#### Scenario: Edit-back holds the edit with the remedy
+- **WHEN** a manifest edit applied through edit-back removes a field that a current item holds
+- **THEN** the edit is held as a view correction whose reason names the remedy

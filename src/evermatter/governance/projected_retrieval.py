@@ -17,6 +17,7 @@ from numbers import Real
 from types import MappingProxyType
 
 from .. import bm25, request_budget, transcript_passages
+from ..find_results import literal_needles
 from . import projection_store, projections, transcript_banks
 
 _HEX = frozenset("0123456789abcdef")
@@ -26,6 +27,8 @@ _MAX_RESULTS = projections.MAX_GOVERNED_CATALOG_ITEMS
 _SNIPPET_CHARS = 320
 MAX_PROJECTED_TRANSCRIPT_SAMPLES = 512
 TIMED_SOURCE_FIELD = "timed_source"
+#: What a hit of the full text shows beside its title (`find_types.ParsedPage.picture_label`).
+LABEL_FIELD = "label"
 TIMED_SOURCE_HEAD = "head"
 TIMED_SOURCE_GAP = "part"
 
@@ -630,8 +633,9 @@ def projection_text(variant: projections.ProjectionVariant) -> str:
 
 
 def searchable_text(fields: Mapping[str, str]) -> str:
-    # Source attribution and custody fields affect eligibility, never search tokens.
-    return " ".join(fields[key] for key in sorted(fields, key=_sort_key) if key not in {"sources", "source_erasure", TIMED_SOURCE_FIELD})
+    # Source attribution and custody fields affect eligibility, never search tokens. A label is only shown.
+    unsearched = {"sources", "source_erasure", TIMED_SOURCE_FIELD, LABEL_FIELD}
+    return " ".join(fields[key] for key in sorted(fields, key=_sort_key) if key not in unsearched)
 
 
 def clip_variant_applicable(variant: projections.ProjectionVariant) -> bool:
@@ -819,22 +823,18 @@ class ProjectedLexicalIndex:
 
         limit = _result_limit(k)
         documents = self._selected_documents(authorization)
-        query_tokens = (
-            tuple(token for token in query.casefold().split() if token)
-            if isinstance(query, str)
-            else ()
-        )
-        if not query_tokens:
+        needles = literal_needles(query.casefold()) if isinstance(query, str) else []
+        if not needles:
             return ()
-        exact_query_tokens = frozenset(query_tokens)
+        whole_words = frozenset(needles)
         # One result per item before the cap: the lowest part that matches, its own fields first.
         first_match: dict[str, _SelectedDocument] = {}
         for document in documents:
             identity = document.variant.item_identity
             if identity in first_match:
                 continue
-            if exact_query_tokens.issubset(document.keyword_tokens) or all(
-                token in document.folded for token in query_tokens
+            if whole_words.issubset(document.keyword_tokens) or all(
+                needle in document.folded for needle in needles
             ):
                 first_match[identity] = document
         matches = list(first_match.values())

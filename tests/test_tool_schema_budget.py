@@ -168,24 +168,58 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `observations.move` and `observations.embed` joined the read door's enum on 2026-12-15, so an MCP client can preview a
 # move or an embed before it lands a line on a profile (relocation preview), 41 B. Round the total and the
 # inspect_memory ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 39_970
+# `records.refresh_source` and `records.deliver_list` joined the write door's enum (add-connected-sources), 48 B,
+# and the door's description names them in one sentence, 139 B: a real model asked to pull a person's listens found
+# neither operation from the enum alone.
+# On 2026-12-14 (skill-lifecycle) edit_note gained the `revert` action and its `revision` field, create_note names the
+# skill type, and manage_memory names a skill's files; the merged wire was then 40,343 bytes.
+# The seven tools that create an item carry rule 3 on 2026-12-18 (serving-vault-identity, "Each tool that creates an
+# item carries the ask"), 924 B: an agent that loads no skill saved into the memory it read last, and on a real-model
+# run it asked first only once the tool it called said so. The server instructions sit at their fixed cap. Each
+# ceiling and the total round up to the next 10 bytes.
+# `memory_settings.domain`, which resets one domain's saving value, and the `why` text that now covers a domain change
+# added 90 B on 2026-12-17 (scope-capture-to-the-subject); the merged wire is 41,357 bytes.
+# `recall_context.repositories`, the repositories a task works in so that each one's project serves its goals, added
+# 156 B on 2026-12-17 (serve-the-profiles-of-the-work).
+# `add_observation.category` and `edit_note.category` take one category or a list of them, primary first, and an
+# edit that omits it keeps the unit's categories (type-units-with-several-categories D8). Round the total and the
+# add_observation ceiling up to the next 10 bytes.
+# `add_record` and `edit_record` say to keep each measured number in its own number field named with its unit
+# and to list a missing field's name in new_fields (capture-structured-work-automatically), 158 B each on 2026-12-20:
+# a number left in prose cannot be compared or summed later. Round the two ceilings and the total up to the next 10 bytes.
+# `save_evidence` gained `title` and `domain`, and `create_note` gained `domain`, on 2026-12-21
+# (capture-what-files-and-decisions-say): a photo's page was titled by its file name and a note's subject never
+# reached its topics. `domain` carries a length bound, as `title` does, so a caller cannot send an unbounded key.
+# The standing-decision instruction in `recall_context` adds about 125 bytes; widening it to the four decision
+# points and the reserved classes adds 163 more.
+# `add_record.new_collection.references` and `options.references` link a new collection or field to an existing one,
+# the measured-number rule names `{value, unit}`, and `records.save_view` joins the write door (make-collections-
+# relational, 2026-12-21): a link or a unit an agent cannot see in the schema is one it never declares. Round the
+# three ceilings and the total up to the next 10 bytes.
+# An upload reply carries `send` values and no command (return-upload-values-not-commands): `upload_files` says to send each
+# file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
+# tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
+# 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
+# The media link description in `save_source` (ingest-media-links) adds to that: the merged wire is 43,304 bytes
+# and save_source 3,012. Round both up to the next 10 bytes.
+TOTAL_BUDGET = 43_310
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2040,
-    "add_plan_item": 550,
+    "add_observation": 2140,
+    "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 1580,
+    "add_record": 2200,
     "cancel_uploads": 600,
-    "create_note": 2290,
+    "create_note": 2610,
     "decide_review_item": 1200,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
     "edit_note": 3760,
     "edit_plan_item": 780,
-    "edit_record": 1040,
+    "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
@@ -200,29 +234,34 @@ TOOL_CEILINGS: dict[str, int] = {
     # `pack.install`, `pack.upgrade`, `pack.disable`, `pack.enable` and `pack.export` joined the write door
     # (add-domain-packs): 2,897 B.
     # `media.attach_readings` joined it (keep-originals-exact-to-the-agent): 2,921 B.
-    "manage_memory": 2930,
-    "memory_settings": 1030,
+    # `records.refresh_source` and `records.deliver_list` joined it, and its description names them
+    # (add-connected-sources): 3,108 B.
+    # Its description names a skill's files (skill-lifecycle): 3,148 B.
+    "manage_memory": 3170,
+    "memory_settings": 1080,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
     "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
-    "recall_context": 3050,
+    # `repositories` took it to 3,206 B on 2026-12-17 (serve-the-profiles-of-the-work); the standing-decision
+    # instruction to 3,329 B, and its four decision points and reserved classes to 3,492 B.
+    "recall_context": 3500,
     # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
     # description (rename-stored-identifiers-to-evermatter): 1,601 B. `about` naming the page-ref shape and the refs
     # it refuses took it to 1,627 B on 2026-12-09.
-    "save_episode": 1630,
-    "save_evidence": 2280,
+    "save_episode": 1700,
+    "save_evidence": 2720,
     # The one-call fetch sentence (acquire-sources-from-links), `options.link` (add-link-capture-local-file)
     # and `upload` (keep-a-sandbox-file-in-one-step), and when to keep a file unasked (keep-shown-files-unasked).
-    "save_source": 2840,
+    "save_source": 3020,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 2330,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
+    "upload_files": 2590,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

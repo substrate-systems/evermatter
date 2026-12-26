@@ -23,12 +23,13 @@ placement says where a page lands and what it is named (`note.planned_destinatio
 
 from __future__ import annotations
 
+import collections
 import dataclasses
 import functools
 import hashlib
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -951,6 +952,7 @@ def _derive(
                 names,
                 project=to_project if alone == {to_project} else None,
                 registry=registry,
+                identity=memory_refs.read_identity(page.frontmatter).id,
             )
         except (OpError, ValueError) as error:
             derived.refused.append(_refusal(page.path, NO_DESTINATION, str(error)))
@@ -1089,7 +1091,9 @@ class Names:
     """What a rename may not take, for one derivation or one scan over an unchanged vault.
 
     A live file or a prior claim in the target folder (each folder listed once), another live
-    page's title, and a name this derivation already gave to an earlier page.
+    page's title, and a name this derivation already gave to an earlier page. In a `root` vault a
+    derived name is also held by an owned page in any folder, and a name given earlier counts
+    whatever its folder (`claimed_name`).
     """
 
     def __init__(self, root: Path, *, resolver: Callable[[], Any] | None = None) -> None:
@@ -1101,8 +1105,86 @@ class Names:
         except ValueError:
             # The vault's naming style cannot be read; each page's own naming then refuses it.
             self.titles = None
-        self.claimed: set[str] = set()
+        self._claimed: set[str] = set()
+        # A count, not a set: a `nested` vault may give one file name to pages of two folders.
+        self._claimed_names: collections.Counter[str] = collections.Counter()
         self.folders: dict[Path, Callable[[str], bool]] = {}
+
+    @functools.cached_property
+    def hides_part_of(self) -> Callable[[str | None], bool]:
+        """Whether the caller does not read a title in full (`egress.title_hider`)."""
+        from .governance import egress
+
+        return egress.title_hider(self.root)
+
+    def claim(self, path: str) -> None:
+        """Record that this derivation gave a page this vault path."""
+        key = vault.vault_name_key(path)
+        if key not in self._claimed:
+            self._claimed.add(key)
+            self._claimed_names[vault.vault_name_key(PurePosixPath(path).name)] += 1
+
+    def release(self, path: str) -> None:
+        """Take back a name that `claim` recorded, for a page that the batch leaves where it is."""
+        key = vault.vault_name_key(path)
+        if key in self._claimed:
+            self._claimed.discard(key)
+            self._claimed_names[vault.vault_name_key(PurePosixPath(path).name)] -= 1
+
+    def claimed(self, path: str) -> bool:
+        """Whether an earlier page of this derivation took this vault path."""
+        return vault.vault_name_key(path) in self._claimed
+
+    def claimed_name(self, file_name: str) -> bool:
+        """Whether an earlier page of this derivation took this file name, in any folder."""
+        return self._claimed_names[vault.vault_name_key(file_name)] > 0
+
+    @property
+    def vault_wide(self) -> bool:
+        """Whether a rename by title takes a name that no owned page holds anywhere in the vault."""
+        return self.titles is not None and self.titles.vault_wide
+
+
+def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether one of these steps names a page after a title that the caller does not read in full.
+
+    A step that creates a page brings its title, one that adds a collection row brings the fields that
+    name its page, and a move that changes the file name follows the title of the page. Another
+    caller's stored plan can hold such a name. Its preview shows the marker, and applying it would
+    give the name back as the page's own. A name that the caller wrote counts too: an exception for
+    it would tell a guess from a miss. A move of a page and a row of a collection that the caller
+    may not see are left to the step's own checks.
+    """
+    from . import record_governance, structured_collections
+    from .governance import egress
+
+    if not egress.caller_restricted(root):
+        return False
+    hides = egress.title_hider(root)
+    for step in steps:
+        args = step.get("args") or {}
+        if isinstance(args.get("item"), Mapping):
+            try:
+                manifest = record_governance.resolve_collection_without_receipt(root, args["collection"])
+            except (structured_collections.CollectionError, KeyError):
+                continue
+            if structured_collections.names_hidden_text(manifest, args["item"], hides):
+                return True
+        created = curation._CREATED_TITLE_ARGUMENT.get(step.get("kind"), "title")  # noqa: SLF001
+        if isinstance(args.get(created), str) and hides(args[created]):
+            return True
+        old, new = args.get("old_path"), args.get("new_path")
+        if (step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name
+                or egress.write_target_withheld(root, old)):
+            continue
+        try:
+            _path, text = curation._read_page(root, old)  # noqa: SLF001
+        except curation.CurationError:  # The step's own checks answer for a page that is gone.
+            continue
+        frontmatter, body, _raw = vault.parse_frontmatter(text)
+        if hides(vault.authored_title(frontmatter, body)):
+            return True
+    return False
 
 
 def renamed_by_title(path: str, note_type: note_types.NoteType | None) -> bool:
@@ -1122,6 +1204,14 @@ def renamed_by_title(path: str, note_type: note_types.NoteType | None) -> bool:
     )
 
 
+def _date_prefix(path: str, note_type: note_types.NoteType) -> str:
+    """The date prefix that a dated type keeps in its file name, as the page holds it now."""
+    from . import layout
+
+    # `slug` is the closed stem kind that builds a name from the slug alone, with no date.
+    return layout.date_prefix(PurePosixPath(path).stem) if note_type.stem != "slug" else ""
+
+
 def title_stem(
     root: Path, path: str, note_type: note_types.NoteType, title: str | None
 ) -> str | None:
@@ -1130,13 +1220,10 @@ def title_stem(
     None when the title can name no file: no title, or one with no character a file name can
     hold. Such a page keeps its name, because any other name would be made up.
     """
-    from . import layout
-
     usable = vault.corrected_title_name(title).name if title else ""
     if not usable:
         return None
-    # `slug` is the closed stem kind that builds a name from the slug alone, with no date.
-    prefix = layout.date_prefix(PurePosixPath(path).stem) if note_type.stem != "slug" else ""
+    prefix = _date_prefix(path, note_type)
     if vault.fit_filename(usable, date_prefix=prefix) is None:
         return None
     name, _warnings = vault.resolve_filename_slug(
@@ -1154,6 +1241,7 @@ def planned_path(
     *,
     project: str | None = None,
     registry: project_keys.ProjectRegistry | None = None,
+    identity: str | None = None,
 ) -> str | None:
     """Where a relocation puts this page now, or None when it stays where it is.
 
@@ -1168,12 +1256,31 @@ def planned_path(
     gets the writer's number, and the page's own name stays free for it, so a page that holds
     its numbered name keeps it. A name that differs only in case is the same file on a case-blind
     volume, so it stays too.
+
+    In a `root` vault the name is held by an owned page in any folder, not only in the target
+    folder, as a create names it (`unique_vault_path`). A restricted caller's rename takes the
+    suffix of the page's own `identity` instead of a number (`restricted_name_suffix`), so a page
+    that the caller cannot see never changes the name. A restricted caller's page with no
+    identity keeps its name: any suffix would be made up. In a `nested` vault nothing changes.
+
+    A page whose title the caller does not read in full is refused, unless it keeps its name: a new
+    name would show the hidden part (`Names.hides_part_of`), also with only a number added.
     """
-    from . import note
+    from . import note, title_occupancy
+    from .governance import egress
 
     if note_type is None or not renamed_by_title(path, note_type):
         return None
     current = PurePosixPath(path)
+    unnamed = names.vault_wide and identity is None and egress.caller_restricted(root)
+    hidden = names.hides_part_of(title)
+    if hidden and not unnamed:  # A page without an identity keeps its name, so only a number could change it.
+        try:
+            follows = title_stem(root, path, note_type, title) in (None, current.stem)
+        except (OpError, ValueError):  # The error can repeat the title.
+            follows = False
+        if not follows:
+            raise ValueError(egress.TITLE_NOT_READABLE)
     stem = title_stem(root, path, note_type, title) or current.stem
     parent = current.parent.as_posix()
     # `project` is the closed partition value of a type whose folder its project splits.
@@ -1186,26 +1293,51 @@ def planned_path(
             project_registry=registry,
         )
         parent = PurePosixPath(planned).parent.as_posix()
+    vault_wide = names.vault_wide
+    if unnamed:
+        # Only a project move can still take the page to another folder, and it keeps its name there
+        # by the per-folder rule: a number from the vault-wide rule would report a withheld namesake.
+        stem, vault_wide = current.stem, False
     target = f"{parent}/{stem}{current.suffix}"
     if vault.vault_name_key(target) == vault.vault_name_key(path):
         return None
-    free = vault.unique_path(
-        root / parent,
-        stem,
-        current.suffix,
-        vault_root=root,
-        # A stem that an earlier page of this derivation takes counts as held, as a live title
-        # does. The page's own title does not: its bare links already reach it.
-        title_held=lambda candidate: vault.vault_name_key(f"{parent}/{candidate}{current.suffix}")
-        in names.claimed
-        or (names.titles is not None and names.titles.held(candidate, excluding=path)),
-        excluding=path,
-        folders=names.folders,
-    )
+    if vault_wide:
+        ending = (
+            title_occupancy.restricted_name_suffix(root, identity) if identity is not None else ""
+        ) + current.suffix
+        free = vault.unique_vault_path(
+            root / parent,
+            stem,
+            ending,
+            vault_root=root,
+            date_prefix=_date_prefix(path, note_type),
+            # The page's own file name is free for it, here as in the folder.
+            name_held=functools.partial(names.titles.name_held, excluding=path),
+            # A name that an earlier page of this derivation takes counts as held in any folder.
+            title_held=lambda candidate: names.claimed_name(f"{candidate}{ending}")
+            or names.titles.held(candidate, excluding=path),
+            excluding=path,
+            folders=names.folders,
+        )
+    else:
+        free = vault.unique_path(
+            root / parent,
+            stem,
+            current.suffix,
+            vault_root=root,
+            # A stem that an earlier page of this derivation takes counts as held, as a live title
+            # does. The page's own title does not: its bare links already reach it.
+            title_held=lambda candidate: names.claimed(f"{parent}/{candidate}{current.suffix}")
+            or (names.titles is not None and names.titles.held(candidate, excluding=path)),
+            excluding=path,
+            folders=names.folders,
+        )
     target = free.relative_to(root).as_posix()
     if vault.vault_name_key(target) == vault.vault_name_key(path):
         return None
-    names.claimed.add(vault.vault_name_key(target))
+    if hidden and PurePosixPath(target).name != current.name:
+        raise ValueError(egress.TITLE_NOT_READABLE)
+    names.claim(target)
     return target
 
 

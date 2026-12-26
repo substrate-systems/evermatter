@@ -1,13 +1,15 @@
 """Named-speaker attribution wired into extract._diarize (pyannote + ECAPA patched).
 
-No real models run: `_run_diarization` is stubbed to fixed turns, `voice_embed.embed_spans` to
-fixed vectors, and the profile store / vault resolution are patched. Covers the four contract
-cases — enrolled→named, unknown→anonymous, no-profiles→byte-identical, embed-soft-fail→anonymous
-— plus that the resolved name reaches the structured `speakers` field that flows to the sidecar.
+No real models run: `_run_diarization` is stubbed to fixed turns, `voice_embed.embed_clusters` to
+fixed vectors, and the profile store / vault resolution are patched. Covers the contract cases —
+enrolled→named, unknown→anonymous, no-profiles→byte-identical, too-short→anonymous,
+embedder-failure→unavailable — plus that the resolved name reaches the structured `speakers` field
+that flows to the sidecar.
 """
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -59,7 +61,12 @@ def _wire(monkeypatch, *, profiles, embed):
         "load_profiles",
         lambda _path, **_kwargs: dict(profiles),
     )
-    monkeypatch.setattr(voice_embed, "embed_spans", embed)
+    if embed is not None:  # None keeps the real embed_clusters
+        monkeypatch.setattr(
+            voice_embed,
+            "embed_clusters",
+            lambda path, spans_by_label: {label: embed(path, spans) for label, spans in spans_by_label.items()},
+        )
 
 
 def test_enrolled_voice_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +101,7 @@ def test_unknown_voice_stays_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_no_profiles_is_byte_identical_to_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
     # Zero profiles → the named layer returns None and never loads the embedder.
     def _must_not_embed(_p, _s):
-        raise AssertionError("embed_spans must not be called when no profiles are enrolled")
+        raise AssertionError("the embedder must not run when no profiles are enrolled")
 
     _wire(monkeypatch, profiles={}, embed=_must_not_embed)
     r = extract._transcribe(Path("x.wav"), "audio")
@@ -103,13 +110,40 @@ def test_no_profiles_is_byte_identical_to_anonymous(monkeypatch: pytest.MonkeyPa
     assert [t["speaker"] for t in r.speakers] == ["Speaker A", "Speaker B"]
 
 
-def test_embed_soft_fail_falls_back_to_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Embedder unavailable / errors → None → wholly anonymous (never partially named).
+def test_a_voice_too_short_to_embed_leaves_every_voice_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No span long enough to embed → None → wholly anonymous (never partially named).
     _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)}, embed=lambda _p, _s: None)
     r = extract._transcribe(Path("x.wav"), "audio")
 
     assert r.text == "[Speaker A]: hello there\n[Speaker B]: general kenobi"
     assert [t["speaker"] for t in r.speakers] == ["Speaker A", "Speaker B"]
+    assert r.speaker_verification == "anonymous"
+
+
+def _cuda_mismatch(*_args) -> None:
+    raise RuntimeError("Detected that PyTorch and TorchAudio were compiled with different CUDA versions.")
+
+
+@pytest.mark.parametrize("fails_at", ["model load", "every span"])
+def test_an_embedder_that_cannot_embed_records_attribution_unavailable(
+    monkeypatch: pytest.MonkeyPatch, fails_at: str
+) -> None:
+    # A torchaudio built for another CUDA version stopped the model from loading; the page said
+    # `anonymous`, which claims the voices were compared and none matched.
+    _wire(monkeypatch, profiles={"Alex": Profile("Alex", _OWNER)}, embed=None)
+    monkeypatch.setattr(voice_embed, "_VOICE_MODEL", None)
+    if fails_at == "model load":
+        monkeypatch.setattr(voice_embed, "_load_voice_model", _cuda_mismatch)
+    else:
+        monkeypatch.setattr(voice_embed, "_load_voice_model", lambda: SimpleNamespace(encode_batch=_cuda_mismatch))
+        monkeypatch.setattr(voice_embed, "_load_audio", lambda _path: (np.zeros((1, 32000), dtype=np.float32), 16000))
+        monkeypatch.setattr(voice_embed, "_disable_tf32", lambda: None)
+
+    r = extract._transcribe(Path("x.wav"), "audio")
+
+    assert r.speaker_verification == "unavailable"
+    assert r.text == "[Speaker A]: hello there\n[Speaker B]: general kenobi"  # the turns stay, unnamed
+    assert r.engine.endswith("+diarized")
 
 
 def test_resolution_failure_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,4 +158,5 @@ def test_resolution_failure_never_raises(monkeypatch: pytest.MonkeyPatch) -> Non
     r = extract._transcribe(Path("x.wav"), "audio")
 
     assert r.text == "[Speaker A]: hello there\n[Speaker B]: general kenobi"
+    assert r.speaker_verification == "unavailable"  # no profile was read, so nothing was compared
 

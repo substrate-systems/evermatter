@@ -1,10 +1,13 @@
 """The second pass: every wikilink of a page, rewritten to the text that resolves after the relayout.
 
-Today's resolver is built once. A link that it resolves to a page the plan moves gets the
-shortest link text that Obsidian's rule resolves to that page's new path
-(`obsidian_links.link_form`). A link text that ends in a file extension other than `.md`
-names a file by its full name, so it resolves against the files that are not Markdown by the
-same rule, and its new text comes from the same link-form rule over those files after the move.
+Today's resolver is built once. A link that it resolves to a page the plan moves gets that page's
+file name when Obsidian's rule resolves the name to the page's new path (`obsidian_links.link_form`),
+and else the page's full new path. It never gets a trailing part of the path, which only a
+resolution by position can place, so every reader of a link finds the page. A link text that ends in a file extension other than `.md` names a file by its
+full name, so it resolves against the files that are not Markdown by the same rule, and its new text
+comes from the same link-form rule over those files after the move.
+A frontmatter link written as a path always gets the new full path: a read that has no index of
+page names at hand takes a frontmatter link as the path that it writes.
 A link that it leaves unresolved or ambiguous keeps its bytes and is counted. Each planned text
 is then resolved again under Obsidian's rule over the vault as it will be, and a text that does
 not reach its page is reported as a plan failure with what the rule made of it. Pages are
@@ -13,13 +16,14 @@ scanned singly: a body is read, scanned and dropped.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import kbdir, layout, obsidian_links, provenance, vault
+from ..held_fs import vault_name_key
 
 if TYPE_CHECKING:
     from .reverse_links import RecordedLinks
@@ -53,8 +57,11 @@ class LinkEdit:
     """A link whose text changes. `old` and `new` are the text between the brackets, alias included.
 
     `region` is `body` or `frontmatter`. `start` locates the first inner character in the page.
-    `full_path` says the new text is a full vault path because no shorter text is unique.
+    `full_path` says the new text is a full vault path: the file name is not unique, or a frontmatter link
+    keeps a path.
     `recorded` says `new` is the exact text an audit recorded for this place, already written for its quoting.
+    `unlinks` says the edit turns the whole link, brackets included, into plain text: `old` and `new` are then
+    the link's whole text and `start` locates its first bracket, so the revert can find the plain text again.
     """
 
     page: str
@@ -66,6 +73,7 @@ class LinkEdit:
     attachment: bool = False
     target_path: str | None = None
     recorded: bool = False
+    unlinks: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +136,7 @@ class LinkCounts:
     ambiguous: int = 0
     folder: int = 0
     to_retired_collection_paths: int = 0
+    to_retired_pages: int = 0
     full_path_forms: int = 0
     edit_pages: int = 0
     append_only_edit_pages: int = 0
@@ -145,6 +154,9 @@ class LinkScan:
     ambiguous: list[LinkNote] = field(default_factory=list)
     folder: list[LinkNote] = field(default_factory=list)
     retired_collection: list[LinkNote] = field(default_factory=list)
+    #: Links to a page that the relayout removes, which the plan cannot turn into text: one in frontmatter or
+    #: in a page with another owner.
+    retired_unlinkable: list[LinkNote] = field(default_factory=list)
     outside: list[OutsideLink] = field(default_factory=list)
     outside_pages_scanned: int = 0
     failures: list[LinkMiss] = field(default_factory=list)
@@ -186,7 +198,8 @@ class LinkRewriter:
     after the move. The resolver answers for today's Markdown files. `retired` is not consulted,
     because it asks the collection store, which a plan never opens: a link that resolves to no
     page and names a path inside a collection layer is counted as a link to a retired collection
-    path instead of an unresolved link.
+    path instead of an unresolved link. `removed` holds the pages that the relayout deletes: a link
+    to one becomes the text it showed.
     """
 
     def __init__(
@@ -200,7 +213,9 @@ class LinkRewriter:
         attachments_after: obsidian_links.Index,
         *,
         source: kbdir.Managed,
+        removed: Collection[str] = frozenset(),
     ) -> None:
+        self._removed = removed
         self._resolver = resolver
         self._vault_root = vault_root
         self._source = source
@@ -246,8 +261,11 @@ class LinkRewriter:
         path = self._path_of_key.get(vault.split_wikilink_target(canonical)[0])
         return Target(Outcome.RESOLVED, path) if path is not None else Target(Outcome.UNRESOLVED)
 
-    def new_text(self, inner: str, target: Target) -> tuple[str, bool] | None:
-        """Find the target's link form in the destination namespace."""
+    def new_text(self, inner: str, target: Target, *, frontmatter: bool = False) -> tuple[str, bool] | None:
+        """Find the target's link form in the destination namespace.
+
+        `frontmatter` says the link sits in frontmatter, where a path stays a path.
+        """
         path = target.path or ""
         new_path = self._moved.get(path, path)
         if path not in self._moved and self.reaches(inner, path, attachment=target.attachment):
@@ -255,11 +273,23 @@ class LinkRewriter:
         form = (self._attachment_forms if target.attachment else self._forms).get(new_path)
         if form is None:
             return None
+        if "/" in form.text or form.full_path or (frontmatter and self._written_as_path(inner, path)):
+            full = obsidian_links.literal_page_text(new_path)
+            return obsidian_links.link_text(inner, full), form.full_path or "/" in full
         if not target.attachment and obsidian_links.names_attachment(form.text):
             if self._post_attachments.resolve(form.text).outcome is not obsidian_links.Resolution.UNRESOLVED:
                 # The attachment and its companion share a name. Keep the companion's Markdown extension.
                 return obsidian_links.link_text(inner, new_path), True
         return obsidian_links.link_text(inner, form.text), form.full_path
+
+    def _written_as_path(self, inner: str, path: str) -> bool:
+        """Whether a link names its page by path. The path of a page at the top of a root holds no folder."""
+        page = vault.split_wikilink_target(inner)[0]
+        named = vault_name_key(obsidian_links.without_suffix(page))
+        return "/" in page or named in {
+            vault_name_key(obsidian_links.without_suffix(spelled))
+            for spelled in (path, kbdir.managed_relative(path, layout=self._source.layout))
+        }
 
     def _match(self, text: str, *, attachment: bool) -> obsidian_links.LinkMatch:
         """What Obsidian's rule over the post-relayout vault makes of the link text, answered once per page part."""
@@ -299,9 +329,13 @@ class LinkRewriter:
         return found, carried
 
     def scan_managed(
-        self, scan: LinkScan, page: str, data: bytes, restore: RecordedLinks | None = None, *, preserve_valid: bool = False,
+        self, scan: LinkScan, page: str, data: bytes, restore: RecordedLinks | None = None, *,
+        preserve_valid: bool = False, unlinks: bool = True,
     ) -> None:
-        """Count and plan the links of a page inside the managed root."""
+        """Count and plan the links of a page inside the managed root.
+
+        `unlinks` says the page's own writer may turn a link to a removed page into text.
+        """
         from ..record_formats import FrontmatterSpliceError, frontmatter_string_spans
         from .facts import INGESTED_INTO
 
@@ -346,6 +380,14 @@ class LinkRewriter:
             actions, unresolved = restore.edits(data, text, {start: inner for _, inner, start in live})
             if unresolved:
                 scan.unrestored[page] = unresolved
+            if restore.unlinked:
+                relinks, lost = restore.relinks(data, text)
+                counts.edits += len(relinks)
+                scan.edits.extend(
+                    LinkEdit(page, "body", edit.old, edit.new, edit.start, recorded=True) for edit in relinks
+                )
+                if lost:
+                    scan.unrestored[page] = (*scan.unrestored.get(page, ()), *lost)
         for region, inner, start in live:
             counts.links += 1
             if start in actions and actions[start] is None:
@@ -354,7 +396,8 @@ class LinkRewriter:
                 self._plan_link(
                     scan, page, region, read.get(start, inner), start,
                     restore=actions.get(start), preserve_valid=preserve_valid, written=inner,
-                    quoting=quoting.get(start, ""),
+                    quoting=quoting.get(start, ""), unlinks=unlinks,
+                    embedded=region == "body" and text[max(start - len(_OPEN) - 1, 0):start - len(_OPEN)] == "!",
                 )
         if counts.edits > before:
             counts.edit_pages += 1
@@ -363,16 +406,18 @@ class LinkRewriter:
     def _plan_link(
         self, scan: LinkScan, page: str, region: str, inner: str, start: int, *,
         restore: str | None = None, preserve_valid: bool = False, written: str | None = None, quoting: str = "",
+        unlinks: bool = True, embedded: bool = False,
     ) -> None:
         """Plan one link. `inner` is what the link reads as; `written` is its text in the page, when that differs.
 
+        A link whose page is gone stays as it is, also when `restore` holds its earlier text.
         `quoting` is the quote that opens the frontmatter value holding the link: a recorded text is written for
-        that quoting, so it is checked by what it reads as.
+        that quoting, so it is checked by what it reads as. `embedded` marks a body link written as an embed (`![[`).
         """
         written = inner if written is None else written
         counts = scan.counts
         target = self.target(inner)
-        if restore is not None and target.path not in self._moved:
+        if restore is not None and target.outcome is not Outcome.UNRESOLVED and target.path not in self._moved:
             scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
             return
         note = LinkNote(page, inner)
@@ -389,6 +434,19 @@ class LinkRewriter:
         elif target.outcome is Outcome.FOLDER:
             counts.folder += 1
             scan.folder.append(note)
+        elif target.path in self._removed:
+            counts.to_retired_pages += 1
+            if region == "body" and unlinks:
+                # The whole link goes, so that the revert finds its text again from the span's own bytes. An embed's
+                # `!` goes with it, or the page would show a stray `!` before the text.
+                bang = "!" if embedded else ""
+                counts.edits += 1
+                scan.edits.append(LinkEdit(
+                    page, region, f"{bang}{_OPEN}{written}{_CLOSE}", obsidian_links.link_label(inner),
+                    start - len(_OPEN) - len(bang), target_path=target.path, unlinks=True,
+                ))
+            else:
+                scan.retired_unlinkable.append(note)
         else:
             path = target.path or ""
             new_path = self._moved.get(path, path)
@@ -401,15 +459,18 @@ class LinkRewriter:
                     return
                 counts.unchanged += 1
                 return
-            planned = self.new_text(inner, target)
+            planned = self.new_text(inner, target, frontmatter=region == "frontmatter")
             if planned is None:
                 counts.to_unmapped += 1
                 if restore is not None:
                     scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
                 return
+            meant = None if restore is None else quoted_text(quoting, restore) or restore
+            if meant is not None and not self._names_again(meant, target):
+                restore = None  # It would name another page now: the link keeps its page and gets a new text.
             new, full_path = planned if restore is None else (restore, "/" in vault.split_wikilink_target(restore)[0])
-            meant = new if restore is None else quoted_text(quoting, new)
-            self._self_check(scan, page, inner, target, new if meant is None else meant)
+            if restore is None:
+                self._self_check(scan, page, inner, target, new)
             if new == (inner if restore is None else written):
                 counts.unchanged += 1
                 return
@@ -420,6 +481,18 @@ class LinkRewriter:
             scan.edits.append(LinkEdit(
                 page, region, written, new, start, full_path, target.attachment, target.path, recorded=restore is not None,
             ))
+
+    def _names_again(self, recorded: str, target: Target) -> bool:
+        """Whether a recorded link text names the page of the link that replaced it, in the vault as it will be.
+
+        Obsidian's rule knows no titles, so a text that it finds nowhere counts when it is the title of this page alone.
+        """
+        match = self._match(recorded, attachment=target.attachment)
+        path = target.path or ""
+        if match.outcome is obsidian_links.Resolution.UNRESOLVED:
+            title = vault.title_key(vault.wikilink_page_key(vault.split_wikilink_target(recorded)[0]))
+            return self._resolver.titles.get(title) == (path.removesuffix(".md"),)
+        return match.path == self._moved.get(path, path)
 
     def _self_check(self, scan: LinkScan, page: str, inner: str, target: Target, new: str) -> None:
         """Resolve a planned text again over the vault as it will be, and record it when it misses its page."""
@@ -441,6 +514,9 @@ class LinkRewriter:
         scan.outside_pages_scanned += 1
         for inner, _, _carrier in self._entries(text, body=False)[0]:
             target = self.target(inner)
+            if target.outcome is Outcome.RESOLVED and target.path in self._removed:
+                scan.outside.append(OutsideLink(page, inner, target.path or "", None, True))
+                continue
             if target.outcome is not Outcome.RESOLVED or target.path not in self._moved:
                 continue
             new_path = self._moved[target.path or ""]

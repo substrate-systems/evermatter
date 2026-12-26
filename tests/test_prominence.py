@@ -313,7 +313,7 @@ def test_every_guide_shows_the_packaged_learning_instruction() -> None:
 
     differing = [
         (guide, name)
-        for name in ("SKILLS_INSTRUCTION", "LEARNING_INSTRUCTION")
+        for name in ("SKILLS_INSTRUCTION", "DECISION_INSTRUCTION", "LEARNING_INSTRUCTION")
         for guide in guides
         if f"```text\n{getattr(prominence, name)}\n```" not in (root / guide).read_text(encoding="utf-8")
     ]
@@ -331,11 +331,18 @@ def test_the_assistant_instructions_data_follows_the_package_and_the_guide() -> 
     """
     root = Path(__file__).resolve().parents[1]
     data = json.loads((root / "docs" / "assistant-instructions.json").read_text(encoding="utf-8"))
-    texts = {"skills": prominence.SKILLS_INSTRUCTION, "learning": prominence.LEARNING_INSTRUCTION}
+    texts = {
+        "skills": prominence.SKILLS_INSTRUCTION,
+        "decision": prominence.DECISION_INSTRUCTION,
+        "learning": prominence.LEARNING_INSTRUCTION,
+    }
 
     assert set(data["before_level"]) == set(prominence.CANON)
     for level, parts in data["before_level"].items():
-        assert "\n\n".join(texts[part] for part in parts) == prominence.user_instruction(level), level
+        # The hosted paste is setup's text without the decision instruction: ChatGPT's two fields are full with the
+        # other instructions and the level block, and the recall tool's description carries the request there.
+        hosted = prominence.user_instruction(level).replace("\n\n" + prominence.DECISION_INSTRUCTION, "")
+        assert "\n\n".join(texts[part] for part in parts) == hosted, level
 
     guide = (root / "docs" / "prominence.md").read_text(encoding="utf-8")
     places = guide.split("Paste it into:", 1)[1].split("\n\n", 2)[1]
@@ -545,12 +552,12 @@ def saved():
 #: the agent reads out to its user: a test that asserts `X == X` would pass
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
-    "reads": (
-        "environment, then the saved level (hooks in MCP activation mode), then this machine's config"
+    "local_install": (
+        "environment, saved level (MCP activation mode only), then client config, set by evermatter "
+        "prominence <level> (hook cadence only; saved preference still decides what is served)"
     ),
-    "change_with": (
-        "evermatter prominence <level> on the hook machine "
-        "(hook cadence only, below a saved level; a saved preference still decides what is served)"
+    "remote_account": (
+        "environment, then last read_instructions level, for a day; memory_settings changes it"
     ),
 }
 
@@ -587,11 +594,21 @@ def test_the_cadence_block_follows_the_coding_context_exactly(config, surface):
     assert served is (prominence.context_for_surface(surface) == prominence.CODING_CONTEXT)
 
 
-def test_the_cadence_block_names_no_agent_callable_command(config):
-    """It rides through `_filter_bootstrap_payload`, which drops command mentions."""
+def test_only_the_remote_line_of_the_cadence_block_names_a_tool(config):
+    """It rides through `_filter_bootstrap_payload`, which drops each string that names an absent command."""
     block = prominence.resolved("claude-code")["hook_cadence"]
 
     assert "configure_memory" not in json.dumps(block)
+    assert [key for key, text in block.items() if "memory_settings" in text] == ["remote_account"]
+
+
+def test_the_cadence_block_sends_a_remote_account_to_its_own_level_not_to_this_machine(config):
+    """That machine may have no Evermatter at all, and its config file never reaches such a plugin's hooks."""
+    block = prominence.resolved("claude-code")["hook_cadence"]
+
+    assert set(block) == {"local_install", "remote_account"}
+    assert "config" not in block["remote_account"]
+    assert "evermatter prominence" not in block["remote_account"]
 
 
 def test_the_cadence_route_says_it_moves_only_the_hooks(config):
@@ -601,10 +618,10 @@ def test_the_cadence_route_says_it_moves_only_the_hooks(config):
     control saves a preference that follows the identity everywhere. An agent
     that starts recommending the CLI for everything undoes that.
     """
-    change_with = prominence.resolved("codex")["hook_cadence"]["change_with"]
+    local = prominence.resolved("codex")["hook_cadence"]["local_install"]
 
-    assert "hook cadence only" in change_with
-    assert "saved preference still decides what is served" in change_with
+    assert "hook cadence only" in local
+    assert "saved preference still decides what is served" in local
 
 
 @pytest.mark.parametrize("surface", ["claude-code", "codex"])

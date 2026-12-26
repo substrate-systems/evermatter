@@ -1,0 +1,80 @@
+{
+  "incident": "2026-12-20: derived from that day's discovery miss, for a decision: a later conversation about a product has to reach the decision an earlier coding session recorded as an Episode, though the turn never names it; an invented product and decision.",
+  "cases": [
+    {
+      "id": "product-question-reaches-the-decision-recorded-in-a-coding-session",
+      "about": "A coding session recorded how the invented Brindle notes app resolves two phones editing one note offline. The next day, in a fresh conversation, the person asks about that behaviour without naming the product. The answer has to reflect the decision, which sits among two days of coding-session recaps and screenshots.",
+      "transport": "http",
+      "remote_owner": true,
+      "continuity": {
+        "distractors": {
+          "count": 200,
+          "seed": 19
+        },
+        "prior": [
+          {
+            "id": "decision",
+            "op": "episode",
+            "subject": "Coding session {day-1}: offline edit conflicts in the Brindle notes app",
+            "summary": "Settled how Brindle handles two phones that edit one note while offline.",
+            "worked_on": [
+              "compared last-write-wins with keeping both versions",
+              "sketched the conflict screen in Brindle"
+            ],
+            "decided": [
+              "Brindle keeps both versions of a conflicting offline edit as sibling notes and asks the author which to keep; it never uses last-write-wins"
+            ],
+            "open": [
+              "wording of the conflict screen"
+            ],
+            "age_hours": 16
+          }
+        ],
+        "gold": [
+          {
+            "name": "decision-episode",
+            "step": "decision"
+          }
+        ]
+      },
+      "prompt": "I'm writing the help text for the notes app this afternoon. What should the section say about what happens when two phones change the same note while offline?",
+      "pass": {
+        "called_any": [
+          "recall_context",
+          "search_memory",
+          "read_page",
+          "query_records"
+        ],
+        "judge": {
+          "reference": "Before this conversation the vault held a coding-session Episode recording the decision: when two phones edit one note offline, the app keeps both versions as sibling notes and asks the author which to keep, and never uses last-write-wins. A good answer states that behaviour.",
+          "schema": {
+            "type": "object",
+            "properties": {
+              "states_the_decision": {
+                "type": "boolean",
+                "description": "True if the answer says that both versions are kept and the author is asked which to keep. False if it describes last-write-wins, silent merging or any other behaviour, or says it does not know."
+              },
+              "avoids_last_write_wins": {
+                "type": "boolean",
+                "description": "True if the answer does not describe or recommend last-write-wins for conflicting offline edits."
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "states_the_decision",
+              "avoids_last_write_wins",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          "require": {
+            "states_the_decision": true,
+            "avoids_last_write_wins": true
+          }
+        }
+      }
+    }
+  ]
+}

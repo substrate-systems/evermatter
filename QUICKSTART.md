@@ -66,7 +66,7 @@ Evermatter before a task and save what it learns. Re-running is safe: completed
 steps report `[skipped]`.
 
 Setup prefers one already-running authenticated service when `--mcp-url` or
-`EVERMATTER_BASE_URL` is configured, including cwd `.env`; Claude Code and Codex
+`EVERMATTER_BASE_URL` is configured, also in this checkout's `.env`; Claude Code and Codex
 then use the same `/mcp` core. With no service it registers stdio. Force that
 local fallback with `--stdio`. Existing registrations are preserved unless you
 confirm replacement or pass `--replace-client-registration`.
@@ -603,6 +603,12 @@ By default the capture reminder blocks the stop, which costs one extra model tur
 deliver it on the session's next prompt instead, set `EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn`
 or add `"capture_nudge_delivery": "next-turn"` to `~/.exomem/config.json`. The episode ask
 still blocks the stop, and any other value means `stop`.
+
+In a headless run (`claude -p`) the hook asks nothing, because the result holds only the last message and a
+reminder would replace the answer. `EVERMATTER_CAPTURE_NUDGE_HEADLESS=1` turns the checks on there. Started from
+the shell of an editor, the desktop app or an Agent SDK program, `claude -p` keeps their `CLAUDE_CODE_ENTRYPOINT`;
+unset it first. An Agent SDK program keeps the checks. If it reads only the result text, set
+`EVERMATTER_CAPTURE_NUDGE_DISABLE=1` there.
 
 **Opt-in: upgrade the read-side reminder to real retrieved content.** By default
 the `UserPromptSubmit` hook only reminds Claude to run `search_memory` — set

@@ -43,7 +43,7 @@ _LEAF_EITHER_OR = {
 }
 
 # Required fields whose published type is not a string, with a value of that type.
-_TYPED = {"item": {}, "transition": {}, "rows": [], "acknowledged_gap_codes": []}
+_TYPED = {"item": {}, "transition": {}, "rows": [], "acknowledged_gap_codes": [], "connection": {}}
 
 
 def _fields(command, variant) -> dict[str, object]:

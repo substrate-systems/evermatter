@@ -1,0 +1,938 @@
+"""Query records through Python and through the built read engine at one store revision, and compare the replies.
+
+Python is the oracle: a query that the engine serves gives Python's reply byte for byte, and a query that it does
+not port is refused with its named reason.
+
+``PYTHONPATH=tests pytest -p conftest native/test_query_records_parity.py``
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import datetime as dt
+import functools
+import io
+import json
+import time
+from pathlib import Path
+
+import pytest
+from _public_call import public_call
+from fastmcp import Client
+from test_collection_claims import _write_observation
+from test_collection_store_derived import DAYS, DERIVED, _archive
+from test_collection_store_derived import PATH as SAMPLED
+from test_collection_store_derived import TEXT as SAMPLED_TEXT
+from test_collection_store_import_exports import SAMPLES
+from test_collection_store_service import imported
+from test_governance_egress import write_rule, write_scope
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_page_parity import (  # noqa: F401
+    INSIGHTS,
+    call,
+    engine_read,
+    save,
+    underived,
+    vault_root,
+)
+
+from evermatter import (
+    access,
+    capabilities,
+    context_refs,
+    due_state,
+    kbdir,
+    measurement_units,
+    query_data,
+    read_engine_client,
+    record_currency,
+    records,
+    server_transfer,
+    structured_collections,
+)
+from evermatter import server as server_module
+from evermatter.collection_store import ownership, served_import
+from evermatter.collection_store import runtime as store_runtime
+from evermatter.governance import lifecycle
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import mode
+
+pytestmark = pytest.mark.timeout(400)
+
+#: The surface that lists `query_records`. The door builds a frame while it serves a call of it.
+PUBLIC = capabilities.ActiveSurfaceDescriptor(
+    surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+
+CID = "00000000-0000-4000-8000-000000000001"
+LINKED = "00000000-0000-4000-8000-000000000002"
+LOGGED = "00000000-0000-4000-8000-000000000003"
+CHARTED = "00000000-0000-4000-8000-000000000004"
+SIGNALLED = "00000000-0000-4000-8000-000000000005"
+
+#: One field of each type, with the fields out of alphabetical order, since a row shows them in the written order.
+HARBOR = f"""---
+type: collection
+exomem_id: {CID}
+title: Harbor works
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [vessel]
+  fields:
+    vessel: {{type: string, required: true}}
+    built: {{type: date}}
+    moored: {{type: datetime}}
+    tons: {{type: number}}
+    crew: {{type: integer}}
+    afloat: {{type: boolean}}
+    rig: {{type: enum, enum: [sloop, ketch]}}
+    berths:
+      type: array
+      items: {{type: string}}
+    keeper:
+      type: object
+      properties:
+        name: {{type: string, required: true}}
+        since: {{type: date}}
+    note: {{type: string}}
+---
+"""
+
+LINKS = f"""---
+type: collection
+exomem_id: {LINKED}
+title: Pilots
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [pilot]
+  fields:
+    pilot: {{type: string, required: true}}
+    home: {{type: link}}
+    relay: {{type: link}}
+    routes:
+      type: array
+      items: {{type: link}}
+    watch:
+      type: object
+      properties:
+        berth: {{type: link}}
+        relief: {{type: link}}
+        hour: {{type: string}}
+---
+"""
+
+#: The same register with a file for each row, whose recipe calls the note long text.
+FILED = HARBOR.replace("strategy: sqlite", "strategy: markdown-items").replace(
+    "item_schema:\n", "item_presentation:\n  version: 1\n  title: vessel\n  summary: [rig]\n  long_text:\n    - {field: note, label: Remarks}\nitem_schema:\n")
+
+#: A register whose rows are the entries of one file, the newest first.
+WATCH = f"""---
+type: collection
+exomem_id: {LOGGED}
+title: Watch log
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: markdown-log
+  source: Log.md
+  format_version: 1
+  section: {{level: 2, title: Entries}}
+  item_heading:
+    level: 3
+    fields: [{{name: day, type: date, format: '%Y-%m-%d'}}, {{name: berth, type: string}}]
+    separator: ' \u00b7 '
+    note: {{field: remark, open: ' (', close: ')'}}
+  child_rows: {{prefix: '- ', delimiter: '|', fields: [ship, hour], container_field: calls}}
+  insertion: newest-first
+item_schema:
+  natural_key: [day, berth]
+  fields:
+    berth: {{type: string, required: true}}
+    day: {{type: date, required: true}}
+    remark: {{type: string}}
+    calls:
+      type: array
+      items:
+        type: object
+        properties:
+          ship: {{type: string, required: true}}
+          hour: {{type: string, required: true}}
+---
+"""
+
+#: Two registers that a title is looked up in, each with its own details.
+CHARTS = f"""---
+type: collection
+exomem_id: {CHARTED}
+title: Charts
+semantic_profile: records
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: sqlite
+  source: Items
+  format_version: 1
+indexes:
+  by_name:
+    keys: [{{field: name}}]
+title_lookup:
+  field: name
+  details: [sheet, checked, edition]
+item_schema:
+  natural_key: [edition]
+  fields:
+    edition: {{type: string, required: true}}
+    checked: {{type: date}}
+    sheet: {{type: integer}}
+    name: {{type: string, required: true}}
+    remark: {{type: string}}
+---
+"""
+
+SIGNALS = CHARTS.replace(CHARTED, SIGNALLED).replace("title: Charts", "title: Signals").replace(
+    "  details: [sheet, checked, edition]\n", "")
+
+WORKS = "Knowledge Base/Records/Harbor works/_collection.md"
+
+LOG = "Knowledge Base/Records/Watch log/_collection.md"
+
+PILOTS = "Knowledge Base/Records/Pilots/_collection.md"
+
+VESSELS = [
+    {"vessel": "Dunlin", "built": "1998-05-04", "moored": "2026-01-02T03:04:05Z", "tons": 12.5, "crew": 3, "afloat": True,
+     "rig": "sloop", "berths": ["north", "south"], "keeper": {"name": "Ines", "since": "2024-02-29"}, "note": "10"},
+    {"vessel": "avocet", "built": "2999-12-31", "moored": "2026-01-02 03:04:05.120+02:00", "tons": 12, "crew": -3,
+     "afloat": False, "rig": "ketch", "note": "9 \"quoted\"\\ and\ttabbed"},
+    {"vessel": "\u00c9tude", "tons": 9.965896606445312e-05, "crew": 2**53 + 1, "note": "\u2028 \u00e9 \U0001f6a2"},
+    {"vessel": "Brent", "tons": 1e16, "crew": 0, "afloat": True, "berths": [], "note": "10.0"},
+    {"vessel": "Curlew", "tons": -0.0, "note": "2026-01-02"},
+    {"vessel": "Eider", "tons": 12.0, "crew": 3, "note": "TRUE"},
+    {"vessel": "Fulmar", "built": "2026-01-02", "note": ""},
+]
+
+
+async def collection(client, path: str, manifest: str, rows: list[dict]) -> None:
+    await call(client, "record_memory", {
+        "action": "create", "manifest_path": path, "manifest_text": manifest, "why": "Start a register"})
+    for row in rows:
+        await call(client, "record_memory", {"action": "append", "collection": path, "item": row, "why": "Register a row"})
+
+
+async def revise(client, path: str, manifest: str) -> None:
+    state = await call(client, "record_memory", {"action": "inspect", "collection": path})
+    await call(client, "record_memory", {
+        "action": "revise", "collection": path, "manifest_text": manifest, "why": "Change the register's header",
+        **state["lifecycle_guards"]})
+
+
+async def published(root: Path) -> None:
+    """Wait until every new collection is published. A slow create answers before that, and until then the engine
+    refuses a list."""
+    async with asyncio.timeout(120):
+        while True:
+            owned = await asyncio.to_thread(ownership.current, root)
+            if len(owned.admitted) == len(owned.entries):
+                return
+            await asyncio.sleep(0.1)
+
+
+def import_files(root: Path) -> None:
+    """Take the vault's file collections into its store, as the owner's import job does."""
+    with request_scope(owner_principal(surface="mcp")):
+        plan = served_import.preview(root, {})["plan_id"]
+        done = served_import.apply(root, plan_id=plan, why="Keep the old registers in the store")
+    assert {row["status"] for row in done["collections"]} == {"admitted"}, done
+
+
+async def written(root: Path) -> None:
+    """Wait until the store has written its files out. The import reads the log of changes from its file, and refuses a
+    collection whose last change is not there yet."""
+    async with asyncio.timeout(120):
+        while await asyncio.to_thread(mode.projections_queued, root):
+            await asyncio.sleep(0.1)
+
+
+async def pages(root: Path, names: dict[str, str]) -> None:
+    """Save a page with an id for each title, and wait until the store has derived them."""
+    for title, page_id in names.items():
+        await asyncio.to_thread(save, root, f"{INSIGHTS}/{title}.md", (
+            f"---\ntype: insight\nexomem_id: {page_id}\ntitle: {title}\nstatus: active\ncreated: 2026-01-02\n"
+            f"updated: 2026-01-02\n---\n# {title}\n\nWhere the pilots wait.\n"))
+    async with asyncio.timeout(120):
+        while any([await asyncio.to_thread(underived, root, f"{INSIGHTS}/{title}.md") for title in names]):
+            await asyncio.sleep(0.1)
+
+
+def leaf(args: dict) -> dict:
+    """The leaf arguments that the door's translation makes of a public call."""
+    if not args:
+        return {"action": "inspect"}
+    args = dict(args)
+    options = args.pop("options", {})
+    renamed = {"more": "continuation"}
+    return {"action": "find_title" if "title" in args else "query", **{renamed.get(name, name): value for name, value in args.items()}, **options}
+
+
+def engine_query(engine_client, root: Path, args: dict, *, change=lambda state: state, digests=None, **frame):
+    with capabilities.active_surface(PUBLIC):
+        state = read_engine_client.records_frame_state(
+            root, leaf(args), flat=True, pending_saves=0,
+            unreflected=None if args else read_engine_client.unreflected_counts(root))
+
+    def governed(sent: dict) -> dict:
+        return {**sent, "governance": read_engine_client.governance_digest(root)}
+
+    return engine_read(
+        engine_client, root, leaf(args), "records", state=lambda _state: {"records": change(state)},
+        digests=digests or governed, **frame)
+
+
+async def python_query(client, args: dict) -> dict:
+    result = await client.call_tool("query_records", args, raise_on_error=False)
+    return {key: value for key, value in result.structured_content.items() if key not in ("store", "reporting_detail")}
+
+
+def same_bytes(oracle: dict, served: read_engine_client.EngineReply, shape) -> None:
+    """The client gets the same JSON text: the same members in the same order, and 1, 1.0 and true kept apart."""
+    assert (served.status, served.reason, served.intents) == ("served", None, []), (shape, oracle)
+    assert json.dumps(served.reply) == json.dumps(oracle), shape
+
+
+class Asker:
+    """One question put to Python and to the engine."""
+
+    def __init__(self, client, query):
+        self.client, self.query = client, query
+
+    async def both(self, args: dict, **frame) -> tuple[dict, read_engine_client.EngineReply]:
+        return await python_query(self.client, args), await asyncio.to_thread(self.query, args, **frame)
+
+    async def compare(self, args: dict, shape: str) -> dict:
+        oracle, served = await self.both(args)
+        same_bytes(oracle, served, shape)
+        return oracle
+
+    async def agree(self, args: dict, **frame) -> str | None:
+        """None when the engine served Python's reply, else the reason of its refusal. It must not serve an error."""
+        oracle, served = await self.both(args, **frame)
+        if served.status == "not_served":
+            return served.reason
+        same_bytes(oracle, served, args)
+        assert not oracle.get("error"), args
+        return None
+
+
+async def walk(asker: Asker, args: dict, rows: int) -> None:
+    """Compare every page of a query, which together show ``rows`` rows once each."""
+    seen, more = [], None
+    while True:
+        page = await asker.compare({**args, **({"more": more} if more else {})}, f"{args} {more}")
+        seen += [row["record_id"] for row in page["rows"]]
+        if (more := page["continuation"]) is None:
+            break
+    assert len(seen) == len(set(seen)) == rows, args
+
+
+@pytest.fixture
+def ask(vault_root, engine):  # noqa: F811
+    """Run ``scenario(client, asker)`` against a server on the vault and an engine beside it."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+
+    async def run(scenario):
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            await scenario(client, Asker(client, functools.partial(engine_query, engine_client, vault_root)))
+
+    return lambda scenario: asyncio.run(run(scenario))
+
+
+def test_a_filtered_page_of_one_collection_is_pythons_page(ask):
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        shapes = {
+            "filter and limit": {"filters": [{"column": "rig", "op": "eq", "value": "sloop"}], "limit": 1},
+            "limit": {"limit": 3},
+            "whole collection": {},
+            "sorted": {"sort_by": "tons", "descending": True, "limit": 4},
+            "columns": {"columns": ["note", "vessel", "keeper"], "filters": [{"column": "tons", "op": "gte", "value": 12}]},
+            "named twice": {"columns": ["vessel", "vessel"]},
+            "no columns named": {"columns": []},
+            "full rows": {"options": {"detail": "full"}},
+            "no row": {"filters": [{"column": "vessel", "value": "Gannet"}]},
+            "no limit": {"limit": 0},
+            "negative limit": {"limit": -1},
+            "past the cap": {"limit": 5_000},
+        }
+        for shape, args in shapes.items():
+            await asker.compare({"collection": "Harbor works", **args}, shape)
+        for named in (CID, f"evermatter://memory/{CID}", WORKS, "  HARBOR works "):
+            await asker.compare({"collection": named, "limit": 1}, named)
+
+    ask(scenario)
+
+
+def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_browse_left_out(ask, vault_root, monkeypatch):  # noqa: F811
+    """Rows in the store's order, a row without the file that it came from, or a browse that hides its cut."""
+    async def scenario(client, asker):
+        # The store keeps the files of a collection that it took in, but it creates no such collection.
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        # A file cannot hold every number that the store can.
+        rows = [{**row, "vessel": f"{row['vessel']} {n % 5}{n}", "tons": n / 4, "note": "\u00e9 \\ " * (n * 30)}
+                for n, row in enumerate(VESSELS * 2)]
+        await collection(client, WORKS, FILED, rows)
+        entries = [{"day": f"2026-01-{day:02}", "berth": berth, "remark": f"wind {day}" if day % 2 else None,
+                    "calls": [{"ship": "Dunlin", "hour": "06:00"}] * (day % 3)}
+                   for day in (5, 2, 9) for berth in ("north", "south")]
+        await collection(client, LOG, WATCH, [{name: value for name, value in row.items() if value} for row in entries])
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+
+        sorting = {"sort_by": "crew"}
+        filtering = {"filters": [{"column": "note", "op": "contains", "value": "\u00e9"}], "columns": ["vessel", "note"]}
+        browse = await asker.compare({"collection": CID, "limit": 3}, "browse")
+        assert browse["projection"]["omitted"] == ["note"] and len(browse["source_versions"]) == 4
+        for args in ({}, sorting, filtering, {"options": {"detail": "full"}}, {"sort_by": "tons", "descending": True, "limit": 4}):
+            await walk(asker, {"collection": CID, **args}, len(rows) - ("filters" in args))
+
+        listed = await asker.compare({"collection": LOGGED}, "log")
+        assert [row["day"] for row in listed["rows"]] == ["2026-01-09"] * 2 + ["2026-01-02"] * 2 + ["2026-01-05"] * 2
+        for args in ({"limit": 4}, {"sort_by": "berth"}, {"filters": [{"column": "day", "op": "gte", "value": "2026-01-05"}]}):
+            await walk(asker, {"collection": LOGGED, **args}, 4 if "filters" in args else 6)
+        await asker.compare({"collection": LOGGED, "filters": [{"column": "berth", "value": "west"}]}, "no entry")
+
+        # Under a policy, the snapshot in each reply and each continuation covers the rows that the caller sees.
+        write_scope(vault_root, paths="Records/**")
+        write_rule(vault_root, ceiling=0)
+        for named, count in ((CID, len(rows)), (LOGGED, 6)):
+            await walk(asker, {"collection": named, "sort_by": "tons" if named == CID else "day", "limit": 4}, count)
+
+    ask(scenario)
+
+
+def test_links_show_as_python_shows_them_or_leave_the_reply_to_python(ask, vault_root):  # noqa: F811
+    """A row that hides a link, spells one in the old scheme, or shows a dead one without Python's note on it."""
+    quay, mole = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+
+    async def scenario(client, asker):
+        await pages(vault_root, {"Quay": quay, "Mole": mole})
+        await collection(client, WORKS, HARBOR, VESSELS[:1])
+        vessel = (await python_query(client, {"collection": CID}))["rows"][0]["record_id"]
+        row, page = f"exomem://record/{CID}/{vessel}", f"exomem://memory/{quay}"
+        proved = [
+            {"pilot": "Wren", "home": f"[[{INSIGHTS}/Quay]]"},
+            {"pilot": "Rook", "home": f"[[{INSIGHTS.partition('/')[2]}/Mole|the mole]]", "routes": []},
+            {"pilot": "Knot", "home": page, "routes": [page, f"[[{INSIGHTS}/Mole#Tide]]", row]},
+            {"pilot": "Teal", "home": row, "watch": {"berth": page, "relief": None, "hour": "06:00"}},
+            {"pilot": "Smew"},
+        ]
+        await collection(client, PILOTS, LINKS, proved)
+        shown = await asker.compare({"collection": LINKED}, "every row")
+        assert "exomem://" not in json.dumps(shown["rows"]) and "links_without_page" not in shown, shown
+        for args in ({"columns": ["routes", "home"]}, {"sort_by": "pilot", "limit": 2}, {"options": {"detail": "full"}}):
+            await asker.compare({"collection": LINKED, **args}, json.dumps(args))
+        for args in ({"filters": [{"column": "home", "value": page}]}, {"sort_by": "home"}):
+            assert await asker.agree({"collection": LINKED, **args}) == "args_unported", args
+
+        # No other row holds `relay`, so Python reads this one's to infer the columns of every reply.
+        for row in ({"pilot": "Dunlin", "relay": "[[Lost quay]]"}, {"pilot": "[[Lost quay]]", "home": f"[[{INSIGHTS}/Quay]]"}):
+            await call(client, "record_memory", {
+                "action": "append", "collection": LINKED, "item": row, "why": "Register a row"})
+
+        def picked(pilot):
+            return {"collection": LINKED, "filters": [{"column": "pilot", "value": pilot}]}
+
+        for args in ({"collection": LINKED}, picked("Dunlin")):
+            assert await asker.agree(args) == "projected_links", args
+        await asker.compare(picked("Wren"), "a dead link that no shown row holds")
+        assert await asker.agree({**picked("[[Lost quay]]"), "columns": ["pilot"]}) is None
+        # Python read the dead link in another row, and its note names the same text here.
+        oracle, served = await asker.both(picked("[[Lost quay]]"))
+        assert oracle["links_without_page"]["values"] == ["[[Lost quay]]"] and served.reason == "projected_links"
+
+    ask(scenario)
+
+
+def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_shown_as_a_symbol(ask, monkeypatch):
+    """A number without its unit, or beside a unit's key, is read as another quantity."""
+    monkeypatch.setattr(query_data, "INFERENCE_ROWS", 2)  # so that a third row holds a column of its own
+    manifest = HARBOR.replace("tons: {type: number}", "tons: {type: number, unit: tonne}").replace(
+        "crew: {type: integer}", "crew: {type: integer}\n    length: {type: integer, unit: metre}\n"
+        "    draught: {type: number, unit: metre, units: [m]}\n    boiler: {type: number, unit: bar}")
+
+    async def scenario(client, asker):
+        await collection(client, WORKS, manifest, [
+            {"vessel": "Avocet", "length": 9}, {"vessel": "Brent", "tons": 2, "boiler": 1.5},
+            {"vessel": "Curlew", "draught": 1.25}])
+        shipped = measurement_units.units
+        monkeypatch.setattr(measurement_units, "units", lambda root: {
+            key: unit for key, unit in shipped(root).items() if key != "bar"})
+        whole = await asker.compare({"collection": CID}, "every row")
+        assert whole["units"] == {"length": "m", "tons": "t", "draught": "m"}
+        assert whole["unresolved_units"] == {"boiler": "bar"}
+        for args in (
+            {"limit": 1}, {"columns": ["draught", "vessel", "tons"], "limit": 1}, {"columns": ["vessel"]},
+            {"filters": [{"column": "vessel", "value": "Curlew"}]}, {"filters": [{"column": "vessel", "value": "Dunlin"}]},
+            {"sort_by": "tons", "descending": True}, {"options": {"detail": "full"}},
+            {"options": {"aggregate": "max:length"}}, {"options": {"aggregate": "sum:boiler"}}, {"options": {"aggregate": "distinct:tons"}},
+        ):
+            await asker.compare({"collection": CID, **args}, json.dumps(args))
+
+    ask(scenario)
+
+
+def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask, monkeypatch):
+    """A miss that does not say so reads as "you do not have it", and a namesake without its details as the wrong row."""
+    async def scenario(client, asker):
+        assert (await asker.compare({"title": "Quay"}, "no collection"))["coverage"] == "complete"
+        await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
+        assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"
+        charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
+        await collection(client, signals, SIGNALS, [{"edition": "a", "name": "Quay"}])
+        await collection(client, charts, CHARTS, [
+            {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4, "remark": "torn"},
+            {"edition": "Second", "name": "Quay", "sheet": None},
+            {"edition": "Third", "name": "quay"},
+            {"edition": "Fourth", "name": "Quay \u00e9\U0001f6a2 \"north\""},
+        ])
+        await revise(client, charts, CHARTS.replace("[sheet, checked, edition]", "[scale, sheet, checked, edition]").replace(
+            "    remark:", "    scale: {type: string}\n    remark:"))
+        await call(client, "record_memory", {
+            "action": "append", "collection": charts, "why": "A chart with a scale",
+            "item": {"edition": "Fifth", "name": "Quay", "scale": "1:500", "checked": "2026-01-02"}})
+
+        found = await asker.compare({"title": "Quay"}, "every collection")
+        assert [row["collection"]["title"] for row in found["matches"]] == ["Charts"] * 3 + ["Signals"]
+        assert {row["details"].get("scale") for row in found["matches"]} == {None, "1:500"}
+        assert found["coverage"] == "partial" and "1 Records collection is not set up" in found["summary"]
+        for args in (
+            {"title": "Quay \u00e9\U0001f6a2 \"north\""}, {"title": "QUAY"}, {"title": "Quay", "limit": 4},
+            {"title": "Quay", "collection": "charts"}, {"title": "Quay", "collection": SIGNALLED},
+            {"title": "Quay", "collection": PILOTS},
+        ):
+            await asker.compare(args, args)
+        for reason, args in {
+            "page_unported": {"title": "Quay", "limit": 3},
+            "name_unresolved": {"title": "Quay", "collection": "Lost register"},
+            "args_unported": {"title": "Quay", "limit": 0},
+        }.items():
+            assert await asker.agree(args) == reason, args
+
+        with monkeypatch.context() as patched:
+            patched.setattr(record_currency, "owner_day", lambda root, day=record_currency.owner_day: dataclasses.replace(
+                day(root), today=dt.date(2031, 1, 1)))
+            passed = await asker.compare({"title": "Quay", "collection": "Charts"}, "a date passed since the change")
+            assert sum("date_passed" in row for row in passed["matches"]) == 1
+        withdrawn = context_refs.stored(structured_collections.record_ref(SIGNALLED, found["matches"][-1]["record_ref"].rsplit("/", 1)[1]))
+        with monkeypatch.context() as patched:
+            patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({withdrawn}))
+            assert await asker.agree({"title": "Quay"}) == "governance"
+            assert await asker.agree({"title": "Quay", "collection": "Charts"}) is None, "a tombstone elsewhere"
+
+        def small(state: dict) -> dict:
+            return {**state, "titles": {**state["titles"], "page_bytes": 1000}}
+
+        assert await asker.agree({"title": "Quay"}, change=small) == "page_unported"
+
+    ask(scenario)
+
+
+def test_a_header_whose_lines_do_not_show_its_keys_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
+    """YAML ends a line, and with it a comment, at more characters than a line feed, takes a tab beside a key, and lets
+    every key be indented. A quoted text can go on at the first column. A key that the engine misses or invents there
+    says "not set up" of a register that a title finds, or shows the long text that a browse leaves out."""
+    charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
+    lookup = "title_lookup:\n  field: name\n"
+    indented = SIGNALS.replace("\n", "\n  ").removesuffix("  ---\n  ") + "---\n"
+    shapes = {
+        "indented": indented,
+        "indented and quoted": indented.replace(
+            "  title_lookup:", '  summary: "Written as\nlifecycle: active\nand: read"\n  title_lookup:'),
+        "indented below a mark": indented.replace("---\n", "---\n--- # The signals\n", 1),
+        "tab before a comment": SIGNALS.replace("title_lookup:", "title_lookup:\t# As one says: by name"),
+        "tab in a key": SIGNALS.replace("title_lookup:", "title_lookup\t:"),
+        **{f"line end {ord(end):x}": SIGNALS.replace(lookup, f"# Names are looked up.{end}{lookup}") for end in "\r\x85\u2028\u2029"},
+        "quoted": SIGNALS.replace(lookup, 'summary: "Written as\ntitle_lookup: {field: name}\nand: read"\n'),
+    }
+
+    async def scenario(client, asker):
+        await collection(client, charts, CHARTS, [{"edition": "First", "name": "Quay"}])
+        await collection(client, signals, SIGNALS, [{"edition": "a", "name": "Quay"}])
+        for name, manifest in shapes.items():
+            assert manifest != SIGNALS, name
+            await revise(client, signals, manifest.replace("title: Signals", f"title: Signals {name}"))
+            # The one other register is plain, so each refusal is this header's own.
+            found = await python_query(client, {"title": "Quay"})
+            assert (found["coverage"], len(found["matches"])) == (("partial", 1) if name == "quoted" else ("complete", 2)), name
+            assert await asker.agree({"title": "Quay"}) == "collection_shape", name
+            assert await asker.agree({"title": "Quay", "collection": SIGNALLED}) == "collection_shape", name
+            # A query reads the declared fields from the same lines. The invented key is none of them.
+            assert await asker.agree({"collection": SIGNALLED}) == (None if name == "quoted" else "collection_shape"), name
+        await revise(client, signals, SIGNALS)
+        assert len((await asker.compare({"title": "Quay"}, "both are plain"))["matches"]) == 2
+
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        filed = FILED.replace("item_presentation:", "# The remarks are long.\u2028item_presentation:")
+        await collection(client, WORKS, filed, [{"vessel": "Dunlin", "note": "Tarred in May"}])
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+        assert (await python_query(client, {"collection": CID}))["projection"]["omitted"] == ["note"]
+        assert await asker.agree({"collection": CID}) == "collection_shape"
+
+    ask(scenario)
+
+
+def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it(ask):
+    """A table can declare that a text in a child row is a link. An engine that misses the table shows the link as text."""
+    calls = HARBOR.replace("    note: {type: string}\n", """    note: {type: string}
+    calls:
+      type: array
+      items:
+        type: object
+        properties:
+          ship: {type: string}
+""")
+    tables = "  tables:\n    - field: calls\n      columns: [{field: ship, type: link, link_kind: wikilink}]\n"
+    label = '  summary:\n    - {field: rig, label: "Rigged\nand: ready"}\n'
+    recipes = {
+        "plain": f"record_presentation:\n  version: 1\n{tables}",
+        "named elsewhere": f"kept: &kept\n  version: 1\n{tables}record_presentation: *kept\n",
+        "below a quoted text": f"record_presentation:\n  version: 1\n{label}{tables}",
+        "none": "",
+    }
+
+    async def scenario(client, asker):
+        for number, (name, recipe) in enumerate(recipes.items(), 11):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            manifest = calls.replace(CID, identity).replace("Harbor works", f"Calls {name}").replace("item_schema:\n", f"{recipe}item_schema:\n")
+            await collection(client, f"Knowledge Base/Records/Calls {name}/_collection.md", manifest, [
+                {"vessel": "Dunlin", "calls": [{"ship": f"[[{INSIGHTS}/Quay]]"}]}])
+            assert await asker.agree({"collection": identity}) == ("collection_shape" if recipe else None), name
+
+    ask(scenario)
+
+
+def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
+    """A sum in another order or a distinct list that is cut without a word is a wrong answer that looks right."""
+    monkeypatch.setattr(query_data, "PROFILE_MAX_DISTINCT", 3)
+
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, [*VESSELS, *(
+            {"vessel": f"Skiff {n}", "tons": 0.1 * n, "rig": "ketch", "note": f"~{n},5 m"} for n in range(8))])
+        by_field = [f"{function}:{field}" for function in ("sum", "avg", "min", "max", "distinct", "group")
+                    for field in ("tons", "crew", "note", "vessel", "rig", "afloat", "built")]
+        for aggregate in ("count", " count ", " sum : tons ", *by_field):
+            found = await asker.compare({"collection": CID, "options": {"aggregate": aggregate}}, aggregate)
+            assert found["aggregate"] and not found["rows"], aggregate
+        ketch = {"value": "ketch", "op": "eq", "column": "rig"}
+        for args in (
+            {"filters": [ketch], "options": {"aggregate": "sum:tons"}},
+            {"filters": [ketch, {"column": "vessel", "value": "Gannet"}], "options": {"aggregate": "count"}},
+            {"sort_by": "tons", "descending": True, "limit": 2, "options": {"aggregate": "distinct:rig"}},
+            {"options": {"aggregate": "count", "date_from": "2000-01-01", "date_column": "built"}},
+        ):
+            await asker.compare({"collection": CID, **args}, args)
+        for args in (
+            {"options": {"aggregate": "profile"}}, {"options": {"aggregate": "sum:berths"}},
+            {"columns": ["vessel"], "options": {"aggregate": "count"}},
+        ):
+            assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren", "home": "[[Quay]]"}])
+        await asker.compare({"collection": PILOTS, "options": {"aggregate": "count"}}, "a count beside links")
+        assert await asker.agree({"collection": PILOTS, "options": {"aggregate": "group:pilot"}}) == "args_unported"
+
+    ask(scenario)
+
+
+def test_a_number_that_no_reply_of_the_engine_holds_is_left_to_python(ask):
+    """A whole number of 2^63 or more has no place in the engine's reply. Asked for the values of its field, the engine
+    must say so by name: a reply that is no answer also turns every other read away from the engine for a while."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, [{"vessel": "Dunlin", "crew": 3}, {"vessel": "Brent", "crew": 2**63 - 1}])
+        for function in ("distinct", "group"):
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:crew"}}) is None, "control"
+        await call(client, "record_memory", {
+            "action": "append", "collection": WORKS, "item": {"vessel": "Avocet", "crew": 2**63}, "why": "Register a row"})
+        for function in ("distinct", "group"):
+            asked = {"collection": CID, "options": {"aggregate": f"{function}:crew"}}
+            assert str(2**63) in json.dumps(await python_query(client, asked)), "control: Python answers with the number"
+            assert await asker.agree(asked) == "page_unported", function
+            assert await asker.agree({"collection": CID, "options": {"aggregate": f"{function}:vessel"}}) is None, "the next read"
+
+    ask(scenario)
+
+
+def test_date_bounds_read_the_named_column_or_the_date(ask):
+    """A bound on another column, or one that is dropped, shows rows from outside the asked days."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR.replace("    built: {type: date}", "    date: {type: date}\n    built: {type: date}"), [
+            {**row, **({"date": f"2026-01-0{n + 1}"} if n else {})} for n, row in enumerate(VESSELS)])
+        for bounds, count in (
+            ({"date_from": "2026-01-03", "date_to": "2026-01-05"}, 3), ({"date_to": "2026-01-02"}, 2),
+            ({"date_column": "built", "date_from": "2000-01-01"}, 2), ({"date_column": "moored", "date_from": "2026-01-02"}, None),
+            ({"date_column": "built"}, 7),
+        ):
+            page = await asker.compare({"collection": CID, "columns": ["vessel"], "options": bounds}, json.dumps(bounds))
+            assert count is None or page["total_matched"] == count, bounds
+        await asker.compare({"collection": CID, "options": {"date_from": "2026-01-03"}}, "every column")
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        assert await asker.agree({"collection": "Pilots", "options": {"date_from": "2026-01-03"}}) == "args_unported", \
+            "Python drops a bound that has no column, and says so"
+
+    ask(scenario)
+
+
+def test_every_filter_and_sort_picks_the_rows_that_python_picks(ask):
+    """A coercion that differs in one operator, for one type, answers with a wrong set of rows."""
+    values = {
+        "vessel": ["avocet", "O", "\u00e9"],
+        "built": ["1998-05-04", "2026"],
+        "moored": ["2026-01-02T03:04:05Z", "2026-01-02"],
+        "tons": [12, "12.0", 1e16, "9.965896606445312e-05"],
+        "crew": [3, "-3"],
+        "afloat": [True, "true"],
+        "rig": ["sloop"],
+        "note": ["10", 10, "2026-01-02", "true", ""],
+    }
+    refused = {}
+
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        asked = 0
+
+        async def agree(**args):
+            nonlocal asked
+            asked += 1
+            if (reason := await asker.agree({"collection": CID, "columns": ["vessel"], **args})) is not None:
+                refused[json.dumps(args)] = reason
+
+        for column, samples in values.items():
+            for op in ("eq", "ne", "gt", "gte", "lt", "lte", "contains", "icontains", "startswith"):
+                for value in samples:
+                    await agree(filters=[{"column": column, "op": op, "value": value}])
+            for op in ("in", "nin"):
+                await agree(filters=[{"column": column, "op": op, "value": samples}])
+            for op in ("exists", "missing"):
+                await agree(filters=[{"column": column, "op": op}])
+            for descending in (False, True):
+                await agree(sort_by=column, descending=descending)
+        await agree(filters=[{"column": "tons", "op": "gt", "value": 1}, {"column": "crew", "op": "lt", "value": 3}])
+        assert set(refused.values()) <= {"args_unported"}, refused
+        assert len(refused) < asked / 10, refused
+
+    ask(scenario)
+
+
+def test_a_walk_of_the_pages_reads_each_row_once_and_ends_where_pythons_ends(ask):
+    """A page that a wrong size cuts elsewhere shows a row twice or skips it when the caller goes on."""
+    async def scenario(client, asker):
+        rows = [{"vessel": f"Hull {n:02}", "crew": n % 3, "note": "\u00e9 \\ \"" * (n * 40)} for n in range(24)]
+        await collection(client, WORKS, HARBOR, rows)
+        for args in ({}, {"limit": 5}, {"sort_by": "crew", "descending": True}, {"columns": ["note"], "limit": 9}):
+            await walk(asker, {"collection": CID, **args}, len(rows))
+
+    ask(scenario)
+
+
+def test_a_query_that_the_engine_does_not_port_is_refused_by_name(ask):
+    """An approximate answer to one of these would look right to the caller."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS[:2])
+        for reason, args in {
+            "name_unresolved": {"collection": "Lost register"},
+            "args_unported": {"collection": CID, "options": {"aggregate": "latest:moored"}},
+        }.items():
+            assert await asker.agree(args) == reason, args
+        for args in (
+            {"columns": ["sails"]}, {"sort_by": "sails"}, {"filters": [{"column": "sails", "value": 1}]},
+            {"filters": [{"column": "berths", "value": "north"}]}, {"more": "c1.junk"},
+        ):
+            assert await asker.agree({"collection": CID, **args}) == "args_unported", args
+
+    ask(scenario)
+
+
+def test_a_read_whose_time_ends_is_refused_whole(ask, engine):  # noqa: F811
+    """The first rows of a sort over a part of the collection, a page cut short where the time ended, or an answer
+    without a save that the caller just sent, read as the whole answer."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, [{"vessel": f"Hull {n:02}", "note": f"Berth {n}"} for n in range(24)])
+        args = {"collection": CID, "columns": ["vessel"], "sort_by": "vessel", "descending": True, "limit": 3,
+                "filters": [{"column": "note", "op": "icontains", "value": "berth"}]}
+        # The time ends at the first look at the clock, then at the second, until the read ends before it.
+        looks = engine[1].with_name("looks")
+        whole, refused = await python_query(client, args), 0
+        while True:
+            looks.write_text(str(refused))
+            served = await asyncio.to_thread(asker.query, args)
+            if served.status == "served":
+                same_bytes(whole, served, refused)
+                break
+            assert (served.status, served.reason, served.reply) == ("not_served", "deadline", None), refused
+            refused += 1
+        looks.unlink()
+        assert refused >= 24 + 3, "the time ended at each row that is read and at each row of the page"
+
+        for args in ({}, {"title": "Hull 01"}, {"collection": CID}, {"collection": CID, "options": {"aggregate": "count"}}):
+            assert await asker.agree(args, change=lambda state: {**state, "pending_saves": 2}) == "saves_pending", args
+
+    ask(scenario)
+
+
+def test_a_withheld_row_leaves_no_trace(ask, vault_root, monkeypatch):  # noqa: F811
+    """A count, a page or a cursor that shows a withheld row tells the caller that the row exists."""
+    async def scenario(client, asker):
+        await collection(client, WORKS, HARBOR, VESSELS)
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        pilots = {"collection": "Pilots", "columns": ["pilot"]}
+        page = await asker.compare({"collection": CID, "limit": 1}, "nothing withheld")
+        assert page["total_matched"] == len(VESSELS)
+        hidden = page["rows"][0]["record_id"]
+        row = context_refs.stored(structured_collections.record_ref(CID, hidden))
+        for withdrawn in (row, WORKS):
+            with monkeypatch.context() as patched:
+                patched.setattr(lifecycle, "tombstoned_paths", lambda _root, value=withdrawn: frozenset({value}))
+                oracle, served = await asker.both({"collection": CID})
+                assert hidden not in json.dumps(oracle), withdrawn
+                assert (served.status, served.reason, served.reply) == ("not_served", "governance", None), withdrawn
+                assert await asker.agree(pilots) is None, "a tombstone of another collection"
+        with monkeypatch.context() as patched:
+            patched.setattr(lifecycle, "tombstoned_paths", lambda _root: frozenset({lifecycle.FAIL_CLOSED_TOMBSTONE}))
+            assert await asker.agree(pilots) == "governance"
+
+        write_scope(vault_root, paths="Records/Harbor works/**")
+        write_rule(vault_root, ceiling=0)
+        assert await asker.agree({"collection": CID}) is None, "a rule for another audience"
+        write_rule(vault_root, ceiling=0, audience="owner")
+        assert await asker.agree({"collection": CID}) == "governance"
+
+    ask(scenario)
+
+
+def test_a_query_is_pythons_while_the_access_file_cannot_be_used(ask, vault_root):  # noqa: F811
+    """Python puts a warning to the owner on each reply then, and a reply of the engine has none."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        await published(vault_root)
+        rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+        for text, reason in (("readonly: [Notes]", None), ("readonly: [Notes]\nmine: 1", "governance"), (": [", "governance")):
+            rules.write_text(f"{text}\n", encoding="utf-8")
+            for args in ({}, {"collection": "Pilots", "columns": ["pilot"]}):
+                assert ("access_warning" in await python_query(client, args)) == (reason is not None), (text, args)
+                assert await asker.agree(args) == reason, (text, args)
+
+    ask(scenario)
+
+
+def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monkeypatch):  # noqa: F811
+    """A collection left out, or a count of 0 for one that was not counted, reads as "you have none of these"."""
+    async def scenario(client, asker):
+        await asker.compare({}, "no collection")
+        await collection(client, WORKS, HARBOR, VESSELS[:3])
+        await collection(client, PILOTS, LINKS.replace("lifecycle: active\n", (
+            "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n  match: {tags: [subscriptions]}\n")), [])
+        await published(vault_root)
+        # While a create is finishing, the client sends the list without its collection among the admitted ones.
+        creating = {"change": lambda state: {**state, "admitted": state["admitted"][1:]}}
+        assert await asker.agree({}, **creating) == "store_closed"
+        assert await asker.agree({}) is None, "the create has finished"
+        for withdrawn, reason in {f"{INSIGHTS}/Gone.md": None, WORKS: "governance"}.items():
+            with monkeypatch.context() as patched:
+                patched.setattr(lifecycle, "tombstoned_paths", lambda _root, value=withdrawn: frozenset({value}))
+                assert await asker.agree({}) == reason, withdrawn
+        held = await client.call_tool(*public_call("record_memory", {
+            "action": "append", "collection": WORKS, "item": {"vessel": "Gannet", "crew": "many"}, "why": "A new hull"}),
+            raise_on_error=False)
+        assert "held candidate" in held.structured_content["error"]["message"]
+        await call(client, "add_record", {
+            "collection": "Tide readings", "item": {"mark": "Pier", "read": "2026-01-02"}, "why": "A first reading",
+            "new_collection": {"natural_key": ["mark", "read"]}})
+        await published(vault_root)
+        for name, text in {
+            "Old tracker.md": "---\ntype: tracker\ntitle: Old tracker\n---\n\n| day | mark |\n|---|---|\n| 1 | low |\n",
+            "Broken/_collection.md": "---\ntype: collection\n---\n",
+        }.items():
+            path = vault_root / "Knowledge Base" / "Records" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        note, _ref = _write_observation(tmp_path / "draft")
+        save(vault_root, note, (tmp_path / "draft" / note).read_text(encoding="utf-8"))
+        # A note counts a day after it was first seen.
+        seen = dt.datetime(2026, 9, 3, 12, tzinfo=dt.UTC)
+        store_runtime.read_slice(vault_root, lambda: due_state.reconcile(vault_root, now=seen))
+
+        listed = await asker.compare({}, "each kind of member")
+        rows = {row["title"]: row for row in listed["collections"]}
+        assert [(row["committed"], row["held"], row["created_automatically"]) for row in rows.values()] \
+            == [(3, 1, False), (0, 0, False), (1, 0, True)]
+        assert rows["Pilots"]["unreflected"] == 1 and rows["Harbor works"]["unreflected"] is None
+        assert listed["unreadable_manifests"] and listed["legacy_trackers"]
+
+        # The door's time ended before it had compared the notes with the rows.
+        late = {"change": lambda state: {**state, "list": {**state["list"], "unreflected": None}}}
+        assert await asker.agree({}, **late) == "deadline"
+
+    ask(scenario)
+
+
+def import_days(root: Path) -> None:
+    """Fill the derived collection as its owner does: upload an archive of three days, and import its files."""
+    data = _archive(DAYS)
+    with request_scope(owner_principal(surface="mcp")):
+        kept, _ = server_transfer._preserve_members_under_guard(  # noqa: SLF001
+            root, scope="harbor", category="export", filename="days.zip", stream=io.BytesIO(data), max_bytes=len(data),
+            verified="upload")
+    job = imported(root, collection=DERIVED, mode="start", source_ref=kept["path"], format="json-document",
+                   members="samples/*", mapping=SAMPLES)
+    given_up = time.monotonic() + 120
+    while (state := imported(root, collection=DERIVED, mode="status", continuation=job["continuation"]))["state"] != "complete":
+        assert time.monotonic() < given_up, state
+        time.sleep(0.1)
+
+
+def test_the_list_counts_the_rows_of_a_derived_collection_as_python_does(ask, vault_root):  # noqa: F811
+    """Catches a collection that imports fill and that reads as empty in the list: its rows lie in a file of their own, not
+    beside the rows of every other collection."""
+    async def scenario(client, asker):
+        await collection(client, SAMPLED, SAMPLED_TEXT, [])
+        await published(vault_root)
+        committed = lambda listed: [row["committed"] for row in listed["collections"]]  # noqa: E731
+        assert committed(await asker.compare({}, "before the first import")) == [0]
+        await asyncio.to_thread(import_days, vault_root)
+        assert committed(await asker.compare({}, "three days of four rows")) == [12]
+        assert await asker.agree({"collection": DERIVED}) == "collection_shape", "Python answers a query of it"
+
+    ask(scenario)
+
+
+def test_a_frame_without_the_governance_that_it_was_read_under_is_refused(ask):
+    """The door checks the reply against this digest, so without it a change of policy would go unnoticed."""
+    async def scenario(client, asker):
+        await collection(client, PILOTS, LINKS, [{"pilot": "Wren"}])
+        pilots = {"collection": "Pilots", "columns": ["pilot"]}
+        assert await asker.agree(pilots, digests=lambda digests: digests) == "governance"
+        for change, reason in (
+            ({"released": False}, "governance"), ({"flat": False}, "surface"), ({"store_mode": False}, "file_mode"),
+            ({"admitted": []}, "store_closed"), ({"file_titles": ["pilots"]}, "name_unresolved"),
+        ):
+            assert await asker.agree(pilots, change=lambda state, change=change: {**state, **change}) == reason
+
+    ask(scenario)

@@ -28,8 +28,8 @@ from evermatter.governance.principal import ClientBinding, OriginSessionBinding,
 service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Receipted row"}, item_key=LATER, why="receipt")
-# An untitled row append is named by the collection it targets, as the notice names it.
-_SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tell you the outcome on your next call."
+# A row append is named by its item's title, as the notice names it.
+_SUMMARY = "Not confirmed yet: Evermatter is still finishing Receipted row and will tell you the outcome on your next call."
 
 
 @pytest.fixture(autouse=True)
@@ -143,12 +143,21 @@ def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm
     assert titles(root, CID) == ["Canonical", "Receipted row"]
 
 
+@pytest.mark.parametrize("earlier", ["no-send", "an-unknown-send"])
 def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
-    service, monkeypatch: pytest.MonkeyPatch,
+    service, monkeypatch: pytest.MonkeyPatch, earlier: str,
 ) -> None:
-    """The request's own refusal settles nothing and keeps nothing: the replay under the same identity ends the row."""
+    """The request's own refusal settles nothing and keeps nothing: the replay under the same identity ends the row.
+
+    Realistic failure: the request had replaced the unknown claim of an earlier send. If that claim stands again, the
+    replay only reads it, and the save ends as not confirmed instead of with its refusal."""
     root = service.root
     write_intake.start(root)
+    if earlier == "an-unknown-send":
+        assert "queued_write" not in _slow_save(root, "refused-late")
+        with writer_lease.get_manager().idempotency._connect() as claims:
+            assert claims.execute("UPDATE mutations SET result = ? WHERE state = 'completed'",
+                                  (writer_lease._OUTCOME_UNKNOWN_PAYLOAD,)).rowcount
     refused = OpError("ITEM_NOT_ALLOWED", "the row is refused for this test", details={"committed": False})
 
     def refuse(*_args, **_kwargs):
@@ -166,7 +175,7 @@ def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
 
     (row,) = _rows(root)
     assert row["has_arguments"] == 1 and row["kept_custody"] == 0 and '"committed":false' in row["error"].replace(" ", "")
-    assert titles(root, CID) == ["Canonical"]
+    assert titles(root, CID) == ["Canonical", *(["Receipted row"] if earlier == "an-unknown-send" else [])]
 
 
 def test_a_late_coded_refusal_ends_the_receipt_failed_with_its_own_code(
@@ -349,3 +358,49 @@ def test_an_open_receipts_claim_that_commits_after_its_row_ended_unknown_ends_th
         write_intake.stop(root)
 
     assert titles(root, CID) == ["Canonical", "Receipted row"]
+
+
+def test_a_read_is_held_for_a_save_before_and_after_its_caller_leaves_with_a_receipt(
+    service, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The interim choice of design D9: the receipt says the outcome comes "on your next call", and a Records read
+    carries no block that names the save before task 6.1. So the read still waits, and ends `QUERY_BUSY`, while the
+    save runs, before and after its caller left with the receipt, and then sees the save once it ends."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evermatter.collection_store import runtime
+
+    root, server = service.root, runtime._server(service.root)
+    read_arguments = dict(action="query", collection=CID, columns=["title"], limit=10)
+
+    def read():
+        token = request_budget.set_current(
+            request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.3))
+        try:
+            return call(root, "record_memory", **read_arguments)
+        finally:
+            request_budget.reset_current(token)
+
+    write_intake.start(root)
+    release = _hold_the_append(monkeypatch)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            saving = pool.submit(_slow_save, root, "read-meets-receipt")
+            # Queued behind other store-thread work counts too: the read waits for a queued client save as for a running one.
+            _wait_for(lambda: any(r is not None and r.client_write for r in (server._running, *server._requests)))
+            with pytest.raises(OpError) as before:
+                read()  # the save's caller has not been answered
+            receipt = saving.result(timeout=15)
+            assert receipt["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
+            assert not release.is_set()  # the save still runs on the store thread
+            with pytest.raises(OpError) as after:
+                read()  # the caller left with the receipt
+            release.set()
+            _wait_for(lambda: [row["state"] for row in _rows(root)] == ["applied"])
+            served = read()
+    finally:
+        release.set()
+        write_intake.stop(root)
+
+    assert before.value.code == after.value.code == "QUERY_BUSY", (before.value, after.value)
+    assert [row["title"] for row in served["rows"]] == ["Canonical", "Receipted row"]
