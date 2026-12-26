@@ -13,8 +13,9 @@ checks, a break-glass mint, exec and audit trail, and the log canary with its
 negative control all ran on the Cloud node as they were written then. The
 canary-scan-define, canary-scan and canary-control blocks have changed since
 that run, so that evidence does not cover their current form. The routine
-reader's issue, check (both check blocks) and revoke blocks ran on the disposable cluster. Its check
-also ran live from the administrator workstations (task 4.3.1 of
+reader's issue, first check and revoke blocks ran on the disposable cluster; the
+cell-namespace check block (step 4) is added to that suite with this change. The first check
+also ran live from the administrator workstations, in its form before the step-4 change (task 4.3.1 of
 `make-cloud-cells-operator-resistant`); its issue and revoke blocks have not run
 on the Cloud node.
 
