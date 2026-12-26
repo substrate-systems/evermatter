@@ -270,6 +270,14 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "",
         )
     ),
+    # The file-link chats' invented files, which the outcome fixtures build from fixed text.
+    *(
+        BinaryProvenance(
+            f"benchmarks/membench/outcome/incidents/cases/files/{name}",
+            "Invented file of the file-link chats, drawn by membench.outcome.incidents.fixtures from invented text",
+        )
+        for name in ("greenhouse.png", "shed-quote.pdf")
+    ),
     # The session-close replay's invented images, which render_fixtures.py draws from fixed text.
     *(
         BinaryProvenance(
