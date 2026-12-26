@@ -520,6 +520,66 @@ def _observe_dependencies(root, selected, candidate):
         current_references=tuple(dict.fromkeys(selected.current_references)))
 
 
+@contextmanager
+def _record_configuration(writer):
+    """Keep one set of file inputs only from direct preparation to the same writer's commit.
+
+    The mutation boundary excludes competing store writers. Host changes and hand edits still
+    have to pass the transaction's last check. Never carry the pins over a checkout or acquisition.
+    """
+    from .. import access, state_paths
+    from ..governance import connector_boundary, lifecycle, policy
+    from ..governance.principal import effective_principal
+    from ..vault_store import sensitivity_lineage
+    from ..vocabulary.registry import RegistryError
+
+    root = writer.root
+    if writer._operation is not None:
+        yield None
+        return
+    with ExitStack() as pins:
+        pins.enter_context(state_paths.outside_resolution_scope())
+        pins.enter_context(state_paths.pinned_lookups({}))
+        placement = state_paths.vault_state_dir(root)
+        connector = connector_boundary.release_stamp(root)
+        try:
+            rules = pins.enter_context(policy.unproven_release_policy(root, effective_principal()))
+        except policy.SessionReleaseUnproven:
+            # Keep the ordinary live checks where the session cannot be represented by a stamp.
+            pins.close()
+            yield None
+            return
+        if not policy.load(root).class_scope_ids:
+            pins.close()
+            yield None
+            return
+        decisions = pins.enter_context(policy.recording_session_decisions())
+        exclusions = access.unbounded_policy_state(root)
+        pins.enter_context(access.bind_bounded_policy(root, exclusions))
+        markers = pins.enter_context(lifecycle.pinned_tombstones(root))
+        current = pins.enter_context(sensitivity_lineage.record_registries(root))
+
+        def recheck():
+            # Re-admit the registries without cached host paths or connector configuration. Check
+            # the files supplying that admission last, then drop every pin before publication.
+            try:
+                with state_paths.outside_resolution_scope(), state_paths.pinned_lookups({}):
+                    stable = (state_paths.vault_state_dir(root) == placement
+                              and current()
+                              and access.unbounded_policy_state(root) == exclusions
+                              and policy.release_walk_current(rules)
+                              and policy.release_inputs_current(rules, decisions)
+                              and connector_boundary.release_stamp(root) == connector)
+                pins.close()
+                if stable and lifecycle.tombstone_snapshot(root) == markers:
+                    return
+            except (OSError, RegistryError, connector_boundary.BoundaryUnavailable) as error:
+                raise connection.basis_moved("record configuration is unavailable") from error
+            raise connection.basis_moved("record configuration changed")
+
+        yield recheck
+
+
 def _write_record(original, method, collection, arguments):
     name = method.__name__
     from . import preview
@@ -540,17 +600,19 @@ def _write_record(original, method, collection, arguments):
             writer = phase.writer()._value
             for key, value in context.items():
                 setattr(writer, key, value)
-            with ExitStack() as authorization:
+            with _record_configuration(writer) as recheck, ExitStack() as authorization:
                 authorization.enter_context(writer._authorization())
                 prepared, plan, replay = _prepare_record(writer, name, collection, arguments)
                 if replay is not None:
+                    if recheck is not None:
+                        recheck()
                     return replay
                 if (prepared.error is None and not plan.references and not arguments["sources"]
                         and prepared.adoption is None and not prepared.guards
                         and arguments == prepared.arguments and not record_inputs.requires_acquisition(prepared)):
                     # No acquisition or checkout departure intervenes; the leaf owns the same operation's final checks.
                     prepared.recheck_in_leaf = True
-                    writer._record_authorization = authorization
+                    writer._record_authorization = authorization, recheck
                     try:
                         return _publish(root, method, collection, arguments, plan, prepared)
                     finally:
