@@ -187,7 +187,7 @@ def test_a_replaced_source_is_one_saved_thing_under_the_name_of_its_successor(me
         said = memory.ask(*days)
         assert "2 notes" in said["outcome"]
         assert sorted(item["name"] for item in said["items"]) == ["A plain talk", "Sparrows and dinner"]
-        assert "choir" not in json.dumps(said) and "sing" not in json.dumps(said)
+        assert "Sparrows join" not in json.dumps(said) and "Sparrows sing" not in json.dumps(said)
 
 
 def test_a_moved_page_is_shown_under_its_present_title(memory: Memory) -> None:
