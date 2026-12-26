@@ -181,7 +181,7 @@ A command SHALL switch to the core only after its results match Python's. The co
 
 A read command SHALL have three results with the core that will serve:
 - Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-- At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
+- The shadow and a replay on a copy of the store give at least 1,000 full comparisons of at least 100 different requests. At least 99.9% of the observed reads match in full, with no blocking difference.
 - After at least one night and one restart in shadow, the service names no reason but too few comparisons or different requests. The command's bound fits.
 
 #### Scenario: The corpus alone is equal
@@ -310,8 +310,22 @@ The service's owner SHALL be able to give a command back to Python without a res
 
 The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
 - a difference in what a caller may see or in what a reply says, a failed save that the two replies tell of differently, and any other class of difference that the repository does not explain;
-- fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
-- more than one in ten of the reads that the core answered without a comparison.
+- fewer than 1,000 full comparisons or 100 different requests among them
+- less than 99.9% of the observed reads wholly equal.
+
+The status SHALL use one population for the shares wholly equal and incompletely compared. It SHALL count each observed shadow read of the owner's and each selected sample once, including handbacks, losses and partial comparisons. It SHALL keep canaries separate. It SHALL count only the current version of the comparison rule, also after rows become tallies.
+
+#### Scenario: An unchecked read and a known difference share the allowance
+
+- **GIVEN** 999 full matches and one explained difference across 100 different requests
+- **WHEN** another read lacks two parts of its comparison
+- **THEN** the status reports 999 full matches and one incomplete comparison out of 1,001 reads
+- **AND** the switch is forbidden
+
+#### Scenario: The rule changes in the same release
+
+- **WHEN** a door with a new comparison rule opens a store with rows and tallies of an older rule
+- **THEN** those observations remain readable and give the new rule no comparisons
 
 #### Scenario: Every reply says something else
 
@@ -354,20 +368,29 @@ The store of the comparisons SHALL keep of a turn, of a conversation and of the 
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same SHALL hold after a change of the person's settings or of the rules of what a caller may see, and when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of use. No such change SHALL excuse a difference in what a caller may see, in a reply that the caller got or in a second read.
+When two replies differ beside a change of the store, settings or access rules, or tell of a failed save differently, both SHALL read once more if possible. The shadow SHALL keep both observations linked and count the original request and timing once. A correct new reply SHALL NOT turn a wrong or unverified first reply into a match. A second read of Python's SHALL leave its receipt and no other record of use.
 
-#### Scenario: The store changes between the two reads
+#### Scenario: A second pair agrees after the store changes
 
-- **WHEN** the two replies differ and a commit came between the two reads
-- **THEN** both read once more, and the read counts once, by the second result
-- **AND** a read whose store changed again counts as not compared
-- **AND** a difference in what a caller may see counts by the second result, also when the store changed again
+- **WHEN** a commit came between two different replies and both readers now agree
+- **THEN** the original difference remains visible and the read earns no match
 
-#### Scenario: A rule closes a page while a shadow compares
+#### Scenario: Only the first answer shows a page
 
-- **GIVEN** a read that Python answered its caller, and that the core answers for the comparison alone
-- **WHEN** the person closes a page between the two reads, and only one of the two replies names it
-- **THEN** both read once more, and the pair counts as not compared when no second answer of the core comes
+- **WHEN** only the core names a page in the first pair of a page read or records query
+- **THEN** the judge counts that difference in what a caller may see even if a rule changed and the second pair agrees
+
+#### Scenario: An earlier message or a date differs
+
+- **WHEN** the final result agrees but an earlier message, a repeated field's order or a date in the page or records differs
+- **THEN** the judge reports a difference
+- **AND** it permits a generated time to vary only in its declared place and within the interval of the corresponding read
+
+#### Scenario: Python lacks its title table on a page read
+
+- **WHEN** a link or its picture warning differs while Python has no current title table
+- **THEN** only Python's warm rendering at the same store can confirm the original answer
+- **AND** a contradiction counts as a difference and a missing table leaves the read unverified
 
 #### Scenario: The person changes the level between the two reads
 
