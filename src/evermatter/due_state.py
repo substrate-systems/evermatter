@@ -88,7 +88,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, is_dataclass
@@ -117,6 +117,7 @@ from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
     from .structured_collections import CollectionManifest
+    from .vault_store.foreign_commits import SavedRow
 
 log = logging.getLogger(__name__)
 
@@ -345,10 +346,10 @@ def _queued(delta: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     @functools.wraps(delta)
-    def offer(vault_root: Path, *args: Any, **kwargs: Any) -> Any:
+    def offer(vault_root: Path, *args: Any, points: Any = None, **kwargs: Any) -> Any:
         from . import due_state_queue
 
-        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs)):
+        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs), points=points):
             return None
         return delta(vault_root, *args, **kwargs)
 
@@ -2337,6 +2338,21 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
         log.warning("could not start %s for %s", job, root, exc_info=True)
 
 
+def refresh_after_ownership_question(vault_root: Path, path: str) -> None:
+    """The asked ledger can move after a page delta. Refresh just that page, from its current text."""
+    from . import find
+
+    if not _projection_exists(vault_root):
+        return
+
+    def refresh() -> None:
+        page = find._CACHE.get(vault_root / path, vault_root)
+        if page is not None:
+            apply_ownership_delta(vault_root, [page])
+
+    _merge(vault_root, refresh, points=None)
+
+
 def apply_ownership_delta(
     vault_root: Path, pages: list[Any], *, today: dt.date | None = None
 ) -> None:
@@ -2582,19 +2598,37 @@ def apply_write_delta(
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
+def refresh_after_writes(
+    vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None, governed: Sequence[str] | None = None
+) -> None:
     """Apply the projection delta of writes that have committed, best effort.
+
+    ``points`` is the store's point pair (`due_state_queue.points_at`) at the snapshot that named the
+    writes, for a caller that follows another process's commits and so has no writer to read it from.
+    ``governed`` is as in `apply_write_deltas`.
 
     A fault here costs the projection a refresh that the next reconcile performs,
     never the write that already committed.
     """
     writes = list(writes)
-    if not writes:
+    if not writes and not governed:
         return
     try:
-        apply_write_deltas(vault_root, writes)
+        apply_write_deltas(vault_root, writes, governed=governed, points=points)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
+
+
+def refresh_after_rows(vault_root: Path, rows: Iterable[SavedRow], *, points: Any) -> None:
+    """Apply the projection delta of each row that the save core committed, best effort as for a page's write.
+
+    ``points`` is as in `refresh_after_writes`.
+    """
+    for row in rows:
+        try:
+            apply_saved_row(vault_root, *row, points=points)
+        except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
+            log.debug("due-state delta failed for a saved row", exc_info=True)
 
 
 class _ResolverUnavailable(Exception):
@@ -2798,6 +2832,7 @@ def apply_write_deltas(
     writes: Iterable[PageWrite],
     *,
     today: dt.date | None = None,
+    governed: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """Recompute the entries of a batch of written pages with one load and one save.
 
@@ -2805,6 +2840,11 @@ def apply_write_deltas(
     reason: a missing projection is recovered by a read surface. One batch shares one
     wikilink snapshot, one review-ref lookup and one save of the projection, so a
     bulk import pays for the projection once per batch rather than once per page.
+
+    ``governed`` names the page of each governed write, for a caller whose pages are not one
+    write each: a followed commit also names the log that its save wrote. Such a companion page
+    is refreshed, but it is no write, and it leaves the artifact roles alone: each delta there has
+    a time limit, and one that misses it withdraws the roles of every page until a reconcile.
 
     The page-local half always runs here and the returned projection carries it. The
     Source half, which resolves the pages' `sources:` claims, needs the wikilink
@@ -2888,6 +2928,8 @@ def apply_write_deltas(
             if enabled:
                 trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
+                    if governed is not None and rel not in governed:
+                        continue
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
                         if page is not None and trial_basis.selects(
@@ -2932,7 +2974,9 @@ def apply_write_deltas(
             # "more automatic" claim is measured against, and it has to be
             # persisted because the emission governor above it is per-process
             # memory no projector can read.
-            "emission": _bump_ledger(vault_root, current, writes=len(writes)),
+            "emission": _bump_ledger(
+                vault_root, current, writes=len(writes if governed is None else governed)
+            ),
             # Carried, not rebuilt. A page write learns nothing about bindings
             # and must not drop the index the structured deltas depend on --
             # losing it here would silently send every later plan write back to
@@ -3917,6 +3961,37 @@ def apply_plan_write_delta(
         _prune_missing_joined(Path(vault_root), pages, today, affected_paths)
         categories[_OUTCOME_FAMILY] = pages
         return _persist_delta(Path(vault_root), current, categories, today)
+
+
+@_queued
+@_owner_local
+@canonical_read
+def apply_saved_row(
+    vault_root: Path, collection: str, transition: str, manifest_written: bool,
+) -> dict[str, Any] | None:
+    """Fold the row that the save core committed as ``transition`` into ``collection``, its manifest's path.
+
+    The core hands over no values, so what the row held before and holds now is read from its versions.
+    """
+    from . import due_state_queue, structured_collections
+    from .collection_store import typed_storage
+
+    if not _projection_exists(vault_root):
+        return None
+    conn = bound_writer(vault_root).connection
+    text, key, row, *versions = conn.execute(
+        "SELECT m.manifest_text, e.item_key, e.row_id, e.version_before, e.version_after FROM audit_effects e "
+        "JOIN txns t ON t.txn_id = e.txn_id "
+        "JOIN collection_manifests m ON m.collection_id = t.collection_id "
+        "AND m.manifest_version = t.manifest_version_after WHERE t.transition_id = ?", (transition,)).fetchone()
+    # Another commit can revise the manifest before the drainer gets to this row.
+    manifest = structured_collections.parse_manifest_bytes(vault_root, collection, text.encode("utf-8"))
+    previous, values = (version and typed_storage.version_values(conn, row, version)[0] for version in versions)
+    if manifest_written and not due_state_queue.read_past(vault_root):
+        # A revise carries earlier claims across the new schema hash before the row delta applies.
+        apply_manifest_write_delta(vault_root, manifest)
+    delta = apply_plan_write_delta if manifest.semantic_profile == "planning" else apply_record_write_delta
+    return delta(vault_root, manifest, path=collection, key=key, values=values, previous=previous)
 
 
 @dataclass(frozen=True)

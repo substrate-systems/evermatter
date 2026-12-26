@@ -456,7 +456,7 @@ def test_what_the_reads_leave_to_record_and_what_the_filter_removes_are_compared
 
 
 STORED = "See [[Knowledge Base/Notes/Retry policy#Limits|the limits]], `[[code]]` and [[Knowledge Base/Notes/Cap]]."
-SHOWN = "See [[Retries#Limits|the limits]], `[[code]]` and [[Cap]]."
+SHOWN = "See [[Retry budget page#Limits|the limits]], `[[code]]` and [[Cap]]."
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
@@ -2002,7 +2002,7 @@ def test_a_cold_worker_checks_the_first_link_against_its_own_titles(halves, monk
     cold = read_door.mark({"kind": read_door.COLD_TITLES})
     monkeypatch.setattr(DOOR.link, "marks", lambda copy: [cold] if not halves.repeats else [])
     halves.again = 200, mcp({**REPLY, "body": SHOWN})
-    halves.answer = lambda attempt: (mcp({**REPLY, "body": SHOWN.replace("Retries", "Invented")})
+    halves.answer = lambda attempt: (mcp({**REPLY, "body": SHOWN.replace("Retry budget page", "Invented")})
                                       if len(halves.asked) == 1 else halves.again[1])
     asyncio.run(halves.read(reply=mcp({**REPLY, "body": STORED})))
     assert "truth" in halves.counted()["blocks_a_switch"]
