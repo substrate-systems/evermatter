@@ -349,7 +349,7 @@ key watcher; the key custodian limits the locked backups.
 
 ## Backups
 
-**Claim.** Backups are encrypted. Backblaze holds them. The privacy page names the region of each kind.
+**Claim.** Backups are encrypted. Backblaze holds them. The privacy page says where each kind of backup is held.
 
 **Public code.** The key custodian limits each cell's backup key to that cell's prefix in the backup bucket
 (`create_prefix_key` in [b2_keys.py](../infra/key-custodian/src/keycustodian/storage/b2_keys.py)). So a key
