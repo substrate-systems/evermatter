@@ -88,6 +88,7 @@ IDENTITY_CONFLICT = "IDENTITY_CONFLICT"
 INIT_DEADLINE_EXCEEDED = "INIT_DEADLINE_EXCEEDED"
 BACKUP_FAILED = "BACKUP_FAILED"
 RESTORE_FAILED = "RESTORE_FAILED"
+RESTORE_STORE_INCOMPLETE = "RESTORE_STORE_INCOMPLETE"
 NO_GOOD_IMAGE = "NO_GOOD_IMAGE"
 TARGET_REJECTED = "TARGET_REJECTED"
 UPGRADE_STALLED = "UPGRADE_STALLED"
@@ -485,6 +486,7 @@ class ClusterObservation:
     restore_job_running: bool = False
     restore_job_succeeded: bool = False
     restore_job_failed: bool = False
+    restore_store_incomplete: bool = False
 
     namespace_absent_confirmed: bool = False
     pv_absent_confirmed: bool = False
@@ -519,6 +521,7 @@ class Decision:
     upgrade_phase: str | None = None
     # hosted-tenant-cell: the store migration action that the upgrade hold pinned at its start, and the restic id
     # of the tagged restore point its backup recorded. Every Decision that leaves them None drops them.
+    store_create: bool = False
     store_migration: str | None = None
     store_restore_point: str | None = None
     # automate-cloud-releases D10: when the waiting target last showed catalogue rebuild progress, kept on the

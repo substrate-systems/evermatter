@@ -38,6 +38,7 @@ from .state import (
     MOVE_BACKUP_FAILED,
     RELOCATION_NO_BACKUP,
     RESTORE_FAILED,
+    RESTORE_STORE_INCOMPLETE,
     SNAPSHOT_BACKUP,
     UPGRADE_FORWARD_ONLY,
     UPGRADE_STALLED,
@@ -1535,6 +1536,10 @@ def _restore_step(
             **fields,
         )
 
+    # The Job can disappear at its TTL. Keep the refusal until the operator repairs the restore.
+    if observation.restore_store_incomplete or row.last_error_code == RESTORE_STORE_INCOMPLETE:
+        return hold(row_updates={"last_error_code": RESTORE_STORE_INCOMPLETE, "observed_state": "stopping",
+                                 "ready": False})
     if restore_point is None:
         # D6 resume: without a usable attempt source or a completed restore,
         # stop rather than guess at another snapshot and risk losing data.
