@@ -26,6 +26,7 @@ from evermatter import query_log, server
 
 LOCAL_TOKEN = "local-arm-bearer-0f3a9c"
 CLOUD_TOKEN = "cloud-arm-bearer-71be42"
+SERVICE_KEY = "service-key-5d20e8"
 
 #: Per query: the documents a judge would grade 2 and 1 (stem of the file name).
 JUDGED = {
@@ -58,16 +59,21 @@ ABSENT_FROM_SOURCE = "kill-switch-for-risky-releases"
 
 
 class _RecordBearer:
-    """Remember every Authorization header this server receives."""
+    """Remember every Authorization header this server receives, and pass the service's key on in its place.
+
+    Both servers run in this process and read the one key that it has, while each arm sends its own token.
+    """
 
     def __init__(self, app, seen: set[str]):
         self.app, self.seen = app, seen
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            for name, value in scope["headers"]:
-                if name == b"authorization":
-                    self.seen.add(value.decode())
+            self.seen.update(value.decode() for name, value in scope["headers"] if name == b"authorization")
+            scope = {**scope, "headers": [
+                (name, f"Bearer {SERVICE_KEY}".encode() if name == b"authorization" else value)
+                for name, value in scope["headers"]
+            ]}
         await self.app(scope, receive, send)
 
 
@@ -94,6 +100,7 @@ class _Served:
 def arms(tmp_path, monkeypatch):
     """Two running servers over two vaults, and the Authorization headers each saw."""
 
+    monkeypatch.setenv("EVERMATTER_REST_API_KEY", SERVICE_KEY)
     built = []
     for name in ("local", "cloud"):
         vault = tmp_path / f"vault-{name}"

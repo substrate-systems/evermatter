@@ -188,6 +188,7 @@ def test_remote_http_runs_stateless(
     transport: str,
 ) -> None:
     monkeypatch.delenv("EVERMATTER_HOST", raising=False)
+    monkeypatch.setenv("EVERMATTER_BASE_URL", "https://memory.example")
 
     server.run(transport=transport, host="127.0.0.1", port=9876)
 
