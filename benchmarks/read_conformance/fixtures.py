@@ -78,6 +78,12 @@ OPEN_PAGES: Sequence[Step] = (
         project="harbor", tags=["harbor", "tides"],
     ),
     _note(
+        "Pottery kiln checklist",
+        "Stoneware " + "check the clay. " * 5 + "Check [[Harbor tide log|the ledger]] before firing."
+        "\n\n## Observations\n- [finding] The kiln cools overnight #pottery",
+        links=True,
+    ),
+    _note(
         "Lighthouse keeper roster",
         "The roster follows [[Harbor tide log]].\n\n## Observations\n- [finding] The keeper rota was set for spring #harbor",
         links=True, project="harbor",

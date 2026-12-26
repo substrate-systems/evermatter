@@ -93,6 +93,8 @@
   "search-limit-one@nested",
   "search-no-match",
   "search-no-match@nested",
+  "search-preview-link-cut",
+  "search-preview-link-cut@nested",
   "search-query",
   "search-query@nested",
   "search-trashed-title",

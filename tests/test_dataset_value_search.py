@@ -99,6 +99,17 @@ def test_full_reader_finds_a_value_held_only_in_a_small_dataset(vault):
     assert (vault / result.sidecar_path).read_bytes() == card_before
 
 
+def test_dataset_preview_omits_a_link_cut_beside_the_match(vault):
+    filler = "x" * 190
+    reference = "[workshop guide](Notes/Workshop Handbook.md)"
+    data = json.dumps({"item": f"stoneware {filler} {reference}"}).encode()
+    result = _preserve(vault, "workshop.json", data)
+    hits = [hit for hit in _find(vault, "stoneware") if hit["path"] == result.path]
+    assert hits and "stoneware" in hits[0]["excerpt"]
+    assert hits[0]["excerpt"] == f"item: stoneware {filler}…"
+    assert reference in hits[0]["passage"]["text"]
+
+
 def test_governed_reader_at_full_level_finds_the_value(vault):
     result = _preserve(vault, "supplier-profile.json", PROFILE)
     reader = _as_external(vault, selector='paths: ["**"]', ceiling=egress.LEVEL_FULL)

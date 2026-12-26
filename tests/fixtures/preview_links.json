@@ -1,0 +1,15 @@
+[
+  "[[Reference page]]",
+  "[[Reference page|working notes]]",
+  "![[Cover image]]",
+  "[workshop notes](Notes/Workshop Guide.md)",
+  "![fired bowl](Images/Fired Bowl.png)",
+  "[![fired bowl](Images/Bowl.png)](https://example.com/gallery)",
+  "[a [fired] bowl](Notes/Bowl.md)",
+  "[a fired\\] bowl](Notes/Bowl_(draft).md)",
+  "https://example.com/room?mode=open&view=day#top",
+  "<https://example.com/room>",
+  "OBSIDIAN://open?vault=Example&file=Working%20Notes",
+  "[workshop\nnotes](Notes/Workshop%20Guide.md)",
+  "[workshop notes][guide]"
+]

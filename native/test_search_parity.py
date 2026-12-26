@@ -391,6 +391,9 @@ def kept_pages() -> dict[str, str]:
                                        "The foreman hoist waits. The hoist costs. The foreman wants a second hoist.\n",
     }
     pages[f"{FOLDER}/Winch notes.md"] = WINCH
+    pages[f"{FOLDER}/Kiln checklist.md"] = (
+        "# Kiln checklist\n\nGlazework " + "check the clay. " * 5 + "Check [[Harbor album|the pictures]] before firing.\n"
+    )
     # Pages that another page replaces, one of them by a page that is gone.
     for name, front in (("Quay rule", ""), ("Quay rule of 2023", 'status: superseded\nsuperseded_by: "[[Quay rule]]"\n'),
                         ("Quay rule of 2022", f'superseded_by: ["[[{FOLDER}/Quay rule of 2023|later]]", "[[{LOST}]]"]\n')):
@@ -447,6 +450,7 @@ DATASETS = {
     ]},
     "manifest.json": [{"held_in_the_northern_warehouse_" * 3: {"goods": f"Tallow {at}", "tonnes": at}} for at in range(400)],
     "levels.csv": "station,level\nHeron gauge,4.2\n",
+    "kiln.json": {"item": "stoneware " + "x" * 190 + " [workshop guide](Notes/Workshop Handbook.md)"},
 }
 
 
@@ -473,6 +477,8 @@ KEPT_SEARCHES = (
     ({"query": "pier planks"}, None),
     ({"query": "buoy"}, None),
     ({"query": "album"}, None),
+    ({"query": "glazework"}, None),
+    ({"query": "stoneware"}, None),
     ({"query": "mortar crumbling"}, None),
     ({"query": "caf\u00e9 260"}, None),
     ({"query": "earlier gauge"}, None),
