@@ -10307,6 +10307,8 @@ _LINK_INDEX_WARMS: dict[Path, Future] = {}
 _STORE_CORPUS_WARMS: dict[Path, Future] = {}
 #: Vaults whose running corpus warm was asked for again; same lock as above.
 _STORE_CORPUS_WARMS_ASKED_AGAIN: set[Path] = set()
+_WRITER_ENRICHMENT_WARMS: dict[Path, Future] = {}
+_WRITER_ENRICHMENT_AGAIN: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -10443,6 +10445,38 @@ def schedule_link_index_warm(vault_root: Path) -> bool:
     ) is not None
 
 
+def schedule_writer_enrichment(root: Path, *, stop: threading.Event) -> None:
+    """Keep title readers independent of enrichment and repeat if another registry save races it."""
+    from . import semantic_contract
+
+    def enrich(path: Path) -> bool:
+        semantic_contract.warm_writer_enrichment(path)
+        return True  # A successful run can repeat even if another save raced the previous two.
+
+    if not stop.is_set() and semantic_contract.corpus_context_cache_enabled():
+        _schedule_resolver_warm(
+            root, _WRITER_ENRICHMENT_WARMS, enrich,
+            "exomem-writer-enrichment", stop=stop, optional=False, asked_again=_WRITER_ENRICHMENT_AGAIN,
+        )
+
+
+def writer_enrichment_in_flight(root: Path) -> Future | None:
+    with _RECALL_REBUILD_LOCK:
+        return _WRITER_ENRICHMENT_WARMS.get(root)
+
+
+def await_writer_enrichment(root: Path, deadline: float) -> bool:
+    """The request thread can join a warm it raced without occupying the store thread."""
+    warm = writer_enrichment_in_flight(root)
+    if warm is not None:
+        with foreground_priority.awaiting_bulk(owner=_warm_owner(root)):
+            try:
+                warm.result(timeout=max(0.0, deadline - time.monotonic()))
+            except TimeoutError:
+                return False
+    return True
+
+
 def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bool:
     """Coalesce a store's startup and cold-save requests on one background builder."""
     from . import semantic_contract
@@ -10452,7 +10486,9 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
 
     def publish(root: Path) -> bool:
         published = semantic_contract.publish_store_corpus(root)
-        if not published:
+        if published:
+            schedule_writer_enrichment(root, stop=stop)
+        else:
             log.info("store corpus warm ended without publishing")
         return published
 
@@ -10562,6 +10598,7 @@ def await_recall_resolver_warm(timeout: float = 30.0) -> bool:
                 or _INBOUND_INDEX_REBUILDS
                 or _LINK_INDEX_WARMS
                 or _STORE_CORPUS_WARMS
+                or _WRITER_ENRICHMENT_WARMS
             ):
                 return True
         if time.monotonic() >= deadline:
@@ -11290,6 +11327,7 @@ def _writer_resolver_snapshot(
     allow_disk: bool,
 ):
     from . import semantic_contract
+    from .collection_store import runtime
     from .vault import WikilinkResolver
 
     root = Path(vault_root)
@@ -11347,7 +11385,13 @@ def _writer_resolver_snapshot(
             return None
         request_budget.checkpoint()
         measured["disk"] = 1
-        return WikilinkResolver(root)
+        started = time.perf_counter()
+        resolver = WikilinkResolver(root)
+        seconds = time.perf_counter() - started
+        if runtime.on_store_thread(root):
+            pages = sum(len(candidates) for candidates in resolver.candidates_by_key.values())
+            log.info("writer resolver vault read pages=%d seconds=%.3f", pages, seconds)
+        return resolver
 
 
 def _patch_broad_resolver(
@@ -11627,12 +11671,18 @@ def on_store_commit(
                 )
             else:
                 advanced = False
+                paths = tuple(paths)
                 try:
                     advanced = semantic_contract.advance_corpus_to_audit_point(root, named=paths)
                 finally:
                     # An advance that raised leaves the corpus behind as one that declined does.
                     if not advanced:
                         runtime.request_corpus_warm(root)
+                if advanced and paths:
+                    from .vault_store import rederive
+
+                    if rederive.changes_overlay(root, paths):
+                        runtime.request_writer_enrichment(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
 

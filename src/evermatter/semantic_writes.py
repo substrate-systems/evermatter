@@ -2528,6 +2528,8 @@ def _preflight_existing(
     if operation != "tier2_overwrite":
         _reject_generic_structured_item_write(path, before_source)
 
+    # Every refusal above comes from the page and the call alone, so it does not wait for the corpus.
+    semantic_contract.require_store_corpus_for_save(root)
     with mutation_timing_span(timings, "preflight.source_closure"):
         closure_required = bool(
             operation == "tier2_overwrite"

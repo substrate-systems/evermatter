@@ -518,11 +518,20 @@ def _commit(
         before_publication()
 
     def commit_to_store() -> None:
+        from .. import vocabulary_auxiliaries as auxiliaries
+
         # Everything that can still fail runs here: the file-mode batch calls this as its last step
         # before its commit point, so a failure restores the published files.
         if validate_prepared_bindings is not None:
             validate_prepared_bindings()
         validate_write_access(root, writes, vocabulary_auxiliaries, final=True)
+        # Only the sealed history and log of this save belong to the registry operation.
+        audit = frozenset()
+        if isinstance(vocabulary_auxiliaries, auxiliaries.DerivedAuxiliaryManifest):
+            audit = frozenset(
+                entry.path for entry in vocabulary_auxiliaries.entries
+                if entry.role in auxiliaries.REGISTRY_SAVE_AUDIT_ROLES
+            )
         change = StoreChange(
             origin=Origin.GOVERNED,
             reason=_reason(),
@@ -538,6 +547,7 @@ def _commit(
             expect=plan.expectations(),
             relationship_change=relationship_change,
             anchor_landings=anchor_landings,
+            registry_audit=audit,
         )
         try:
             store_write.commit(writer, change)
