@@ -497,6 +497,23 @@ def test_a_filed_file_whose_page_has_moved_stays_in_the_import_only_while_no_pag
     assert "birch" in told and ("alder" in told) is (way == "none")
 
 
+@pytest.mark.parametrize("ruled", (True, False), ids=("rules", "no rules"))
+def test_a_filed_file_whose_page_was_removed_by_hand_stays_in_the_import_only_while_no_page_can_be_hidden(
+    ruled: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, (first, _second) = _two_filed_runs(tmp_path, monkeypatch)
+    if not ruled:
+        shutil.rmtree(vault / KB / "_Governance")
+    _reset()
+    (page,) = [path for path in source_pages(vault) if "alder" in path]
+    assert "alder" in json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    (vault / page).unlink()
+    _reset()
+    told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
+    assert "birch" in told and ("alder" in told) is not ruled
+    assert "alder" in json.dumps(_studio(vault, OWNER, "status", run_id=first, view="full"))
+
+
 def test_a_guest_hears_of_no_import_whose_whole_stage_is_hidden(tmp_path: Path) -> None:
     vault = _materialize(tmp_path / "vault", {}, "external", "_Imports/**")
     assert stage_takeout(vault, dict(MEMBERS)) == IMPORT_ID
