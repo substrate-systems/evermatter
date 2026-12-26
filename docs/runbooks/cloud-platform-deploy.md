@@ -1438,6 +1438,89 @@ Expected result: step 7 prints only `main`.
 To stop the automation, delete `EXOMEM_DEPLOY_TOKEN` from the environment. The workflow then prints
 `cloud-deploy: CLOUD_DEPLOY_NOT_CONFIGURED` and sets nothing.
 
+### Move named cells into the vault store
+
+A named cell moves from Markdown files into the vault store on the image it runs. cellctl moves one cell at a time,
+in the order of the list, each in its own upgrade window. No image update starts while a move runs, and no other named
+cell starts while one is `moving`, `failed` or `unclear`.
+
+A cell that waits for a newer image moves in the hold of that upgrade. The owner's cell updates first and at once, so its
+move then starts outside its window. To keep a move in the window, name the cell after its update.
+
+1. Check that the cell's image holds `VAULT_STORE_CLOUD_V1`. An older image records `CELL_STORE_NOT_RELEASED`, which counts
+   as a failed attempt.
+2. Check that `cellctl.upgradeWindow.enabled` is `true`. With windows off, a named cell moves only when an image update
+   restarts it.
+3. Check that `cellctl.sourceErasureCellIds` does not name the cell. Store mode refuses every Source erasure, so the
+   chart refuses such a cell.
+4. In the private values, set `cellctl.storeBackupChecks` to `true` and add the cell to
+   `cellctl.storeMigrationCellIds`. Give its page count and time budget in `cellctl.storeMigrationEstimates`, so that
+   the readiness deadline allows for the move.
+5. Upgrade the release. The change restarts cellctl and no cell.
+6. Read each named cell's action, its state and the time of its last change:
+
+   ```bash
+   psql "${EVERMATTER_CELLCTL_DSN:?set EVERMATTER_CELLCTL_DSN}" --command "SELECT cell_id, custody_observation::jsonb -> 'store_move' AS store_move FROM exomem_cloud_cells WHERE custody_observation::jsonb ? 'store_move'"
+   ```
+
+| State | Meaning | Step |
+|---|---|---|
+| `listed` | The cell waits for its window, or for a newer image | When it stays so after the window, read the rollout's error: a paused rollout starts nothing |
+| `moving` | The cell's hold runs: restore point, move, start | None. `cloud-rollout-held` alerts when it takes too long. When the cell was stopped before its result was read, no hold runs: take it off the list |
+| `moved` | The cell serves the wanted mode: the store after a move, files after a rollback | Remove it from the list when you want. The state stays |
+| `failed` with `error` `BACKUP_FAILED` | The restore point failed, so the vault was not touched | Find the backup's code in cellctl's log (`backup failed`) and repair the cause. Take the cell off the list and upgrade the release. Read that the state is gone, then name the cell again |
+| `failed` without `error` | The attempt ended and the cell serves the mode it had | Follow the steps below. To let the next named cell go on, take this one off the list. Two failed cells block each other: retry them one at a time |
+| `unclear` | Readiness gives no mode or no outcome | Read the cell's log. No other named cell starts until it is clear or you take it off the list |
+
+A failed move starts no second attempt. When the cell missed its readiness deadline, the rollout is paused too: follow
+"Read and clear a paused rollout". Then find the cause in `vault_store.last_outcome` of the cell's readiness answer and
+repair it. To permit one more attempt, map the cell to the reference that cellctl logs (`retry reference`, in the cell's
+window) in `cellctl.storeMigrationRetryAfter` and upgrade the release. Remove that entry after the attempt. When
+`last_outcome` is `CELL_STORE_MIGRATED` although the cell serves files, a restore undid the move because the cell was not ready in time:
+the cause is in the log of the cell's start.
+
+When the rollout is paused with `UPGRADE_READINESS_TIMEOUT` and the cell still has its `upgrade` hold, the cell served
+after its move and then lost its pod. cellctl restores nothing, because the restore point is older than the saves made
+since. The hold keeps its image, so a new release does not reach the cell, and every other update waits. Take the first
+way out that works:
+
+1. Repair the pod's start. The hold then ends by itself.
+2. When the image cannot start, give the hold a repaired image. Use the digest of a signed release, because admission
+   refuses any other image:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE to exo-cell-ID or evm-cell-ID}" annotate --overwrite statefulset cell "exomem.io/upgrade-target=${REPAIRED_IMAGE:?set REPAIRED_IMAGE to the digest of a signed release}"
+   ```
+
+   Read the target and the image until both show the repaired one. When the target reads as before, a pass wrote it back:
+   set it again.
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq -r '.metadata.annotations["exomem.io/upgrade-target"], .spec.template.spec.containers[0].image'
+   ```
+
+   Then delete the broken pod. Kubernetes does not replace a pod that is not Ready:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" delete pod cell-0
+   ```
+
+3. Go on only when the new pod runs the repaired image and also fails. Then return to the restore point. The cell loses
+   every save made since the move. Remove the mark and read that it is gone. When it is back, a pass wrote it again: remove
+   it again. The next pass then restores the point:
+
+   ```bash
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" annotate statefulset cell exomem.io/store-served-
+   kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq '.metadata.annotations["exomem.io/store-served"]'
+   ```
+
+Clear the pause only when the pod is Ready, because each pass with a lost pod pauses the rollout again. After way 2, first
+release the repaired image to the cells. Else the cell's next window takes it back to the broken image.
+
+To take a moved cell back to files with everything it saved, put it in `cellctl.storeMigrationRollbackCellIds`. The
+rollback runs in the same way as a move. Take the cell off `cellctl.storeMigrationCellIds` in the same change. Else the
+cell moves into the store again when you remove its rollback entry.
+
 ### Read and clear a paused rollout
 
 Load `EVERMATTER_ADMIN_TOKEN` and `EVERMATTER_SUBSTRATE_URL` into the shell for these steps only.
