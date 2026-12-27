@@ -25,6 +25,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
+_SUMMARY_WEAK_NAME = "A title may match in Records. Check it with query_records."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
 _SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
 _SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
@@ -60,6 +61,7 @@ _LIMIT_PLANNING_AGENDA = (
 _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned."
 #: For a caller whose words recall also looks up inside rows, so that not only the newest are served.
 _LIMIT_INCOMPLETE_RECORDS_WORDS = _LIMIT_INCOMPLETE_RECORDS.replace("only the newest rows", "only some rows")
+_LIMIT_NAMES_UNCHECKED = "Names in Records were not checked in full. Use query_records with the title to check."
 _LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_records before saying that something is not recorded."
 #: What the last limit adds when the lookup of words ran and the cap leaves out a limit on what was not looked up.
 _ALSO_WORDS_UNCHECKED = " Words inside some Records were not checked."
@@ -343,7 +345,8 @@ def reworded(reply: dict[str, Any], sentence: str, said: Mapping[str, Any], want
 
 def _records_without_room(packet: Mapping[str, Any]) -> bool:
     """Whether recall looked for words in Records, reached collections, and this reply has no room to name any of them."""
-    if not (packet.get("generation") or {}).get("record_words"):
+    generation = packet.get("generation") or {}
+    if not (generation.get("record_words") or generation.get("row_names")):
         return False
     block = packet.get("records")
     if not isinstance(block, Mapping):
@@ -517,6 +520,9 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
     fired["words_unshown"] = bool(unshown)
     fired["words_unchecked"] = looked_up == record_word_recall.INCOMPLETE or (
         looked_up == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet)))
+    names = generation.get("row_names") if isinstance(generation, Mapping) else None
+    fired["names_unchecked"] = names == record_word_recall.INCOMPLETE or (
+        names == record_word_recall.UNCOVERED and not (found_leads(packet) or _found_rows(packet) or _found_rows(packet, served=False)))
     fired["incomplete_records"] = (
         any(fired[cause] for cause in ("out_of_time", "did_not_fit", "unavailable", "collections_unavailable", "stale"))
         # A records gap means the reply reached collections whose rows it left out.
@@ -543,15 +549,16 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         "planning_reached": planning_sentence,
         "incomplete_records": (
             _LIMIT_INCOMPLETE_BEYOND_RECORDS.replace("<names>", _join_names(whole))
-            if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up else _LIMIT_INCOMPLETE_RECORDS
+            if whole else _LIMIT_INCOMPLETE_RECORDS_WORDS if looked_up or names else _LIMIT_INCOMPLETE_RECORDS
         ),
         "words_unshown": unshown,
         "words_unchecked": _LIMIT_WORDS_UNCHECKED,
+        "names_unchecked": _LIMIT_NAMES_UNCHECKED,
     }
     # Order and cap: keep at most four, dropping from the end, except that these are always kept when they fired: a
     # way to a collection's rows, and that rows can be older than the vault, which a compact reply says nowhere else.
     held = ("collections_unavailable", "stale", "collections_reached", "planning_reached", "words_unshown", "words_unchecked",
-            "incomplete_records")
+            "incomplete_records", "names_unchecked")
     kept = [cause for cause in fired if fired[cause]][:_LIMIT_CAP]
     for cause in (c for c in fired if fired[c] and c in held and c not in kept):
         for index in range(len(kept) - 1, -1, -1):
@@ -566,7 +573,9 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         kept.append(cause)
     causes = frozenset(cause for cause in fired if fired[cause])
     # `incomplete_records` only repeats that one of the others fired.
-    if looked_up and (dropped := causes.difference(kept, ("incomplete_records",))):
+    if "names_unchecked" in causes and "names_unchecked" not in kept:
+        sentences[kept[-1]] += " " + _LIMIT_NAMES_UNCHECKED
+    if looked_up and (dropped := causes.difference(kept, ("incomplete_records", "names_unchecked"))):
         # A reply that is cut to its size drops the sentences of these two causes, so the addition stands with another.
         last = next(cause for cause in reversed(kept) if cause not in ("did_not_fit", "incomplete_records"))
         sentences[last] += _ALSO_WORDS_UNCHECKED * ("words_unchecked" in dropped) + _ALSO_UNCHECKED * bool(dropped - {"words_unchecked"})
@@ -585,6 +594,14 @@ def _found_nothing_unfinished(packet: Mapping[str, Any], fired: frozenset[str], 
     )
 
 
+def weak_title(packet):
+    title = (packet.get("generation") or {}).get("weak_row_name")
+    if title and not (found_leads(packet) or _found_rows(packet) or _found_rows(packet, served=False)
+                      or _about_unshown(packet, _LIMIT_WORDS_UNSHOWN) or _records_without_room(packet)):
+        return title
+    return None
+
+
 def _user_summary(
     packet: Mapping[str, Any], fired: frozenset[str], limits: list[str], *, empty_turn: bool, unfinished: bool,
 ) -> str:
@@ -593,6 +610,10 @@ def _user_summary(
         return _abstained_summary(packet.get("abstention"), fired, empty_turn=empty_turn) + _agenda_line(packet)
     rows = " ".join(sentence.replace("<titles>", _join_names(titles)) for sentence, titles in (
         (_SUMMARY_ROWS, _found_rows(packet)), (_SUMMARY_ROWS_UNREAD, _found_rows(packet, served=False))) if titles)
+    if weak_title(packet):
+        return _SUMMARY_WEAK_NAME + _agenda_line(packet)
+    if not rows and not found_leads(packet) and "names_unchecked" in fired and "words_unshown" not in fired:
+        return _LIMIT_NAMES_UNCHECKED + _agenda_line(packet)
     if unfinished and not rows:
         # Agents repeat the first sentence, so a search that was cut must not open with "nothing matches".
         return _SUMMARY_UNFINISHED + _agenda_line(packet)

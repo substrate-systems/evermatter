@@ -8354,7 +8354,8 @@ def op_activate_context(
                         # next session start, while the move that says rows were cut keeps its room.
                         next_action_held = read_next_action.attach(
                             packet, trigger=trigger, turn=turn,
-                            hold=records_digest.reaches_strongly(packet, records_linked),
+                            hold=records_digest.reaches_strongly(packet, records_linked) or (
+                                bool(turn or bounded.focus) and records_digest.row_name_recall.applies(vault_root)),
                         )
                         read_next_action.attach_later_turns(packet, continuity)
                         # Reserved above, so it fits; a withheld packet carries none of the owner's schedule.
@@ -8372,6 +8373,9 @@ def op_activate_context(
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):
+                                row_names = records_digest.lookup_names(
+                                    vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
+                                )
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )
@@ -8399,7 +8403,7 @@ def op_activate_context(
                             ):
                                 records_cut = records_digest.for_packet(
                                     vault_root, packet, store_reads, linked=records_linked, turn=str(turn or ""),
-                                    focus=bounded.focus if bounded is not None else "",
+                                    focus=bounded.focus if bounded is not None else "", names=row_names,
                                 )
                             read_next_action.settle_records(
                                 packet, records_cut, next_action_held, trigger=trigger, turn=turn,

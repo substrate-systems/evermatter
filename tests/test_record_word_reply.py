@@ -42,6 +42,12 @@ CHECKS: list[tuple] = []
 SERVED: dict = {}
 
 
+@pytest.fixture(autouse=True)
+def words_alone(monkeypatch):
+    """These assertions isolate the word lookup, including its off switch and its own gaps."""
+    monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
+
+
 def check(*cases):
     """One statement about the reply. All run on one world, because building it is the slow part."""
     def keep(function):

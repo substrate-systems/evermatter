@@ -258,6 +258,16 @@ def _records_call(cuts: Sequence[Any]) -> tuple[str, dict[str, Any]] | None:
     return _offered("record_memory", cuts[0].arguments) if cuts else None
 
 
+def title_move(arguments, collection=""):
+    offered = _offered("record_memory", arguments)
+    if offered is None:
+        return None
+    tool, args = offered
+    say = (_records_say(collection, tool) if collection else
+           f"Check the title with {tool} before saying the record is missing.")
+    return {"state": RECORDS_QUERY, "say": say, "tool": tool, "args": args}
+
+
 def _records_say(title: str, tool: str) -> str:
     """Run the call before saying what the collection records; a long title is shortened to keep the bound."""
     for limit in (_SUBJECT_MAX_CHARS, 40, 24):
@@ -325,6 +335,8 @@ def move(
         return None
     if selected == RECORDS_QUERY:
         tool, spelled = _records_call(records)
+        if "title" in records[0].arguments:
+            return title_move(records[0].arguments, records[0].title)
         return {"state": selected, "say": _records_say(records[0].title, tool), "tool": tool, "args": spelled}
     return _move_for(selected, packet, turn)
 
@@ -466,6 +478,12 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
     try:
         if held != MAX_CHARS:
             return
+        if not cuts:
+            from . import recall_summary
+            from .records_digest import Cut
+
+            if title := recall_summary.weak_title(packet):
+                cuts = [Cut("", {"action": "find_title", "title": title})]
         if cuts:
             found = move(packet, trigger=trigger, turn=turn, records=cuts)
             if found is not None and found["state"] == RECORDS_QUERY:
