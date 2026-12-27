@@ -42,7 +42,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -55,6 +54,7 @@ from . import (
     embeddings,
     entity_types,
     index_paths,
+    markdown_regions,
     note_types,
     recall_space,
     reserved_paths,
@@ -100,8 +100,6 @@ def claim_level_enabled() -> bool:
 # single conclusion, not a whole section — keep it tight so the vector and the
 # lexical overlap focus on the assertion, not the supporting prose.
 CLAIM_MAX_WORDS = 120
-
-_HEADER_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
 # Per page type, the H2 section(s) that carry the page's CONCLUSION, in priority order, come from
 # the note-type registry's `claim_sections` (page-types.md names the sections Evermatter pages
@@ -157,12 +155,11 @@ def _split_sections(body: str) -> tuple[str, dict[str, str]]:
             sections[current] = "\n".join(buf).strip()
 
     for line in (body or "").splitlines():
-        m = _HEADER_RE.match(line)
-        if m:
+        heading = markdown_regions.heading_line(line)
+        if heading is not None:
             _flush()
             buf = []
-            level = len(m.group(1))
-            header = m.group(2).strip()
+            level, header = heading
             if level == 1 and not h1:
                 h1 = header
                 current = None
