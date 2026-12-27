@@ -315,6 +315,8 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 oracle, served = await both(rel, **WHOLE)
                 same_reply(oracle, served, f"the file of {rel}")
                 assert oracle["content"].endswith(oracle["body"]), rel
+                same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
+                same_reply(*await both(rel, options={**WHOLE["options"], "links": True}), f"the file and the links of {rel}")
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
             assert versioned == [
                 "watch.mp4.md", "quay.png.md", "plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
@@ -388,6 +390,11 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             assert shown.reply["body"] == f"As {link} says.\n", shown
             named = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": now["title"]})
             assert named.reply["path"] == last["path"], named
+            # What a replaced source links, nothing links any more.
+            oracle, served = await both(f"{INSIGHTS}/Odd scalars.md", options={"links": True})
+            same_reply(oracle, served, "the links to a page that a replaced source links")
+            linking = {link["path"] for link in oracle["links"]["inbound"]}
+            assert f"{SOURCES}/bound.md" in linking and path not in linking, linking
 
             # A receipt that cannot be read says no less.
             for receipt in source_corrections.receipt_root(vault_root).glob("*.json"):
@@ -451,6 +458,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
+                same_reply(*await both(rel, options={"links": True}), f"the links of {rel}")
             # From window to window as a caller goes through a long text, and from inside one.
             steps = []
             for rel in windowed:
@@ -459,6 +467,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                     for start in (offset, offset + 3):
                         oracle, served = await both(rel, options={"offset": start})
                         same_reply(oracle, served, f"{rel} from {start}")
+                        same_reply(*await both(rel, options={"offset": start, "links": True}), f"the links of {rel} from {start}")
                         if start == offset:
                             following, seen = oracle["window"]["next_offset"], seen + 1
                             steps += [(rel, skill["name"]) for skill in oracle.get("skill", {}).get("skills", ())]
