@@ -179,37 +179,82 @@ A command SHALL switch to the core only after its results match Python's. The co
 
 ### Requirement: A read command needs three results to switch
 
-A read command SHALL have three results with the core that will serve:
-- Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-- A replay of recorded or realistic requests gives at least 1,000 full comparisons of at least 100 different requests, 99.9% equal, with no blocking difference. It goes through the real door and the core of the same release, on a copy away from the service that people use. The service and the core both restart during it.
-- In the replay the command's bound fits.
-
-The shadow on the service that people use SHALL NOT be a condition. It MAY bring the second and the third result instead of a replay. A blocking difference that it found SHALL forbid the switch.
+A read command SHALL switch only with three results of the program that will serve:
+1. *Corpus.* Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
+2. *Comparison.* A replay with the command in shadow meets the numbers of the next requirement.
+3. *Service.* After that, the core serves a session on the same copy without a fault.
 
 #### Scenario: The corpus alone is equal
 
-- **WHEN** every case of the corpus is equal, and neither a replay nor a shadow has compared the command
+- **WHEN** every case of the corpus is equal, and no replay has compared the command
 - **THEN** the command does not switch
 
-#### Scenario: A replay without a shadow
+#### Scenario: A service without a shadow
 
 - **GIVEN** a service that never ran the command in shadow
-- **WHEN** a replay on a copy of its data brings the second and the third result with the release that it serves, and the corpus is equal
+- **WHEN** a replay on its copy brings the second and the third result, and the corpus is equal
 - **THEN** the service may switch the command on
 
-#### Scenario: A replay that proves too little
+### Requirement: The comparison of a replay meets the numbers
 
-- **WHEN** the replay ran another release than the service, or the service or the core did not restart during it
-- **THEN** the replay allows no switch
+A replay SHALL bring at least 1,000 full comparisons of at least 100 different requests, 99.9% of them equal, with no blocking difference. At most one in ten of the core's answers SHALL lack a full comparison. The command's bound SHALL fit. A repeat at the same state SHALL count once. After a save or a restart it counts again.
+
+#### Scenario: The same request comes again
+
+- **WHEN** a replay sends one request twice, and nothing was saved or restarted in between
+- **THEN** its report counts one comparison
+
+### Requirement: The core serves a session on the copy before the switch
+
+After its comparison, the replay SHALL go on with the command `on`. The core SHALL serve at least 200 requests as a session makes them, with saves between them, some at the same time, and one restart of the core. Every answer SHALL agree with Python's and come within its caller's own time limit. Each SHALL have its receipt and its log row, and the next recall SHALL take from them what it should. A once-only notice SHALL be told exactly once.
+
+#### Scenario: Equal answers leave a wrong trace
+
+- **WHEN** the comparison passes, and a request that the core then serves on the copy leaves no receipt
+- **THEN** the command does not switch
+
+### Requirement: The replay stands for the service that will switch
+
+The replay SHALL run through the real door and core on a copy of the service's data, away from the people who use the service. The package and the core SHALL be the published ones that the service runs, equal by hash, with the same version of the comparison rule. The copy SHALL have the service's settings for everything that changes a reply, its time or its memory. Only paths, keys and connections to the outside SHALL differ.
+
+#### Scenario: The copy has another setting
+
+- **GIVEN** a service that searches pictures
+- **WHEN** the replay ran on a copy with that search turned off
+- **THEN** it allows no switch of that service
+
+### Requirement: A replay sends what the service gets
+
+A replay SHALL send recorded requests in every form that the service gets, states of a session included. A written request SHALL stand in only for a form that is not recorded, and SHALL be marked. One save SHALL run for every 25 requests, before and after a restart of the service and of the core. A read of just that page SHALL follow it at once.
+
+#### Scenario: Nobody recorded a form
+
+- **WHEN** the service gets a form of request that no record holds
+- **THEN** the replay sends a written request of that form, and its report names it as written
+
+### Requirement: A replay reports what the status cannot show
+
+The replay SHALL report the comparisons without repeats, the pairs that its own saves made incomparable, the written requests, and the share of each form that the core handed back. A pair that such a save made incomparable SHALL stay out of the one in ten. Counts that came with the copied state SHALL be left out.
+
+#### Scenario: A save of the replay moves a page
+
+- **WHEN** a save of the replay changes a page between the two reads of a pair, so that nothing can compare them
+- **THEN** the report counts that pair by itself, and the share without a full comparison leaves it out
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence: a replay on a copy of its own data, or its own shadow. Every release SHALL ship it `off`.
+A switch SHALL belong to one service and rest on a replay on a copy of that service. Every release SHALL ship it `off`. A shadow on the service that people use SHALL NOT be a condition. A blocking difference that such a shadow found SHALL forbid the switch, in later releases too, until it is explained and repaired, or shown by name not to be the core's.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
+
+#### Scenario: An upgrade hides a difference
+
+- **GIVEN** a blocking difference that the shadow on the service found, and that nobody has explained
+- **WHEN** another release starts and its counts begin at zero
+- **THEN** the difference still forbids the switch
 
 ### Requirement: A sample of what the core serves is compared
 
@@ -620,7 +665,7 @@ The core SHALL leave no record of use for a request that Python answers, unless 
 
 ### Requirement: A wait for the core never costs more than it saves
 
-Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. These times SHALL show that the bound of a command that is `on` fits. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with a late core and Python's answer after it, and how long they did wait. These times SHALL show before the switch that the bound fits. After it, the latency judge of the installed service watches the command. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
 
 #### Scenario: The core is slower than the bound
 
