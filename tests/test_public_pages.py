@@ -257,7 +257,7 @@ def test_a_comment_that_gives_orders_arrives_between_the_marks_as_material(vault
 
 @pytest.mark.parametrize(("arguments", "expected"), [
     ({}, "READ_REQUIRED"),
-    ({"looking_for": "x" * 2_001}, "2,000 characters at most"),
+    ({"looking_for": "x" * 2_501}, "2,500 characters at most"),
     ({"read": "/v1/reddit/post/coments"}, COMMENTS),
     ({"read": "/v1/account/credit-balance"}, "This read is closed: "),
     ({"read": COMMENTS}, "`url` is required: Reddit post URL"),

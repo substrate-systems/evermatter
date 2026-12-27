@@ -56,7 +56,7 @@ A part holds at most 12,000 characters. It ends between two items, or in a singl
 - When no passage holds any of the words, the reply names them, says that they do not stand in this reply as written and that captions spell names in their own way, and names the same free call. It never says that something was not said.
 - `words` without `read` or beside `item` is refused before any cost, and the refusal says what fits.
 
-Display, word search and context calls use the same ordered page values. Numbers and links are searched too, field names are not, and the reply says so when a word is not found. A text is taken as markup only when its first tag is closed later on; any other text stays as written. Timed stretches stay within one transcript and replace that transcript's plain copy. A context call names the part that contains the quoted words.
+Display, word search and context calls use the same ordered page values. Numbers and links are searched too, field names and yes or no values are not, and the reply says so when a word is not found. A text is taken as markup only when its first tag is closed later on; any other text stays as written. Timed stretches stay within one transcript and replace that transcript's plain copy. A context call names the part that contains the quoted words.
 
 Three tests hold this for every reply shape that we have. Each mapped field is present in at least one item of a real reply, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
 

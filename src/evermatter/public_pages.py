@@ -40,7 +40,7 @@ SPENDING = "public-page-spending"
 KEPT_SECONDS = 6 * 3600
 KEPT_BYTES = 20 * 1024 * 1024
 #: The most that `looking_for` takes: a long link with some words.
-LOOKING_FOR_CHARS = 2_000
+LOOKING_FOR_CHARS = 2_500
 #: A personal server has one account.
 _ACCOUNT = "personal"
 _HANDLE = re.compile(r"@([0-9a-f]{6})-\d+")

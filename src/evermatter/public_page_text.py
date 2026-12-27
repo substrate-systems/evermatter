@@ -262,10 +262,9 @@ class _Reply:
         for value in self.values:
             if value.option:
                 self._short(value.text)
-        for value in self.options.values():
-            self._short(value, keep_link=False)
-        for value in (self.following or {}).values():
-            self._short(value, keep_link=False, one_word=True)
+        for options in (self.options, self.following or {}):
+            for key, value in options.items():
+                self._option(key, value)
 
     def _values(self) -> tuple[_Value, ...]:
         """Collect values once. Field labels and reply controls never become searchable text."""
@@ -327,13 +326,18 @@ class _Reply:
             kept.append(value)
         return tuple(kept)
 
-    def _short(self, value: Any, *, keep_link: bool = True, one_word: bool = False) -> str:
-        """A link stays a link. Long option values share a handle with the same value elsewhere in the reply.
+    def _option(self, key: str, value: Any) -> Any:
+        """An option as the call shows it. The call stands outside the marks around the words of strangers.
 
-        With `one_word`, words from the reply get a handle too, because the call stands outside the marks around them.
+        A page token is the site's own on every page, also when the agent sent it, so one of several words gets a handle.
         """
+        theirs = key in (self.read.next or {}).get("take", {})
+        return self._short(value, keep_link=False, one_word=theirs) if isinstance(value, str) else value
+
+    def _short(self, value: Any, *, keep_link: bool = True, one_word: bool = False) -> str:
+        """A link stays a link. Long option values share a handle with the same value elsewhere in the reply."""
         text = str(value)
-        own = not one_word or len(text.split()) == 1 or text in map(str, self.options.values())
+        own = not one_word or len(text.split()) == 1
         if len(text) <= VALUE_CHARS and own or keep_link and _is_link(text):
             return text
         if text not in self._handle_for:
@@ -563,14 +567,14 @@ class _Reply:
 
     def _calls(self, part: int, parts: int, item: int | None, given: str | None = None) -> list[tuple[dict[str, Any], str]]:
         """An explicit part or item only opens a kept reply. Omit both to request a paid page."""
-        shown = {key: self._short(value, keep_link=False) if isinstance(value, str) else value for key, value in self.options.items()}
+        shown = {key: self._option(key, value) for key, value in self.options.items()}
         whole = {"read": self.read.name, "options": shown}
         this = {**whole, **({"words": given} if given else {}), **({"item": item} if item else {})}
         calls = []
         if part < parts:
             calls.append(({**this, "part": part + 1}, "the next part, free"))
         if item is None and self.following is not None:
-            following = {key: self._short(val, keep_link=False, one_word=True) if isinstance(val, str) else val for key, val in self.following.items()}
+            following = {key: self._option(key, value) for key, value in self.following.items()}
             calls.append(({**this, "options": following}, "the next page of the site, counts as one read"))
         if item is not None:
             calls.append(({**whole, "part": 1}, "back to the whole reply, free"))
@@ -651,7 +655,7 @@ def _visible(value: Any, path: _Path, *, mapped: bool) -> str | None:
 def _is_markup(text: str) -> bool:
     """Whether the first tag is closed later on. Words in angle brackets are words."""
     first = _FIRST_TAG.match(text) if text.startswith("<") else None
-    return first is not None and f"</{first[1]}" in text[first.end():]
+    return first is not None and re.search(rf"</{re.escape(first[1])}\s*>", text[first.end():]) is not None
 
 
 def _bare(text: str) -> str:

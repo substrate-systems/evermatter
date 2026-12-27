@@ -551,6 +551,7 @@ def test_an_error_is_never_rendered_in_the_suppliers_words(reply):
 @pytest.mark.parametrize("text", [
     "<T> is the type parameter here", "<lamp@example.org> wrote to me", "<?xml is how it starts",
     "#EXTM3U is the first line of a playlist", "<3 love this", "<br> is a tag",
+    "<b> is a tag and </body> too",
 ])
 def test_a_text_that_only_starts_like_markup_keeps_every_word(text):
     """An agent quotes the page, so a word that is left out without a mark makes a false quote."""
@@ -574,7 +575,7 @@ def test_words_find_numbers_and_links_with_their_names():
     for word in ("1299", "walnut"):
         page = render(COMMENTS, reply, {}, read_at=AT, words=word)
         assert "\n2. " in page.text and "\n1. " not in page.text and "holds" in page.found
-    assert "Field names are not searched" in render(COMMENTS, reply, {}, read_at=AT, words="price").found
+    assert "Field names and yes or no values are not searched" in render(COMMENTS, reply, {}, read_at=AT, words="price").found
 
 
 def test_no_words_of_the_reply_stand_outside_the_marks():
@@ -585,6 +586,11 @@ def test_no_words_of_the_reply_stand_outside_the_marks():
     after = rest.split("\n[end ")[1]
 
     assert order not in before + after and page.next_calls[-1]["options"]["cursor"] in page.handles
+
+    # The agent sends the token back, and the calls of page two show it again.
+    for item in (None, 1):
+        page = render(COMMENTS, {"comments": [a_comment(1)]}, {"cursor": order}, read_at=AT, item=item)
+        assert order not in page.text and all(call["options"]["cursor"] in page.handles for call in page.next_calls)
 
 
 def test_a_reply_with_a_page_is_no_error():
