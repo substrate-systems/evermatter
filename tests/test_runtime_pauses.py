@@ -65,9 +65,12 @@ def test_a_long_collection_is_named_with_the_thread_that_began_it(lines: Callabl
         gc.callbacks.remove(slow)
     assert any("a garbage collection took" in line and "(generation 2, " in line and "begun by corpus-rebuild)" in line
                for line in lines("begun by corpus-rebuild"))
-    stood, collected, processor = _figures(next(line for line in lines("stood still") if "stood still" in line))
-    assert 0.6 <= collected <= stood + 0.05
-    assert processor >= 0.6, "the interpreter was at work through the stop"
+    said = lines("stood still")
+    took = _figures(next(line for line in said if "begun by corpus-rebuild" in line))[0]
+    stood, collected, processor = _figures(next(line for line in said if "stood still" in line))
+    # The watcher can wake while the collection still runs. It waits for the end, and that wait is no part of the stop.
+    assert 0.6 <= took <= collected
+    assert min(stood, processor) >= 0.6, "the interpreter was at work through the stop"
 
 
 def test_a_stop_that_is_not_the_collectors_says_so(lines: Callable[[str], list[str]]) -> None:
