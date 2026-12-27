@@ -25,6 +25,7 @@ import json
 import logging
 import mimetypes
 import os
+import posixpath
 import re
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -3696,7 +3697,8 @@ def op_find(
         and dimension_check["checked"] >= retrieval_limit
         else None
     )
-    # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
+    # An exact dimension scan stopped at its designed bound, or statements had no vector yet: no lane failed,
+    # and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
     if (
         timings_dict is None
@@ -5617,6 +5619,7 @@ def op_replace(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -5663,6 +5666,8 @@ def op_replace(
     Args:
         old_path: Vault-relative path of the page being superseded.
             Same path conventions as `get` and `find`.
+        topics: Domain key or list of keys. The new page keeps the old page's topics when
+            this is not sent; an empty list clears them.
         reason: Optional one-line explanation of why this replacement is
             happening; lands in the log entry body.
         (all other args): Same as the `note` tool — define the new page's
@@ -5699,6 +5704,7 @@ def op_replace(
         "projects": projects,
         "sources": sources,
         "tags": tags,
+        "topics": topics,
         "status": status,
         "severity": severity,
         "pattern_type": pattern_type,
@@ -5889,7 +5895,7 @@ def _creation_origin(vault_root: Path, ref: str | None) -> dict[str, str | None]
         resolved = _resolve_memory_identifier(vault_root, ref)
         if (Path(vault_root) / resolved).is_file() and promotions_module.page_visible(
             vault_root, resolved
-        ):
+        ) and not excluded_path(vault_root, resolved):
             path = resolved
     except Exception:  # noqa: BLE001 - what cannot be read is an unknown origin, whatever the cause
         path = None
@@ -7566,6 +7572,22 @@ def op_get_video_frames(
                                 max_side=max_side)
 
 
+def _released_frame_source(vault_root: Path, path: str) -> str:
+    """The stored spelling of the original at `path`, decided for frames: the reader opens what was decided.
+
+    A withheld original reads as a missing one, with the reader's own text for the path as typed.
+    """
+    from . import originals
+
+    try:
+        stored = posixpath.normpath(originals.resolve_original_path(vault_root, path)[1])
+    except vault.VaultPathError:
+        stored = path  # The reader refuses it too, and says why.
+    if not egress_module.release_allows_frames(vault_root, stored):
+        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    return stored
+
+
 def _video_frames_result(
     vault_root: Path,
     path: str,
@@ -7579,9 +7601,8 @@ def _video_frames_result(
     """The video read's tool result: one metadata block, then one JPEG block per frame in time order."""
     # Local reads gate before extraction. Cloud's preparation handshake supplies
     # the exact retained source proof before the worker decodes anything.
-    if not cloud_cell_module.cloud_mode_enabled() and not egress_module.release_allows_frames(vault_root, path):
-        # `get_frames`' own absent text, so a withheld video reads as a missing one.
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    if not cloud_cell_module.cloud_mode_enabled():
+        path = _released_frame_source(vault_root, path)
     video_frames_module = _video_frames_module()
     try:
         result = video_frames_module.get_frames(
@@ -7810,7 +7831,8 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
     """
     from . import served_context
 
-    return served_context.read(vault_root, served_context_id=served_context_id)
+    # A retained row can be older than the closing of the folder that its reference is in.
+    return access_module.without_excluded(vault_root, served_context.read(vault_root, served_context_id=served_context_id))
 
 
 #: A search reply says one sentence when part of the index was not ready. The tokens are the
@@ -7826,6 +7848,9 @@ _SEARCH_NOTICE_BUDGET = (
 )
 _SEARCH_NOTICE_DIMENSION = (
     "The dimension filter ran on the best matches only, so more matches in it may exist."
+)
+_SEARCH_NOTICE_WORDS_ONLY = (
+    "Some statements could only be matched by their words, so a match with other wording may be missing."
 )
 #: Hit fields that label how the index stores a hit or repeat its unit's parent. A hit keeps `ref`
 #: and `unit_ref`: `record_episode` takes only refs in `about`. The MCP door names the page by `id`
@@ -7857,8 +7882,11 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
-    if envelope.get("dimension_check") or envelope.get("partial_coverage"):
+    partial = envelope.get("partial_coverage") or ()
+    if envelope.get("dimension_check") or find_module.PARTIAL_DIMENSION_SCAN in partial:
         return _SEARCH_NOTICE_DIMENSION
+    if find_module.STATEMENTS_WITHOUT_VECTOR in partial:
+        return _SEARCH_NOTICE_WORDS_ONLY
     return None
 
 
@@ -10020,6 +10048,7 @@ def op_read_memory(vault_root: Path, *args: Any, **kwargs: Any) -> dict:
     # The citations are decided under the purpose the read declared, as the page itself was.
     with principal_module.declared_purpose_scope(options.get("purpose")):
         result = _with_cited_by(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
+        result = _with_video_parts(vault_root, result, frontmatter_only=bool(options.get("frontmatter_only")))
         # Before the links are shown by title: the block reads the stored path-form links of a skill's steps.
         result = _with_skill_block(
             vault_root, result, purpose=options.get("purpose"), for_edit=bool(options.get("for_edit")),
@@ -10142,6 +10171,34 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
 _CITED_BY_LIMIT = 10
 
 
+def _with_video_parts(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
+    """`result` with `parts` when it is the Source of a saved video, read in full.
+
+    A later chat finds this page by search and has no link to save again. The page's `discussion` names a data file that
+    is too long to open, so the read itself gives the call that reads the comments. It stands before the long body.
+    """
+    from . import acquisition_policy, link_comments
+
+    frontmatter = result.get("frontmatter") or {}
+    url = frontmatter.get("url")
+    if (
+        frontmatter_only
+        or "body" not in result
+        or result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL
+        or frontmatter.get("type") != "source"
+        or not isinstance(url, str)
+        or (item := acquisition_policy.item_of(url)) is None
+    ):
+        return result
+    # This Source was already authorised and can still carry the original share link.
+    return link_comments.with_parts(
+        {}, item.address, lambda: link_comments.parts_for(
+            # A windowed read is a read of extracted text: its body is the text alone, without the heading.
+            vault_root, item.address, [(frontmatter, "window" in result or link_comments.has_text(result["body"]))]
+        )
+    ) | result
+
+
 def _with_cited_by(vault_root: Path, result: dict, *, frontmatter_only: bool) -> dict:
     """`result` with `cited_by` when it is a page read released in full: the rows and plan items citing it.
 
@@ -10195,8 +10252,9 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     the way it writes them (`edit_note` takes the shown form back; `vault.render_title_links`). The
     stored bytes, `content_hash` (the hash of the stored file) and `id` are not touched. Only a page
     released in full is shown this way: a lower release level returns a projection, not the page's
-    own text. A raw page (Source, Evidence) keeps its recorded text. A read never builds or copies a
-    resolver: it borrows the resident one, and with none current the links stay as stored.
+    own text. A raw page (Source, Evidence) keeps its recorded text. A caller's read never builds or copies a
+    resolver: it borrows the resident one, and with none current the links stay as stored. Only a read that
+    compares the two readers waits for one (`find.borrow_page_titles`).
     """
     if result.get("release_level", egress_module.LEVEL_FULL) != egress_module.LEVEL_FULL:
         return result
@@ -10209,7 +10267,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     if note_types.Basis(vault_root).selects(str(frontmatter.get("type") or "").casefold(), note_types.raw):
         return result
     visible = egress_module.visible_page_filter(vault_root)
-    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
+    resolver = find_module.borrow_page_titles(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
         read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
@@ -10682,6 +10740,7 @@ def op_replace_memory(
     projects: list[str] | None = None,
     sources: list[str] | None = None,
     tags: list[str] | None = None,
+    topics: str | list[str] | None = None,
     status: str | None = None,
     severity: str | None = None,
     pattern_type: str | None = None,
@@ -10725,6 +10784,7 @@ def op_replace_memory(
         note_type: New page type.
         project: Required for research-note.
         sources: Source/evidence paths for the new conclusion.
+        topics: Domain key or list of keys; the old page's topics when not sent.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
             requires bridge_scope and bridge_review.
         validate_only: Validate without writing either page.
@@ -10746,6 +10806,7 @@ def op_replace_memory(
         projects=projects,
         sources=sources,
         tags=tags,
+        topics=topics,
         status=status,
         severity=severity,
         pattern_type=pattern_type,
@@ -12419,6 +12480,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
     The release boundary drops a row for a withheld path and keeps one for an absent path, so both need one answer
     before that. An original can be gone from its path while its companion page still stands for it.
     """
+    from . import originals
+
     if not isinstance(selected, list) or not egress_module.caller_restricted(vault_root):
         return None
     root = Path(vault_root).resolve()
@@ -12428,6 +12491,8 @@ def _unseen_media(vault_root: Path, selected: object) -> str | None:
         [(_binary, relative)] = _selected_media_paths(root, path=None, paths=[value])
         if not _sees_file(root, relative) and (
             egress_module.write_target_withheld(root, relative) or not _sees_media_page(root, relative)
+            # A page whose original is gone gets the answer of one whose original the caller may not see.
+            or not originals.available(root, relative)
         ):
             return value
     return None
@@ -12679,6 +12744,9 @@ def _process_media(
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
+        # The whole status counts the work on every original, and the machine is the owner's.
+        if (refusal := egress_module.owner_only_aggregate(vault_root)) is not None:
+            return {"operation": operation, **refusal}
         result = {
             "operation": operation,
             **media_jobs.tool_status(vault_root),
@@ -13044,7 +13112,7 @@ def op_read_media(
     tile_side: int | None = None,
     at_sec: float | None = None,
 ) -> fastmcp_types.ToolResult:
-    """Show images, sampled video frames or a stored preview inline, or measure audio (MCP only).
+    """Show images, sampled video frames or a preview inline, or measure audio (MCP only).
 
     Args:
         path: Image, video or audio path.
@@ -13104,8 +13172,7 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
         # The surface already withholds this action on a Cloud cell; a direct call gets the same reason.
         raise ValueError(f"AUDIO_UNAVAILABLE: {CLOUD_WITHHELD_ACTIONS[('read_media', 'audio')][0]}")
     # The frame release gate: audio, like frames, is a direct representation of the original (D5).
-    if not egress_module.release_allows_frames(vault_root, path):
-        raise ValueError(f"NOT_FOUND: {vault.missing_path_reason(path)}")
+    path = _released_frame_source(vault_root, path)
     try:
         read = audio_read.read_audio(vault_root, path, start_sec=start_sec, end_sec=end_sec)
     except audio_read.AudioReadError as error:
@@ -13162,12 +13229,22 @@ def _audio_result(vault_root: Path, path: str, *, start_sec: float | None,
 
 
 def _show_media_preview(vault_root: Path, path: str) -> fastmcp_types.ToolResult:
-    from . import media_previews
+    from . import artifact_recovery, image_view, media_previews, media_types
 
-    descriptor, jpeg = media_previews.show(vault_root, path)
-    outcome = "Showing the stored preview." if jpeg is not None else "No current preview is available."
+    try:
+        descriptor, jpeg = media_previews.show(vault_root, path)
+    except artifact_recovery.RecoveryDeferred as error:
+        if notice := error.notice():
+            raise image_view.ImageViewError(notice.code, notice.reason) from error
+        raise
+    reason = descriptor.get("reason")
+    outcome = "Showing the stored preview." if jpeg is not None else reason or "No current preview is available."
+    if jpeg is not None and media_types.media_type_for(descriptor["path"]) == "pdf":
+        outcome = "Showing the first page of the PDF."
     meta = {"outcome": outcome, "status": "available" if jpeg is not None else "unavailable",
             "path": descriptor["path"]}
+    if reason:
+        meta["reason"] = f"{reason} Download the original with {image_view._download_call(descriptor['path'])}."
     content = [fastmcp_types.TextContent(type="text", text=json.dumps(meta, ensure_ascii=False))]
     if jpeg is not None:
         content.append(fastmcp_types.Image(data=jpeg, format="jpeg").to_image_content())
@@ -15825,8 +15902,10 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-store-export previews without arguments; "
                 "apply needs true, plan_id and why, and runs only offline"
             )
-        # The service answering this refuses an apply; the offline CLI applies it.
-        return store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        # The service answering this refuses an apply; the offline CLI applies it. The plan takes every collection
+        # out of the store, and the reply tells of those in open folders.
+        found = store_admission.export_route(vault_root, plan_id=plan_id, why=why)
+        return access_module.without_excluded(vault_root, found)
     if mode == "collections-cutover":
         from .collection_store import cutover as store_cutover
 
@@ -15835,7 +15914,7 @@ def op_maintain_memory(
                 "INVALID_ARGUMENTS: collections-cutover previews without arguments; the owner applies its "
                 "plan_id on the host with `evermatter collections cutover --plan-id`, the service stopped"
             )
-        return store_cutover.preview(vault_root)
+        return store_cutover.preview(vault_root, opened=access_module.indexable_filter(vault_root)[1])
     if mode == "audit":
         return op_audit(
             vault_root,
@@ -15846,14 +15925,11 @@ def op_maintain_memory(
     from . import due_state as due_state_module
 
     if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
-        from .vault_store.mode import store_mode_for_reads
-
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
-        if store_mode_for_reads(vault_root):
-            # These plans count or hash every page, including pages that the caller may not see.
-            refusal = egress_module.owner_only_aggregate(vault_root)
-            if refusal is not None:
-                return refusal
+        # These plans count or hash every page, including pages that the caller may not see.
+        refusal = egress_module.owner_only_aggregate(vault_root)
+        if refusal is not None:
+            return refusal
     if mode == "fix":
         from . import maintenance_jobs as maintenance_jobs_module
 

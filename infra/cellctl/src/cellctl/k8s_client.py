@@ -110,6 +110,7 @@ from .state import (
     NODE_SWAP_ACTIVE,
     NODE_SWAP_INACTIVE,
     NODE_SWAP_LABEL,
+    RESTORE_STORE_INCOMPLETE,
     SNAPSHOT_BACKUP,
     ClusterObservation,
     MediaCensus,
@@ -1195,6 +1196,7 @@ class ClusterClient:
         # different name until its TTL expires and is never read as this
         # hold's result. Outside a hold no decision reads Job state.
         backup_job = restore_job = None
+        restore_store_incomplete = False
         backup_snapshot_id = backup_used_bytes = backup_total_bytes = backup_failure_code = None
         backup_media_census = backup_media_storage = backup_media_collection = None
         snapshot_steps: dict[str, bool] = {}
@@ -1210,6 +1212,14 @@ class ClusterClient:
             backup_name = hold_job_name(BACKUP_JOB_NAME, started_raw)
             backup_job = self._get_job(namespace, backup_name)
             restore_job = self._get_job(namespace, hold_job_name(RESTORE_JOB_NAME, started_raw))
+            if restore_job is not None and restore_job.status.failed:
+                env = getattr(restore_job.spec.template.spec.containers[0], "env", None)
+                if any(canonical_name(e.name) == "EXOMEM_CLOUD_STORE_BACKUP_CHECKS" and e.value == "1"
+                       for e in env or ()):
+                    message = self._job_pod_termination_message(
+                        namespace, hold_job_name(RESTORE_JOB_NAME, started_raw), succeeded=False
+                    )
+                    restore_store_incomplete = message == RESTORE_STORE_INCOMPLETE
             if backup_job is not None and bool(backup_job.status.succeeded):
                 report = self._job_pod_termination_message(namespace, backup_name)
                 backup_snapshot_id, backup_used_bytes, backup_total_bytes = _backup_report(report)
@@ -1315,6 +1325,7 @@ class ClusterClient:
             backup_job_media_storage=backup_media_storage,
             backup_job_media_collection=backup_media_collection,
             backup_job_failure_code=backup_failure_code,
+            restore_store_incomplete=restore_store_incomplete,
             **_job_observation(restore_job, prefix="restore_job"),
             **snapshot_steps,
         )

@@ -454,6 +454,7 @@ class WriterConnection:
         self.view_census: Any = None
         # Read-only connections this tenure lends to any thread; closed first by ``close``.
         self.readers = ReaderPool(path)
+        self.ahead = AheadPool(path)
         from .governance import KeptProjections
 
         # The projection decisions that its readers keep for each other; this handle's release cache drops them.
@@ -609,6 +610,7 @@ class WriterConnection:
             self.kept_projections.close()
             # Before the writer's own connection: an open reader keeps the last commits in the WAL.
             self.readers.close()
+            self.ahead.close()
             for reader in self.import_readers.values():
                 reader.close()
             self.import_readers.clear()
@@ -1619,6 +1621,13 @@ class ReaderPool:
                     self._idle[head].append(_Idle(conn, identity))
                     return
         _close_quietly(conn)
+
+
+class AheadPool(ReaderPool):
+    """The readers that fetch a search's rows into memory beside it (``vault_store.read_ahead``), kept apart so
+    that they never take a reader from a request."""
+
+    IDLE_PER_CLASS = 8
 
 
 def _quiet(conn: sqlite3.Connection) -> bool:

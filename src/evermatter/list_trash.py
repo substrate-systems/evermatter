@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import held_fs, reserved_paths, trash_metadata
+from . import access, held_fs, reserved_paths, trash_metadata
 from .trash_metadata import METADATA_SUFFIX, TRASH_SUBPATH
 from .vault import kb_root
 
@@ -65,6 +66,21 @@ class ListTrashResult:
         }
 
 
+def _file_count(
+    vault_root: Path, meta: dict, trash_path: str, kind: str, indexable: Callable[[str], bool] | None,
+) -> int | None:
+    """How many files a deleted folder held, without those of a subfolder that closed since."""
+    recorded = meta.get("file_count_at_trash")
+    if recorded is None or indexable is None or kind != "directory":
+        return recorded
+    try:
+        held = reserved_paths.list_generic_tree(vault_root, trash_path, recursive=True)
+    except (OSError, reserved_paths.ReservedPathLeafError):
+        return recorded
+    closed = sum(entry.kind == "file" and not indexable(f"{trash_path}/{entry.relative_path}") for entry in held)
+    return recorded - closed
+
+
 def list_trash(
     vault_root: Path, *, date: str | None = None
 ) -> ListTrashResult:
@@ -91,9 +107,13 @@ def list_trash(
         return ListTrashResult(entries=[], count=0, orphan_sidecars=[], orphan_files=[])
 
     from .governance import egress
+    from .vault_store import directory as store_directory
+    from .vault_store import mode
 
     # The record of a deletion shows to a restricted caller only with what was deleted.
     keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    indexable = access.indexable_filter(vault_root)[1]
+    stored_mode = mode.store_mode_for_reads(vault_root)
     entries: list[TrashEntry] = []
     orphan_sidecars: list[str] = []
     orphan_files: list[str] = []
@@ -128,12 +148,16 @@ def list_trash(
         except reserved_paths.ReservedPathLeafError:
             continue
 
+        if indexable is not None:
+            children = tuple(child for child in children if indexable(f"{date_rel}/{child.relative_path}"))
         if keep is not None:
             records = (child.relative_path for child in children if child.relative_path.endswith(METADATA_SUFFIX))
             hidden = {name for name in records if not keep(f"{date_rel}/{name}")}
             hidden |= {name.removesuffix(METADATA_SUFFIX) for name in hidden}
             children = tuple(child for child in children if child.relative_path not in hidden)
         by_name = {child.relative_path: child for child in children}
+        # A deleted page is in the store at its trash path; its file there may not be written yet.
+        in_store = store_directory.stored_children(vault_root, date_rel) if stored_mode else {}
         sidecar_names = {
             child.relative_path
             for child in children
@@ -164,7 +188,9 @@ def list_trash(
             target_rel = f"{date_rel}/{target_name}"
             from .originals import binding_for, original_state
 
-            if target is None:
+            if target_name in in_store:
+                target_kind = "directory" if in_store[target_name].directory else "file"
+            elif target is None:
                 binding = binding_for(vault_root)
                 try:
                     stored = binding is not None and original_state(vault_root, target_rel, binding=binding).state == "evicted"
@@ -197,7 +223,7 @@ def list_trash(
                 original_path=str(meta.get("original_path", "")),
                 trashed_at=str(meta.get("trashed_at", "")),
                 kind=target_kind,
-                file_count=meta.get("file_count_at_trash"),
+                file_count=_file_count(vault_root, meta, target_rel, target_kind, indexable),
                 # The number counts links from every page, so it goes to a caller that may see every page.
                 inbound_link_count_at_trash=None if keep is not None else int(
                     meta.get("inbound_link_count_at_trash", 0) or 0

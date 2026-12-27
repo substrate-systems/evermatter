@@ -50,6 +50,7 @@ from . import (
     foreground_activity,
     foreground_priority,
     graph_sync,
+    image_codecs,
     index_sync,
     media_brakes,
     media_engines,
@@ -971,6 +972,8 @@ class MediaWorker:
                       or (isinstance(error, media_store.MediaStoreError)
                           and error.code in {"MEDIA_ORIGINAL_CHANGED", "MEDIA_ORIGINAL_UNVERIFIED"})):
                     return _ProcessOutcome(_PREVIEW_SETTLEMENT, "preview original unavailable")
+                elif isinstance(error, image_codecs.DecoderWithheld):
+                    store.finish_preview(job, error=media_jobs.DECODER_WITHHELD)
                 else:
                     log.warning("media preview unavailable (%s)", type(error).__name__)
                     store.finish_preview(job, error="preview unavailable")
@@ -1331,6 +1334,21 @@ class MediaWorker:
             return self._publication_outcome(committed, BLOCKED, error)
         except extract.ExtractionUnavailable as e:
             error = f"{type(e).__name__}: {e}"
+            if isinstance(e.__cause__, image_codecs.DecoderWithheld):
+                # The picture waits, shown as pending, and returns at the first start with a newer decoder.
+                log.info("%s waits for a newer decoder: %s", job.binary_path.name, e)
+                committed = self._commit_processing_failure(
+                    job,
+                    expected_sidecar=expected_sidecar,
+                    expected_evidence_version=expected_evidence_version,
+                    expected_binary=expected_binary,
+                    state=BLOCKED,
+                    error=error,
+                    next_action=media_jobs.DECODER_WAIT_ACTION,
+                    blocked_reason=media_jobs.DECODER_WITHHELD,
+                    presented_pending=True,
+                )
+                return self._publication_outcome(committed, BLOCKED, error)
             log.warning("extraction unavailable for %s: %s", job.binary_path.name, e)
             module = e.missing_module if media_engines.stage_available(job.media_type) else None
             committed = self._commit_processing_failure(
@@ -1756,13 +1774,15 @@ class MediaWorker:
 
         A job whose engine is now available, or whose wait for a disabled engine has
         ended, returns to pending; one parked for a missing module returns once that
-        module is found. An inferred job for a newly disabled engine loses its
+        module is found, and one that waits for a newer decoder once that is loaded.
+        One look at the decoder's version answers for all of those. An inferred job for a newly disabled engine loses its
         stage and its sidecar returns to pending. An explicit speaker choice
         keeps its queued extraction until the engine is available again.
         """
         assert self._store is not None
         enabled = media_engines.enabled_engines()
         requeued = dropped = 0
+        decodes_heif = any(job.blocked_reason == media_jobs.DECODER_WITHHELD for job in waits) and image_codecs.decodes_heif()
         for job in waits:
             if job.blocked_reason == media_jobs.ENGINE_DISABLED:
                 if job.blocked_context in enabled:
@@ -1770,6 +1790,10 @@ class MediaWorker:
             elif not media_engines.stage_enabled(job.media_type):
                 if job.diarize is None and self._present_pending(job):
                     dropped += self._store.drop_extraction_stage(job)
+            elif job.blocked_reason == media_jobs.DECODER_WITHHELD:
+                # Also without the engine: its next run then names what is missing, as it does for any other picture.
+                if decodes_heif:
+                    requeued += self._store.requeue_engine_wait(job)
             elif _module_findable(job.blocked_context) and media_engines.stage_available(job.media_type):
                 requeued += self._store.requeue_engine_wait(job)
         if requeued or dropped:
@@ -4175,6 +4199,8 @@ class MediaWorker:
             # (frame_ts NULL) is re-queued for per-keyframe indexing; image = any row.
             if (self._clip_index.has_frames(rel) if mt == "video" else self._clip_index.has(rel)):
                 continue
+            if mt == "image" and media_processing.picture_waits(self._vault_root, f):
+                continue  # the first start with a newer decoder queues it
             # Scene-frame children (sidecar carries `parent_media:`) never get their own
             # ClipIndex rows — the parent video's per-scene vectors own visual search.
             try:

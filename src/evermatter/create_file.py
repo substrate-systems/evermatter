@@ -50,6 +50,7 @@ from .vault import (
     in_curated_tree,
     kb_root,
     kept_name_refusal,
+    log_failed_write,
     normalize_body_wikilinks,
     plan_log_writes,
     read_guarded_text,
@@ -181,7 +182,9 @@ def create_file(
 
     existing_text: str | None = None
     existing_guard: vault_module.PathGuard | None = None
-    existing_file = abs_path.exists()
+    # The store answers for its own pages: a saved page is taken before its file is written, and a file that no
+    # page owns takes no path. The projector keeps the bytes of such a file for a review.
+    existing_file = store_read.page_exists(vault_root, rel_path)
     if not existing_file:
         from . import prior_claims
 
@@ -203,7 +206,7 @@ def create_file(
                     f"`append_to_file` for surgical changes."
                 ),
             )
-        if not abs_path.is_file():
+        if not store_read.holds_file(vault_root, rel_path):
             raise CreateFileError(
                 code="NOT_A_FILE",
                 reason=f"{rel_path} exists but is not a regular file",
@@ -278,6 +281,7 @@ def create_file(
     warnings: list[str] = folder_split_warnings(vault_root, abs_path.parent)
     if is_markdown:
         from . import find as find_module
+        semantic_contract.require_store_corpus_for_save(vault_root)
         resolver = find_module.writer_resolver_snapshot(vault_root)
         content, body_warnings = normalize_body_wikilinks(
             content, vault_root, resolver=resolver
@@ -510,7 +514,7 @@ def create_file(
             operation="file_create_commit",
             holder_kind="command",
         ):
-            if not existing_file and not overwrite and abs_path.exists():
+            if not existing_file and not overwrite and store_read.page_exists(vault_root, rel_path):
                 # Re-check under the boundary: a concurrent create landed
                 # after the pre-boundary existence check.
                 raise CreateFileError(
@@ -534,8 +538,7 @@ def create_file(
                     ),
                 ) from e
             except Exception as e:
-                log.exception("create_file write failed for %s", rel_path)
-                warnings.append(f"partial write — reconcile on desktop: {e}")
+                log_failed_write(log, "create_file", e)
                 raise
 
     return CreateFileResult(

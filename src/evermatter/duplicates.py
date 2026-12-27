@@ -360,27 +360,34 @@ def same_url_sources(vault_root, url: str, *, limit: int = 5) -> SameUrl | None:
 
 
 def sources_by_url(
-    vault_root, url: str, *, limit: int = 5, include_protected: bool = False
+    vault_root, url: str, *, limit: int = 5, include_protected: bool = False, require_complete: bool = False,
 ) -> tuple[SameUrl | None, bool]:
     """The readable Sources of `url`'s canonical form, and whether the index could answer.
 
     `include_protected` also counts raw-protected Sources, which an advisory never names: only a caller that
     may read them in full asks for it, and a page the caller may not read is dropped by `readable_page` anyway.
     The second item is False when the index could not answer, so "no match" and "unknown" stay apart.
+    `require_complete` also refuses overflow before reading pages or an incomplete check of any candidate.
     """
     from . import lexstore, source_corrections
 
     canonical = canonical_url(url)
     if canonical is None:
         return None, True
-    candidates = lexstore.source_url_candidates(vault_root, canonical)
+    candidates = lexstore.source_url_candidates(vault_root, canonical, limit=limit + 1 if require_complete else None)
+    if require_complete and (candidates is None or len(candidates) > limit):
+        return None, False
     replaced = source_corrections.silence(vault_root)
     found: list[Duplicate] = []
     for rel in candidates or ():
-        if replaced.covers(rel) or vault.in_append_only_tree(rel) != SOURCES or (raw_protection.marked(rel) and not include_protected):
+        # A Source that a correction replaced is hidden on purpose, so it is skipped, never an incomplete check.
+        if replaced.covers(rel):
             continue
-        payload = readable_page(vault_root, rel)
+        eligible = vault.in_append_only_tree(rel) == SOURCES and (include_protected or not raw_protection.marked(rel))
+        payload = readable_page(vault_root, rel) if eligible else None
         if payload is None or payload.source_url != canonical or payload.ref is None:
+            if require_complete:
+                return None, False
             continue
         found.append(Duplicate(path=rel, ref=payload.ref, payload=payload))
     if not found:

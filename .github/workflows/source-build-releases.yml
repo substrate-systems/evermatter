@@ -1,0 +1,35 @@
+name: Source build releases
+
+# The container images build FFmpeg, libheif and libde265 from source, so no dependency alert sees them. Once a day this
+# compares each version in the Dockerfile with the releases of its maker, and keeps one issue open for each library
+# that can move. It never fails a build or a release.
+
+on:
+  schedule:
+    # An off-minute avoids the top-of-hour queue.
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: source-build-releases
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.repository == 'substrate-systems/evermatter'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+      - name: Compare the versions and keep the issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/check-source-build-releases.sh

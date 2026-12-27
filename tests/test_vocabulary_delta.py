@@ -21,7 +21,7 @@ from test_vault_store_migration import migrate_apply
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 from test_vocabulary_registries import _served
 
-from evermatter import commands, request_budget, vocabulary_delta
+from evermatter import commands, registry_history, request_budget, vocabulary_delta
 from evermatter import due_state as due_state_module
 from evermatter.governance.principal import library_scope
 
@@ -53,6 +53,34 @@ def _write(call, name: str, **extra) -> dict:
         "operation": "create-entity", "entity_type": "concept", "name": name,
         "summary": f"A synthetic concept named {name}.", **extra,
     })
+
+
+def test_an_empty_history_root_is_probed_once_and_new_history_is_seen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "reader")
+    request = {"turn": "which relations exist in this vault?"}
+    history = registry_history.history_dir(vault, "")
+    assert not history.exists()
+    probes = []
+    original_lstat = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == history or path.parent == history:
+            probes.append(path)
+        return original_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "lstat", lstat)
+        packet = call("recall_context", request)
+    assert "vocabulary_delta" not in packet
+    assert probes == [history]
+
+    _as(monkeypatch, "writer")
+    _promote(call, "vault.hosts")
+    _as(monkeypatch, "reader")
+    assert _keys(call("recall_context", request).get("vocabulary_delta")) == ["vault.hosts"]
 
 
 def test_another_session_is_told_once_at_the_activation_door_and_a_new_promotion_tells_it_again(

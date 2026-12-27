@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -1347,6 +1348,36 @@ def test_rollback_refuses_a_wheel_that_imports_from_outside_the_copy(tmp_path: P
     assert result.returncode and message in result.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the launcher copy is Linux only")
+def test_the_launcher_copy_reaches_the_disk_with_one_call_however_many_files_it_has(tmp_path: Path, monkeypatch) -> None:
+    """One fsync per installed file held a launcher refresh up on a busy disk."""
+    spec = importlib.util.spec_from_file_location("launcher_rollback", ROOT / "scripts/launcher_rollback.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    root = tmp_path / "launcher"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin/python").symlink_to(sys.executable)
+    for number in range(20):
+        (root / f"module_{number}.py").write_text(f"value = {number}\n")
+    calls, status = [], [0]
+
+    class Libc:
+        @staticmethod
+        def syncfs(fd: int) -> int:
+            calls.append(os.fstat(fd).st_ino)
+            return status[0]
+
+    monkeypatch.setattr(module.ctypes, "CDLL", lambda *args, **kwargs: Libc)
+    monkeypatch.setattr(module.os, "fsync", lambda fd: pytest.fail("a file was flushed on its own"))
+    with module.written(root):
+        module.digest(root)
+        assert calls == []
+    assert calls == [root.stat().st_ino]
+    status[0] = -1
+    with pytest.raises(OSError, match="sync failed"), module.written(root):
+        pass
+
+
 def test_rollback_restores_the_installed_set_after_its_mirror_disappears(tmp_path: Path) -> None:
     """A same-version replacement survives a pin-based reinstall even when the freeze matches."""
     mirror = tmp_path / "mirror"
@@ -1711,3 +1742,16 @@ def test_the_backup_command_meets_newer_state_with_one_line_naming_the_worker_in
     assert "\n" not in message
     assert "sample-format-v9" in message
     assert (str(worker_python) in message) is managed
+
+
+def test_the_managed_profiles_that_serve_people_install_the_link_extra_the_video_route_needs() -> None:
+    """A personal server that installs without yt-dlp, so every video link silently falls back to a link-only Source."""
+    import tomllib
+
+    from evermatter import service_upgrade
+
+    extras = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    for profile in ("standard", "media"):
+        named = service_upgrade.PROFILES[profile].split(",")
+        assert "link" in named
+        assert all(extra in extras for extra in named)
