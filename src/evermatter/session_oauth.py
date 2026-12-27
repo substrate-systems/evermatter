@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import re
 import secrets
 import time
 from pathlib import Path
@@ -13,12 +11,6 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastmcp.server.auth.auth import AccessToken
-from fastmcp.server.auth.cimd import (
-    CIMDDocument,
-    CIMDFetcher,
-    CIMDFetchError,
-    CIMDValidationError,
-)
 from fastmcp.server.auth.oauth_proxy import OAuthProxy
 from fastmcp.server.auth.oauth_proxy.consent import _consent_state_base_name
 from fastmcp.server.auth.oauth_proxy.models import (
@@ -30,7 +22,6 @@ from fastmcp.server.auth.oauth_proxy.models import (
 )
 from fastmcp.server.auth.oauth_proxy.ui import create_error_html
 from fastmcp.server.auth.redirect_validation import build_client_redirect
-from fastmcp.server.auth.ssrf import SSRFFetchError
 from fastmcp.server.dependencies import get_http_request
 from key_value.aio.adapters.pydantic import PydanticAdapter
 from mcp.server.auth.provider import AuthorizationCode, RefreshToken, TokenError
@@ -41,7 +32,7 @@ from pydantic import BaseModel, PrivateAttr
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
 from typing_extensions import override
 
@@ -57,6 +48,7 @@ from .auth_sessions import (
     defer_validation_cache,
 )
 from .cli_ops import OpError
+from .client_documents import ClientDocumentUnavailable, keep_last_known
 from .governance.principal import (
     OriginSessionBinding,
     owner_principal,
@@ -100,70 +92,6 @@ class EvermatterSessionAccessToken(AccessToken):
     _may_write: bool = PrivateAttr(default=True)
 
 
-class ClientDocumentUnavailable(RuntimeError):
-    """The document that describes an app could not be read just now, and no copy is kept."""
-
-
-# How long an app's last valid document stands in after its cache period ends,
-# when its host cannot be reached.
-CLIENT_DOCUMENT_KEEP_SECONDS = 24 * 3600
-# How long a request waits for a newer document while a kept one can stand in.
-# Clients give up on a token request after about 30 seconds.
-CLIENT_DOCUMENT_REFRESH_WAIT_SECONDS = 3.0
-_PASSING_STATUS = re.compile(r"HTTP (?:408|425|429|5\d\d) fetching ")
-_LASTING_FAILURE = re.compile(r"(?:HTTP \d+ fetching |Response too large)")
-
-
-def _document_out_of_reach(error: Exception) -> bool:
-    """Whether a failed read says nothing about the app: a timeout, a lost connection, a busy host.
-
-    A document that is gone, moved, too large or invalid is an answer about the app.
-    """
-    cause = error.__cause__
-    if isinstance(cause, SSRFFetchError):
-        message = str(cause)
-        return _LASTING_FAILURE.match(message) is None or _PASSING_STATUS.match(message) is not None
-    # A failed name lookup arrives as a refused address whose own cause is the socket error.
-    return isinstance(getattr(cause, "__cause__", None), OSError)
-
-
-class LastKnownDocumentFetcher(CIMDFetcher):
-    """Reads app documents, and keeps the last valid one for a limited time while its host is out of reach.
-
-    FastMCP reports a document it could not read as an unknown client. An app that
-    is told so deletes its tokens and its registration, so one slow read would end
-    a valid sign-in.
-    """
-
-    @override
-    async def fetch(self, client_id_url: str) -> CIMDDocument:
-        kept = self._cache.get(client_id_url)
-        now = time.time()
-        if kept is not None and (
-            kept.must_revalidate or now >= kept.expires_at + CLIENT_DOCUMENT_KEEP_SECONDS
-        ):
-            kept = None
-        wait = CLIENT_DOCUMENT_REFRESH_WAIT_SECONDS if kept is not None else None
-        try:
-            async with asyncio.timeout(wait):
-                return await super().fetch(client_id_url)
-        except TimeoutError as error:
-            failure: Exception = error
-        except (CIMDFetchError, CIMDValidationError) as error:
-            if not _document_out_of_reach(error):
-                self._remove_cache_entry(client_id_url)
-                raise
-            failure = error
-        if kept is None:
-            logger.warning("event=client_document outcome=unavailable")
-            raise ClientDocumentUnavailable("the app's document cannot be read") from failure
-        logger.warning(
-            "event=client_document outcome=kept_copy_used past_cache_seconds=%d",
-            max(0, now - kept.expires_at),
-        )
-        return kept.doc
-
-
 class SessionStoreUnavailableMiddleware:
     """Map only session-store failures and unreadable app documents to retryable HTTP 503."""
 
@@ -183,11 +111,20 @@ class SessionStoreUnavailableMiddleware:
                 description = (
                     "The authentication session store is temporarily unavailable; retry shortly."
                 )
-            response = JSONResponse(
-                {"error": "temporarily_unavailable", "error_description": description},
-                status_code=503,
-                headers={"Retry-After": "5"},
-            )
+            headers = {"Retry-After": "5"}
+            if "text/html" in Request(scope).headers.get("accept", ""):
+                # A person is looking at this answer: the sign-in and consent pages.
+                response: Response = HTMLResponse(
+                    create_error_html(error_title="Try again shortly", error_message=description),
+                    status_code=503,
+                    headers=headers,
+                )
+            else:
+                response = JSONResponse(
+                    {"error": "temporarily_unavailable", "error_description": description},
+                    status_code=503,
+                    headers=headers,
+                )
             await response(scope, receive, send)
 
 
@@ -210,7 +147,7 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
         kwargs["upstream_revocation_endpoint"] = None
         super().__init__(**kwargs)
         if self._cimd_manager is not None:
-            self._cimd_manager._fetcher = LastKnownDocumentFetcher()
+            keep_last_known(self._cimd_manager, self._stored_client_record)
         self._session_authority = session_authority
         self._github_cleanup_transport = github_cleanup_transport
         #: Set only on a supervisor-owned worker: arms the local-ingress gate.
@@ -224,6 +161,11 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
             raise_on_validation_error=True,
         )
         self.revocation_options = RevocationOptions(enabled=True)
+
+    async def _stored_client_record(self, client_id: str) -> bool:
+        """Whether an earlier release stored this app with its document, which `get_client` then falls back to."""
+        stored = await self._client_store.get(key=client_id)
+        return stored is not None and stored.cimd_document is not None
 
     @override
     async def exchange_authorization_code(
@@ -410,11 +352,11 @@ class EvermatterSessionOAuthProxy(OAuthProxy):
 
     @override
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
-        logger.info("event=session_revoked reason=oauth-client-revocation")
         await self._session_authority.revoke_bearer(
             token.token,
             reason="oauth-client-revocation",
         )
+        logger.info("event=session_revoked reason=oauth-client-revocation")
 
     @override
     def get_middleware(self) -> list:

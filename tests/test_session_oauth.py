@@ -39,10 +39,8 @@ from evermatter.auth_sessions import (
     SessionIdentity,
     SessionStoreUnavailable,
 )
-from evermatter.session_oauth import (
-    CLIENT_DOCUMENT_KEEP_SECONDS,
-    EvermatterSessionOAuthProxy,
-)
+from evermatter.client_documents import KEEP_SECONDS
+from evermatter.session_oauth import EvermatterSessionOAuthProxy
 
 
 def test_fastmcp_private_adapter_contract_is_pinned() -> None:
@@ -1335,9 +1333,27 @@ class _DocumentHost:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, cache_control: str = "max-age=300") -> None:
         self.cache_control = cache_control
         self.failure: BaseException | None = None
+        self.key_host_failure: BaseException | None = None
         self.stalled = False
         self.reads = 0
+        self.fields: dict[str, Any] = {}
+        self.content: bytes | None = None
+        self.keys: list[dict[str, Any]] = []
         monkeypatch.setattr("fastmcp.server.auth.cimd.ssrf_safe_fetch_response", self.read)
+        monkeypatch.setattr("fastmcp.server.auth.cimd.validate_url", self.look_up_key_host)
+        monkeypatch.setattr("fastmcp.server.auth.providers.jwt.ssrf_safe_fetch", self.read_keys)
+
+    async def look_up_key_host(self, url: str, **_: Any) -> None:
+        if self.key_host_failure is not None:
+            raise self.key_host_failure
+
+    async def read_keys(self, url: str, **_: Any) -> bytes:
+        self.reads += 1
+        if self.stalled:
+            await asyncio.sleep(60)
+        if self.failure is not None:
+            raise self.failure
+        return json.dumps({"keys": self.keys}).encode()
 
     async def read(self, url: str, **_: Any) -> SSRFFetchResponse:
         self.reads += 1
@@ -1351,9 +1367,10 @@ class _DocumentHost:
             "redirect_uris": ["http://127.0.0.1/callback"],
             "grant_types": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_method": "none",
+            **self.fields,
         }
         return SSRFFetchResponse(
-            content=json.dumps(body).encode(),
+            content=self.content or json.dumps(body).encode(),
             status_code=200,
             headers={"cache-control": self.cache_control},
         )
@@ -1370,7 +1387,9 @@ def _shift_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
     monkeypatch.setattr("time.time", lambda: real() + seconds)
 
 
-async def _renew(proxy: EvermatterSessionOAuthProxy, authority: FakeAuthority) -> httpx.Response:
+async def _renew(
+    proxy: EvermatterSessionOAuthProxy, authority: FakeAuthority, assertion: str | None = None
+) -> httpx.Response:
     _, _, refresh = await authority.issue_offline(
         client_id=_APP,
         scopes=["offline_access", "exomem:read"],
@@ -1382,8 +1401,59 @@ async def _renew(proxy: EvermatterSessionOAuthProxy, authority: FakeAuthority) -
     ) as client:
         return await client.post(
             "/token",
-            data={"grant_type": "refresh_token", "client_id": _APP, "refresh_token": refresh},
+            data={
+                "grant_type": "refresh_token",
+                "client_id": _APP,
+                "refresh_token": refresh,
+                **(
+                    {
+                        "client_assertion_type": (
+                            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+                        ),
+                        "client_assertion": assertion,
+                    }
+                    if assertion
+                    else {}
+                ),
+            },
         )
+
+
+class _Signer:
+    """An app that signs its requests with one key."""
+
+    def __init__(self, kid: str) -> None:
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        self.kid = kid
+        self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+    @property
+    def public(self) -> dict[str, Any]:
+        import jwt
+
+        key = jwt.algorithms.RSAAlgorithm.to_jwk(self._key.public_key(), as_dict=True)
+        return {**key, "kid": self.kid, "alg": "RS256"}
+
+    def sign(self) -> str:
+        import jwt
+
+        now = int(time.time())
+        claims = {
+            "iss": _APP,
+            "sub": _APP,
+            "aud": "https://memory.example/token",
+            "iat": now,
+            "exp": now + 120,
+            "jti": f"{self.kid}-{time.time_ns()}",
+        }
+        return jwt.encode(claims, self._key, algorithm="RS256", headers={"kid": self.kid})
+
+
+_SIGNED = {
+    "token_endpoint_auth_method": "private_key_jwt",
+    "jwks_uri": "https://client.example/oauth/jwks.json",
+}
 
 
 _OUT_OF_REACH = [
@@ -1392,6 +1462,7 @@ _OUT_OF_REACH = [
     pytest.param(lambda: SSRFFetchError(f"Error fetching {_APP}: connection reset"), id="lost-connection"),
     pytest.param(lambda: SSRFFetchError(f"HTTP 503 fetching {_APP}"), id="host-down"),
     pytest.param(lambda: SSRFFetchError(f"HTTP 429 fetching {_APP}"), id="host-busy"),
+    pytest.param(lambda: SSRFFetchError(f"HTTP 403 fetching {_APP}"), id="turned-away"),
     pytest.param(_failed_lookup, id="name-lookup"),
 ]
 
@@ -1410,9 +1481,14 @@ async def test_a_renewal_uses_the_kept_app_document_while_its_host_is_out_of_rea
     host.failure = failure()
     response = await _renew(proxy, authority)
 
-    assert host.reads > 1
+    assert host.reads == 2, "the second look-up of a request does not read again"
     assert response.status_code == 200, response.text
     assert response.json()["refresh_token"]
+
+    _shift_clock(monkeypatch, 60)
+    host.failure = None
+    assert (await _renew(proxy, authority)).status_code == 200
+    assert host.reads == 3, "the host is asked again after the pause"
 
 
 @pytest.mark.anyio
@@ -1436,7 +1512,7 @@ async def test_an_app_without_a_kept_document_is_told_to_retry_and_never_that_it
 async def test_a_renewal_does_not_wait_long_for_a_document_that_does_not_arrive(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("evermatter.session_oauth.CLIENT_DOCUMENT_REFRESH_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr("evermatter.client_documents.REFRESH_WAIT_SECONDS", 0.05)
     host = _DocumentHost(monkeypatch)
     authority = FakeAuthority()
     proxy = _proxy(authority=authority)
@@ -1453,7 +1529,12 @@ async def test_a_renewal_does_not_wait_long_for_a_document_that_does_not_arrive(
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("cache_control", "seconds"),
-    [("max-age=300", 300 + CLIENT_DOCUMENT_KEEP_SECONDS + 60), ("no-cache", 3600), ("no-store", 1)],
+    [
+        ("max-age=300", 300 + KEEP_SECONDS + 60),
+        ("max-age=300, must-revalidate", 3600),
+        ("no-cache", 3600),
+        ("no-store", 1),
+    ],
 )
 async def test_a_kept_document_ends_with_its_time_and_follows_the_hosts_cache_rules(
     monkeypatch: pytest.MonkeyPatch, cache_control: str, seconds: int
@@ -1488,9 +1569,128 @@ async def test_a_withdrawn_document_ends_the_app_and_its_kept_copy(
     assert (await _renew(proxy, authority)).status_code == 503
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", _OUT_OF_REACH)
+async def test_an_app_that_signs_its_requests_renews_with_its_last_known_key(
+    monkeypatch: pytest.MonkeyPatch, failure: Any
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    signer, new_key, stranger = _Signer("one"), _Signer("two"), _Signer("one")
+    host.fields, host.keys = _SIGNED, [signer.public]
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority, signer.sign())).status_code == 200
+
+    # The document and the keys are both past their cache periods.
+    _shift_clock(monkeypatch, 2 * 3600)
+    host.failure = failure()
+    kept = await _renew(proxy, authority, signer.sign())
+    assert kept.status_code == 200, kept.text
+
+    forged = await _renew(proxy, authority, stranger.sign())
+    assert (forged.status_code, forged.json()["error"]) == (401, "invalid_client")
+    # Nobody can tell yet whether the app published this key.
+    assert (await _renew(proxy, authority, new_key.sign())).status_code == 503
+
+    _shift_clock(monkeypatch, 24 * 3600)
+    assert (await _renew(proxy, authority, signer.sign())).status_code == 503
+
+
+@pytest.mark.anyio
+async def test_a_withdrawn_key_ends_the_app_and_its_kept_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _DocumentHost(monkeypatch)
+    signer = _Signer("one")
+    host.fields, host.keys = _SIGNED, [signer.public]
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority, signer.sign())).status_code == 200
+
+    _shift_clock(monkeypatch, 2 * 3600)
+    host.keys = [_Signer("two").public]
+    assert (await _renew(proxy, authority, signer.sign())).status_code == 401
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+    assert (await _renew(proxy, authority, signer.sign())).status_code != 200
+
+
+@pytest.mark.anyio
+async def test_a_kept_document_never_overrules_a_newer_one_that_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, 3600)
+    host.fields, host.key_host_failure = _SIGNED, _failed_lookup()
+    assert (await _renew(proxy, authority)).status_code == 503
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+    assert (await _renew(proxy, authority)).status_code == 503
+
+
+@pytest.mark.anyio
+async def test_an_app_that_an_earlier_release_stored_renews_without_a_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert proxy._cimd_manager is not None
+    stored = await proxy._cimd_manager.get_client(_APP)
+    assert stored is not None
+    await proxy._client_store.put(key=_APP, value=stored)
+    proxy._cimd_manager._fetcher._cache.clear()
+
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+
+    assert (await _renew(proxy, authority)).status_code == 200
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_document_ends_the_app_and_its_kept_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, 3600)
+    host.content = b'{"client_name": "\xff"}'
+    refused = await _renew(proxy, authority)
+    assert (refused.status_code, refused.json()["error"]) == (401, "invalid_client")
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+    assert (await _renew(proxy, authority)).status_code == 503
+
+
+@pytest.mark.anyio
+async def test_a_person_sees_a_page_when_an_app_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    host = _DocumentHost(monkeypatch)
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+    proxy = _proxy()
+    app = Starlette(routes=proxy.get_routes("/mcp"), middleware=proxy.get_middleware())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://memory.example"
+    ) as client:
+        response = await client.get(
+            "/authorize",
+            params={"client_id": _APP, "response_type": "code"},
+            headers={"accept": "text/html,application/xhtml+xml"},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["content-type"].startswith("text/html")
+    assert "retry shortly" in response.text
+
+
 def test_the_failure_texts_this_file_sorts_are_the_ones_fastmcp_writes() -> None:
-    from fastmcp.server.auth import ssrf
+    from fastmcp.server.auth import cimd, ssrf
 
     source = inspect.getsource(ssrf.ssrf_safe_fetch_response)
     for text in ('f"HTTP {response.status_code} fetching {url}"', 'f"Response too large: '):
         assert text in source
+    assert 'f"CIMD jwks_uri failed SSRF validation: {e}"' in inspect.getsource(cimd.CIMDFetcher.fetch)
+    # The assertion check must find the prepared verifier under FastMCP's own key.
+    assert 'cache_key = f"{jwks_uri_str}|{client_id}|{token_endpoint}"' in inspect.getsource(
+        cimd.CIMDAssertionValidator.validate_assertion
+    )
