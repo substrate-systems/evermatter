@@ -28,7 +28,7 @@ from evermatter import (
     working_set_index,
 )
 from evermatter.address_spans import address_spans, addresses
-from evermatter.governance import bridges
+from evermatter.governance import bridges, egress
 
 _ADDRESS_CASES = (
     "See http://a.example/path, then https://b.example.com/q?x=1&y=2#top.",
@@ -120,6 +120,32 @@ def test_markdown_link_iteration_is_finditer() -> None:
             expected = [(match.span(), match.groups()) for match in pattern.finditer(text)]
             found = [(match.span(), match.groups()) for match in vault.iter_markdown_links(pattern, text)]
             assert found == expected, (pattern.pattern, text)
+
+
+#: A title after a link destination: the definition that `egress._without_link_title` meets in one pass.
+_LINK_TITLE = re.compile(r"""\s+(?:"[^"]*"|'[^']*'|\([^()]*\))?\s*$""")
+
+
+def test_a_destination_without_its_title_is_what_the_pattern_leaves() -> None:
+    every_short_string = ("".join(chars) for length in range(7) for chars in itertools.product(" \"'()a", repeat=length))
+    rng = random.Random(11)
+    composed = ("".join(rng.choice(" \t\r\n\x0b\x1c\x85\xa0\u2003\u3000\"'()a/.") for _ in range(rng.randrange(20)))
+                for _ in range(60_000))
+    cut = 0
+    for text in itertools.chain(every_short_string, composed):
+        expected = _LINK_TITLE.sub("", text)
+        assert egress._without_link_title(text) == expected, repr(text)
+        cut += expected != text.rstrip()
+    assert cut > 500  # the texts do hold titles
+
+
+@pytest.mark.parametrize("inside", ["page" + " " * 3000 + "x", "page" + " " * 3000 + '"x'])
+def test_a_long_link_target_is_judged_in_linear_time(tmp_path: Path, inside: str) -> None:
+    (tmp_path / "Knowledge Base" / "Notes").mkdir(parents=True)
+    gate = egress._ArtifactReferenceGate(tmp_path, principal=None, purpose=None)
+    started = time.process_time()
+    gate._unanswered_destinations(f"See [the page]({inside}) for more.")
+    assert time.process_time() - started < 2
 
 
 def test_replacing_found_links_is_sub() -> None:
