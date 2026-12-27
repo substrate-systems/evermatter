@@ -7457,6 +7457,23 @@ class LeaseManager:
         if runtime is not None:
             read_gate.publish(runtime.root, runtime.door_state())
 
+    def publish_cell_gate(self) -> None:
+        """The HTTP lifespan starts after the worker took its lease and opened the store."""
+        with self._lock:
+            self._publish_door()
+
+    def cell_lease_current(self, lease: read_gate.Lease) -> bool:
+        """Never wait behind a writer transition that is itself waiting for this read."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            runtime = self._collection_store
+            served = runtime.door_state() if runtime is not None else None
+            return (served is not None and served[2] == lease.fencing_token
+                    and (not self.config.enabled or self._grant_fresh()))
+        finally:
+            self._lock.release()
+
     def door_lease(self, slots: int):
         """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
         this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
@@ -11629,7 +11646,9 @@ def _foreground_command_activity(
     def wrapped(command: Any, *injected: Any, **kwargs: Any) -> Any:
         from .governance.egress import is_vault_root
 
-        if not injected or not is_vault_root(injected[0]):
+        from .read_door import private_copy
+
+        if private_copy() or not injected or not is_vault_root(injected[0]):
             return function(command, *injected, **kwargs)
         from .foreground_activity import foreground_scope
 
@@ -12234,9 +12253,9 @@ def _foreground_priority_request(func):
 
     @wraps(func)
     def wrapped(command, *injected, **kwargs):
-        from . import foreground_priority
+        from . import foreground_priority, read_door
 
-        with foreground_priority.request_foreground():
+        with nullcontext() if read_door.private_copy() else foreground_priority.request_foreground():
             return func(command, *injected, **kwargs)
 
     return wrapped
@@ -12500,6 +12519,12 @@ def invoke_command(
         # future read representation.
         selector_error = error
         read_only = False
+    from . import read_door
+
+    comparing = read_door.private_copy()
+    if comparing and (not read_only or invocation_writes_outside_writer(command, kwargs)):
+        raise RuntimeError("private comparison requires a read")
+    receipt_write = read_door.note_private_receipt if comparing else None
     # A write that goes outside the writer (a redeemed save, a transfer cancel) is counted read-only here, but its
     # reply must keep the unbounded census walk: a cut would hide a committed outcome behind the audit refusal.
     census_walk_bounded = read_only and not invocation_writes_outside_writer(command, kwargs)
@@ -13041,16 +13066,17 @@ def invoke_command(
                     if records_ready:
                         appended = emit_boundary_receipt(collector, admit=admit_disclosure,
                                                          on_disclosure_commit=disclosure_committed,
-                                                         bounded_evidence=detached is not None)
+                                                         bounded_evidence=detached is not None, write=receipt_write)
                     elif snapshot_ready:
                         def admit_snapshot():
                             return snapshot_release(ownership_scope)
 
-                        if not emit_boundary_receipt(collector, admit=admit_snapshot, bounded_evidence=True):
+                        if not emit_boundary_receipt(collector, admit=admit_snapshot, bounded_evidence=True,
+                                                     write=receipt_write):
                             with admit_snapshot():
                                 request_budget.checkpoint()
                     else:
-                        appended = emit_boundary_receipt(collector)
+                        appended = emit_boundary_receipt(collector, write=receipt_write)
                     if records_ready and not appended:
                         with admit_disclosure():
                             request_budget.checkpoint()
