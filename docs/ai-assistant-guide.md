@@ -499,13 +499,15 @@ Disable in the `/mcp` panel turns off only the tools, and the hooks go on.
 
 ### Evermatter Cloud
 
-1. Run this line with the newest release in place of `<version>`. It needs `git`.
+1. Run this line with the newest release in place of `<version>`. It needs `git`, and can take a few minutes
+   without a message.
 
    ```bash
    agy plugin install https://github.com/substrate-systems/evermatter/tree/v<version>/plugins/cloud/generated/antigravity
    ```
 
-2. Open the MCP server list, select `evermatter` and choose Authenticate. The sign-in needs no key.
+2. Open the MCP server list, select `evermatter` and choose Authenticate. The sign-in needs no key. If the
+   CLI asks for an authorization code, copy it from the sign-in page and paste it there.
 
 Without `git`, or for the App, download `evermatter-antigravity.zip` from the release and unpack it into an
 empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into

@@ -89,10 +89,10 @@
       "getting_started_steps": [
         "Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.",
         "Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.",
-        "In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v{version}/plugins/cloud/generated/antigravity`. This needs `git`.",
+        "In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v{version}/plugins/cloud/generated/antigravity`. This needs `git`, and can take a few minutes without a message.",
         "Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v{version}` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.",
         "Run `agy plugin list` and check that `evermatter` is enabled.",
-        "Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access."
+        "Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access. If the CLI asks for an authorization code, copy it from that page and paste it there."
       ],
       "update_steps": [
         "Run the install line again with the newer release in place of `v{version}`. It replaces the plugin and keeps the sign-in, the settings and the hook state.",

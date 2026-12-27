@@ -12,10 +12,10 @@ Pick up projects in another conversation or across supported AI assistants conne
 
 1. Remove any older Evermatter entry from your MCP server settings, so Antigravity holds one connection.
 2. Delete the rule file `~/.gemini/config/rules/evermatter.md`, if you made it, so the Evermatter rule does not load twice.
-3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.262.0/plugins/cloud/generated/antigravity`. This needs `git`.
+3. In the CLI, run `agy plugin install https://github.com/substrate-systems/evermatter/tree/v0.262.0/plugins/cloud/generated/antigravity`. This needs `git`, and can take a few minutes without a message.
 4. Without `git`, or for the App, download `evermatter-antigravity.zip` from the release `v0.262.0` at https://github.com/substrate-systems/evermatter/releases and unpack it into an empty folder named `evermatter`. Then run `agy plugin install <folder>`, or copy the folder into `~/.gemini/config/plugins/` for the App.
 5. Run `agy plugin list` and check that `evermatter` is enabled.
-6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access.
+6. Open the MCP server list, select `evermatter` and choose Authenticate. Check the account shown on the sign-in page before approving access. If the CLI asks for an authorization code, copy it from that page and paste it there.
 
 Then chat normally. When something is worth keeping, ask Evermatter to remember it; in a new chat, ask about what you saved or where you left off.
 
