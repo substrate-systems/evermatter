@@ -47,6 +47,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from .. import sidecar_store
 from .. import structured_collections as collections
 from ..reserved_paths import _SQLITE_SUFFIXES  # the SQLite file family, defined once there
 from . import (
@@ -405,6 +406,7 @@ class Store:
                 from .native_operands import FileRole, register_native_operands
 
                 register_native_operands(conn, databases={FileRole.DERIVED: "main"})
+                sidecar_store.overwrite_deleted(conn)
                 conn.execute("PRAGMA recursive_triggers=ON")
                 conn.execute("PRAGMA journal_mode=WAL")
                 # Every state this file can lose by a power cut is one reconcile repairs.

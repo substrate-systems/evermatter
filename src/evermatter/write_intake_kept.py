@@ -555,6 +555,13 @@ def read_first_of(command: Any, leaf: Mapping[str, Any] | None) -> bool:
     return custody.effect == "update" and not custody.states_version(leaf)
 
 
+def _keeps_input(attempt: Attempt) -> bool:
+    """False too for a save that brought a removed Source again: its text goes with the Source."""
+    from .vault_store import removal
+
+    return attempt.keeps_input and attempt.error_code != removal.CODE_REMOVED
+
+
 def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
          limits: Limits | None = None, pinning: Pinning | None = None) -> Keeping:
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
@@ -581,7 +588,7 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         key_deadline = started + bound * _KEY_SHARE
         target, guard, resolved_target = _written_key(vault_root, attempt, key_deadline)
         attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
-    encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
+    encoded = write_intake._json(attempt.arguments) if _keeps_input(attempt) else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     oversized = size > write_intake.MAX_ARGUMENT_BYTES
     if oversized:
@@ -634,7 +641,7 @@ def keep_with_files(vault_root: Path, attempt: Attempt, *,
     declared = write_intake_pins.parameters(attempt.command, attempt.form, (attempt.surface or {}).get("tool"))
     identity = write_intake_pins.identity(sent if sent is not None else attempt.arguments, declared)
     # An applied row keeps no files: nothing would ever release them.
-    keeps = attempt.keeps_input and attempt.state != write_intake.APPLIED
+    keeps = _keeps_input(attempt) and attempt.state != write_intake.APPLIED
     files = write_intake_pins.waiting() if keeps else []
     pinning = write_intake_pins.plan(attempt.arguments, files, declared) if files else None
     states = [{**receipt, "state": "stored"} for receipt in saved]

@@ -21,7 +21,15 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from . import held_fs, memory_refs, reserved_paths, source_custody, state_paths, vault
+from . import (
+    held_fs,
+    memory_refs,
+    reserved_paths,
+    sidecar_store,
+    source_custody,
+    state_paths,
+    vault,
+)
 from .source_capture import validate_sha256
 from .source_custody import OwnerLocator, ProducerBirth
 
@@ -469,6 +477,7 @@ class GeneratedFragmentStore:
                                 pass
                         conn = sqlite3.connect(retained, timeout=5.0)
                         conn.row_factory = sqlite3.Row
+                        sidecar_store.overwrite_deleted(conn)
                         conn.execute("PRAGMA journal_mode=WAL")
                         conn.execute("PRAGMA busy_timeout=5000")
                         self._schema(conn)
