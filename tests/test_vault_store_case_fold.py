@@ -668,6 +668,32 @@ def test_an_outside_case_only_folder_rename_imports_every_page_as_a_move_on_a_vo
 # -- the check's work -------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("closed", ("Notes/Garden/Foo.md", "Notes/Garden"))
+def test_a_name_that_differs_by_case_from_a_closed_one_is_refused_without_that_name(served, writer, closed):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=(write.PagePut(f"{NOTES}/Garden/Foo.md", BODY),),
+    ))
+    kb = NOTES.rsplit("/", 1)[0]
+    (served / kb / "_access.yaml").write_text(f"excluded:\n  - {closed}\n", encoding="utf-8")
+    path = f"{NOTES}/garden/fOO.md"
+    told = []
+    for act in (
+        lambda: create_file.create_file(served, path=path, content=BODY.decode(), validate_only=True),
+        lambda: create_file.create_file(served, path=path, content=BODY.decode()),
+        lambda: move_file.move_file(served, old_path=BETA, new_path=path, validate_only=True),
+        lambda: move_file.move_file(served, old_path=BETA, new_path=path),
+        lambda: write.commit(writer, put(path, BODY)),
+    ):
+        with pytest.raises((CreateFileError, move_file.MoveFileError, OpError)) as error:
+            act()
+        told.append(f"{error.value} {vars(error.value)}")
+
+    # A closed page alone leaves its folder open, and an open folder gives a new path its spelling.
+    assert "Foo" not in "".join(told)
+    assert closed != "Notes/Garden" or "Garden" not in "".join(told)
+    assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE lower(path) = ?", path.lower()) == [(1,)]
+
+
 def keyed(extra_pages):
     """A key table that holds a 200-page folder and ``extra_pages`` more pages, in folders of 100."""
     paths = [f"Archive/Old/p{number}.md" for number in range(200)]
@@ -695,7 +721,7 @@ def checked(db, change):
         binaries=(),
         removed=[move.src for move in change.moves],
     )
-    case_check.verify(db, plan)
+    case_check.verify(db, plan, Path())
     db.set_progress_handler(None, 0)
     db.set_trace_callback(None)
     return steps[0], statements

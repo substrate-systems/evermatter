@@ -174,6 +174,14 @@ def status(vault_root: Path, provider: str) -> dict[str, Any]:
     return shown
 
 
+def is_moving(vault_root: Path, provider: str) -> bool:
+    """Whether a scheduled run is due or under way. `status` then gives the time of its own call as the next run."""
+    record = source_runs.read(Path(vault_root), provider, KIND) or {}
+    due = record.get("next_due")
+    return (record.get("state") == "on" and not disabled()
+            and (record.get("running") is not None or isinstance(due, (int, float)) and due <= time.time()))
+
+
 def running_here(vault_root: Path) -> bool:
     """Whether this process runs the vault's schedule worker; only the serving HTTP runtime starts one."""
     with _WORKERS_LOCK:

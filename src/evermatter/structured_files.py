@@ -110,7 +110,12 @@ def _corpus(
     blockers: list[dict[str, str]] = []
     truncated = False
     total = 0
-    for index, path in enumerate(vault.walk_vault_md(root), start=1):
+    # A migration rewrites no page of an `excluded` folder, and such a page occupies no name.
+    opened = access.indexable_filter(root)[1]
+    pages = (
+        path for path in vault.walk_vault_md(root) if opened is None or opened(path.relative_to(root).as_posix())
+    )
+    for index, path in enumerate(pages, start=1):
         if index > _MAX_CORPUS_FILES:
             truncated = True
             _add_blocker(

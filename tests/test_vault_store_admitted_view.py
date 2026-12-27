@@ -682,7 +682,7 @@ def test_a_release_upgrade_and_a_parent_edit_withhold_a_frame_until_its_row_is_c
 
 
 def test_a_filtering_writer_refuses_a_case_variant_of_a_withheld_stored_page(served, writer):  # noqa: F811
-    """The writer must see the occupied name even when the caller's read view withholds it."""
+    """The writer must see the occupied name even when the caller's read view withholds it, and must not tell it."""
     restrict_external(served, 'tags: ["secret"]')
     held = page("title: Secret\ntags: [secret]\n")
     commit(writer, {SECRET: held})
@@ -693,7 +693,7 @@ def test_a_filtering_writer_refuses_a_case_variant_of_a_withheld_stored_page(ser
     variant = SECRET.replace("Secret.md", "secret.md")
     with request_scope(EXTERNAL):
         destination = vault_paths.respell_new_path(served, variant)
-        assert destination == SECRET
+        assert destination == variant  # The hidden page does not decide the spelling.
         with pytest.raises(ValueError) as refused:
             vault_paths.batch_atomic_write(
                 [planned(served, destination, "# Duplicate\n", create_only=True)],

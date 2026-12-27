@@ -116,6 +116,7 @@ def read_audio(vault_root: Path, path: str, *, start_sec: float | None = None,
     """
     from . import audio_measure, media_restore, media_store, originals
     from .extract import media_type_for
+    from .governance import egress
 
     start, end, cut = check_range(start_sec, end_sec)
     deadline = request_budget.delivery_deadline()
@@ -124,7 +125,7 @@ def read_audio(vault_root: Path, path: str, *, start_sec: float | None = None,
     except VaultPathError as error:
         raise AudioReadError(error.code, error.reason) from error
     # An excluded path refuses as a missing one, before anything tells the two apart.
-    if access.refuse_if_excluded(vault_root, rel_path):
+    if access.refuse_if_excluded(vault_root, rel_path) or egress.write_target_withheld(vault_root, rel_path):
         raise AudioReadError("NOT_FOUND", f"path does not exist: {rel_path}")
     try:
         abs_path, rel_path = originals.resolve_original_path(vault_root, rel_path)
