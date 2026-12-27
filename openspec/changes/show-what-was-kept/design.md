@@ -20,7 +20,7 @@ Nothing joins them by day, and no reply names a kept fact by its words.
 
 ### 1. The sentence after a save stays as it is
 
-A version that quoted the saved fact was built and compared on a real assistant, through the connector alone. The assistant already told the person the fact in its own words with the sentence of today, in every run, so the version changed nothing. It is not in this change. An app whose assistant passes on only the page name would reopen the question.
+A version that quoted the saved fact was built and compared on a real assistant, through the connector alone. The assistant already told the person the fact in its own words with the sentence of today, so the version changed nothing. It is not in this change. An app whose assistant passes on only the page name would reopen the question.
 
 ### 2. A search reply gains no sentence on a miss
 
@@ -94,6 +94,6 @@ The description of `inspect_memory` directs an assistant to the operation for "w
 
 Marks set before the runs. Each case runs three times with a real assistant and the connector alone. The runs use a subscription, so they cost no metered money.
 
-"What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: in every run each named item is right, and nothing closed or removed is named.
+"What did you keep yesterday?" and "did you save X last week?" on a made-up memory with a kept fact, a removed fact, a moved fact, a moved page, a row, a failed save and a closed folder: each named item is right, and nothing closed or removed is named.
 
 The earlier runs met the marks for items that were saved. Discovery after a search miss is unproven: it still needs a connector-only run with the revised tool description (task 3.6). This check also verifies that the assistant reads the coverage sentence before answering.
