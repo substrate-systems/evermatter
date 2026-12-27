@@ -186,7 +186,8 @@ def names_written(command: Any, arguments: Mapping[str, Any]) -> list[str]:
 
 def _name_keys(name: str) -> set[str]:
     """The keys that a page answers to under `name`: a title as written, and a path by its file name too."""
-    return {vault.title_key(name), vault.title_key(PurePosixPath(name.strip().replace("\\", "/")).name.removesuffix(".md"))}
+    file_name = PurePosixPath(name.strip().replace("\\", "/")).name.removesuffix(".md")
+    return {vault.title_key(name), vault.title_key(file_name)} - {""}
 
 
 def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float | None,
