@@ -12,7 +12,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import cloud_cell, cloud_grant
+from . import cell_backup_store, cloud_cell, cloud_grant
 from .cloud_mount import open_mount_root, sync_mount
 from .cloud_restore_permission import CloneSource, ResticSource, request_permission
 
@@ -120,6 +120,7 @@ def run_protected_restore(
         _stage_command(source, repository=repository, clone_fd=clone_fd, attempt_fd=attempt_fd,
                        data=data, roots=roots, deadline=deadline)
         _validate_roots(roots, incoming_fd)
+        cell_backup_store.check_restore(Path(f"/proc/self/fd/{incoming_fd}"), data / "vault")
         sync_mount(data_fd)
         for root in prior:
             _remaining(deadline)

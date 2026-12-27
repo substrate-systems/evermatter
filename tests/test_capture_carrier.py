@@ -283,10 +283,12 @@ def test_stateless_http_sends_the_block_once_per_token_and_again_after_a_change(
             packet = call(client, "recall_context", {"turn": TURN, **({"continuity": token} if token else {})})
             token = packet["continuity"]
             delivered.append("capture_policy" in packet)
+        recovered = call(client, "recall_context", {"turn": TURN, "response_detail": "full"})["capture_policy"]
         call(client, "memory_settings", {"change": {"involvement": "light"}})
         changed = call(client, "recall_context", {"turn": TURN, "continuity": token})
 
     assert delivered == [True, False, False, False]
+    assert recovered["rules"] == prominence.capture_policy(recovered["disposition"], recovered["link_acceptance"])["rules"]
     assert changed["capture_policy"]["disposition"] == "off"
 
 
@@ -309,7 +311,7 @@ def test_every_carrying_block_survives_the_hooks_cap_with_the_epistemic_sentence
             assert say == block["say"], (disposition, acceptance)
             assert len(rendered) <= hook._CAPTURE_POLICY_MAX_CHARS, (disposition, acceptance)
             assert rules == block["rules"], (disposition, acceptance)
-            assert len(rules) <= hook._CAPTURE_RULES_MAX_CHARS, (disposition, acceptance)
+            assert len(block["rules"].encode()) <= hook._CAPTURE_RULES_MAX_CHARS, (disposition, acceptance)
             assert rendered.isascii() and rules.isascii(), (disposition, acceptance)
 
 
@@ -345,15 +347,15 @@ def test_a_quiet_block_carries_no_instruction_to_save_or_create() -> None:
     assert prominence._CORRECTION_CAPTURE not in block["say"]
 
 
-def test_a_rule_text_over_its_cap_is_dropped_and_say_is_kept() -> None:
-    """A newer server may send a longer rule than an installed hook was built for; `say` must not pay for it."""
+def test_a_longer_rule_from_a_newer_server_fits_beside_say() -> None:
+    """Leave room for a service update before a client updates its hook."""
     from test_retrieve_nudge_working_set import hook
 
     block = prominence.capture_policy("silent", "confirm-shortcut")
-    over = {**block, "rules": "x" * (hook._CAPTURE_RULES_MAX_CHARS + 1)}
+    longer = {**block, "rules": block["rules"] + " More guidance." * 36}
 
-    assert hook._capture_rules_text(over) == ""
-    assert hook._capture_policy_text(over) == f"{hook._CAPTURE_POLICY_HEADER}\n{block['say']}"
+    assert hook._capture_rules_text(longer) == longer["rules"]
+    assert hook._capture_policy_text(longer) == f"{hook._CAPTURE_POLICY_HEADER}\n{block['say']}"
 
 
 def test_a_block_from_a_server_that_sends_no_rule_text_renders_say_alone() -> None:
