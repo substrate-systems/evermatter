@@ -19,7 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -46,6 +46,8 @@ REFUSALS: Mapping[str, str] = MappingProxyType({
     # The request left.
     "failed": "The page could not be read.",
     "lost": "The reply was lost. It counts as a read.",
+    # On Cloud, the cell's connection to the broker broke before the answer, for example at a restart of the broker.
+    "broken_off": "The reply was lost. It may count as a read. Try again in a moment.",
 })
 
 
@@ -158,6 +160,8 @@ class OperatorState:
     buy: int | None
     #: Each read that closed because a reply stated more than its price, with that charge.
     closed_reads: Mapping[str, int]
+    #: The status with which the supplier refuses the key (401) or the account (402), until it answers again.
+    refused: int | None = None
 
 
 class _Brake:
@@ -212,11 +216,14 @@ class PageReader:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._supplier = supplier
+        self._key = key.encode()
         self._transport = SupplierTransport(
             supplier.origin, auth_header=(supplier.key_header, key), io_slots=threading.BoundedSemaphore(reads_at_once))
         self._ledger = SupplierCreditLedger(ledger)
         #: Replace it when the settings change. A read keeps the limits that it started with.
         self.limits = limits
+        #: For `OperatorState.refused`.
+        self.refused: int | None = None
         self._clock = clock
         self._brake = _Brake()
         self._lock = threading.Lock()
@@ -303,9 +310,15 @@ class PageReader:
         return held.used, held.credits
 
     def _get(self, path: str, query: Mapping[str, str], limits: Limits) -> SupplierResponse:
-        return self._transport.get(
+        """Every request to the supplier. No reply that quotes the key gets further with it."""
+        response = self._transport.get(
             path, query, send_by=time.monotonic() + limits.send_seconds, reply_seconds=limits.reply_seconds,
             max_bytes=limits.reply_bytes)
+        if response.status in (401, 402):
+            self.refused = response.status
+        elif response.status == 200:
+            self.refused = None
+        return replace(response, body=response.body.replace(self._key, b""))
 
     @contextmanager
     def _call(self) -> Iterator[None]:
@@ -365,7 +378,7 @@ class PageReader:
                 alert = "floor"
             elif usable < rate * limits.warn_days:
                 alert = "low"
-        return OperatorState(alert, view.available, view.taken_at, view.credits_a_day, buy, view.closed_reads)
+        return OperatorState(alert, view.available, view.taken_at, view.credits_a_day, buy, view.closed_reads, self.refused)
 
     def reopen(self, read: str) -> None:
         """Open a read that closed because of its charge, once its entry in the reviewed file is right."""

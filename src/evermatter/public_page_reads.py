@@ -92,6 +92,48 @@ def _read(name: str, entry: Mapping[str, Any]) -> Read:
     )
 
 
+def open_options(read: Read) -> dict[str, Mapping[str, Any]]:
+    """The options that a caller can give. The ones that every request sends are added to it, not asked for."""
+    return {name: facts for name, facts in read.options.items() if "closed" not in facts and name not in read.always}
+
+
+def checked(read: Read, options: Mapping[str, Any]) -> dict[str, str]:
+    """The options as the request sends them. The `ValueError` names every fault, and no value that was given."""
+    known, given, faults = open_options(read), {}, []
+    for name, value in options.items():
+        if value is None or value == "":
+            continue
+        facts = read.options.get(name)
+        if name not in known:
+            faults.append(f"`{name}` is closed: {facts['closed']}" if facts and "closed" in facts
+                          else f"this read has no option `{name}`; it has {', '.join(known) or 'none'}")
+            continue
+        text = str(value).lower() if isinstance(value, bool) else str(value).strip()
+        if isinstance(value, (dict, list)) or not _fits(facts, text):
+            faults.append(f"`{name}` takes {_taken(facts)}")
+        given[name] = text
+    faults += [f"`{name}` is required: {facts['text'].rstrip('.')}" for name, facts in known.items()
+               if facts.get("required") and name not in given]
+    if faults:
+        raise ValueError(f"READ_OPTIONS: nothing was read or counted. Change this: {'; '.join(faults)}.")
+    return given
+
+
+_SHAPES = {"integer": r"-?\d+", "number": r"-?\d+(\.\d+)?", "boolean": "true|false"}
+
+
+def _fits(facts: Mapping[str, Any], text: str) -> bool:
+    if values := facts.get("values"):
+        return text in values
+    return re.fullmatch(_SHAPES.get(facts.get("type", ""), r"(?s).*"), text) is not None
+
+
+def _taken(facts: Mapping[str, Any]) -> str:
+    if values := facts.get("values"):
+        return f"one of {', '.join(values)}"
+    return {"integer": "a whole number", "number": "a number", "boolean": "true or false"}.get(facts.get("type", ""), "one text")
+
+
 @cache
 def left_out() -> frozenset[str]:
     """Names of reply fields that are no part of a page."""

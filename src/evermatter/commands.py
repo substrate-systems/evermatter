@@ -21181,8 +21181,8 @@ CLOUD_SURFACE_EXCLUSIONS = MappingProxyType(
             ),
             SurfaceExclusion(
                 command="read_public_page",
-                reason="A Cloud cell holds no key for the outside service, and the broker does not read for it yet.",
-                lifted_when="the artifact broker does the reads of public pages",
+                reason="A Cloud cell holds no key for the outside service, and this one is not set to ask the artifact broker.",
+                lifted_when="the cell's deployment lets it ask the artifact broker for public pages",
             ),
             SurfaceExclusion(
                 command="read_media",
@@ -21276,12 +21276,15 @@ def withheld_operation_reason(topic: str) -> str | None:
 
 def cloud_surface_exclusions(*, upload_bridge: bool = False) -> tuple[SurfaceExclusion, ...]:
     """The exclusions in force on a cell, with or without gateway upload handoffs."""
+    from . import public_pages
+
     return tuple(
         exclusion
         for exclusion in CLOUD_SURFACE_EXCLUSIONS.values()
         if not (upload_bridge and exclusion.lifted_by_upload_bridge)
         and not (exclusion.command == "read_media"
                  and (_cloud_frames_selected() or _cloud_images_selected() or _cloud_previews_selected()))
+        and not (exclusion.command == "read_public_page" and public_pages.available())
     )
 
 

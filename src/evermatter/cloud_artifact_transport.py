@@ -44,6 +44,13 @@ ACQUIRE_PATH = "/internal/artifacts/acquire/v1"
 ACQUIRE_MAX_BYTES = 200 * 1024 * 1024
 #: How long an `acquire` grant lives after it is issued; the broker checks it only when it starts the fetch.
 ACQUIRE_WINDOW_SECONDS = 15 * 60
+#: The grant for one read of a public page (`public-page-reads`). It is no tool name either. It names the account by a
+#: digest, and not the read: the cell puts a handle back before it asks.
+READ_PAGE_OPERATION = "read_page"
+READ_PAGE_PATH = "/internal/artifacts/read-page/v1"
+READ_PAGE_WINDOW_SECONDS = 2 * 60
+#: The cell waits this long for the broker's answer. The broker needs at most 55 s: 10 to send and 45 for the reply.
+_READ_PAGE_SECONDS = 75
 #: The broker returns each origin header that `client_artifacts.SIGNAL_HEADERS` names, and the origin status, under this prefix.
 ORIGIN_HEADER_PREFIX = "x-exomem-origin-"
 ORIGIN_STATUS_HEADER = ORIGIN_HEADER_PREFIX + "status"
@@ -362,9 +369,14 @@ def url_digest(url: str) -> str:
 
 
 def acquire_grant(url: str) -> str | None:
-    """The `acquire` grant that the gateway signed for this call and this exact address; None when it signed none.
+    """The `acquire` grant that the gateway signed for this call and this exact address; None when it signed none."""
+    return _call_grant(ACQUIRE_OPERATION, url)
 
-    None covers a gateway that does not sign `acquire` grants yet, so a newer cell refuses with a next step instead of
+
+def _call_grant(operation: str, url: str | None = None) -> str | None:
+    """The grant that the gateway signed for this call; None when it signed none for `operation` or for `url`.
+
+    None covers a gateway that does not sign the operation yet, so a newer cell refuses with a next step instead of
     failing at the broker. The broker verifies the signature; here the grant must only be this cell's and this address's.
     """
     from fastmcp.server import dependencies
@@ -377,11 +389,9 @@ def acquire_grant(url: str) -> str | None:
         return None
     try:
         claims = jwt.decode(grant, options={"verify_signature": False})
-        matches = (
-            claims.get("op") == ACQUIRE_OPERATION
-            and claims.get("sub") == cell
-            and claims.get("url_sha256") == url_digest(url)
-        )
+        matches = claims.get("op") == operation and claims.get("sub") == cell
+        if url is not None:
+            matches = matches and claims.get("url_sha256") == url_digest(url)
     except (jwt.PyJWTError, TypeError, ValueError, UnicodeError):
         return None
     return grant if matches else None
@@ -514,3 +524,43 @@ def stage_cloud_acquisition(
         if response is not None:
             response.close()
         connection.close()
+
+
+# --- A read of a public page (`public-page-reads`) ------------------------------------------------------------
+
+
+def reads_pages() -> bool:
+    """Whether this cell's deployment lets it ask the broker for public pages."""
+    return bool(os.environ.get("EVERMATTER_CLOUD_PAGE_READS") == "1" and os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL"))
+
+
+def read_page(read: str, options: Mapping[str, str]) -> dict[str, object]:
+    """Ask the broker for one read under this call's grant, and return its `public_pages.answer`."""
+    from .page_read_spending import REFUSALS
+
+    grant = _call_grant(READ_PAGE_OPERATION)
+    if grant is None:
+        return {"refused": "Reading public pages is not available here."}
+    connection = _PrivateConnection(
+        *broker_endpoint(os.environ.get("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "")), timeout=artifacts._TIMEOUT_SECONDS)
+    failed = "unreachable"
+    try:
+        connection.connect()
+        connection.sock.settimeout(_READ_PAGE_SECONDS)
+        # From here the broker can have the request, so a broken answer may stand for a read that counts.
+        failed = "broken_off"
+        connection.request(
+            "POST", READ_PAGE_PATH, body=json.dumps({"read": read, "options": options}).encode("ascii"),
+            headers={"Authorization": f"Bearer {grant}", "Content-Type": "application/json", "Accept-Encoding": "identity"},
+        )
+        response = connection.getresponse()
+        body = response.read()
+        if response.status == 200:
+            return json.loads(body)
+        # The broker answers so before it reads for the call: it restarted, it is busy, or it refuses the grant.
+        failed = "unreachable"
+    except (OSError, http.client.HTTPException, ValueError):
+        pass
+    finally:
+        connection.close()
+    return {"refused": REFUSALS[failed]}

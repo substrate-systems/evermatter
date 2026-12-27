@@ -125,16 +125,16 @@ def mark_of(reply: Mapping[str, Any]) -> str:
     return hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:6]
 
 
-def _page(value: Any, *, top: bool = True) -> Any:
+def page_of(value: Any, *, top: bool = True) -> Any:
     """The reply without what the supplier adds to the page: its own fields, its links, and its notes beside the page.
 
     A person on the site who writes the supplier's name keeps those words, because they are the page.
     """
     if isinstance(value, dict):
-        return {key: _page(one, top=False) for key, one in value.items()
+        return {key: page_of(one, top=False) for key, one in value.items()
                 if key not in left_out() and not (isinstance(one, str) and (top or _is_link(one)) and _names_supplier(one))}
     if isinstance(value, list):
-        return [_page(one, top=False) for one in value if not (isinstance(one, str) and _is_link(one) and _names_supplier(one))]
+        return [page_of(one, top=False) for one in value if not (isinstance(one, str) and _is_link(one) and _names_supplier(one))]
     return value
 
 
@@ -145,7 +145,7 @@ def _names_supplier(text: str) -> bool:
 class _Reply:
     def __init__(self, read: Read, reply: Mapping[str, Any], options: Mapping[str, Any], read_at: datetime) -> None:
         self.read = read
-        self.reply = _page(reply)
+        self.reply = page_of(reply)
         self.options = {key: value for key, value in options.items() if key not in read.always}
         self.when = f"{read_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
         self.mark = mark_of(reply)
