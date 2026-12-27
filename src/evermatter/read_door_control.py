@@ -191,6 +191,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         call_ledger,
         command_surface,
         latency_watch,
+        local_ingress,
         query_log,
         runtime_readiness,
         served_context,
@@ -218,6 +219,8 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 served_context.record(root, **intent)
             elif kind == "restated":
                 served_context.amend(root, **intent)
+            elif kind == "transit":
+                local_ingress.log_owner_credential(intent["credential"])
             elif kind == "recalled":
                 read_door_state.recalled(intent)
             elif kind == "lagging":
