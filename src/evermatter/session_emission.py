@@ -202,14 +202,19 @@ _BY_FILE: dict[Path, Shared] = {}
 _BY_SPELLING: dict[tuple[str, str], Shared] = {}
 
 
-def shared(vault_root: os.PathLike[str] | str | None) -> Shared | None:
+def shared(vault_root: os.PathLike[str] | str | None, *, custody: bool = False) -> Shared | None:
     """The vault's shared file, or None when this worker keeps its state in process.
 
     That is the case for a worker without a read door beside it, and for a call that names no vault.
     """
     if not vault_root:
         return None
-    runtime = runtime_state.worker_directory()
+    if custody:
+        from . import read_gate
+
+        runtime = read_gate.directory()
+    else:
+        runtime = runtime_state.worker_directory()
     if runtime is None:
         return None
     spelling = (os.fspath(runtime), os.fspath(vault_root))
@@ -237,5 +242,7 @@ def reset() -> None:
 
 def custody_mark_file(vault_root: os.PathLike[str] | str) -> str | None:
     """The file the read engine reads the custody mark from, or None when this worker keeps it in process."""
-    path = runtime_state.vault_file(runtime_state.EMISSION_FILE, vault_root)
+    from . import read_gate
+
+    path = runtime_state.vault_file(runtime_state.EMISSION_FILE, vault_root, read_gate.directory())
     return None if path is None else os.fspath(path)
