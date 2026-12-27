@@ -1581,7 +1581,8 @@ def _encode_in_turns(
         # execution slot after each actual inference, preserving admission.
         size = 1
     order = np.argsort([-len(text) for text in texts]) if len(texts) > size else np.arange(len(texts))
-    parts: list[np.ndarray] = []
+    out: np.ndarray | None = None
+    written = 0
     with admission():
         for start in range(0, len(texts), size):
             # A running native forward completes; an owned stop prevents the next one.
@@ -1600,10 +1601,19 @@ def _encode_in_turns(
                         normalize_embeddings=True,
                         show_progress_bar=False,
                     )
-            parts.append(np.asarray(vecs, dtype=np.float32))
-    stacked = parts[0] if len(parts) == 1 else np.concatenate(parts, axis=0)
-    out = np.empty_like(stacked)
-    out[order] = stacked
+            vecs = np.asarray(vecs, dtype=np.float32)
+            if out is None:
+                out = np.empty_like(vecs, shape=(len(texts), *vecs.shape[1:]))
+            elif vecs.shape[1:] != out.shape[1:]:
+                raise ValueError("the encoder returned inconsistent vector shapes")
+            # Use the number of rows actually returned, as concatenating the batches did.
+            end = written + len(vecs)
+            destinations = order[written:end]
+            out[destinations] = vecs[:len(destinations)]
+            written = end
+            del vecs
+    if out is None or written != len(texts):
+        raise ValueError(f"the encoder returned {written} vectors for {len(texts)} texts")
     return out
 
 

@@ -16,8 +16,11 @@ from evermatter import (
     embedding_index,
     embeddings,
     find_corpus,
+    find_types,
     markdown_regions,
+    media_readings,
     preserve,
+    provenance,
     runtime_resources,
     semantic_blocks,
     semantic_index,
@@ -236,6 +239,29 @@ def test_lone_carriage_returns_count_only_in_the_lower_page_charge(tmp_path: Pat
     assert runtime_resources._vector_page_bytes(source) == runtime_resources._vector_page_bytes(source.replace("\r", "\n"))
 
 
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r"], ids=ascii)
+def test_a_decoded_reading_can_trigger_the_origin_scan(tmp_path: Path, monkeypatch, line_end: str) -> None:
+    digest = "a" * 64
+    unit = media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "exomem-origin:v2", None)
+    batch = media_readings.Batch(digest, 1, "nembi", media_readings.CLIENT, None, units=(unit,))
+    block = media_readings.render([batch]).replace("exomem-origin", r"\u0065xomem-origin").replace("\n", line_end)
+    head = HEAD.replace("title: Long page", f"title: Long page\nmedia_type: image\nbinary_sha256: {digest}\nreading_units: 1")
+    # Search replaces the block with its current reading, completing the opener.
+    source = head + "<!--\n" + block + "-->\n\n## Extracted text\n\n" + "A line of `text`.\n" * 50
+    assert not provenance.may_have_origin(source)
+    page, chunks, state = cut(tmp_path, source)
+    assert provenance.has_reserved_opener(find_types.searched_media_body(page.body, page.frontmatter))
+    assert "exomem-origin" not in page.search_body
+
+    assert charges(monkeypatch, source, page, chunks, state.occurrences) == general_charge(
+        source, page, chunks, state.occurrences,
+    )
+
+
+def test_a_crlf_readings_opener_still_needs_a_blank_line() -> None:
+    assert not media_readings.may_have_block("## Readings\r\n```json\r\n")
+
+
 @pytest.mark.parametrize("line_end", ["\n", "\r\n", "\r", "\x85", "\u2028"], ids=ascii)
 @pytest.mark.parametrize("row", ["- id: a", "* ID : a", "+ _id_: a", "  -   - id: a", "-\t__Id -: a", "-\u00a0id:a", "- _-_ id: a"])
 def test_every_section_whose_block_names_are_read_is_known_beforehand(monkeypatch, row: str, line_end: str) -> None:
@@ -268,7 +294,13 @@ def imported_page(text: str) -> str:
     return adopt.render_text_source(planned, text, date_iso="2026-01-02", collection=None)
 
 
-@pytest.mark.parametrize("render", [scan_page, imported_page])
+def scan_with_readings(text: str) -> str:
+    unit = media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "A line read by hand", None)
+    batch = media_readings.Batch("0" * 64, 1, "nembi", media_readings.CLIENT, None, units=(unit,))
+    return media_readings.with_block(scan_page(text), [batch])
+
+
+@pytest.mark.parametrize("render", [scan_page, scan_with_readings, imported_page])
 def test_a_long_scan_or_import_fits_the_preparation_limit(tmp_path: Path, render) -> None:
     source = render("a line of a scanned document\n" * 12_000)
 

@@ -717,14 +717,20 @@ class SemanticPreparation:
         `vectors` is for a caller that only prepares the page's vectors. It is charged what reading
         and cutting such a page takes, where that is less than the bound that covers every reader.
         """
-        from . import claims, find_corpus, provenance, semantic_blocks
+        from . import claims, find_corpus, media_readings, provenance, semantic_blocks
 
         self.source = source.decode("utf-8")
         frontmatter = find_corpus.FRONTMATTER_PATTERN.match(self.source)
         # The claim reader, the reader of an origin comment and the one of block names each parse the Markdown of the
         # page. The lower charge does not count that, so a page that one of them may parse keeps the general one.
+        # A reading can reveal an escaped origin marker after JSON decoding. Search neutralises its angle brackets,
+        # so an HTML comment opener must already be in the stored text.
         parsed = (
-            claims.claim_level_enabled() or provenance.may_have_origin(self.source)
+            claims.claim_level_enabled()
+            or ("<!--" in self.source and (
+                provenance.may_have_origin(self.source)
+                or (r"\u" in self.source and media_readings.may_have_block(self.source))
+            ))
             or semantic_blocks.may_read_block_names(self.source)
         )
         vector_page = _vector_page_bytes(self.source) if vectors and not parsed else None
@@ -763,8 +769,8 @@ class SemanticPreparation:
         """The bound on cutting the page.
 
         The general charge counts an upper bound of paragraphs, hard-split pieces and one possible
-        unit per line, four bytes per codepoint, and eight vector copies: retained encode parts,
-        concatenation and reuse assembly, both projections and publication blobs.
+        unit per line, four bytes per codepoint, and eight vector copies across encoding, reuse assembly,
+        both projections and publication blobs.
         `vector_page_bytes` already holds the page's text and lines, so only the title is added, which
         every chunk repeats: at most one chunk per line and per 250 characters.
         Pass the width only before timed segmentation, which encodes one window of lines per line, and
