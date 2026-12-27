@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 54
-- Tier 1 commands: 49
+- Product commands: 55
+- Tier 1 commands: 50
 - Tier 2 commands: 5
-- Public MCP tools: 39
-- REST commands: 50
-- CLI commands: 48
+- Public MCP tools: 40
+- REST commands: 51
+- CLI commands: 49
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -71,6 +71,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | read_memory | page | read_memory |
 | recall_context | Direct inputs | activate_context |
 | record_memory | Direct inputs | record_memory |
+| remove_source | Direct inputs | remove_source |
 | review_item_context | Direct inputs | review_item_context |
 | review_memory | Direct inputs | review_memory |
 | schema_memory | Direct inputs | schema_memory |
@@ -91,6 +92,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | inspect_capture_erasure_policy | 1 | MCP, REST, CLI | read | no | - | - | system* | Read whether current host policy enables erasure for one opaque identity system. |
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
+| remove_source | 1 | MCP, REST, CLI | read | no | source | remove_source | source* | Prepare the removal of one saved Source for good, or say how far a confirmed removal is. Owner only. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |

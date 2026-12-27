@@ -993,7 +993,8 @@ class ContextCatalogue:
 
     def rebuild(self, *, freshness_stamp: str | None = None) -> dict[str, Any]:
         """Fold every page and replace what is stored."""
-        return self._write(full=True, freshness_stamp=freshness_stamp)
+        return sidecar_store.indexing(
+            self.vault_root, lambda: self._write(full=True, freshness_stamp=freshness_stamp))
 
     def update(
         self,
@@ -1020,16 +1021,18 @@ class ContextCatalogue:
         proof another reader is running, or one a managed request starts in the background,
         leaves the stored edges as they are and the catalogue reports them `warming`.
         """
-        return self._write(
+        changed = None if changed is None else list(changed)
+        deleted = () if deleted is None else list(deleted)
+        return sidecar_store.indexing(self.vault_root, lambda: self._write(
             full=False,
-            changed=None if changed is None else list(changed),
-            deleted=() if deleted is None else list(deleted),
+            changed=changed,
+            deleted=deleted,
             expected=expected,
             limit=limit,
             freshness_stamp=freshness_stamp,
             fill_tags=fill_tags,
             prove=prove,
-        )
+        ))
 
     def _write(
         self,
@@ -1078,6 +1081,7 @@ class ContextCatalogue:
             log_entry = working_set_index.log_entry_at(self.vault_root, freshness_stamp)
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                sidecar_store.require_unchanged()
                 if sidecar_store.read_meta_token(conn) != token:
                     # Another writer committed while this fold read the vault: its rows are newer than the ones read here.
                     conn.rollback()
@@ -1091,6 +1095,9 @@ class ContextCatalogue:
                 conn.rollback()
                 log.warning("context catalogue write failed", exc_info=True)
                 return {"entries": 0, "generation": 0, "unavailable": True}
+            except BaseException:
+                conn.rollback()
+                raise
             if named is not None or changed is None:
                 # The fold read the vault after every mark issued before it began; a page it left pending stays marked.
                 _settle_behind(self.vault_root, named, started, plan.pending)

@@ -17,7 +17,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, reserved_paths, state_paths
+from .. import held_fs, reserved_paths, sidecar_store, state_paths
 from . import projections, schema_v4, transcript_banks
 
 # 3 adds `projection_variant_parts` and `projection_variant_heads`; a store at 2 is read as one
@@ -1213,6 +1213,7 @@ def _connect(
         if readonly:
             connection.execute("PRAGMA query_only=ON")
         else:
+            sidecar_store.overwrite_deleted(connection)
             connection.execute("PRAGMA synchronous=FULL")
             connection.execute("PRAGMA journal_mode=DELETE")
         connection.execute("PRAGMA foreign_keys=ON")

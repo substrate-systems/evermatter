@@ -53,6 +53,8 @@ log = logging.getLogger(__name__)
 RECORDS = "link-acquisition"
 STAGING = "link-acquisition-staging"
 RECORD_VERSION = 1
+#: Between the job's id and the random part of its folder in `STAGING`.
+SCRATCH_MARK = "."
 #: The namespace of an acquisition ref, `exomem://acquisition/<id>`, as `queued-write/` is for a queued save.
 NAMESPACE = "acquisition/"
 REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
@@ -498,6 +500,11 @@ class Acquirer:
         if event is not None:
             event.set()
 
+    def release(self, job_id: str) -> None:
+        """Take a removed job's address out of the index. The job stays open until its thread ends."""
+        with self._lock:
+            self._by_address = {key: held for key, held in self._by_address.items() if held != job_id}
+
     def _leave_index(self, job_id: str) -> tuple[threading.Event | None, str | None]:
         with self._lock:
             self._by_address = {key: held for key, held in self._by_address.items() if held != job_id}
@@ -681,6 +688,21 @@ def start(vault_root: Path) -> Acquirer:
     if adopting:
         acquirer.resume()
     return acquirer
+
+
+def runs(vault_root: Path, job_id: str) -> bool:
+    """Whether a thread of this process, or of another one that keeps its lease fresh, still works on the job."""
+    with _ACQUIRERS_LOCK:
+        acquirer = _ACQUIRERS.get(Path(vault_root).resolve())
+    return (acquirer is not None and acquirer.running(job_id)) or not _lease_stale(vault_root, job_id)
+
+
+def release(vault_root: Path, job_id: str) -> None:
+    """Let a later save of the address open its own job, while the thread of this one still ends."""
+    with _ACQUIRERS_LOCK:
+        acquirer = _ACQUIRERS.get(Path(vault_root).resolve())
+    if acquirer is not None:
+        acquirer.release(job_id)
 
 
 def stop(vault_root: Path, *, timeout: float = 10.0) -> None:
@@ -992,11 +1014,21 @@ def _earlier_save_check(
             next((s for s in found["sources"] if not s["holds_content"]), None), False)
 
 
+def _over(vault_root: Path, record: Mapping[str, Any]) -> bool:
+    """Whether a record is closed and past its retention. The record of a comments job that filed a page stays while
+    no Source points to that page: it is the only thing that names it."""
+    if record["state"] != _CLOSED or record["expires_at"] >= _now():
+        return False
+    from . import link_comments
+
+    return record.get("kind") != COMMENTS or not link_comments.unlinked_page(vault_root, record)
+
+
 def _sweep_records(vault_root: Path) -> None:
     """Delete closed records past `RETENTION_DAYS`, and the lease files of records that are gone: the acquirer's sweep runs it."""
     for path in _store(vault_root).glob("*.json"):
         record = _read(vault_root, path.stem)
-        if record is not None and record["state"] == _CLOSED and record["expires_at"] < _now():
+        if record is not None and _over(vault_root, record):
             private_state.remove(path)
             _drop_lease(vault_root, path.stem)
     for lease in _store(vault_root).glob("*.lease"):
@@ -1190,6 +1222,7 @@ class _Job:
         self.vault_root = acquirer.vault_root
         self.record = record
         self.request = record["request"]
+        self.started = dt.datetime.fromisoformat(record["created_at"].replace("Z", "+00:00")).timestamp()
         try:
             self.setting = policy.load_setting()
             self.setting_error: str | None = None
@@ -1239,9 +1272,11 @@ class _Job:
     def run(self) -> dict[str, Any] | None:
         """The job's result, or None when the service is stopping and the record stays open for the next start."""
         from . import held_uploads, write_intake
+        from .vault_store import removal
 
         with (
             write_intake.replay_scope(self.record["principal"]) as principal,
+            removal.accepted(self.started, address=self.request["canonical"]),
             held_uploads.job_binding(f"link-acquire:{self.record['id']}"),
         ):
             try:
@@ -1287,6 +1322,10 @@ class _Job:
             earlier = self._earlier_save(principal)
             if earlier is not None:
                 return earlier
+        from .vault_store import removal
+
+        if removal.address_gone(self.vault_root, self.request["canonical"], self.started):
+            raise removal.SourceRemoved(self.address.canonical)
         verdict = self._precheck()
         if verdict is not None:
             raise verdict
@@ -1300,7 +1339,7 @@ class _Job:
         row = policy.host_row(self.address.host)
         if row is not None and row.route == "media-text":
             return self._media_text(principal, row)  # decided from the address alone: no request goes to the site here
-        with tempfile.TemporaryDirectory(dir=_staging(self.vault_root)) as scratch:
+        with _scratch(self.vault_root, self.record["id"]) as scratch:
             fetched = self._fetch_in_lane(Path(scratch))
             if fetched is None or self.acquirer.stopped:
                 return None  # the service is stopping: the open record fetches again at the next start
@@ -1619,7 +1658,7 @@ class _Job:
         from . import link_comments
 
         self.row = row
-        with tempfile.TemporaryDirectory(dir=_staging(self.vault_root)) as scratch:
+        with _scratch(self.vault_root, self.record["id"]) as scratch:
             try:
                 with self.acquirer.lane(self.lane):
                     if self.acquirer.stopped:
@@ -1729,10 +1768,13 @@ class _Job:
         """Open the video's comments job beside its Source (D5), or open it again when a repeat save finds it unfinished (D8)."""
         from . import link_comments
         from .governance import principal as principal_module
+        from .vault_store import removal
 
         row = policy.host_row(self.address.host)
         if row is None or row.route != "media-text":
             return
+        if removal.address_gone(self.vault_root, self.address.canonical, self.started):
+            return  # the owner removed the Source while this job filed it
         outcome = (result.get("pending") or {}).get("outcome", result["outcome"])
         facts = self.comments_facts
         if outcome == ALREADY_SAVED:
@@ -1878,6 +1920,11 @@ class _Job:
 
 def _staging(vault_root: Path) -> Path:
     return private_state.store(vault_root, STAGING)
+
+
+def _scratch(vault_root: Path, job_id: str) -> tempfile.TemporaryDirectory:
+    """The job's own folder, whose name tells a removal and a sweep which job it belongs to."""
+    return tempfile.TemporaryDirectory(dir=_staging(vault_root), prefix=f"{job_id}{SCRATCH_MARK}")
 
 
 def _magic_agrees(path: Path, row: link_providers.ProviderRow) -> bool:

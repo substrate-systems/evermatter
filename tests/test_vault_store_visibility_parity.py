@@ -90,6 +90,7 @@ LINEAGE_REFUSALS: dict[str, str] = {
     "maintain_memory:structured-files": "UNSUPPORTED_STORAGE",
     **dict.fromkeys(("record_memory:import:preview", "record_memory:import:status"), "IMPORT_UNAVAILABLE"),
     **dict.fromkeys(("adoption_studio:status", "adoption_studio:work-item"), "RUN_NOT_FOUND"),
+    "remove_source": "OWNER_ONLY",
     **dict.fromkeys((
         "audit", "connect_memory:suggest-relations", "maintain_memory:audit", "maintain_memory:backfill-ids",
         "maintain_memory:fix", "maintain_memory:path-variants", "maintain_memory:reconcile",

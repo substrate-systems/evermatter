@@ -173,7 +173,7 @@ def sweep(vault_root: Path) -> None:
     """Delete the kept bytes of a record that is gone or closed past its retention."""
     for path in private_state.store(vault_root, BYTES).glob("*.bytes"):
         record = base._read(vault_root, path.stem)
-        if record is None or (record["state"] == base._CLOSED and record["expires_at"] < base._now()):
+        if record is None or base._over(vault_root, record):
             private_state.remove(path)
 
 
@@ -226,12 +226,15 @@ class _Job:
 
     def run(self) -> dict[str, Any] | None:
         from . import held_uploads, write_intake
+        from .vault_store import removal
 
         if self.row is None or not reads_video(self.row, self.canonical):
             return {"comments": {"state": NOT_FETCHED, "reason": "this service no longer reads comments for this address",
                                  "next_step": "ask the operator of this service to turn the video reader on"}}
+        started = dt.datetime.fromisoformat(self.record["created_at"].replace("Z", "+00:00")).timestamp()
         with (
             write_intake.replay_scope(self.record["principal"]) as principal,
+            removal.accepted(started, address=self.canonical),
             held_uploads.job_binding(f"link-comments:{self.record['id']}"),
         ):
             self.principal = principal
@@ -326,7 +329,7 @@ class _Job:
         return True
 
     def _scratch(self) -> tempfile.TemporaryDirectory:
-        return tempfile.TemporaryDirectory(dir=base._staging(self.vault_root))
+        return base._scratch(self.vault_root, self.record["id"])
 
     def _read_in_lane(self) -> None:
         assert self.row is not None
@@ -399,14 +402,11 @@ class _Job:
 
     def _stem(self) -> str:
         assert self.row is not None
-        return "-".join(
-            "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
-            for part in (self.row.resolver or self.row.key, self.record["request"]["item_id"]) if part) or "video"
+        return _stem_of(self.record, self.row)
 
     def _name(self) -> str:
-        # The bytes are part of the name: a later read of the same video brings other comments, and Evidence never
-        # overwrites, so an older file of the video would refuse them for good.
-        return f"{self._stem()}-{self.record['sha256'][:12]}-discussion.json"
+        assert self.row is not None
+        return _name_of(self.record, self.row)
 
     def _page(self, sources: Mapping[str, Mapping[str, Any]]) -> str:
         self._note(phase="page")
@@ -444,14 +444,9 @@ class _Job:
         own name instead, and takes it only when the page records these bytes, so a file of the same name with other
         bytes is never attached.
         """
-        from . import preserve
         from .vault import parse_frontmatter, read_guarded_text
 
-        settings = sources_by_url.discussion_settings()
-        artifact, protected = preserve.evidence_artifact(
-            self.vault_root, scope=settings["scope"], category=settings["category"], filename=self._name(),
-            raw_protection=protected)
-        page = preserve.sidecar_page(artifact, protected=protected)
+        page = _page_path(self.vault_root, self._name(), protected=protected)
         try:
             text, _guard = read_guarded_text(self.vault_root, page)
         except FileNotFoundError:
@@ -606,6 +601,67 @@ def _write_pointer(vault_root: Path, *, path: str, value: str, previous: str | N
     return {"written": True}
 
 
+def _stem_of(record: Mapping[str, Any], row: link_providers.ProviderRow) -> str:
+    return "-".join(
+        "".join(c if c.isalnum() or c in "-_" else "-" for c in part.lower())[:80]
+        for part in (row.resolver or row.key, record["request"]["item_id"]) if part) or "video"
+
+
+def _name_of(record: Mapping[str, Any], row: link_providers.ProviderRow) -> str:
+    # The bytes are part of the name: a later read of the same video brings other comments, and Evidence never
+    # overwrites, so an older file of the video would refuse them for good.
+    return f"{_stem_of(record, row)}-{record['sha256'][:12]}-discussion.json"
+
+
+def _page_path(vault_root: Path, name: str, *, protected: bool) -> Path:
+    from . import preserve
+
+    settings = sources_by_url.discussion_settings()
+    artifact, protected = preserve.evidence_artifact(
+        vault_root, scope=settings["scope"], category=settings["category"], filename=name, raw_protection=protected)
+    return preserve.sidecar_page(artifact, protected=protected)
+
+
+def filed_pages(vault_root: Path, record: Mapping[str, Any]) -> tuple[str, ...]:
+    """The vault paths where the page of a comments job can be. A record that asked for the page and never heard
+    back names it by its bytes, open or owner-only, so the caller compares ``binary_sha256`` with the record's."""
+    if page := record.get("page"):
+        return (str(page),)
+    row = policy.host_row((urlsplit(record["request"]["canonical"]).hostname or "").lower())
+    if row is None or not record.get("page_asked") or not record.get("sha256"):
+        return ()
+    return tuple(dict.fromkeys(
+        _page_path(vault_root, _name_of(record, row), protected=protected).relative_to(vault_root).as_posix()
+        for protected in (False, True)))
+
+
+def unlinked_page(vault_root: Path, record: Mapping[str, Any]) -> bool:
+    """Whether the job filed a page that is there and that no Source of its address points to. True when nothing can
+    tell, because the record is then the only name of the page."""
+    from .governance import principal as principal_module
+    from .vault import parse_frontmatter, read_guarded_text
+
+    left = []
+    for page in filed_pages(vault_root, record):
+        try:
+            text, _guard = read_guarded_text(vault_root, vault_root / page)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError):
+            return True
+        if record.get("page") or parse_frontmatter(text)[0].get("binary_sha256") == record["sha256"]:
+            left.append(page)
+    if not left:
+        return False
+    with principal_module.request_scope(principal_module.owner_principal(surface="library")):
+        found, available = duplicates.sources_by_url(
+            vault_root, record["request"]["canonical"], limit=_MAX_SOURCES, include_protected=True)
+    if not available:
+        return True
+    links = {page_of(link) for hit in (found.sources if found else ()) if (link := _link_in(hit.payload.frontmatter))}
+    return any(page not in links for page in left)
+
+
 def page_of(link: str) -> str | None:
     """The vault path of the page that a `[[...]]` link names, or None for a link of another form."""
     target = link.strip()
@@ -620,7 +676,7 @@ def page_of(link: str) -> str | None:
 
 def _record(vault_root: Path, canonical: str) -> dict[str, Any] | None:
     record = base.read_record(vault_root, record_id(canonical))
-    if record is None or (record["state"] == base._CLOSED and record["expires_at"] < base._now()):
+    if record is None or base._over(vault_root, record):
         return None  # a part's record outlives its job, not its retention: what a Source holds stays `present`
     return record
 

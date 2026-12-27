@@ -75,7 +75,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import index_paths, recall_space
+from . import index_paths, recall_space, sidecar_store
 
 log = logging.getLogger(__name__)
 
@@ -382,6 +382,17 @@ def _pass(
 
     A page that `skip` names is another writer's: the pass neither encodes it nor removes its rows.
     """
+    return sidecar_store.indexing(
+        vault_root, lambda: _walk_once(vault_root, plan_, should_stop=should_stop, skip=skip))
+
+
+def _walk_once(
+    vault_root: Path,
+    plan_: MigrationPlan,
+    *,
+    should_stop: Callable[[], bool],
+    skip: Callable[[str], bool],
+) -> tuple[bool, int]:
     from . import access, embeddings, semantic_index
     from . import find as find_module
     from .embedding_index import expected_parent_state

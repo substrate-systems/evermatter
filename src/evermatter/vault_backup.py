@@ -147,6 +147,9 @@ class Config:
 #: Restic's own keep policies, with the count each defaults to. Restic fixes the names; the owner sets the counts.
 # nosemgrep: ep-word-set -- restic's forget policies are a closed set that restic defines, not vault vocabulary.
 _KEEP_DEFAULTS = {"last": 0, "daily": 7, "weekly": 4, "monthly": 12}
+#: How many days one step of each policy spans at most. `last` counts backups, so its step is the interval alone.
+# nosemgrep: ep-word-set -- restic's forget policies are a closed set that restic defines, not vault vocabulary.
+_KEEP_DAYS = {"last": 0, "daily": 1, "weekly": 7, "monthly": 31}
 #: The numeric settings of an entry: key -> (default, whole number, zero allowed).
 # nosemgrep: ep-word-set -- this file format's own closed schema keys; the owner defines no key.
 _SETTINGS = {
@@ -384,6 +387,12 @@ class _Restic:
 
 def _record_path(vault: Path) -> Path:
     return state_paths.vault_state_dir(Path(vault)) / STORE_DIRNAME / f"{RECORD_STEM}.json"
+
+
+def longest_kept_days(config: Config) -> float:
+    """How long the keep rules can hold one backup, while new ones are made at the configured interval."""
+    interval = config.interval_hours / 24
+    return max((count + 1) * max(_KEEP_DAYS[name], interval) for name, count in config.keep.items() if count)
 
 
 def _read_record(vault: Path) -> dict[str, Any] | None:
@@ -1033,6 +1042,12 @@ def _prepare(restic: _Restic, *, init: bool) -> None:
 def _has_snapshot(backup: dict[str, Any] | None) -> bool:
     """Whether a backup produced a snapshot, now or on an earlier run: a sample needs one to restore."""
     return bool(backup) and (backup["state"] in (COMPLETE, PARTIAL) or bool(backup.get("ok_at")))
+
+
+def may_exist(vault: Path) -> bool:
+    """Whether a backup of this vault is configured, or its record shows an earlier one. It asks no repository."""
+    record = _read_record(vault)
+    return status(vault)["state"] != NOT_CONFIGURED or (record is not None and _has_snapshot(record.get("backup")))
 
 
 def run_cycle(vault: Path, *, force: bool = False, init: bool = False, stop: threading.Event | None = None,

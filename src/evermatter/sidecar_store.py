@@ -7,8 +7,9 @@ import logging
 import random
 import sqlite3
 from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -21,8 +22,72 @@ _POLICY_META_KEYS = (
 )
 
 
+def overwrite_deleted(conn: sqlite3.Connection) -> None:
+    """Make SQLite overwrite what this connection deletes.
+
+    The setting holds for one connection and some SQLite builds start without it, so each connection that writes
+    the store, a sidecar or a state database calls this.
+    """
+    conn.execute("PRAGMA secure_delete=ON").fetchall()
+
+
+class ReadBeforeRemoval(Exception):
+    """A Source was removed after an index writer read its pages, so what it would write can hold that Source."""
+
+
+_Result = TypeVar("_Result")
+#: The vault whose pages this thread is indexing, and the latest removal when it began to read them.
+_INDEXING: ContextVar[tuple[Path, int] | None] = ContextVar("evermatter_indexing", default=None)
+
+
+def indexing(vault_root: Path, work: Callable[[], _Result]) -> _Result:
+    """Run ``work``, which reads pages and then writes an index of them. A removal in between starts it again.
+
+    The removal clears each index once. A writer that read the Source before the commit, with a model pass between its
+    read and its write, would put the text back after that (OpenSpec remove-saved-source, D3).
+    """
+    noted = _latest_removal(vault_root)
+    while True:
+        token = _INDEXING.set((vault_root, noted))
+        try:
+            return work()
+        except ReadBeforeRemoval as refused:
+            before, noted = noted, _latest_removal(vault_root)
+            if noted == before:
+                # A request keeps the revision that it began with, so it would read the same pages again.
+                from .collection_store.connection import CollectionStoreError
+
+                raise CollectionStoreError(
+                    "VAULT_STORE_SNAPSHOT_CHANGED", "a Source was removed during this request; retry the request",
+                ) from refused
+            log.info("a Source was removed while an index was being written; reading the pages again")
+        finally:
+            _INDEXING.reset(token)
+
+
+def require_unchanged() -> None:
+    """Refuse the write when a removal came since ``indexing`` began. Call it under the index's write lock, so that a
+    removal that comes later has to wait for the rows before it clears them."""
+    if (noted := _INDEXING.get()) is not None and _latest_removal(noted[0], now=True) != noted[1]:
+        raise ReadBeforeRemoval
+
+
+def _latest_removal(vault_root: Path, *, now: bool = False) -> int:
+    """The latest removal that the pages read here can know of, or with ``now`` the latest that the store holds.
+
+    Inside a request the first one comes from the request's own view, which is also what its pages are read from.
+    """
+    from .vault_store import mode, read, removal
+
+    if not mode.store_mode_for_reads(vault_root):
+        return 0
+    with read.snapshot(vault_root, join_request=not now) as view:
+        return removal.latest(view.connection)
+
+
 def apply_sidecar_pragmas(conn: sqlite3.Connection, *, busy_timeout_ms: int = BUSY_TIMEOUT_MS) -> None:
     """Apply WAL-oriented pragmas for local per-machine sidecars."""
+    overwrite_deleted(conn)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")

@@ -37,6 +37,7 @@ from evermatter.cli_ops import OpError
 from evermatter.governance import principal, raw_protection
 from evermatter.vault import parse_frontmatter, read_guarded_text
 from evermatter.vault_store import mode as store_mode
+from evermatter.vault_store import removal, removal_set
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -244,6 +245,52 @@ def test_a_restart_between_the_source_and_the_pointer_finishes_the_job_on_a_serv
     assert comments["page"].removesuffix(".md") in _discussion_of(served.read(reply["source"]["ref"]))
     assert served.by_url()["count"] == 1 and served.discussion_pages() == [comments["page"]]
     assert served.steps().count("comments") == 1
+
+
+@pytest.mark.parametrize("phase", ["_page", "_pointer"])
+def test_a_comments_job_brings_nothing_back_after_its_source_was_removed(served, monkeypatch, phase):
+    """Defect: the service stops during the comments job, the owner removes the Source, and the next start files the
+    comments of it, or leaves the page that the job had filed and not linked."""
+    stopped = _stop_as_the_phase_begins(monkeypatch, phase)
+    reply = served.save()
+    _until(lambda: stopped)
+    link_acquisition.stop_all(timeout=30)
+    filed = served.discussion_pages()
+    assert len(filed) == (phase == "_pointer")
+
+    with removal.reader(served.vault) as conn:
+        named = removal_set.read(served.vault, conn, reply["source"]["path"])
+    assert set(filed) <= set(named.confirmed.pages)
+    removal.remove(served.vault, named.confirmed)
+    link_acquisition.start(served.vault)
+    _until(lambda: link_acquisition._read(served.vault, link_comments.record_id(ADDRESS))["state"] == "closed")
+
+    assert served.discussion_pages() == [] and served.sources() == []
+
+
+def test_the_next_comments_job_links_the_page_of_a_job_that_ended_long_ago(served, monkeypatch):
+    """Defect: the retention deletes the record that alone names a filed page, and the next job files a second one."""
+    stopped = _stop_as_the_phase_begins(monkeypatch, "_pointer")
+    reply = served.save()
+    _until(lambda: stopped)
+    link_acquisition.stop_all(timeout=30)
+    [filed] = served.discussion_pages()
+    record = link_acquisition._read(served.vault, link_comments.record_id(ADDRESS))
+    link_acquisition._write(served.vault, record | {
+        "state": "closed", "result": link_comments.internal_failure(), "expires_at": "2020-01-01T00:00:00Z"})
+    link_acquisition._sweep_records(served.vault)
+
+    assert served.save()["outcome"] == "already_saved"
+
+    assert served.wait_for_comments()["page"] == filed
+    assert filed.removesuffix(".md") in _discussion_of(served.read(reply["source"]["ref"]))
+    assert served.discussion_pages() == [filed] and served.steps().count("comments") == 1
+
+    # Once a Source names the page, the record ends at its retention as any other.
+    record = link_acquisition._read(served.vault, link_comments.record_id(ADDRESS))
+    link_acquisition._write(served.vault, record | {"expires_at": "2020-01-01T00:00:00Z"})
+    link_acquisition._sweep_records(served.vault)
+    assert link_acquisition._read(served.vault, link_comments.record_id(ADDRESS)) is None
 
 
 @pytest.mark.parametrize("hold", ["live", "expired"])

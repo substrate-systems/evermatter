@@ -644,6 +644,7 @@ def _connect_created_owned(
 ) -> sqlite3.Connection:
     sidecar_store.ensure_sidecar_parent(path)
     conn = _sqlite_connect_owned(path, timeout=5.0)
+    sidecar_store.overwrite_deleted(conn)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
