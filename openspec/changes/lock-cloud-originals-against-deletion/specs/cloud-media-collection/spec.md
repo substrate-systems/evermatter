@@ -79,4 +79,4 @@ The active set that `cellctl` publishes SHALL carry a `collectors` map with an e
 #### Scenario: The operator stops collection
 
 - **WHEN** the operator turns `mediaEdge.collect` off
-- **THEN** the next published set lists no collector, no backup Job holds a collector credential, and no cell evicts
+- **THEN** the next published set lists no collector, no backup Job holds a collector credential, and no cell's checked time moves

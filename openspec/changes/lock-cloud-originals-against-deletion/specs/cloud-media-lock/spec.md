@@ -105,7 +105,7 @@ The operator SHALL keep eviction off until the lock, one complete extender run a
 
 ### Requirement: A cell evicts only originals that a check has covered
 
-When a check counts zero, `cellctl` SHALL give the cell the capture time of the set's snapshot. A Cloud cell SHALL evict an original only when its store confirmed it before that time, whether or not an owner has read it, and SHALL evict nothing without that time. An unknown result SHALL leave the time unchanged. A count above zero SHALL remove it, except from a cell whose store is turned off. A changed time SHALL restart no cell.
+When a check counts zero, `cellctl` SHALL give the cell the capture time of the set's snapshot. A Cloud cell SHALL evict an original only when its store confirmed it before that time, whether or not an owner has read it, and SHALL evict nothing without that time. An unknown result SHALL leave the time unchanged. A count above zero or a restore from an older snapshot SHALL remove it. A changed time SHALL restart no cell. `cellctl` SHALL turn eviction on only for a cell whose image has this rule.
 
 #### Scenario: Nobody has opened a fresh original
 
@@ -114,17 +114,22 @@ When a check counts zero, `cellctl` SHALL give the cell the capture time of the 
 
 #### Scenario: A cell has no result yet
 
-- **WHEN** a cell is new, is stopped or runs an older release
+- **WHEN** a cell is new or is stopped
 - **THEN** it has no checked time or keeps its last one, and other cells are not held back
+
+#### Scenario: A cell returns to an older release
+
+- **WHEN** a selected cell is rolled back to an image without this rule
+- **THEN** `cellctl` renders its eviction off with that image
 
 #### Scenario: A check finds a missing original
 
-- **WHEN** a serving cell's check counts above zero
+- **WHEN** a cell's check counts above zero
 - **THEN** the cell evicts nothing until a later check counts zero
 
 #### Scenario: A cell drains after an attack
 
-- **WHEN** the operator turns the store off for a cell whose check counted above zero
+- **WHEN** the operator takes a cell whose check counted above zero off the selection and turns its store off
 - **THEN** the cell drains as `add-cloud-media-store` states
 
 #### Scenario: An import waits for a check

@@ -115,17 +115,19 @@ Rejected:
 
 ### D5. A cell evicts only what a check has covered
 
-**The checked time.** When a check counts zero, `cellctl` writes the capture time of the set's snapshot into the cell's store policy, as `evict_stored_before`. The cell evicts an original only if its store confirmed it before that time. Every such original was in the manifest that the check compared.
-- Without that key a Cloud cell evicts nothing. So a new cell, a stopped cell, a cell with an unknown result and a cell on an older release need no rule of their own. None of them holds back another cell.
+**The checked time.** When a check counts zero, `cellctl` writes the capture time of the set's snapshot into the cell's store policy, as `evict_stored_before`. The cell evicts an original only if its store confirmed it before that time. The cell takes that time after it published the reference, so every such original was in the manifest that the check compared.
+- Without that key a Cloud cell evicts nothing. So a new cell, a stopped cell and a cell with an unknown result need no rule of their own. None of them holds back another cell.
+- An older release does not know the key and would evict without a check. So `cellctl` turns eviction on only for a cell whose image has this rule, in the same render as the image. A rollback turns it off.
 - An unknown result leaves the time where it is, so nothing newer leaves the volume.
 - A count above zero removes the time until a later check counts zero.
-- A cell whose store is turned off keeps its last time, because it stores nothing new. `eviction_enabled` stays as the operator set it. The drain needs it on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack.
+- A restore from an older snapshot removes it too.
+- No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on, with the margin and the idle age, for every cell whose store is turned off, selected or not. The drain itself needs no checked time.
 
 The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed when the cell first starts on this release.
 
 This wait also covers what the minimum idle age does not. That age counts from the last owner read, and an original that nobody has opened has none.
 
-**Imports in windows.** An original that waits for its check cannot make room yet. The cell reports its bytes with the job-pinned bytes (`add-cloud-media-store` D12), so the sender waits and does not stop. One window therefore takes at least the time of two backups. With hourly backups and windows of about 5.5 GiB on a 20 GiB volume, 100 GB takes about two days.
+**Imports in windows.** An original that waits for its check cannot make room yet. The cell reports its bytes with the job-pinned bytes (`add-cloud-media-store` D12), so the sender waits and does not stop. One window therefore takes at least the time of two backups. On an empty 20 GiB volume with hourly backups, windows reach about 5.5 GiB and 100 GB takes about two days. Notes and indexes on the volume make the windows smaller, and with one backup a day the same import takes a month or more.
 
 **Which cells.** `evictCells` lists the cells that evict, and `evictAllCells` selects every cell. The list is empty and the switch is off by default, so no cell evicts. One cell evicts first. Its hydration records confirm or change the values before the others follow.
 
@@ -138,7 +140,7 @@ This wait also covers what the minimum idle age does not. That age counts from t
 | `max_temporary_bytes` | 5,637,144,576 (5.25 GiB), as confirmed in `add-cloud-media-store` |
 | `max_hydrations` | 1, as confirmed there |
 
-These six values are part of the render digest, so setting or changing one restarts each selected cell once, in its window. The checked time is not part of the digest. It moves with each backup and restarts no cell.
+The digest holds the policy that `cellctl` renders for that cell, not the fleet's values. So setting or changing one of these six restarts each selected cell once, in its window, and no other cell. The checked time is not part of the digest. It moves with each backup and restarts no cell.
 
 Rejected:
 - **A fixed wait of some days after the upload.** Unknown results could outlast it, and an import would wait days for each window.
@@ -156,7 +158,7 @@ Rejected:
 
 Storing originals does not wait for this order. While eviction is off, every original also stays on its volume. So the fleet switch of `add-cloud-media-store` task 6.3 may come at any point, with eviction off. Imports larger than the volume wait for step 7, because they need eviction to make room (`add-cloud-media-store` D12).
 
-**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, taking a cell off the selection stops further eviction, and reads bring evicted originals back to stay. A cell whose store is turned off keeps `eviction_enabled` until it has drained. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
+**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, taking a cell off the selection stops further eviction while its store is on, and reads bring evicted originals back to stay. Turning its store off starts the drain, also for a cell that is off the selection. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
 
 ## Risks / Trade-offs
 
@@ -170,7 +172,7 @@ Storing originals does not wait for this order. While eviction is off, every ori
 
 ## Migration Plan
 
-The order of D6. An older cell release ignores the lock and needs no change for it. Its backups give no result line for the check. `cellctl` reads that as "no check", which is no finding and gives that cell no checked time.
+The order of D6. An older cell release ignores the lock and needs no change for it. Its backups give no result line for the check. `cellctl` reads that as "no check", which is no finding and moves no checked time. It also keeps eviction off on such a cell (D5).
 
 ## Open Questions
 
