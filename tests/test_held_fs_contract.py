@@ -55,6 +55,41 @@ def test_a_failed_open_keeps_no_local_of_its_caller(tmp_path, opened):
 
 
 @_requires_native_route
+@pytest.mark.parametrize("beside", ["a raise", "another error"])
+def test_a_refusal_that_is_raised_keeps_no_local_of_its_caller(tmp_path, beside):
+    """Catches a raised refusal that holds the result it came from, and a failed open that holds an error being handled."""
+    held_fs = _module()
+
+    def fail_beside_something_large():
+        large = _Large()
+        raise LookupError(weakref.ref(large))
+
+    def refused(fs, parent):
+        if beside == "another error":
+            try:
+                fail_beside_something_large()
+            except LookupError as error:
+                return fs.file(parent, "absent.txt"), error.args[0]
+        large = _Large()
+        refusal = fs.file(parent, "absent.txt")
+        for _ in range(2):
+            with pytest.raises(held_fs.HeldFsError, match="MISSING") as raised:
+                refusal.require()
+            assert raised.value == refusal.error and raised.value.cause is refusal.error.cause
+            del raised
+        return None, weakref.ref(large)
+
+    with held_fs.acquire(tmp_path).require() as fs, fs.parent(".").require() as parent:
+        gc.disable()
+        try:
+            refusal, large = refused(fs, parent)
+            assert large() is None
+        finally:
+            gc.enable()
+    assert refusal is None or refusal.error.code == "MISSING"
+
+
+@_requires_native_route
 @pytest.mark.parametrize("retained", ["reader", "alias", "moved"])
 def test_replacement_retirement_requires_zero_names_and_allows_an_overlapping_reader(tmp_path, monkeypatch, retained):
     held_fs = _module()

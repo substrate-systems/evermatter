@@ -16,7 +16,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Generic, Literal, TypeVar
 
@@ -130,8 +130,9 @@ class HeldResult(Generic[T]):
         if (self.value is _MISSING) == (self.error is None):
             raise ValueError("held result must contain exactly one outcome")
         if self.error is not None and self.error.cause is not None:
-            # The frames of a kept traceback reach the locals of every caller. The error number and names stay.
-            self.error.cause.__traceback__ = None
+            # The frames of a kept traceback reach the locals of every caller, and so do those of an error that a
+            # caller was handling. The error number and names stay.
+            self.error.cause.__traceback__ = self.error.cause.__context__ = None
 
     @property
     def ok(self) -> bool:
@@ -139,7 +140,7 @@ class HeldResult(Generic[T]):
 
     def require(self) -> T:
         if self.error is not None:
-            raise self.error
+            raise replace(self.error)  # a copy: the kept error would get a traceback, which reaches its own holder
         return self.value  # type: ignore[return-value]
 
 
