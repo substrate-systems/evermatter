@@ -18,22 +18,25 @@ For a call that a person makes, the cell forwards the origin proof that the gate
 
 The proof does not bind the list. A compromised cell can replace the content of a list, or send one list for a request that asked for something else, inside its limits. A grant that binds the content would tie the gateway to the shape of a tool's arguments. The gain is small, because the cell composes the list in any case.
 
+So this route could carry text of a vault out as invented track names. That stays an accepted limit, made small by three rules: the broker caps the length and the number of the values in each field and refuses an unknown field, D3 limits how often a cell may send, and the broker returns only the fields that it knows, with a link only on the provider's own host.
+
 ### D3: Limits
 
 - One body of at most 256 KiB. A list of 200 tracks in a non-Latin script exceeds the broker's present 64 KiB. Only this route gets the larger limit.
 - A pace for each provider across all cells, and a limit for each cell, as attributes of the row. Soundiiz: 8 requests a minute in all, 2 a minute and 20 a day for one cell. ListenBrainz: the row's own interval.
 - At a limit the broker sends nothing and names the seconds to wait. The caller answers `retry_later`.
 - The counters live in the broker's memory. It has one replica. A restart clears them, and the provider's own limit still holds.
+- A restart can also cut a delivery in the middle. The cell never sends a list again by itself, because the first one may have arrived. The reply says so, and the person decides.
 
 ### D4: The switch is on the broker
 
-The pack's `hosted` column says that the product supports the provider on Cloud. The broker's own setting says for which cells it is on: a list of cells, then all. A cell that is not in the list gets `CONNECTED_SOURCE_OFF`, as today. The link acquisition setting stays untouched: a change there restarts each cell and also governs links that people save.
+The pack's `hosted` column says that the product supports the provider on Cloud. The broker's own setting says for which cells it is on: a list of cells, or a separate value for all. An empty list means no cell. The chart's schema refuses an unknown provider and a malformed cell name. A cell that is not in the list gets `CONNECTED_SOURCE_OFF`, as today. The link acquisition setting stays untouched: a change there restarts each cell and also governs links that people save.
 
 ### D5: Prove the account once and keep no token
 
 The token goes into a form in Home and never into a tool argument, because a chat provider keeps its transcript. Substrate calls `validate-token`, drops the token and signs a grant with the cell, the provider, the account name and an expiry of one year. Home hands the grant to the cell, which keeps it with the connection's run state. The broker checks it for each fetch: the signature, the cell, the provider, the expiry, and that the requested account is the granted one.
 
-A stored token would be a write credential, kept to read public data. A cell's state is part of its backups, which stay under a retention lock, so removing the token would not be true for weeks. A stored token could notice a renamed account and may get a higher request limit. Reopen this decision if the shared address is throttled in practice.
+A stored token would be a write credential, kept to read public data. A cell's state is part of its backups, which stay under a retention lock, so removing the token would not be true for weeks. A stored token could notice a renamed account and may get a higher request limit. The ListenBrainz part names, before its security review, the key that signs the grant and the way to end a grant before its year is over. Reopen this decision if the shared address is throttled in practice.
 
 ### D6: The schedule on Cloud
 
@@ -52,9 +55,11 @@ Soundiiz ships alone and touches nothing that saves pages or records. ListenBrai
 
 ## Migration Plan
 
-1. The broker image with the route, all providers off.
+1. The broker image with the route, all providers off. The release publishes its digest, and it goes in with the same platform upgrade as the cell image.
 2. The cell image with the ordinary release. A cell without the switch answers as today.
 3. The test cell on. One delivery with an invented list, opened by no one.
 4. All cells on.
+
+Steps 3 and 4 restart the broker, which has one replica, so attachments and link fetches fail for some seconds. They run outside backups and outside store moves.
 
 Undo for steps 3 and 4: take the cell out of the list, or set all cells to off.

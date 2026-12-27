@@ -36,7 +36,7 @@ A source row that is `on` in the `hosted` or `business` column SHALL declare an 
 
 ### Requirement: A Cloud cell reaches a provider only through the platform
 
-A Cloud cell SHALL send a provider request to the platform's broker and never to the provider. The cell SHALL send a provider key and the fields of the row's role, and no URL, host, method, path or header for the provider. The broker SHALL build the request from its own shipped row, and SHALL validate every field again before it sends anything. No cell network policy SHALL gain a public address for this.
+A Cloud cell SHALL send a provider request to the platform's broker and never to the provider. The cell SHALL send a provider key and the fields of the row's role, and no URL, host, method, path or header for the provider. The broker SHALL build the request from its own shipped row, and SHALL validate every field again, its length and its number of values included, before it sends anything. It SHALL return only the answer fields that the row names, and a link only on the provider's own host. No cell network policy SHALL gain a public address for this.
 
 #### Scenario: A list is delivered from Cloud
 - **WHEN** the owner of a cell with Soundiiz on calls `deliver_list` with a valid list
@@ -49,6 +49,10 @@ A Cloud cell SHALL send a provider request to the platform's broker and never to
 #### Scenario: The broker cannot be reached
 - **WHEN** the cell gets no answer from the broker
 - **THEN** the reply is `failed`, says whether the list may have gone out, and holds no internal address
+
+#### Scenario: The broker restarts during a delivery
+- **WHEN** the connection to the broker breaks after the cell sent a list
+- **THEN** the cell sends the list no second time by itself, and the reply says that the list may have arrived
 
 ### Requirement: The broker knows which cell asks
 

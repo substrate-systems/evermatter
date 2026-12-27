@@ -12,7 +12,7 @@
 
 ## 3. Soundiiz: platform and text
 
-- [ ] 3.1 Add the provider switch to the chart: a list of cells, or all cells, with a closed schema and off by default. Test the rendered broker, and that no cell object changes.
+- [ ] 3.1 Add the provider switch to the chart: a list of cells, or a separate value for all cells, with a closed schema and off by default. The schema refuses an unknown provider and a malformed cell name, and an empty list means no cell. Test the rendered broker, and that no cell object changes.
 - [ ] 3.2 Describe the way out, its limits and what a compromised cell could do in `docs/cloud-security-model.md`, and the switch and its undo in the runbook. Add a user note.
 - [ ] 3.3 Name Soundiiz on the privacy page in the Substrate repository.
 
