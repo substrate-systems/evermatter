@@ -772,3 +772,30 @@ def test_a_restricted_caller_gets_the_map_after_one_build_when_a_save_follows_a_
         working_set_runtime.stop_builds(vault)
         working_set_runtime.join_builds(vault)
         working_set_runtime.reset_caches_for_tests()
+
+
+def test_a_text_that_begins_with_an_old_reference_leaves_in_the_new_spelling(vault: Path) -> None:
+    """Catches a reply whose refs have the new spelling and whose texts still have the one that a page was written with.
+
+    The release is still decided on the entry as it was compiled, so a page that is withheld stays withheld."""
+    _world(vault, with_w=True)
+    old = "exomem://memory/0d0c4b1e-0000-4000-8000-000000000001"
+    _page(vault, "mooring-lines", f"topics: [harbour]\nupdated: 2026-08-01\nsummary: {old} explains it.\n")
+    _page(vault, "tide-table", "topics: [harbour]\nupdated: 2026-08-02\n", body=f"{old} explains the tides.\n")
+    _write(vault, SECRET, f"---\ntype: insight\nstatus: active\nupdated: 2026-10-05\ntopics: [harbour]\nsummary: {old} hides it.\n---\n\n"
+                          "# Secret cluster\n\nHidden.\n")
+    _withhold(vault, SECRET, ceiling=0)
+    _built(vault)
+
+    for ref in (cv.MAP_REF, cv.topic_ref("harbour")):
+        texts = {item.get("path"): item["description"] for page in _pages(vault, ref) for item in page["items"]}
+        assert texts[MOORING] == f"{old.replace('exomem', 'evermatter', 1)} explains it.", ref
+        assert texts[f"{INSIGHTS}/tide-table.md"].startswith("evermatter://memory/"), ref
+        guest = _pages(vault, ref, _external())
+        assert MOORING in str(guest) and SECRET not in str(guest) and "hides it" not in str(guest), ref
+    assert "exomem://" not in str(_pages(vault, cv.topic_profile_ref("harbour")))
+
+    with principal.request_scope(OWNER), principal.invocation_scope():
+        packet = egress.postfilter("activate_context", commands.op_activate_context(vault, turn="the quay lines"), vault)
+    texts = {item.get("path"): item["description"] for item in packet["map"]["items"]}
+    assert texts[MOORING].startswith("evermatter://memory/")

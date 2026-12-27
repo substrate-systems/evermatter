@@ -6766,7 +6766,10 @@ def _guard_view_items(
     vault_root: Path, response: Mapping[str, Any], *, caller: Any, policy: Policy,
     release_gate_active: bool, who: RequestPrincipal, purpose: str | None,
 ) -> list[dict[str, Any]]:
-    """Restore the compiled items, then apply the current release decisions for every view consumer."""
+    """Restore the compiled items, then apply the current release decisions for every view consumer.
+
+    Each item is decided as it was compiled, by its own path. What is kept leaves with every reference in the spelling
+    that a reply emits, as the rest of the response does: a title or a description may begin with an older one."""
     from .. import context_views
 
     items = context_views.pinned_items(vault_root, response, caller)
@@ -6775,9 +6778,9 @@ def _guard_view_items(
         vault_root, {"anchors": items}, AnnotatedHits(hits=[]), policy=policy,
         release_gate_active=release_gate_active, who=who, purpose=purpose, record="all",
     )
-    if ctx is None:
-        return items
-    return [kept for kept in (_guarded_view_item(item, ctx) for item in items) if kept is not None]
+    if ctx is not None:
+        items = [kept for kept in (_guarded_view_item(item, ctx) for item in items) if kept is not None]
+    return context_refs.emitted_values(items)
 
 
 def guard_view_response(
@@ -6831,9 +6834,10 @@ def guard_view_response(
         }
         packet["missing"] = context_views.pinned_missing(vault_root, guarded, caller)
         kept = guard_working_set(vault_root, packet, AnnotatedHits(hits=[]), principal=who, purpose=purpose)
-        guarded["items"] = [
+        # Decided as they were compiled, and served in the spelling that a reply emits (`_guard_view_items`).
+        guarded["items"] = context_refs.emitted_values([
             item for section in context_views.PROFILE_SECTIONS for item in (kept or {}).get(section, ())
-        ]
+        ])
         if "missing" in guarded or (kept or {}).get("missing"):
             guarded["missing"] = context_views.profile_markers(vault_root, (kept or {}).get("missing", ()))
         if kept is None:

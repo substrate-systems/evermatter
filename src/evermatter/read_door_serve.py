@@ -56,6 +56,8 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
     "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
 }
+#: A rehearsal of the map reads the map itself, for nobody: no argument asks for one that names nothing.
+_MAP = {"path": "evermatter://map"}
 #: A name that no page has. The engine has to list the vault's folders before it can say so.
 _NO_PAGE = {"path": "evermatter-door-warm-up"}
 #: How many reads of it one start of the door may take. Each goes on where the time of the one before ran out.
@@ -66,7 +68,7 @@ _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_
 
 
 class _Places:
-    """The door's reader places. A search or a recall holds one far longer than a page read does, and so may what nobody
+    """The door's reader places. A search, a recall or the map holds one far longer than a page read does, and so may what nobody
     waits for: a copy or a rehearsal. Those share all places but one, which is always left to the other reads.
 
     The second look at a wrong reply waits for its place. No read that comes meanwhile takes that place."""
@@ -136,7 +138,8 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     try:
         with principal.invocation_scope():
             _owners_read(attempt, command, arguments)
-            long = attempt.shadow or attempt.rehearsal or _asks(command.name) is not None
+            long = (attempt.shadow or attempt.rehearsal or attempt.command == read_door.MAP
+                    or _asks(command.name) is not None)
             with _slot(Path(injected[0]), attempt, long=long) as (window, lease):
                 result = _serve(attempt, window, lease, command, Path(injected[0]), arguments)
     except Pass as passed:
@@ -191,7 +194,7 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
     from .governance.principal import effective_principal
 
     rest = _over_rest()
-    attempt.command = name = read_door.name_of(command.name, rest=rest)
+    attempt.command = name = read_door.name_of(command.name, rest=rest, page=arguments.get("path"))
     modes = ("on", "shadow") if attempt.shadow or attempt.rehearsal else ("on",)
     if name not in read_door.commands_in(*modes) or not commands.invocation_is_read_only(command, arguments):
         raise Pass(read_door.NOT_A_READ)
@@ -727,7 +730,9 @@ def prime() -> str | None:
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
-        attempt, passed = _rehearse(name, _OPERATIONS[read_door.command_of(name)][1])
+        attempt, passed = _rehearse(name, _names_nothing(name))
+        if name == read_door.MAP and passed.reason == "surface":
+            continue  # The worker alone makes this vault's map now. The other commands do not wait for that.
         # Any other answer of the engine's stands until the vault or the release changes, so it is no reason to wait.
         if "engine" not in attempt.timings or passed.reason == "store_closed":
             raise passed
@@ -747,9 +752,14 @@ def rehearse_again() -> None:
 
     warmed = read_door.commands_in("on", "shadow")
     for name in warmed:
-        _rehearse(name, _OPERATIONS[read_door.command_of(name)][1])
+        _rehearse(name, _names_nothing(name))
     if "read_memory" in warmed and DOOR.listing != "warmed":
         DOOR.listing = _list_folders(lambda: _rehearse("read_memory", _NO_PAGE)[1].reason, reads=1)
+
+
+def _names_nothing(name: str) -> dict[str, Any]:
+    """The arguments of a rehearsal of one of ``read_door.COMMANDS``."""
+    return _MAP if name == read_door.MAP else _OPERATIONS[read_door.command_of(name)][1]
 
 
 def _rehearse(name: str, arguments: dict[str, Any]) -> tuple[read_door.Attempt, Pass]:
@@ -796,8 +806,9 @@ def routes(held_over: Collection[str] = ()) -> read_door.Routes:
     release run in the shadow."""
     commands = [command for command in read_door.commands_in("on") if command not in held_over]
     return read_door.Routes(
-        {_tool(command): command for command in commands if command != read_door.RECALL_REST},
-        _recall_paths() if read_door.RECALL_REST in commands else {})
+        {_tool(command): command for command in commands if command not in (read_door.RECALL_REST, read_door.MAP)},
+        _recall_paths() if read_door.RECALL_REST in commands else {},
+        {_tool(read_door.READ): read_door.MAP} if read_door.MAP in commands else {})
 
 
 def _recall_paths() -> dict[str, str]:
@@ -808,12 +819,17 @@ def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     """The requests this door wants copies of. The REST paths of every command are among them, so that the shadow counts
     the reads that the engine does not answer there. Those of a recall have a name of their own."""
     names = [*read_door.commands_in("shadow"), *held_over]
-    commands = [command for command in names if command != read_door.RECALL_REST]
+    commands = [command for command in names if command not in (read_door.RECALL_REST, read_door.MAP)]
     paths = {f"/api/{name}": command for command in commands if command != read_door.RECALL
              for name in (command, _tool(command))}
+    maps = {}
+    if read_door.MAP in names:
+        page = _tool(read_door.READ)
+        maps = dict.fromkeys((page, f"/api/{read_door.READ}", f"/api/{page}"), read_door.MAP)
     return read_door.Routes(
         {_tool(command): command for command in commands},
-        paths | (_recall_paths() if read_door.RECALL_REST in names else {}))
+        paths | (_recall_paths() if read_door.RECALL_REST in names else {}),
+        maps)
 
 
 def unserved_surface(name: str, arguments: dict[str, Any]) -> str:

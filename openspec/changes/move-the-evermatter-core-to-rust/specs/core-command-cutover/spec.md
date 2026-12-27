@@ -646,7 +646,41 @@ The core SHALL answer a read of the vault map, and of each next part of it, with
 
 - **WHEN** the shadow compares two equal parts whose tokens differ only in the time that they were made at
 - **THEN** the read counts as equal
-- **AND** a token with another place, or with a time outside its own read, counts as a difference
+- **AND** a token with another place, with a time outside its own read, or with a signature that Python's key does not make, counts as a difference
+
+#### Scenario: A text begins with a reference in the old spelling
+
+- **WHEN** the description of a page on the map begins with a reference in the old spelling
+- **THEN** both processes serve it in the new spelling
+- **AND** whether the page may leave is decided as before
+
+### Requirement: The vault map is switched on its own
+
+The core SHALL answer reads of the vault map under a name and a setting of their own, which are off by default. The counts, the pauses and the withdrawal of the map SHALL be its own, and a setting for page reads SHALL NOT switch the map on.
+
+#### Scenario: Page reads are on and the map is off
+
+- **WHEN** the owner switches page reads on and leaves the setting of the map as it is
+- **THEN** the core answers page reads, and Python answers every read of the vault map
+
+#### Scenario: The map is given back
+
+- **WHEN** the owner, or the service after a confirmed difference, gives the map back to Python
+- **THEN** Python answers the map, and the core goes on with page reads
+
+### Requirement: An incomplete map of Python is no measure of the core
+
+When Python says that its map is still built, cannot be read or has no states, and the two replies differ, the shadow SHALL count the read as not compared, by a reason of its own. A page that Python's release step took out and that the core shows SHALL count in every case.
+
+#### Scenario: Python still builds its map
+
+- **WHEN** the shadow compares the core's map with a map that Python calls warming
+- **THEN** the read counts as not compared, and forbids no switch
+
+#### Scenario: The core's map is wrong beside a complete one
+
+- **WHEN** Python's map is complete and the core's map lacks an item
+- **THEN** the read counts as a difference at once
 
 ### Requirement: The release of every page that a map names is decided
 

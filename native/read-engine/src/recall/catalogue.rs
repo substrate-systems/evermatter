@@ -84,6 +84,7 @@ struct Date {
 }
 
 /// What the owner may see: every entry with its topics, and the newest activity below each topic.
+#[derive(Default)]
 pub struct World {
     /// The rows of the map, in the order that it serves them: topics, then the carryable entries.
     pub map: Vec<Arc<Row>>,

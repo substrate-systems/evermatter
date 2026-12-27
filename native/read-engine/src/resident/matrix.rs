@@ -30,7 +30,7 @@ const THREADS: usize = 4;
 ///
 /// Rows that are put back into the file from a copy count on from the copy's generation, to numbers that stood for other
 /// rows before. SQLite then gives the file a new schema number, so a state holds only under its own one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Token {
     schema: i64,
     epoch: i64,

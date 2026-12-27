@@ -11,10 +11,11 @@ import asyncio
 import json
 import os
 import random
+import sqlite3
 import sys
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -160,6 +161,20 @@ def products(count: int, base: str = "Knowledge Base/") -> dict[str, str]:
     }
 
 
+def referring(base: str) -> dict[str, str]:
+    """Pages whose text on the map begins with a reference in the spelling of before."""
+    old = "exomem://memory/0d0c4b1e-0000-4000-8000-000000000001"
+    front = "---\ntype: note\nstatus: active\nupdated: 2026-09-1{}\n{}---\n\n# {}\n\n{}\n"
+    return {f"{base}Products/Wick.md": front.format(1, f"summary: {old} explains it.\n", "Wick", "An invented wick."),
+            f"{base}Products/Shade.md": front.format(2, "", "Shade", f"{old} explains it.")}
+
+
+def quoting(base: str) -> dict[str, str]:
+    """A page whose state on the map is another page: the newest live one that it is linked to."""
+    return {f"{base}Systems/Winch.md": "---\ntype: system\nstatus: active\nupdated: 2026-09-13\n---\n\n# Winch\n\n"
+                                       "An invented winch.\n\n## Relations\n\n- relates_to [[Lamp 8]]\n"}
+
+
 def planned(root: Path, base: str) -> None:
     """A plan with an item, which is an anchor without a page of its own."""
     path = f"{base}Planning/Pier/_collection.md"
@@ -200,7 +215,7 @@ def test_every_part_of_a_drawn_map_is_python_s(engine, tmp_path, monkeypatch, em
     async def scenario(both: Both) -> None:
         root = both.root
         await both.write({**vault.schema(), **vault.add(int(os.environ.get("EVERMATTER_HUNT_PAGES", 90)))})
-        await both.write(products(40, vault.base))
+        await both.write({**products(40, vault.base), **referring(vault.base)})
         await asyncio.to_thread(hunting.collected, root, vault, hunting.Tally())
         await asyncio.to_thread(planned, root, vault.base)
         await asyncio.to_thread(indexed, root)
@@ -212,6 +227,8 @@ def test_every_part_of_a_drawn_map_is_python_s(engine, tmp_path, monkeypatch, em
         await both.python({"page": MAP})
         assert [part.reply["stale"] for part in await both.parts()][:1] == [True], "a service calls its map stale"
         found = await both.parts()
+        texts = {item["title"]: item["description"] for part in found for item in part.reply["items"]}
+        assert all(texts[title].startswith("evermatter://memory/") for title in ("Wick", "Shade")), texts
         assert found[0].reply["stale"] is False and len(found) > 1 and len({part.reply["generation"] for part in found}) == 1
         for part in found:
             assert {record["path"] for record in part.records} == await asyncio.to_thread(speaks_of, root, part.reply)
@@ -289,9 +306,52 @@ def test_a_token_that_is_not_good_here_and_a_read_that_is_not_ported_go_back(eng
             change(changed)
             assert (await asyncio.to_thread(lambda one=changed: both.engine.request("read", {"page": MAP}, **one))).reason == reason
 
+        # An index that holds no anchor says nothing of the vault. A new table makes a reader take it for another file.
+        index = Path(frame["store"]["root"]) / frame["state"]["view"]["files"]["activation"]
+        with closing(sqlite3.connect(index)) as emptied, emptied:
+            emptied.executescript("DELETE FROM anchors; CREATE TABLE invented (x)")
+        assert (await both.ours({"page": MAP})).reason == "index_missing"
+
         # A folder that the owner hides from every reader is on no map.
         (root / "Knowledge Base/_access.yaml").write_text("excluded:\n  - Products/\n", encoding="utf-8")
         assert (await both.ours({"page": MAP})).reason == "governance"
+
+    with vault_of(tmp_path, monkeypatch, empty_url, True) as root:
+        run(root, engine, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_part_after_a_write_is_of_the_map_as_it_is_now(engine, tmp_path, monkeypatch, empty_url):  # noqa: F811
+    """Catches a map that the engine kept from its last read and serves although a state, a row, the plan or a page
+    changed since."""
+
+    async def scenario(both: Both) -> None:
+        root, base = both.root, "Knowledge Base/"
+        lamps = products(45, base)
+        await both.write({**lamps, **quoting(base)})
+        await asyncio.to_thread(planned, root, base)
+        await asyncio.to_thread(indexed, root)
+        await both.python({"page": MAP})
+        generations = []
+
+        async def read() -> str:
+            parts = await both.parts()
+            assert len(parts) > 1 and len({part.reply["generation"] for part in parts}) == 1
+            # The same map once more, now that it is kept.
+            assert [part.reply["items"] for part in await both.parts()] == [part.reply["items"] for part in parts]
+            generations.append(parts[0].reply["generation"])
+            return json.dumps([part.reply["items"] for part in parts])
+
+        assert "latest active note: Lamp 8" in await read()
+        # Only the page that a state quotes has another title now.
+        at = f"{base}Products/Lamp 8.md"
+        await both.write({at: lamps[at].replace("# Lamp 8", "# Lantern 8")})
+        await asyncio.to_thread(indexed, root)
+        assert "latest active note: Lantern 8" in await read()
+        await both.write({at: lamps[at].replace("status: active", "status: archived")})
+        await asyncio.to_thread(indexed, root)
+        assert "latest active note" not in await read()
+        assert len(set(generations)) == 3
 
     with vault_of(tmp_path, monkeypatch, empty_url, True) as root:
         run(root, engine, monkeypatch, scenario)

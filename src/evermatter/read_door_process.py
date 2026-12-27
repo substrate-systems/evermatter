@@ -476,13 +476,13 @@ class Gate:
 
     @staticmethod
     def _moment(command: str) -> tuple[Any, ...]:
-        """What decides a reply to this command now. A recall is also answered from the index and the catalogue, which
-        follow a save later."""
+        """What decides a reply to this command now. A recall and the map are also answered from the index and the
+        catalogue, which follow a save later."""
         from . import read_door_recall, read_door_shadow, vault
 
         root = vault.resolve_vault()
-        recall = read_door.command_of(command) == read_door.RECALL
-        return (*read_door_shadow.moment(root), *(read_door_recall.rows(root) if recall else ()))
+        indexed = command == read_door.MAP or read_door.command_of(command) == read_door.RECALL
+        return (*read_door_shadow.moment(root), *(read_door_recall.rows(root) if indexed else ()))
 
     @staticmethod
     def _hold(sample: bytes, attempt: read_door.Attempt, reply: list[dict[str, Any]], before: tuple[Any, ...]) -> bytes:
@@ -719,7 +719,7 @@ class Gate:
                  rest: bool = False) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
-        from . import reply_judge
+        from . import read_door_map, reply_judge, vault
         from .read_door_shadow import Answer, Compared, compare, handed_back
 
         if worker is None or not worker.whole:
@@ -741,15 +741,17 @@ class Gate:
         ours = [read_door.mark({name: value for name, value in intent.items() if name not in ("request_id", "client")})
                 for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"]
         marks = None if left is None else (left, ours)
+        view = attempt.command == read_door.MAP
         try:
             if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
+                return handed_back(worker.body, left, attempt.kept_back, rest=rest, view=view), marks
             # All three processes share a monotonic clock. For a held reply use its original duration.
             epoch = time.time() - time.monotonic()
             end, start = epoch + worker.ended, epoch + attempt.started
             return compare(worker.body, Gate._body(reply), marks, attempt.kept_back,
                            observed=((end - worker.ms / 1000, end), (start, start + took / 1000)),
-                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
+                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest, view=view,
+                           signed=read_door_map.signature(vault.resolve_vault()) if view else None,
                            lets_go=attempt.lets_go), marks
         except ValueError:
             return Compared("unreadable"), marks

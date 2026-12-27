@@ -43,6 +43,7 @@ pub struct Anchor {
     pub row_ref: String,
 }
 
+#[derive(Default)]
 pub struct Anchors {
     pub token: Token,
     /// In `anchor_id` order.

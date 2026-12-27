@@ -55,6 +55,7 @@ from evermatter.read_door_shadow import (
     asks_again,
     compare,
     forbidding,
+    handed_back,
     moved,
     settled,
 )
@@ -154,6 +155,45 @@ def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdi
     found = compare(worker, door)
     assert found.verdict == verdict
     assert set(found.classes) == set(classes)
+
+
+LAMP = {"ref": "evermatter://memory/a", "kind": "anchor", "title": "Lamp", "path": "Knowledge Base/Lamp.md",
+        "state": {"statement": "It burns.", "path": "Knowledge Base/Oil.md"}}
+WHOLE_MAP = {"ref": "evermatter://map", "state": "ready", "generation": "1f", "stale": True, "items": [LAMP], "continuation": None}
+STATELESS = {**WHOLE_MAP, "generation": "2f", "items": [{key: LAMP[key] for key in LAMP if key != "state"}], "state_available": False}
+
+
+@pytest.mark.parametrize("worker", [
+    {**WHOLE_MAP, "state": "index_warming", "items": [], "generation": None},
+    {**WHOLE_MAP, "state": "unavailable", "items": [], "generation": None}, STATELESS,
+], ids=["still warming", "unavailable", "without its states"])
+def test_a_worker_without_a_whole_map_is_no_measure_of_the_engines(worker):
+    """Catches a switch that is refused because the worker was the one with less to show."""
+    found = compare(mcp(worker), mcp(WHOLE_MAP), ([], []), view=True)
+    assert found.verdict == "worker_map_incomplete" and not forbidding(found.verdict, found.classes)
+    assert settled(found, moved=False, marked=True, again=True) == settled(found, moved=False, marked=True, again=False) == found
+    kept = {"withheld:x": "$.reply.items"}
+    assert handed_back(mcp(worker), [], kept, view=True) == Compared("worker_map_incomplete")
+    assert handed_back(mcp(WHOLE_MAP), [], kept, view=True).verdict == "only_the_door", "control: a whole map beside it"
+    assert compare(mcp(worker), mcp(WHOLE_MAP), ([], [])).verdict == "differs", "control: any other read is judged"
+
+
+@pytest.mark.parametrize("engine", [
+    {**WHOLE_MAP, "items": []}, {**WHOLE_MAP, "state": "index_warming", "items": []}, STATELESS,
+    {**WHOLE_MAP, "items": [{**LAMP, "path": "Knowledge Base/Hidden.md"}]}, {**WHOLE_MAP, "generation": "3f"},
+], ids=["no item", "still warming", "without its states", "another page", "another generation"])
+def test_a_wrong_map_of_the_engine_beside_a_whole_one_counts_at_once(engine):
+    found = compare(mcp(WHOLE_MAP), mcp(engine), ([], []), view=True)
+    assert found.verdict == "differs"
+    assert settled(found, moved=False, marked=True, again=False).verdict == "differs"
+
+
+def test_an_engines_map_with_a_page_that_the_worker_withheld_counts_beside_a_map_without_states():
+    """Catches a hidden page that passes because the worker's map said that it had no states."""
+    hidden = {**LAMP, "ref": "evermatter://memory/h", "path": "Knowledge Base/Hidden.md"}
+    took_out = [read_door.mark({"kind": read_door.WITHHELD, "path": hidden["path"]})]
+    found = compare(mcp(STATELESS), mcp({**WHOLE_MAP, "items": [LAMP, hidden]}), (took_out, []), view=True)
+    assert found.verdict == "differs" and "governance" in found.classes
 
 
 def told(failed: int, *titles: str, reason: str = "The date is missing.", full: bool = False, old: int = 0) -> str:

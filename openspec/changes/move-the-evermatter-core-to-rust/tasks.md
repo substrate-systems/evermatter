@@ -44,6 +44,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_on.py` has two releases with one store: a command that comes back after enough equal replies, one with a wrong reply in the shadow, the owner's decision in both directions with a third release after it, and the way back to the release that was wrong.
 - [x] 3.17 Answer a read of the vault map (`evermatter://map`) and its next parts in the engine, with tokens that both processes take.
   - Proof: `native/test_recall_map_parity.py` compares every part over invented vaults and hands each side's token to the other. `native/test_read_door_map.py` gets the worker's own map and receipts from the real service, and `tests/test_read_door_map.py` has the maps that the door asks no engine for.
+- [x] 3.18 Give the vault map a name, a switch, counts and a withdrawal of its own in the door (`read_memory_map`), and count a read beside an incomplete map of the worker as not compared.
+  - Proof: `tests/test_read_door_map.py` has the switch and the routes, `tests/test_read_door_shadow.py` the maps that are no measure, `tests/test_reply_volatile.py` the signatures of the tokens, and `native/test_read_door_map.py` the switch in the real service.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
 - [x] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
   - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_install.py`. Release 0.259.0 has its wheels on PyPI.

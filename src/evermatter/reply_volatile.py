@@ -10,12 +10,15 @@ diff or a case ordering to fix, not noise.
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 Path = tuple[str, ...]
 Window = tuple[float, float]  # the start and end of this answer, in Unix seconds
+Signed = Callable[[str], str]  # the signature that Python puts over the body of a next-page token
 
 COLLAPSED = "[]"
 
@@ -171,20 +174,34 @@ def align_warnings(left: Any, right: Any, windows: tuple[Window | None, Window |
         right["disk_warning"] = left["disk_warning"]
 
 
-def _place(token: Any, window: Window | None) -> Any:
-    """The place that a view's next-page token holds, without the time that it was made at and the signature over it
-    (`context_views._mint`). A token of another form, or one that was not made in this window, keeps all its bytes."""
+def align_places(left: Any, right: Any, windows: tuple[Window | None, Window | None], signed: Signed | None) -> None:
+    """Align the next-page tokens of two parts of a view on the comparison copies, when they hold one place and only the
+    clock moved between them: each was made while its own reply was, and Python's own key made both signatures.
+
+    Two tokens of the same second hold the same bytes, so between those every difference counts."""
+    if signed is None or not all(isinstance(view, dict) and "generation" in view for view in (left, right)):
+        return
+    one, two = (_place(view.get("continuation"), window, signed)
+                for view, window in zip((left, right), windows, strict=True))
+    if one is not None and two is not None and one[0] != two[0] and one[1] == two[1]:
+        right["continuation"] = left["continuation"]
+
+
+def _place(token: Any, window: Window | None, signed: Signed) -> tuple[int, str] | None:
+    """When a token was made (`context_views._mint`), and the place that it holds as text. None for a token of another
+    form or with another signature, and for one that was not made in this window."""
     if window is None or not isinstance(token, str):
-        return token
+        return None
     try:
         body, _, mac = token.partition(".")
         place = json.loads(bytes.fromhex(body))
+        good = hmac.compare_digest(mac.encode("ascii"), signed(body).encode("ascii"))
     except ValueError:
-        return token
+        return None
     made = place.get("minted") if isinstance(place, dict) else None
-    if type(made) is not int or len(mac) != 64 or not int(window[0]) <= made <= int(window[1]):
-        return token
-    return {**place, "minted": None}
+    if not good or type(made) is not int or not int(window[0]) <= made <= int(window[1]):
+        return None
+    return made, json.dumps({**place, "minted": None}, sort_keys=True)
 
 
 def _strip(value: Any, path: Path, window: Window | None) -> Any:
@@ -208,8 +225,6 @@ def _strip(value: Any, path: Path, window: Window | None) -> Any:
                 if summary.count(phrase) == 1:
                     stripped["summary"] = summary.split(phrase)
         if path == ("reply",):
-            if "continuation" in value and "generation" in value:
-                stripped["continuation"] = _place(value["continuation"], window)
             if "rendered" in value:
                 text = value["rendered"]
                 stripped["rendered"] = _rendered(text, window) if isinstance(text, str) else {"literal": text}

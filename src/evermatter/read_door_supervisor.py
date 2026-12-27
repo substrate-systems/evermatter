@@ -98,7 +98,7 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
     def _answered(self, found: dict[str, Any]) -> None:
         self.reason = found.get("waiting")
         routes, shadowed = (read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed"))
-        if routes is not None and (routes.tools or routes.paths) and not found.get("keeps_samples"):
+        if routes and not found.get("keeps_samples"):
             # A door of an earlier release, after the worker went back to one: nothing would compare what it serves.
             routes, self.reason = None, "door_keeps_no_samples"
         self._advertise(routes, shadowed, found.get("release"))

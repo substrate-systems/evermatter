@@ -1,6 +1,8 @@
 """What the comparison of two replies does not count: the clock fields of a coverage, while they follow from a time that
 it does count."""
 
+import hashlib
+import hmac
 import json
 from datetime import datetime
 
@@ -135,18 +137,41 @@ def test_a_disk_warning_keeps_its_cause_and_only_the_time_that_could_have_passed
     assert before == warning(2, 40) and after == warning(3, 41)
 
 
-def _map(minted, *, mac="a" * 64, when=1000, **place):
+def signed(body, key=b"an invented key"):
+    return hmac.new(key, body.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def _map(minted, *, mac=signed, when=1000, **place):
     """A part of the vault map whose next token was made at `minted`, as a read at `when` saw it."""
     held = {"generation": "1f", "offset": 40, "v": 1, **place, "minted": minted}
-    token = f"{json.dumps(held, sort_keys=True, separators=(',', ':')).encode().hex()}.{mac}"
+    body = json.dumps(held, sort_keys=True, separators=(",", ":")).encode().hex()
+    token = f"{body}.{mac(body) if callable(mac) else mac}"
     return {"reply": {"generation": "1f", "items": [], "continuation": token}, "intents": {}, "observed": (when, when + 1.5)}
 
 
 def test_a_place_on_the_map_is_the_same_whenever_its_token_was_made():
     """Catches a map that differs from itself because two processes made its next token at two moments, and a token that
     nobody compares any more."""
+    ours, later = _map(1000), _map(1002, when=1001)
+    assert not reply_judge.classify(ours, later, signed=signed) and not reply_judge.classify(later, ours, signed=signed)
+    assert not reply_judge.classify(ours, _map(1000), signed=signed), "one second gives one token"
+    for wrong in (_map(1002, when=1001, offset=41), _map(1002, when=1001, generation="2f"), _map(990, when=1001),
+                  _map(1002, mac="b", when=1001), _map("1002", when=1001)):
+        assert reply_judge.classify(ours, wrong, signed=signed) and reply_judge.classify(wrong, ours, signed=signed)
+
+
+@pytest.mark.parametrize("wrong", [
+    _map(1000, mac="b" * 64), _map(1002, mac="b" * 64, when=1001), _map(1002, mac="z" * 64, when=1001),
+    _map(1002, mac="\u00e9" * 64, when=1001), _map(1002, mac=lambda body: signed(body).upper(), when=1001),
+    _map(1002, mac=lambda body: signed(body, b"another key"), when=1001),
+], ids=["of the same second", "of another second", "no hex text", "no ascii text", "in capitals", "with another key"])
+def test_a_token_with_a_wrong_signature_is_a_difference(wrong):
+    """Catches an engine that signs with another key or signs nothing: the worker would refuse each of its tokens."""
     ours = _map(1000)
-    assert not reply_judge.classify(ours, _map(1002, mac="b" * 64, when=1001))
-    for wrong in (_map(1002, mac="b" * 64, when=1001, offset=41), _map(1002, mac="b" * 64, when=1001, generation="2f"),
-                  _map(990, mac="b" * 64, when=1001), _map(1002, mac="b", when=1001), _map("1002", mac="b" * 64, when=1001)):
-        assert reply_judge.classify(ours, wrong) and reply_judge.classify(wrong, ours)
+    assert reply_judge.classify(ours, wrong, signed=signed) and reply_judge.classify(wrong, ours, signed=signed)
+
+
+def test_two_tokens_of_two_seconds_differ_where_no_key_can_judge_them():
+    """Catches a signature that passes unread because the worker's key could not be read."""
+    assert reply_judge.classify(_map(1000), _map(1002, when=1001))
+    assert not reply_judge.classify(_map(1000), _map(1000))

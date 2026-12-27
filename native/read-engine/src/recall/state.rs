@@ -15,7 +15,7 @@ use super::map::{length, State};
 use super::text::unlinked;
 
 /// `read_engine_recall_state._states`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     /// The anchor kinds whose state is a page that they name.

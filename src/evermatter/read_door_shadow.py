@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, call_ledger, read_door, reply_judge, sidecar_store, state_paths
-from .reply_volatile import Window
+from .reply_volatile import Signed, Window
 from .write_intake_notice import NOTICE_KEY
 
 log = logging.getLogger(__name__)
@@ -108,6 +108,9 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
 SUMMARY_UNKNOWN = "summary_unknown"
 #: Why a search or a recall was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
 WORKER_CUT = "worker_cut"
+#: Why a read of the vault map was not compared: the worker's own was still built, could not be read, or said that it had
+#: no states. Such a map is no measure of a whole one.
+MAP_INCOMPLETE = "worker_map_incomplete"
 #: What such a search finds more or less of. What both replies say of a hit that both hold is compared all the same
 #: (``_said_of_hits``).
 _FOUND = ("hits", "referents", "pack")  # nosemgrep: ep-word-set -- the search reply's own closed field names
@@ -532,11 +535,11 @@ def _beyond(its: Any, carried: Any, left: list[str] | None) -> list[str]:
 
 
 def _differences(mine: Any, its: Any, left: list[str] | None = None, kept: list[str] | None = None, *,
-                 observed: tuple[Window, Window] | None = None) -> list[str]:
+                 observed: tuple[Window, Window] | None = None, signed: Signed | None = None) -> list[str]:
     """The classes of two parts of a reply, and of what the two reads leave to record. ``_beyond`` judges the pages."""
     return [diff.cls for diff in reply_judge.classify(
         {"reply": mine, "intents": {"marks": left or []}}, {"reply": its, "intents": {"marks": kept or []}}, reply_judge.name,
-        observed=observed)
+        observed=observed, signed=signed)
         if diff.cls != reply_judge.GOVERNANCE]
 
 
@@ -589,11 +592,22 @@ def _withheld_there(beyond: list[str], shown: Any, carried: Any, known: list[str
                for line in {line for _, line in read_door._lines(shown, reply_judge.name)} - own if line.strip())  # noqa: SLF001
 
 
-def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str], *, rest: bool = False) -> Compared | None:
+def _incomplete(view: Any) -> bool:
+    """Whether a reply says of itself that it is no whole map (`context_views.read_view`)."""
+    return isinstance(view, dict) and "items" in view and (
+        view.get("state") != "ready" or view.get("state_available") is False)
+
+
+def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str], *, rest: bool = False,
+                view: bool = False) -> Compared | None:
     """The verdict on a read that the door handed back because its release kept something back: None when the worker
-    kept the same back."""
-    alone = _alone(kept_back, left)
-    return _unavailable(Answer.read(worker, rest=rest)) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone))) if alone else None
+    kept the same back. A worker without a whole map (``view``) had nothing there to keep back."""
+    if not (alone := _alone(kept_back, left)):
+        return None
+    ours = Answer.read(worker, rest=rest)
+    if view and _incomplete(ours.result):
+        return Compared(MAP_INCOMPLETE)
+    return _unavailable(ours) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone)))
 
 
 def notices(mine: Any, its: Any) -> str | None:
@@ -644,9 +658,11 @@ def told_of_saves(worker: bytes, door: bytes | None, *, rest: bool = False) -> s
 
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
-            kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False,
-            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None) -> Compared:
-    """The judge's verdict on two replies to one request, a ``recall`` or a read, over MCP or over ``rest``.
+            kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False, view: bool = False,
+            lets_go: Callable[[str], bool] | None = None, observed: tuple[Window, Window] | None = None,
+            signed: Signed | None = None) -> Compared:
+    """The judge's verdict on two replies to one request, a ``recall``, the vault map (``view``) or another read, over MCP
+    or over ``rest``. ``signed`` makes the signature of the map's next-page token with the worker's own key.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
     door's filter took out of the engine's reply. It counts although it never left (``_alone``). What a notice, unknown
@@ -660,6 +676,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     A recall that the worker cut short is no measure of a longer one (``WORKER_CUT``), and an equal one is the same. The
     same pages count there too, and so does whatever the worker's own release took out of its reply. So does every
     difference when the engine says the same gap of itself: then it is no matter of the worker's one call.
+
+    A map that the worker calls incomplete is no measure of a whole one either (``MAP_INCOMPLETE``). Only what the worker's
+    own release took out of it counts there. Beside a complete map of the worker every difference counts at once.
     """
     ours, theirs = (Answer.read(reply, rest=rest) for reply in (worker, door))
     events_differ = json.dumps(ours.events) != json.dumps(theirs.events)
@@ -734,7 +753,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
                      # nosemgrep: ep-lexical-intent -- a key of the machine's own reply, not a word in a text
                      else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
-    found = _differences(mine, its, left, kept, observed=observed)
+    found = _differences(mine, its, left, kept, observed=observed, signed=signed)
     if not recall and not short and _reordered(mine, its):
         found.append("$.reply:order")
     if both and recall and found:
@@ -758,8 +777,11 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     if events_differ:
         found.append("$.events:order")
         beyond.extend(extra_pages)
-    leaked = cut and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
+    partial = view and _incomplete(ours.result) and theirs.refused is None and not _incomplete(theirs.result)
+    leaked = (cut or partial) and _withheld_there(beyond, theirs.result, ours.result, known or [], kept_back or {})
     harmless = not alone and not leaked and all(map(lets_go or (lambda _name: False), beyond))
+    if partial and not leaked and (found or beyond or alone):
+        return Compared(MAP_INCOMPLETE, tuple(dict.fromkeys([*found, *excused])), notice)
     if behind and recall and (found or beyond) and harmless:
         return Compared(WORKER_BEHIND, tuple(dict.fromkeys([*found, *excused, *apart])), notice)
     if cut and (found or beyond) and harmless:

@@ -29,12 +29,17 @@ from typing import Any
 
 #: The commands a door can serve, each with its own switch (``switch``).
 COMMANDS = (  # nosemgrep: ep-word-set -- the commands this protocol ports
-    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest")
+    "read_memory", "record_memory", "ask_memory", "activate_context", "activate_context_rest", "read_memory_map")
 #: The command that a recall is. It needs what the worker sends ahead of it (``read_door_state``).
 RECALL = "activate_context"
 #: The door's own name for a recall over REST, as the hook of a coding agent asks for one. Its switch, its counts, its
 #: rest and its withdrawal are its own. The command stays ``RECALL``, also in every row and receipt (``command_of``).
 RECALL_REST = "activate_context_rest"
+#: The command that a page read is.
+READ = "read_memory"
+#: The door's own name for a read of the vault map (``asks_the_map``). It takes as long as a recall and fails for reasons
+#: of its own, so its switch, its counts, its rest and its withdrawal are its own too. The command stays ``READ``.
+MAP = "read_memory_map"
 #: The pass of a hook's fetch that asks for its person's saved level alone. Python answers it before it reads anything.
 LEVEL_ALONE = "level_alone"
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
@@ -84,8 +89,8 @@ BUDGET_MS = 1000
 COPY_MS = 5000
 #: The commands with a budget of their own for a caller. A late engine costs its limit and the worker's time, so a search
 #: and a recall get a limit well past the engine's own slow tail. The hook's recall gets the little that its caller can
-#: wait for.
-BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300}
+#: wait for. The map reads every state that it shows, and gets what a recall gets.
+BUDGETS_MS = {"ask_memory": 2000, RECALL: 2000, RECALL_REST: 300, MAP: 2000}
 SILENCE_MS = 200
 #: The names with a shorter one. The hook of a coding agent waits 800 ms in all for its context
 #: (``SESSION_CONTEXT_BUDGET_SECONDS``), so a door that passes its recall leaves the worker half of that,
@@ -130,12 +135,22 @@ def switch(command: str) -> str:
 
 def command_of(name: str | None) -> str | None:
     """The command that runs for one of ``COMMANDS``."""
-    return RECALL if name == RECALL_REST else name
+    return {RECALL_REST: RECALL, MAP: READ}.get(name, name)
 
 
-def name_of(command: str, *, rest: bool) -> str:
-    """The door's name for a command that is asked for over MCP, or over ``rest``."""
+def name_of(command: str, *, rest: bool, page: Any = None) -> str:
+    """The door's name for a command that is asked for over MCP, or over ``rest``. ``page`` is what a page read names."""
+    if command == READ and asks_the_map(page):
+        return MAP
     return RECALL_REST if rest and command == RECALL else command
+
+
+def asks_the_map(page: Any) -> bool:
+    """Whether a page read names the vault map itself, in either spelling of a reference. The parts of the map by topic and
+    the profiles are pages like any other here. The ingress and the door both ask this, so they agree on the name."""
+    from .context_refs import parse_ref
+
+    return parse_ref(page) == "map"
 
 
 def asks_level_alone(command: str | None, headers: Iterable[tuple[bytes, bytes]], body: bytes) -> bool:
@@ -170,36 +185,59 @@ def silence_ms(command: str | None) -> int:
 
 @dataclass(frozen=True)
 class Routes:
-    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths."""
+    """The requests a ready door asks for, each with its command: MCP tools by their public name, and REST paths.
+
+    ``maps`` holds the tools and the paths whose reads of the vault map it asks for. Such a read goes by ``maps`` alone, so
+    a door that asks for pages alone gets no map. A door or a launcher of an earlier release knows no ``maps``."""
 
     tools: Mapping[str, str] = field(default_factory=dict)
     paths: Mapping[str, str] = field(default_factory=dict)
+    maps: Mapping[str, str] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        """Whether it asks for any request."""
+        return bool(self.tools or self.paths or self.maps)
 
     def may_take(self, scope: dict[str, Any]) -> bool:
         """Whether the body is worth reading: decided on the method and the path alone."""
         path = scope.get("path")
-        return scope.get("method") == "POST" and (path in self.paths or path == "/mcp" and bool(self.tools))
+        return scope.get("method") == "POST" and (
+            path in self.paths or path in self.maps or path == "/mcp" and bool(self.tools or self.maps))
 
     def command(self, scope: dict[str, Any], body: bytes) -> str | None:
         """The command that this request asks for, when the door wants it."""
         if not self.may_take(scope):
             return None
-        if scope["path"] in self.paths:
-            return self.paths[scope["path"]]
         try:
             call = json.loads(body)
         except (ValueError, RecursionError):
-            return None
+            call = None
+        if scope["path"] != "/mcp":
+            asked = scope["path"]
+            if self._names_the_map(self.paths.get(asked), call):
+                return self.maps.get(asked)
+            return self.paths.get(asked)
         params = call.get("params") if isinstance(call, dict) and call.get("method") == "tools/call" else None
         name = params.get("name") if isinstance(params, dict) else None
-        return self.tools.get(name) if isinstance(name, str) else None
+        if not isinstance(name, str):
+            return None
+        if self._names_the_map(self.tools.get(name), params.get("arguments")):
+            return self.maps.get(name)
+        return self.tools.get(name)
+
+    @staticmethod
+    def _names_the_map(command: str | None, arguments: Any) -> bool:
+        """Whether these arguments of a page read, or of a tool that only ``maps`` may name, ask for the map: ``page`` is the
+        public name of the argument, and ``path`` the command's own."""
+        return command in (None, READ) and isinstance(arguments, dict) and any(
+            asks_the_map(arguments.get(name)) for name in ("page", "path"))
 
     def as_json(self) -> dict[str, dict[str, str]]:
-        return {"tools": dict(self.tools), "paths": dict(self.paths)}
+        return {"tools": dict(self.tools), "paths": dict(self.paths), "maps": dict(self.maps)}
 
     @classmethod
     def from_json(cls, value: Any) -> Routes | None:
-        return cls(dict(value["tools"]), dict(value["paths"])) if value else None
+        return cls(dict(value["tools"]), dict(value["paths"]), dict(value.get("maps") or {})) if value else None
 
 
 @dataclass

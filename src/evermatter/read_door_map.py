@@ -10,19 +10,20 @@ The terminal filter takes no item of a view from the reply. It serves those that
 
 from __future__ import annotations
 
+import functools
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from . import read_engine_client
+from . import read_door, read_engine_client
 from .read_door_serve import Pass
 
 
 def asked(command: str, arguments: dict[str, Any]) -> bool:
     """Whether this is a read of the map. The parts of the map by topic and the profiles are the worker's."""
-    from . import context_views
-
-    target = context_views.parse_view_ref(str(arguments.get("path") or "")) if command == "read_memory" else None
-    return target is not None and target.kind == context_views.VIEW_MAP
+    return read_door.name_of(command, rest=False, page=arguments.get("path")) == read_door.MAP
 
 
 def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
@@ -39,11 +40,31 @@ def frame_state(root: Path) -> tuple[dict[str, Any], list[str]]:
     return view, [*view["files"].values()]
 
 
+def signature(root: Path) -> Callable[[str], str] | None:
+    """What signs a next-page token of this vault, with the key that the worker keeps for it, or None when it cannot be
+    read. The key itself stays in here. The door makes none: a vault without one has no token yet."""
+    from . import context_catalogue, context_views
+
+    try:
+        with closing(sqlite3.connect(f"{context_catalogue.sidecar_path(root).resolve().as_uri()}?mode=ro", uri=True)) as held:
+            row = held.execute("SELECT value FROM catalogue_meta WHERE key = 'continuation_secret'").fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None or not row[0]:
+        return None
+    return functools.partial(context_views._sign, str(row[0]).encode("ascii"))  # noqa: SLF001 - as the worker signs
+
+
 def compiled(root: Path, answer: read_engine_client.EngineReply) -> None:
     """Keep the items of this reply for the filter. Passes a reply that names a page without a record of it: nothing here
-    could decide its release."""
+    could decide its release. The same holds for an item without a page of its own, unless it is of a kind that has none:
+    a topic, or a project that only the registry knows."""
     from . import context_views
+    from .working_set_index import PROJECT_ANCHOR_KIND
 
+    if any(not item.get("path") and item.get("kind") != context_views.KIND_TOPIC
+           and item.get("anchor_kind") != PROJECT_ANCHOR_KIND for item in answer.reply["items"]):
+        raise Pass("unrecorded")
     named = {place["path"] for item in answer.reply["items"] for place in (item, item.get("state") or {}) if place.get("path")}
     if not named.issubset(record["path"] for record in answer.records):
         raise Pass("unrecorded")

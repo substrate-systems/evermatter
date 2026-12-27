@@ -55,7 +55,7 @@ impl Part for Index {
 }
 
 /// How the worker spells the map: `read_engine_recall_state._map`.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spelling {
     #[serde(rename = "ref")]

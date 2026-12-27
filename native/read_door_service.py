@@ -116,7 +116,7 @@ def result_of(response: httpx.Response) -> dict[str, Any]:
 
 def _any_route(advertised: dict[str, Any]) -> bool:
     """Whether a door asks for any request. Raises ``TypeError`` while there is none, which ``Service.until`` waits out."""
-    return bool(advertised["tools"] or advertised["paths"])
+    return bool(advertised["tools"] or advertised["paths"] or advertised.get("maps"))
 
 
 class Service:
