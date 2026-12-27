@@ -200,31 +200,51 @@ def portable_ownership_key(managed: Managed | None = None) -> list:
 # (``reserved_paths._classify_logical_text``): the profiles and the registry are replaced as whole
 # objects, never mutated in place, so an object's identity names its value.
 @functools.lru_cache(maxsize=_OWNERSHIP_MEMO_MAX)
-def _classified(rel: str, _managed: Managed, _kb: str, _profiles_id: int, _registry_id: int) -> Ownership:
-    return classify_by_rule(rel, _managed)
+def _classified(rel: str, binding: _Binding) -> Ownership:
+    return classify_by_rule(rel, binding.managed)
+
+
+class _Binding:
+    """One value of ``_ownership_key``, made once: a memo entry then hashes this object, not the whole key per path."""
+
+    __slots__ = ("managed",)
+
+    def __init__(self, managed: Managed) -> None:
+        self.managed = managed
+
+
+# A process classifies under the few layouts that it is bound to at a time. One that fell out is made again,
+# and its paths are classified again.
+@functools.lru_cache(maxsize=64)
+def _binding_of(managed: Managed, _kb: str, _profiles_id: int, _registry_id: int) -> _Binding:
+    return _Binding(managed)
+
+
+def _binding(managed: Managed | None) -> _Binding:
+    return _binding_of(*_ownership_key(managed))
 
 
 def classify(rel: str, managed: Managed | None = None) -> Ownership:
     """``classify_by_rule``, remembered for the process: a path costs the rule once."""
-    return _classified(rel, *_ownership_key(managed))
+    return _classified(rel, _binding(managed))
 
 
 def page_classifier(managed: Managed | None = None) -> Callable[[str], bool]:
     """Bind the ownership configuration for one synchronous page scan."""
-    key = _ownership_key(managed)
-    return lambda rel: _classified(rel, *key) is Ownership.PAGE
+    binding = _binding(managed)
+    return lambda rel: _classified(rel, binding) is Ownership.PAGE
 
 
 def classify_many(rels: Iterable[str], managed: Managed | None = None) -> dict[str, Ownership]:
     """``classify`` for each distinct path of ``rels``, by the same rule: a path costs one classification."""
-    key = _ownership_key(managed)
-    return {rel: _classified(rel, *key) for rel in dict.fromkeys(rels)}
+    binding = _binding(managed)
+    return {rel: _classified(rel, binding) for rel in dict.fromkeys(rels)}
 
 
 def relation_source(rel: str, managed: Managed | None = None) -> str | None:
     """Which managed Markdown page owns this reserved artifact, if any."""
-    key = _ownership_key(managed)
-    return _relation_source(rel, lambda source: _classified(source, *key))
+    binding = _binding(managed)
+    return _relation_source(rel, lambda source: _classified(source, binding))
 
 
 def _relation_source(rel: str, classified: Callable[[str], Ownership]) -> str | None:
@@ -281,7 +301,7 @@ def iter_owned(
     report = on_skip or (lambda _skipped: None)
     chosen = _of(managed)
     # The walk classifies every entry by one reading of the layout, the folder name, the profiles and the registry.
-    key = _ownership_key(chosen)
+    binding = _binding(chosen)
     in_root = chosen.layout is Layout.ROOT
     top = managed_root(Path(vault_root), layout=chosen.layout)
     before = None
@@ -296,7 +316,7 @@ def iter_owned(
         report,
         include_relations,
         chosen,
-        lambda rel: _classified(rel, *key),
+        lambda rel: _classified(rel, binding),
         on_listing,
         before,
         anchor=True,

@@ -51,7 +51,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from . import call_spans, foreground_activity, foreground_priority, freshness
+from . import call_spans, dreamer_delta, foreground_activity, foreground_priority, freshness
 
 if TYPE_CHECKING:
     from .audit import AuditFinding
@@ -119,8 +119,8 @@ class _Pass:
     day: dt.date
     as_of: str
     started: float
-    #: Each finding page's key in the live freshness map and its signature when the pass started.
-    pages: dict[str, tuple[str, Any]]
+    #: Each finding page's live signature (`dreamer_delta`) when the pass started.
+    pages: dict[str, str]
     #: `(category, path)` of each due finding that the due-state projection held after the pass.
     projected: frozenset[tuple[str, str]]
 
@@ -317,7 +317,7 @@ def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
     part = key[1]
     started = time.monotonic()
     now = dt.datetime.now(dt.UTC)
-    live = freshness.live_entries(vault_root, _SCOPE) or {}
+    live = dreamer_delta.all_signatures(vault_root) or {}
     fields: dict[str, Any] = {"part": part}
     # The span's time counts the waits for requests; `waited_ms` lets a later comparison take them apart.
     with call_spans.span("review_pass.compute", fields), foreground_priority.recording_waits(fields):
@@ -336,13 +336,12 @@ def _compute(vault_root: Path, key: tuple, generation: int) -> _Pass:
 
             scan = activation.scan(vault_root)
             findings, coverage = scan.findings, scan.coverage
-    root = Path(vault_root)
-    pages: dict[str, tuple[str, Any]] = {}
-    for finding in findings:
-        for rel in (finding.path, *(finding.paths or ())):
-            spelled = str(root / rel)
-            if rel not in pages and spelled in live:
-                pages[rel] = (spelled, live[spelled])
+    pages = {
+        rel: live[rel]
+        for finding in findings
+        for rel in (finding.path, *(finding.paths or ()))
+        if rel in live
+    }
     return _Pass(
         findings=tuple(findings),
         coverage=coverage,
@@ -404,7 +403,7 @@ def _still_true(
 ) -> tuple[list[AuditFinding], set[str]]:
     """The findings a stale pass may still answer with, and the pages that changed since it.
 
-    A page the pass saw and the live map no longer holds was moved or deleted. A due finding that
+    A page the pass saw and the vault no longer holds was moved or deleted. A due finding that
     the projection held after the pass and holds no longer was resolved by a write; a due finding
     the projection did not hold then is kept, because the projection lags edits made outside the
     service. A projection that cannot be read resolves nothing.
@@ -414,13 +413,12 @@ def _still_true(
     rels = sorted({
         rel for f in findings for rel in (f.path, *(f.paths or ())) if rel in held.pages
     })
-    live = freshness.live_signatures(vault_root, _SCOPE, [held.pages[rel][0] for rel in rels])
-    if live is None:
+    now = dreamer_delta.page_states(vault_root, rels)
+    if now is None:
         # The change map stopped being live, so nothing here can judge a page.
         return findings, set()
-    now = dict(zip(rels, live, strict=True))
-    gone = {rel for rel in rels if now[rel] is None}
-    changed = {rel for rel in rels if now[rel] is not None and now[rel] != held.pages[rel][1]}
+    gone = {rel for rel in rels if rel not in now}
+    changed = {rel for rel in rels if rel in now and now[rel].sig != held.pages[rel]}
     watched = {(f.category, f.path) for f in findings} & held.projected
     # One read of the projection for the listing. None: it cannot be read, so it resolves nothing.
     still = due_state.projected(vault_root, watched) if watched else None
