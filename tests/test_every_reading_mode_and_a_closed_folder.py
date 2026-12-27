@@ -8,7 +8,6 @@ fails until one of its questions gives another answer while the folders are open
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import re
@@ -43,7 +42,6 @@ from evermatter import (
     find_corpus,
     freshness,
     graph_sync,
-    layout,
     lexstore,
     media_jobs,
     schema,
@@ -314,20 +312,6 @@ def _modes() -> dict[str, tuple[str, dict[str, Any]]]:
     return modes
 
 
-#: The commands that a case of its own asks, so that the shards of a run share the work. The last case asks every other command.
-CASES = {
-    "registries": {"schema_memory"},
-    # A recall comes before the reviews, because it finds the topics that the review of the vocabulary lists.
-    "reviews": {"activate_context", "adoption_studio", "audit", "bootstrap", "connect_memory", "maintain_memory", "review_memory"},
-    "the rest": None,
-}
-
-
-def _in_case(case: str, command: str) -> bool:
-    named = CASES[case]
-    return command in named if named is not None else not any(command in names for names in CASES.values() if names)
-
-
 def _questions() -> Iterator[tuple[str, str, dict[str, Any]]]:
     modes = _modes()
     assert not (unknown := set(QUESTIONS) - set(modes)), f"no such reading mode: {sorted(unknown)}"
@@ -356,13 +340,11 @@ def _schema(command: str) -> dict[str, Any]:
     return {"source_schema": schema.load_source_schema(Path(__file__).parent / "fixtures")} if _COMMANDS[command].needs_schema else {}
 
 
-def _answers(vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], case: str, caller: str) -> dict[str, list[tuple[str, dict[str, Any], str, str]]]:
+def _answers(vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], caller: str) -> dict[str, list[tuple[str, dict[str, Any], str, str]]]:
     """The two answers to each question, by mode. `held` gives each vault's own value of a `<name>`."""
     principal = _principal(caller) if caller else owner_principal(surface="mcp")
     told: dict[str, list[tuple[str, dict[str, Any], str, str]]] = {}
     for mode, command, arguments in _questions():
-        if not _in_case(case, command):
-            continue
         present, absent = (json.dumps(_ask(vault, principal, command, _schema(command) | {
             name: own.get(value, value) if isinstance(value, str) else value for name, value in arguments.items()}), sort_keys=True)
             for vault, own in zip(vaults, held, strict=True))
@@ -378,10 +360,10 @@ def _held(vaults: tuple[Path, Path]) -> tuple[dict[str, str], dict[str, str]]:
     return tuple({"<run>": run, "<review>": review} for run in runs)
 
 
-def _faults(when: str, vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]], case: str) -> list[str]:
+def _faults(when: str, vaults: tuple[Path, Path], held: tuple[dict[str, str], dict[str, str]]) -> list[str]:
     faults = []
     for caller in ("", "external"):
-        for mode, answers in _answers(vaults, held, case, caller).items():
+        for mode, answers in _answers(vaults, held, caller).items():
             for _command, arguments, present, absent in answers:
                 if _plain(present) != _plain(absent) or SECRET in present.replace(json.dumps(arguments), "").replace(json.dumps(arguments, sort_keys=True), ""):
                     faults.append(f"{when}, {caller or 'owner'}: {mode} {arguments}\n  present: {_from_the_difference(_plain(present), _plain(absent))}"
@@ -433,9 +415,8 @@ def _set(vaults: tuple[Path, Path], rules: str, *, derived: bool) -> None:
 
 
 @pytest.mark.timeout(900)
-@pytest.mark.parametrize("case", CASES)
 def test_no_reading_mode_tells_a_closed_folder_from_none(
-    case: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,  # noqa: F811
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,  # noqa: F811
 ) -> None:
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
     monkeypatch.setattr(calls, "_reset", lambda: None)  # A running service keeps what it holds between two calls.
@@ -443,17 +424,15 @@ def test_no_reading_mode_tells_a_closed_folder_from_none(
     monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 30.0)  # A busy machine overruns the shipped limit.
     vaults = _twins(tmp_path, "readonly: []\n", _shut(vault_backend), _beside())
     _with_pictures(vaults)
-    # The layout of a vault stays as it is from here, so it is read once: each look at it opens the store, and a call takes many.
-    monkeypatch.setattr(layout, "managed_of", functools.cache(layout.managed_of))
     _set(vaults, "readonly: []\n", derived=True)
     held = _held(vaults)
-    open_answers = _answers(vaults, held, case, "")
+    open_answers = _answers(vaults, held, "")
     moved = {mode for mode, answers in open_answers.items() if any(_plain(one) != _plain(other) for *_, one, other in answers)}
     _set(vaults, RULES, derived=False)
-    faults = _faults("closed later", vaults, held, case)
+    faults = _faults("closed later", vaults, held)
     _set(vaults, RULES, derived=True)
-    faults += _faults("closed before the indexes were made", vaults, held, case)
+    faults += _faults("closed before the indexes were made", vaults, held)
     assert not faults, f"{len(faults)} answers\n" + "\n\n".join(faults)
-    unmoved = {mode for mode in {*UNMOVED, *(UNMOVED_IN_A_STORE if vault_backend == "store" else ())} if _in_case(case, mode.split()[0])}
+    unmoved = set(UNMOVED) | (set(UNMOVED_IN_A_STORE) if vault_backend == "store" else set())
     assert not (blind := set(open_answers) - moved - unmoved), f"ask what tells the open folder, or say why nothing does: {sorted(blind)}"
     assert not (gone := unmoved - set(open_answers)), f"no such reading mode: {sorted(gone)}"

@@ -63,6 +63,8 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
+from membench.starting_list import remove_starting_list
+
 from epistemic.corpora.context_activation import (
     EXPECTED_STATUSES,
     FixtureError,
@@ -1609,6 +1611,7 @@ def _build_corpus_in_process(root: Path) -> ConversationCorpusManifest:
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     # The v1 corpus pins product-written fixture input; live scaffold instructions can evolve.
     # Source: 93e9722882ca8c75f1c60745bd8f7a32d35d437c:src/exomem/_scaffold/_Governance/README.md
     # SHA-256: 6a3e49996135d42f481f616449bc41d9da1d5b4e94276704235e432a5b3215fd

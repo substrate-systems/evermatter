@@ -24,7 +24,12 @@ from pathlib import Path
 
 import pytest
 from granted_writer import grant_writer
-from record_fixtures import LEDGER_COLLECTION_PATH, copy_dataset_fixture, copy_x3_fixture
+from record_fixtures import (
+    LEDGER_COLLECTION_PATH,
+    copy_dataset_fixture,
+    copy_x3_fixture,
+    init_vault_without_lists,
+)
 from test_collection_store_legacy import _event, _rewrite
 from test_collection_store_legacy_import import _held
 from test_collection_store_preflight import ledger
@@ -62,7 +67,6 @@ from evermatter.collection_store import (
 )
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
-from evermatter.init import init_vault
 
 OPERATOR = "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN"
 MIGRATE = frozenset({capability.COLLECTIONS_MIGRATE_V1})
@@ -83,7 +87,7 @@ def _append_log(root, lines):
 
 def legacy_vault(root, *, relationships=False, work_item_name="Original.md"):
     """A file-mode vault as P1b.1 generates them: every shape the migration must carry."""
-    init_vault(root)
+    init_vault_without_lists(root)
     ledger(root)  # Records items, filename recipe, real writer history: an `ok` chain
     copy_x3_fixture(root)  # Records log layout
     copy_dataset_fixture(root)  # stays in files
@@ -1733,7 +1737,7 @@ def test_a_summary_create_without_lease_coordination_names_the_setup_before_enro
     monkeypatch.delenv("EVERMATTER_WRITER_LEASE_URL", raising=False)
     monkeypatch.setattr(capability, "RELEASED", frozenset({capability.RECORDS_SUMMARY_V1}))
     root = tmp_path / "vault"
-    init_vault(root)
+    init_vault_without_lists(root)
     with pytest.raises(CollectionStoreError) as refused:
         call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
              why="summary")
@@ -1749,7 +1753,7 @@ def test_a_summary_create_on_a_cloud_cell_names_no_remedy_its_tenant_cannot_appl
     monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
     monkeypatch.setattr(capability, "RELEASED", frozenset({capability.RECORDS_SUMMARY_V1}))
     root = tmp_path / "vault"
-    init_vault(root)
+    init_vault_without_lists(root)
     with pytest.raises(CollectionStoreError) as refused:
         call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
              why="summary")

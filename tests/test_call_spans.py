@@ -8,7 +8,6 @@ spent no time anywhere. Several of these assert on absence for that reason.
 from __future__ import annotations
 
 import contextvars
-import mmap
 import sys
 import time
 from types import SimpleNamespace
@@ -128,9 +127,8 @@ def test_span_counts_how_often_its_thread_waited_for_a_lock(token) -> None:
 def test_span_separates_memory_reclaim_from_cpu_oversubscription(token) -> None:
     """CPU alone could not say whether a slow stage faulted its pages in or waited for a CPU."""
     with call_spans.span("phase.touches_memory"):
-        # A mapping of its own: the allocator can answer with pages that this process already faulted in.
-        with mmap.mmap(-1, 32 * 1024 * 1024) as touched:
-            touched[:: 4096] = b"x" * (len(touched) // 4096)
+        touched = bytearray(32 * 1024 * 1024)
+        touched[:: 4096] = b"x" * len(touched[:: 4096])
 
     fields = call_spans.pop_call_spans(token)[0]["fields"]
     assert fields["thread_minor_faults"] > 0

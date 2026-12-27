@@ -1112,6 +1112,9 @@ ENROLMENT_REQUIRED = "COLLECTION_STORE_ENROLLMENT_REQUIRED"
 SERVICE_ACTIVE = "COLLECTION_STORE_SERVICE_ACTIVE"
 #: What the owner's offline enrolment leaves in the vault: the replica and the routing marker.
 STORE_FILES = ("Knowledge Base/_Collections/collections.sqlite", "Knowledge Base/_Collections/mode.json")
+#: The empty plan list that `init` writes into every new vault. The journey adds nothing to it, so its move into the
+#: store proves an untouched one.
+STARTING_PLAN_LIST = "Knowledge Base/Planning/Inbox/_collection.md"
 #: The Planning items by label. The server mints each item's id; `plan_ids` maps a label to it.
 PLAN_ITEMS = {
     "delivery": {
@@ -1967,10 +1970,13 @@ async def migrate_copy(copied: Journey) -> dict[str, Any]:
         expect(
             dry["verdict"] == "migratable" and dry["blocked"] == [] and dry["dry_run"] is True
             and dry["coordinator"]["status"] == "supported"
-            and set(proved) == {records, planning}
-            and all(row["status"] == "ready" and row["proof"] == "passed" and row["legacy_audit_status"] == "ok"
-                    for row in proved.values())
+            and set(proved) == {records, planning, STARTING_PLAN_LIST}
+            and all(row["status"] == "ready" and row["proof"] == "passed" for row in proved.values())
+            and proved[records]["legacy_audit_status"] == proved[planning]["legacy_audit_status"] == "ok"
+            # `init` writes its list as a plain file, without a create event.
+            and proved[STARTING_PLAN_LIST]["legacy_audit_status"] == "baseline"
             and proved[records]["rows"] == 3 and proved[planning]["rows"] == len(PLAN_ITEMS)
+            and proved[STARTING_PLAN_LIST]["rows"] == 0
             and dry["store_collections"] == len(routed_before),
             "the dry run did not report the copy migratable with every proof green", dry)
         expect(file_digests(copied) == digests, "the dry run changed the file collections")
@@ -1981,7 +1987,7 @@ async def migrate_copy(copied: Journey) -> dict[str, Any]:
         routed = marker_entries(copied)
         expect(
             {path for path, entry in routed.items() if entry["authority"] == "store"}
-            == set(routed_before) | {records, planning}
+            == set(routed_before) | {records, planning, STARTING_PLAN_LIST}
             and len({entry["store_id"] for entry in routed.values()}) == 1,
             "the marker does not route A and B to the one store beside the summary collections", routed)
         expect(file_digests(copied) == digests, "the migration rewrote the file collections")

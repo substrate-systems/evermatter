@@ -30,6 +30,7 @@ from . import structured_collections as collections
 from .collection_store import ownership
 from .collection_store.preview import QUERY_RECEIPT_BOUNDARY
 from .governance import egress
+from .kbdir import managed_join
 from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
 
@@ -644,6 +645,36 @@ def create_collection(
         receipt,
         [*receipt.get("warnings", ()), *(f"{w['code']}: {w['message']}" for w in core_fields_warnings(supplied))],
     )
+
+
+def write_first_collection(vault_root: Path) -> Path:
+    """Write the plan list that a new vault starts with, so that the first plan is an ordinary add.
+
+    Only for a vault that is being created: it is a plain file write, as for the scaffold's pages. The create call
+    takes the writer's lease, and then the new vault's own migration to the store would refuse.
+    """
+    root = Path(vault_root)
+    relative = managed_join(f"{record_governance.FIRST_PLANNING_FOLDER}/_collection.md")
+    example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
+    # A plan that names nobody is the person's own here. A list made later from the example leaves that to its owner.
+    example = example.replace("title: Intended work", "title: Inbox", 1).replace(
+        "\n---\n\n", "\nfollow_up:\n  vault_owner_default: true\n---\n\n", 1,
+    )
+    text, _ = collections.assign_missing_id(example)
+    manifest = collections.parse_manifest_bytes(root, relative, text.encode("utf-8"))
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Whole or not at all, and before the items folder: a repeated init does not mend half a list, and a leftover
+    # items folder would refuse the list that a person then creates here.
+    partial = path.with_name(f"{path.name}.partial")
+    try:
+        partial.write_text(_with_default_scaffold(text, manifest, vault_root=root), encoding="utf-8", newline="\n")
+        partial.replace(path)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise
+    (root / manifest.storage.source).mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def validate(

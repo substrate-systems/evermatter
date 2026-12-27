@@ -916,6 +916,10 @@ item_schema:
       type: string
     parent:
       type: string
+    window_start:
+      type: date
+    window_end:
+      type: date
 ---
 
 {"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}

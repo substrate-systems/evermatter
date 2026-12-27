@@ -23,6 +23,8 @@ from typing import Any
 import yaml
 from markdown_it import MarkdownIt
 
+from membench.starting_list import remove_starting_list
+
 from .templates import PLAN_COMMAND, RECORD_COMMAND, SeedStep
 
 #: Seed-step command to its action table: the product function, the argument that
@@ -50,6 +52,7 @@ def seed_vault(vault: Path, steps: Sequence[SeedStep]) -> None:
 
     vault.mkdir(parents=True, exist_ok=True)
     init_vault(vault, vault_layout="nested")
+    remove_starting_list(vault)
     apply_steps(vault, steps)
 
 

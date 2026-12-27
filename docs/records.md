@@ -97,8 +97,8 @@ Records collection with a declared natural key and a short field list, where the
 an object field count too; it declares only the keys of a minimal manifest, so no saved views,
 references, rollups, templates or governance; and the vault has created fewer than three collections
 automatically in the last 24 hours. A vault with a collection store and a vault of plain
-files both qualify. The limits live in `evermatter.automatic_collection`. Every other creation,
-every Planning collection and every schema change other than adding fields, merge or deletion still needs your
+files both qualify. The limits live in `evermatter.automatic_collection`. A new memory starts with one
+Planning collection, `Planning/Inbox`. Every other creation, every further Planning collection and every schema change other than adding fields, merge or deletion still needs your
 confirmation. The inventory shows `created_automatically` for each collection, so you can
 review what the agent created. A file collection whose create the inventory cannot place in
 the recent activity log shows `null`.

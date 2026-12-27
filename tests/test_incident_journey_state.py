@@ -194,7 +194,10 @@ def test_the_arm_reads_a_closed_plan_item_with_its_class(tmp_path) -> None:
             why="test",
         )
     read = incidents.run_arm_side(REPO_ROOT, root, "collections", str(vault))
-    [plan] = [c for c in read["collections"] if c["semantic_profile"] == "planning"]
+    # The vault also holds the empty plan list that it started with.
+    plans = {c["path"]: c for c in read["collections"] if c["semantic_profile"] == "planning"}
+    assert plans.pop("Knowledge Base/Planning/Inbox/_collection.md")["rows"] == []
+    [plan] = plans.values()
     [stove] = plan["rows"]
     assert stove["title"] == "Return the camping stove"
     assert stove["_classes"]["status"] == "done"
