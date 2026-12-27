@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 from conftest import initialize_vault_state_offline
+from test_belongs_to import restricted_writer  # noqa: F401
+from test_connector_boundary import configured_boundary  # noqa: F401
 
 from evermatter import commands
 from evermatter import media_processing as media_processing_module
@@ -2953,3 +2955,55 @@ def test_a_retried_adoption_of_a_pooled_hand_over_replays_instead_of_refusing_to
     damaged.chmod(0o600)
     damaged.write_bytes(b"synthetic hand-over BYTES")  # the same size, as bit rot leaves it
     assert hand_over()["files"][0]["code"] == "ADOPTION_REPLAY_UNVERIFIABLE"
+
+
+@pytest.mark.parametrize("lane", ["source", "evidence"])
+@pytest.mark.usefixtures("duplicate_index")
+def test_repeated_files_compare_only_visible_links(vault, source_schema, tmp_path, monkeypatch, lane, request):
+    from test_belongs_to import FIRST, SECOND, SURVEY, handle, note
+
+    from evermatter import client_artifacts, duplicates, lexstore, state_migration
+    from evermatter.governance.principal import library_scope, request_scope
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda file, _budget, **kw:
+                        _staged(tmp_path, file["file_id"], "chart.bin", b"Soundings"))
+
+    def keep(root, names):
+        args = dict(files=[handle("chart.bin")], belongs_to=names)
+        if lane == "source":
+            return commands.op_capture_source(root, source_schema, title="Chart", source_kind="session", **args)
+        return commands.op_preserve_artifacts(root, scope="Workspace", category="Files", **args)
+
+    # Initialize both roots before configuring their shared connector boundary.
+    other = shutil.copytree(vault, tmp_path / "without-link")
+    initialize_vault_state_offline(other, source="isolated repeat comparison")
+    caller = request.getfixturevalue("restricted_writer")
+    with library_scope():
+        hidden = note(vault, "pilot", FIRST, projects=["private-project"])
+        # A visible title matching the hidden path must not stand in for the stored link.
+        note(vault, "decoy", hidden[:-3])
+        visible = note(vault, "crew", SECOND)
+        note(vault, "survey", SURVEY)
+        [row] = keep(vault, [FIRST, SECOND])["files"]
+        page = vault / (row.get("sidecar_path") or row["page"])
+        before = page.read_bytes()
+        shutil.copytree(vault, other, dirs_exist_ok=True)
+        control = other / page.relative_to(vault)
+        control.write_bytes(before.replace(f'"[[{hidden[:-3]}]]", '.encode(), b""))
+        assert control.read_bytes() != before
+        authority = state_migration.assert_offline_migration_authority(source="isolated repeat comparison")
+        state_migration.arm_connector_boundary_offline(other, authority=authority)
+        assert lexstore.get_store(other).rebuild_atomic()
+
+    with request_scope(caller):
+        assert duplicates.withheld(vault, hidden)
+        same = keep(vault, [visible])
+        assert not same["files"][0].get("fields_not_applied"), same
+        different = keep(vault, [SURVEY])
+        assert "linked_to" not in different
+        assert "fields_not_applied" in different["files"][0], different
+        [difference] = different["files"][0]["fields_not_applied"]
+        assert difference["field"] == "belongs_to" and "crew" in difference["kept"]
+        assert "pilot" not in str(different) and "decoy" not in str(different)
+        assert page.read_bytes() == before
+        assert keep(other, [SURVEY]) == different

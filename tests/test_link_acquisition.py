@@ -1592,3 +1592,26 @@ def test_read_page_follows_a_queued_write_to_its_final_state(
     # The queued write's own ref never names the fetch's outcome, so this reply sends the agent to the same ref.
     assert follow["next_step"] == first["next_step"]
     assert reply["source"]["path"] == "Sources/notes-on-tides.md"
+
+
+def test_fetch_names_no_page_and_does_not_check_names(upload_env, origin, monkeypatch, tmp_path):
+    from test_belongs_to import FIRST, SECOND, note
+
+    from evermatter import page_names
+
+    note(upload_env[0], "pilot", FIRST)
+    origin.serve("/survey", ARTICLE)
+    resolve = page_names.resolve_page
+
+    def checked(*args, **kwargs):
+        assert kwargs.get("field") != "belongs_to"
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(page_names, "resolve_page", checked)
+    args = {"title": "Chart", "url": origin.url("/survey")}
+    first = _save(upload_env, monkeypatch, tmp_path, {**args, "belongs_to": [FIRST]})
+    assert first["outcome"] == "saved", first
+    [line] = first["not_linked"]
+    assert FIRST not in line and "link" in line
+    repeats = [_save(upload_env, monkeypatch, tmp_path, {**args, "belongs_to": [value]}) for value in (FIRST, SECOND)]
+    assert repeats[0] == repeats[1] and repeats[0]["not_linked"] == [line]

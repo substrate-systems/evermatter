@@ -920,3 +920,24 @@ def test_a_capture_whose_index_moved_before_its_commit_answers_busy(
     assert (refused.value.code, refused.value.details["cause"]) == ("MUTATION_BUSY", "auxiliary_changed")
     assert "An outside edit." in _read(index)
     assert not list((vault / "Knowledge Base/Sources/Sessions").glob("*raced-capture*"))
+
+
+@pytest.mark.parametrize("identity", [None, {"system": "archive", "record_id": "chart", "revision": "a"}])
+@pytest.mark.usefixtures("duplicate_index")
+def test_repeat_text_compares_the_pages_without_changing_the_source(vault, source_schema, capture_owner, identity):
+    from test_belongs_to import FIRST, SECOND, note
+
+    from evermatter.commands import op_capture_source
+
+    target = note(vault, "pilot", FIRST)
+    note(vault, "crew", SECOND)
+    inputs = dict(title="Chart", source_kind="session", content="A sounding.", source_identity=identity)
+    first = op_capture_source(vault, source_schema, **inputs, belongs_to=[FIRST])
+    page = vault / first["source"]["path"]
+    before = page.read_bytes()
+    same = op_capture_source(vault, source_schema, **inputs, belongs_to=[target])
+    assert not same.get("fields_not_applied")
+    other = op_capture_source(vault, source_schema, **inputs, belongs_to=[SECOND])
+    assert "linked_to" not in other
+    assert [row["field"] for row in other["fields_not_applied"]] == ["belongs_to"]
+    assert page.read_bytes() == before

@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 from conftest import initialize_vault_state_offline
 from fastmcp import Client
-from test_client_artifacts import _staged
 from test_connector_boundary import configured_boundary  # noqa: F401
 from test_root_store import stored_root  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
@@ -72,6 +71,8 @@ def payload(tool: str, names: tuple[str, ...] = (), *, caption: str = "Quay note
 
 @pytest.fixture
 def stage_files(tmp_path, monkeypatch):
+    from test_client_artifacts import _staged
+
     def stage(file, _budget, **_kwargs):
         name = file["file_name"]
         mime, data = ARTIFACTS[name]
@@ -186,7 +187,7 @@ def test_exact_names_only(vault, monkeypatch):
     reply = send(vault, monkeypatch, "save_source", **payload("save_source", caption="New chart"), belongs_to=values)
     assert "linked_to" not in reply
     assert len(reply["not_linked"]) == len(values)
-    assert len({sentence.replace(value, "<name>") for sentence, value in zip(reply["not_linked"], values)}) == 1
+    assert len({sentence.replace(value, "<name>") for sentence, value in zip(reply["not_linked"], values, strict=True)}) == 1
 
 
 @pytest.mark.parametrize("problem", [page_names.PageTitlesWarming, page_names.PageLookupDeadline, RuntimeError])
@@ -299,42 +300,6 @@ def test_a_save_without_links_matches_the_reply_and_page_from_before_the_change(
     assert (vault / saved).read_bytes() == baseline["page"].encode()
 
 
-@pytest.mark.parametrize(
-    ("tool", "arguments", "route"),
-    [
-        ("save_source", {"title": "Chart", "url": "https://files.example/chart.pdf"}, "link fetches"),
-        ("save_source", {"title": "Chart", "upload": {"path": "/chart.pdf"}}, "uploads"),
-        ("save_evidence", {"scope": "quay", "category": "raw", "upload": {"path": "/chart.pdf"}}, "uploads"),
-        ("save_source", {"title": "Chart", "options": {"correction": {"source": "Old chart"}}}, "corrections"),
-        ("save_source", {"title": "Chart", "options": {"adoption": {}}}, "adoption"),
-        ("save_evidence", {"scope": "quay", "category": "raw", "files": [handle("chart.pdf")],
-                           "options": {"adoption": {}}}, "adoption"),
-        ("save_evidence", {"scope": "quay", "category": "raw", "files": [handle("chart.pdf")],
-                           "options": {"archive": "members"}}, "archive members"),
-    ],
-)
-def test_a_deferred_route_names_the_unsupported_field(vault, monkeypatch, tool, arguments, route):
-    reply = send(vault, monkeypatch, tool, **arguments, belongs_to=[FIRST])
-    assert f"belongs_to is not supported yet for {route}." in json.dumps(reply)
-
-
-@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
-@pytest.mark.usefixtures("duplicate_index")
-def test_a_repeat_in_a_batch_refuses_the_link_without_stopping_a_new_save(vault, monkeypatch, tool, stage_files):
-    note(vault, "rhea", FIRST)
-    original = send(vault, monkeypatch, tool, **payload(tool, ("chart.pdf",)))
-    [earlier] = file_pages(original)
-    before = (vault / earlier).read_bytes()
-
-    reply = send(vault, monkeypatch, tool, **payload(tool, ("chart.pdf", "log.md")), belongs_to=[FIRST])
-
-    assert reply.get("linked_to") == [FIRST], reply
-    repeated = next(row for row in reply["files"] if row["file_id"] == "chart.pdf")
-    assert repeated["outcome"] == "failed"
-    assert "belongs_to is not supported yet for repeat saves." in json.dumps(repeated)
-    assert (vault / earlier).read_bytes() == before
-
-
 def test_withheld_links_read_as_missing_and_a_withheld_file_reads_as_absent(vault, tmp_path):
     hidden = note(vault, "rhea", FIRST, exomem_id=MEMORY_ID, tags=["secret"])
     visible = note(vault, "ivo", SECOND)
@@ -376,3 +341,30 @@ def test_withheld_links_read_as_missing_and_a_withheld_file_reads_as_absent(vaul
     assert json.dumps(read(absent), default=str, sort_keys=True, indent=2) == json.dumps(
         restricted, default=str, sort_keys=True, indent=2,
     )
+
+
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+@pytest.mark.usefixtures("duplicate_index")
+def test_adoption_keeps_links_and_replay_names_what_it_skipped(vault, monkeypatch, tool, stage_files):
+    target = note(vault, "pilot", FIRST)
+    note(vault, "crew", SECOND)
+    args = payload(tool, ("chart.pdf",))
+    if tool == "save_evidence":
+        args.pop("title")
+    args["options"] = {"adoption": {"key": "survey:chart", "trigger": "handed_over", "selected_file_id": "chart.pdf"}}
+    reply = send(vault, monkeypatch, tool, **args, belongs_to=[FIRST])
+    assert reply.get("linked_to") == [FIRST], reply
+    page = reply["files"][0]["adoption"]["page_path"]
+    before = (vault / page).read_bytes()
+    assert pages.parse_frontmatter(before.decode())[0]["belongs_to"] == [f"[[{target[:-3]}]]"]
+    replay = send(vault, monkeypatch, tool, **args, belongs_to=[SECOND])
+    assert "belongs_to" in json.dumps(replay["files"]), replay
+    assert "linked_to" not in replay
+    assert (vault / page).read_bytes() == before
+
+
+def test_archive_members_refuse_links_before_saving(vault, monkeypatch, stage_files):
+    reply = send(vault, monkeypatch, "save_evidence", **payload("save_evidence", ("chart.pdf",)),
+                 options={"archive": "members"}, belongs_to=[FIRST])
+    assert "belongs_to" in reply["error"]["message"]
+    assert not list((pages.kb_root(vault) / "Evidence").rglob("chart.pdf*"))

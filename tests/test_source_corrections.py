@@ -10,6 +10,7 @@ from dataclasses import replace
 
 import pytest
 import yaml
+from test_belongs_to import stage_files  # noqa: F401
 
 from evermatter import (
     access,
@@ -555,3 +556,89 @@ def test_a_source_that_changes_after_it_was_found_is_not_corrected(vault, source
 
     assert "SOURCE_CORRECTION_STALE" in str(reply["error"])
     assert not source_corrections.receipt_root(vault).exists() or not list(source_corrections.receipt_root(vault).iterdir())
+
+
+@pytest.mark.usefixtures("stage_files")
+def test_corrections_keep_replace_and_clear_file_links(vault, source_schema):
+    from test_belongs_to import FIRST, SECOND, SURVEY, handle, note
+
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        first, second, survey = [note(vault, slug, title) for slug, title in
+                                 (("pilot", FIRST), ("crew", SECOND), ("plan", SURVEY))]
+        path = None
+
+        def correct(title, targets, **arguments):
+            nonlocal path
+            if path:
+                arguments["correction"] = {"supersedes": path, "reason": "Correct the chart",
+                                           "expected_hash": vault_module.content_hash((vault / path).read_text())}
+            reply = commands.op_capture_source(vault, source_schema, title=title, source_kind="session", **arguments)
+            path = reply["source"]["path"] if reply.get("text_only") else reply["files"][0]["page"]
+            fields = vault_module.parse_frontmatter((vault / path).read_text())[0]
+            assert fields.get("belongs_to", []) == [f"[[{target[:-3]}]]" for target in targets]
+            for target in (first, second, survey):
+                inbound = commands.op_list_inbound_links(vault, target)["inbound"]
+                assert [row["path"] for row in inbound] == ([path] if target in targets else [])
+            return reply
+
+        correct("Chart", [first, second], files=[handle("chart.pdf")], belongs_to=[FIRST, SECOND])
+        assert "linked_to" not in correct("Soundings", [first, second])
+        correct("Log", [first, second], content="A new sounding.")
+        correct("Record", [first, second], files=[handle("log.md")])
+        missed = correct("Correction", [first, second], belongs_to=["Unknown berth"])
+        assert "Unknown berth" in missed["not_linked"][0] and "linked_to" not in missed
+        changed = correct("Revision", [survey], content="Revised.", belongs_to=[SURVEY, "Unknown berth"])
+        assert changed["linked_to"] == [SURVEY] and changed["not_linked"]
+        correct("Final", [], content="Final.", belongs_to=[])
+
+
+def test_a_correction_carries_a_hidden_link_without_reporting_it(vault, source_schema, tmp_path, monkeypatch):
+    import datetime as dt
+    import shutil
+
+    from conftest import initialize_vault_state_offline
+    from test_belongs_to import FIRST, note
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    from evermatter import duplicates, temporal
+    from evermatter.governance.principal import library_scope
+
+    with library_scope():
+        hidden = note(vault, "pilot", FIRST, tags=["secret"])
+        saved = commands.op_capture_source(vault, source_schema, title="Chart", source_kind="session",
+                                           content="Soundings.", belongs_to=[FIRST])
+    path = saved["source"]["path"]
+    other = shutil.copytree(vault, tmp_path / "without-link")
+    page = other / path
+    page.write_text("".join(line for line in page.read_text().splitlines(True) if not line.startswith("belongs_to:")))
+    initialize_vault_state_offline(other, source="isolated correction comparison")
+    monkeypatch.setattr(temporal, "now", lambda: dt.datetime(2026, 12, 1, tzinfo=dt.UTC))
+    monkeypatch.setattr(memory_refs, "new_id", lambda: "00000000-0000-4000-8000-0000000000c2")
+
+    def correct(root):
+        return commands.op_capture_source(
+            root, source_schema, title="Correction", source_kind="session", content="Updated soundings.",
+            correction={"supersedes": path, "reason": "Correct the chart",
+                        "expected_hash": vault_module.content_hash((root / path).read_text())})
+
+    # This writer cannot publish correction receipts. The refusal must tell it nothing about the old links.
+    refusals = []
+    for root in (vault, other):
+        restrict_external(root, 'tags: ["secret"]')
+        with request_scope(EXTERNAL):
+            assert duplicates.withheld(root, hidden)
+            with pytest.raises(ValueError, match="WRITE_REFUSED") as refusal:
+                correct(root)
+            refusals.append(str(refusal.value))
+    assert refusals[0] == refusals[1]
+
+    # A writer who can publish the correction copies, but never announces, the earlier link.
+    with library_scope():
+        reply = correct(vault)
+        assert reply == correct(other)
+    successor = reply["source"]["path"]
+    assert hidden[:-3] in (vault / successor).read_text()
+    assert hidden[:-3] not in (other / successor).read_text()
+    assert FIRST not in str(reply) and hidden[:-3] not in str(reply)

@@ -16,8 +16,8 @@ from pathlib import Path
 
 import pytest
 import test_collection_store_service
-from test_belongs_to import stage_files  # noqa: F401
 import test_write_intake
+from test_belongs_to import stage_files  # noqa: F401
 from test_collection_store_service import (
     CID,
     LATER,
@@ -819,7 +819,7 @@ def test_a_default_save_reply_keeps_each_link_result(vault, monkeypatch, tool, f
 
     assert reply.get("linked_to") == [FIRST], reply
     assert len(reply["not_linked"]) == len(names)
-    assert all(value in sentence for value, sentence in zip(names[:-1], reply["not_linked"]))
+    assert all(value in sentence for value, sentence in zip(names[:-1], reply["not_linked"][:-1], strict=True))
     assert names[-1] not in reply["not_linked"][-1]
     assert all("[[" in sentence and sentence.endswith(".") for sentence in reply["not_linked"])
 
@@ -839,18 +839,22 @@ def test_a_replayed_save_does_not_repeat_the_link_receipt(vault):
     assert {"linked_to", "not_linked"}.isdisjoint(again)
 
 
-@pytest.mark.usefixtures("drainer")
-def test_a_save_with_page_links_refuses_to_join_a_waiting_line(vault, managers, monkeypatch):
-    from test_belongs_to import FIRST, note
+@pytest.mark.parametrize("tool", ["save_source", "save_evidence"])
+@pytest.mark.usefixtures("duplicate_index", "stage_files")
+def test_a_repeat_in_a_batch_refuses_the_link_without_stopping_a_new_save(vault, monkeypatch, tool):
+    import json
 
-    monkeypatch.delenv("EVERMATTER_SYNCHRONOUS_SAVE_ANSWER")
+    from test_belongs_to import FIRST, file_pages, note, payload, send
+
     note(vault, "rhea", FIRST)
-    _writer, holder = managers
-    with _Hold(holder, vault):
-        queued = _send(_command("remember"), vault, _remember_kwargs(vault, 65))
-        assert queued["state"] == "queued"
-        with pytest.raises(OpError, match="belongs_to is not supported yet for waiting saves"):
-            _send(_command("preserve_evidence"), vault,
-                  dict(scope="quay", category="raw", filename="day.txt", content="First reading",
-                       belongs_to=[FIRST]))
-    assert not list(vault.rglob("day.txt"))
+    original = send(vault, monkeypatch, tool, **payload(tool, ("chart.pdf",)))
+    [earlier] = file_pages(original)
+    before = (vault / earlier).read_bytes()
+
+    reply = send(vault, monkeypatch, tool, **payload(tool, ("chart.pdf", "log.md")), belongs_to=[FIRST])
+
+    assert reply.get("linked_to") == [FIRST], reply
+    repeated = next(row for row in reply["files"] if row["file_id"] == "chart.pdf")
+    assert "belongs_to" in json.dumps(repeated.get("fields_not_applied")), repeated
+    assert "not supported" not in json.dumps(repeated)
+    assert (vault / earlier).read_bytes() == before
