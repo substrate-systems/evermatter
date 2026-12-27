@@ -456,12 +456,13 @@ def test_a_plan_item_opened_again_before_the_catalogue_follows_is_left_to_python
 def test_a_map_that_the_caller_holds_is_not_called_unchanged_over_a_changed_page(held):  # noqa: F811
     """The caller holds the map, so the reply has none of its lines. Catches an engine that then asks about none of the
     pages and says "unchanged", where Python sees that a page on it has another title."""
-    root, kettle = held.root, f"{PRODUCTS}/Tar kettle.md"
+    # The caller holds the map only when the reply had room for all of it.
+    root, kettle, roomy = held.root, f"{PRODUCTS}/Tar kettle.md", {**APART, "max_chars": 8_000}
 
     async def scenario() -> None:
         await held.write(PAGES)
         await asyncio.to_thread(indexed, root)
-        holding = {**APART, "continuity": (await held.same(APART))["continuity"]}
+        holding = {**roomy, "continuity": (await held.same(roomy))["continuity"]}
         assert (await held.same(holding))["map"].get("unchanged"), "control: the caller holds this map"
         key = await asyncio.to_thread(recorded_key, root)
         await held.write({f"{NOTES}/plover-nest.md": _page("Plover nest", "It lies in the shingle.")})
@@ -481,24 +482,24 @@ def test_python_shows_a_project_and_a_topic_as_they_are_now(held):  # noqa: F811
     root, note, day = held.root, f"{NOTES}/reed-bed.md", "2026-11-11"
     registry = "Knowledge Base/_Schema/project-keys.yaml"
     project = "  {}:\n    folder: {}\n    category: works\n"
-    # The map cuts its last entries, and a project without a date is one of them. So one page fewer has an entry.
-    others = {path: text for path, text in PAGES.items() if path != f"{PRODUCTS}/Tar kettle.md"}
+    # The map cuts its last entries, and a project without a date is one of them. So the reply has room for all of them.
+    roomy = {**APART, "max_chars": 8_000}
 
     async def scenario() -> None:
-        await held.write(others | {
+        await held.write(PAGES | {
             registry: f"projects:\n{project.format('slate-quay', 'Slate Quay')}{project.format('kelp-farm', 'Kelp Farm')}",
             "Knowledge Base/_Schema/source-taxonomy.yaml":
                 "schema_version: 1\ndomains:\n  games: {label: Reed games}\n",
             note: _page("Reed bed", "Reeds stand in it.", topics="[games]").replace("2026-09-10", day)})
         await asyncio.to_thread(indexed, root)
-        shown = compact((await held.same(APART))["map"])
+        shown = compact((await held.same(roomy))["map"])
         missed = [said for said in ("Slate Quay", "Kelp Farm", "Reed games", day) if said not in shown]
         assert not missed, f"control: the map has them, not {missed}: {shown}"
         await held.write({registry: f"projects:\n{project.format('slate-quay', 'Granite Quay')}"})
         await held.save("manage_memory_file", {
             "operation": "delete", "path": note, "confirm": True, "force_orphan": True})
         for phase in ("before the first job", "between the two jobs", "after both"):
-            packet, served = await held.both(APART)
+            packet, served = await held.both(roomy)
             shown = compact(packet["map"])
             assert "Granite Quay" in shown, phase
             assert not [said for said in ("Slate Quay", "Kelp Farm", "Reed games", day) if said in shown], phase
