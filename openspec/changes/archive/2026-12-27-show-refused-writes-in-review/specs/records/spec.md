@@ -6,6 +6,6 @@ Targeted inspection of a Records collection SHALL give, for each held reference 
 
 #### Scenario: More held candidates than the list shows
 
-- **WHEN** a collection keeps 21 refused writes
-- **THEN** inspection lists 20 of them, each with the path of its saved copy
+- **WHEN** a collection keeps one more refused write than the list can hold
+- **THEN** inspection fills the list, and gives the path of each saved copy in it
 - **AND** it reports `held_refs_omitted` as 1
