@@ -16,7 +16,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 
 from evermatter import cell_backup_store, cell_lease, cell_store, state_migration
-from evermatter.collection_store import authority, capability, connection
+from evermatter.collection_store import authority, capability, connection, replica
 from evermatter.vault_store import availability, marker, migrate, mode, rollback
 
 pytestmark = pytest.mark.timeout(110)
@@ -41,14 +41,18 @@ def placed(cell, tmp_path, monkeypatch):  # noqa: F811
     return root, host
 
 
-def _die_in(environment, point, root, host, key):
-    """A cell-init process that the system kills right after ``point`` returns."""
+def _as_cell_init(environment):
     os.environ.clear()
     os.environ.update(environment)
     from evermatter import records
 
     capability.RELEASED = CELL_RELEASED
     records._capture_sweep_carrier = records._due_state_carrier = lambda *a, **kw: None
+
+
+def _die_in(environment, point, root, host, key):
+    """A cell-init process that the system kills right after ``point`` returns."""
+    _as_cell_init(environment)
     module, name = point
     owner = importlib.import_module(module)
     whole = getattr(owner, name)
@@ -98,6 +102,23 @@ def _keeps_collections(root):
     """A cell on files backs up the store that holds its collections."""
     required = cell_backup_store.members(root.parent, root)
     assert {str(_store(root)), str(_store(root).parent / cell_lease.DATABASE_NAME)} <= required.keys()
+
+
+def _die_in_the_swap(environment, root, host, key):
+    """A cell-init whose rollback the system kills between the two renames that replace the vault's replica."""
+    _as_cell_init(environment)
+    drop, give_up = rollback._drop_id, replica._Publisher.rename
+
+    def unnamed(self, *arguments, **options):
+        give_up(self, *arguments, **options)
+        kill_self()
+
+    def dropped(*arguments, **options):
+        drop(*arguments, **options)
+        replica._Publisher.rename = unnamed
+
+    rollback._drop_id = dropped
+    cell_store.run_in_cell(Path(root), host_root=Path(host), key=key)
 
 
 def _checks_as_files(root):
@@ -169,6 +190,25 @@ def test_the_replica_convicts_a_moved_vault_that_lost_its_store_and_manifest(pla
     (_store(root).parent / state_migration.MANIFEST_NAME).unlink()
     with pytest.raises(cell_backup_store.IncompleteStore):
         cell_backup_store.members(root.parent, root)
+
+
+def test_a_cell_whose_rollback_died_inside_the_replica_swap_finishes_at_its_next_start(placed, monkeypatch):
+    """A cell on files whose vault keeps no replica, and which then cannot move again."""
+    root, host = placed
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
+    child = multiprocessing.get_context("spawn").Process(
+        target=_die_in_the_swap, args=(dict(os.environ), str(root), str(host), f"rollback:{SECOND}"))
+    child.start()
+    child.join(90)
+    assert child.exitcode == KILLED
+    assert (mode.state(root), marker.read_replica(root).state) == (mode.FILE_MODE, marker.ABSENT)
+    availability.require_servable(root)
+    # The container restarts in the same pod, so the Secret still names the consumed key.
+    report = step(root, host, f"rollback:{SECOND}", monkeypatch)
+    assert (report["mode"], marker.read_replica(root).state) == (mode.FILE_MODE, marker.CLEAR)
+    _keeps_collections(root)
+    retried = step(root, host, f"migrate:{report['retry_after']}:89ab2345", monkeypatch)
+    assert retried["mode"] == mode.STORE_MODE
 
 
 def test_a_rolled_back_cell_still_backs_up(placed, monkeypatch):

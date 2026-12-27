@@ -414,6 +414,32 @@ def replica_stale(vault_root: Path, store: sqlite3.Connection) -> bool:
     return here.n > found.order.n
 
 
+def hand_back_owed(vault_root: Path) -> bool:
+    """Whether this store decided ``file`` and the vault's replica does not say so yet, because a step stopped
+    before its hand-back or inside it.
+
+    An absent replica alone is no debt: it may never have arrived. It is one while the store still records a
+    publication that did not finish: that one took the former replica's name. The admission of the store
+    settles both, in a service start and in ``admission.store_mode_route``.
+
+    A store that is there and cannot be read raises, because no answer would be known to be true.
+    """
+    found = read_replica(vault_root)
+    path = connection.store_path(vault_root)
+    if found.state not in (STORE, ABSENT) or not path.is_file():
+        return False
+    with closing(connection.open_head_reader(path)) as reader:
+        here = order(read_meta(reader))
+        publishing = reader.execute(
+            "SELECT 1 FROM store_meta WHERE key = ?", (schema.META_PENDING_REPLICA_PUBLICATION,)
+        ).fetchone() is not None
+    if here.decision is None or here.decision.mode != mode.FILE_MODE:
+        return False
+    if found.state == ABSENT:
+        return publishing
+    return found.order.known and here.n > found.order.n
+
+
 @dataclass(frozen=True, slots=True)
 class View:
     """A read-only look at this root's store and the replica, merged as a takeover would."""
