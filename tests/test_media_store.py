@@ -2731,7 +2731,7 @@ def test_allowance_refusal_reports_the_current_unknown_or_exceeded_code(vault: P
     assert row["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note = vault / "Knowledge Base/Notes/broken.md"
     note.parent.mkdir(exist_ok=True)
-    note.write_text("---\nunterminated: custody\n")
+    note.write_text("---\nstored_object: never closed\n")
     config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": 0}}}))
     assert media_jobs.tool_status(vault)["offload_refusals"][0]["code"] == "MEDIA_ALLOWANCE_UNKNOWN"
     note.write_text("Ordinary prose.\n")
