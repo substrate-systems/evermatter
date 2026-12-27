@@ -260,8 +260,10 @@ with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
 or their past is saved in the turn they say it, even as an aside, whatever the task.
+Something the person may do, want or consider beyond the day they say it, however unsure,
+is saved the same way, as an idea with the day they said it, never as decided.
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
-Mid-thought exploration and incidental names get no note, and no write mentions them.
+Thinking aloud about the task at hand and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
 approval, then report the write; ask only for missing decisions or confirmation
 required by the envelope. Raw capture is not automatic compilation. At a

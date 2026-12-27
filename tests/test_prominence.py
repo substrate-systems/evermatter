@@ -474,7 +474,7 @@ _BASE_CARRIER_REVISION = "fdc9ab4d"
 # The first `balanced` pin holds the open-question clause of capture-held-views-open-questions-and-values, not base text.
 _BASE_CAPTURE_SENTENCES = {
     "balanced": (
-        "Not mid-thought exploration or tangents; a question the work leaves open is saved as an open question.",
+        "Not thinking aloud about the task; a question the work leaves open is saved as an open question.",
         "Route stated intent to Planning and observed outcome to Records.",
         "Transition only on explicit user intent",
     ),
