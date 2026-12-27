@@ -38,11 +38,13 @@ class Folders(NamedTuple):
     insights: str
     patterns: str
     records: str
+    evidence: str
 
 
 FOLDERS = {
-    ROOT: Folders("Insights", "Patterns", "Records"),
-    NESTED: Folders("Knowledge Base/Notes/Insights", "Knowledge Base/Notes/Patterns", "Knowledge Base/Records"),
+    ROOT: Folders("Insights", "Patterns", "Records", "Evidence"),
+    NESTED: Folders("Knowledge Base/Notes/Insights", "Knowledge Base/Notes/Patterns", "Knowledge Base/Records",
+                    "Knowledge Base/Evidence"),
 }
 
 
@@ -210,6 +212,17 @@ def _cited(at: Folders, title: str) -> Sequence[Step]:
     )
 
 
+def _edited(at: Folders) -> Sequence[Step]:
+    """A page that was changed after its save, so that the store keeps an earlier version of it."""
+    return (
+        _note("Winch care", "Grease the winch in spring.\n\n## Observations\n- [finding] Frost makes the drum stick #winch"),
+        ("edit_note", {
+            "note": f"{at.insights}/Winch care.md", "action": "replace_text", "old_text": "in spring", "new_text": "in autumn",
+            "why": "Invented correction for the conformance fixtures.", "unlinked_reason": _STANDALONE,
+        }),
+    )
+
+
 def _trashed(at: Folders) -> Sequence[Step]:
     """A page moved to the trash through the public delete: a read of its trash path finds a tombstone."""
     return (
@@ -248,6 +261,35 @@ JUST_SAVED: Sequence[Step] = (
 )
 
 
+def _kept(name: str, text: str) -> Step:
+    return "save_evidence", {"scope": "workshop", "category": "exports", "name": name, "text": text}
+
+
+# What the lookups ask for: a page that others link to, one that names an entity in its words alone, an entity with an
+# alias, a label that no registry has, two datasets, a Source with a web address, and a page whose comments carry tags. It is a vault of its own, so that
+# nothing here moves the rank of a search or the leads of a recall in the others.
+SHELF: Sequence[Step] = (
+    _note("Oak plane", "A plane with an oak body.\n\n## Observations\n- [finding] The iron holds its edge #planes"),
+    _note("Smoothing order", "Start with the [[Oak plane]], then scrape.\n\n## Observations\n- [finding] Scrape last #planes",
+          links=True),
+    _note("Sharpening day", "The [[oak plane]] and [[Oak plane|its iron]] first.\n\n## Observations\n- [finding] Oil the stone #planes"
+          "\n\n## Relations\n- honed_beside [[Smoothing order]]", links=True),
+    ("manage_memory", {"operation": "connections.create_entity", "arguments": {
+        "entity_type": "organization", "name": "Elm Street Toolmakers",
+        "summary": "An invented workshop that makes planes.", "aliases": ["Elm Toolmakers"],
+    }}),
+    _note("Who made the plane", "Elm Street Toolmakers stamped the toe.\n\n## Observations\n- [finding] The stamp is worn #planes"),
+    _kept("chisels.csv", "chisel,width,bought\nparing,19,2026-01-04\nmortise,6,2026-02-11\nparing,25,\n"),
+    _kept("planes.json", '{"planes": [{"maker": "Elm", "length": 240}, {"maker": "Ash", "length": 355.5}]}'),
+    ("save_source", {
+        "title": "How to set a plane", "source_kind": "article", "url": "https://tools.example/planes?page=2",
+        "content": "Set the iron a hair proud of the sole.\n",
+    }),
+    _note("Which plane to buy", "The jack plane first. <!-- shop:quayside season:spring -->\n\nThe block plane later. <!-- shop:elm -->"
+          "\n\n## Observations\n- [finding] A jack plane does most of the work #planes"),
+)
+
+
 @dataclass(frozen=True)
 class Fixture:
     """``layout`` is the vault's own; a run that serves one fixture in both says which to `build`."""
@@ -258,18 +300,21 @@ class Fixture:
 
 
 FIXTURES: dict[str, Fixture] = {
-    "open": Fixture(lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_trashed(at), *JUST_SAVED), STORE),
+    "open": Fixture(
+        lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_edited(at), *_trashed(at), *JUST_SAVED), STORE),
     "governed": Fixture(
         lambda at: (*OPEN_PAGES, *RECORDS, *_charts(at), *_trashed(at), *_rules(at), *JUST_SAVED), STORE),
     "nested": Fixture(
-        lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_trashed(at),
-                    *JUST_SAVED), STORE, NESTED),
+        lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_edited(at),
+                    *_trashed(at), *JUST_SAVED), STORE, NESTED),
+    "shelf": Fixture(lambda at: SHELF, STORE),
+    "nested-shelf": Fixture(lambda at: SHELF, STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
 }
 
 
 # A vault in the nested layout that holds all that the root vault holds: each case of the one is asked of the other too.
-NESTED_TWIN = {"open": "nested"}
+NESTED_TWIN = {"open": "nested", "shelf": "nested-shelf"}
 
 
 def _moved(value: Any) -> Any:
@@ -305,6 +350,10 @@ def steps(name: str, layout: str | None = None) -> Sequence[Step]:
 # Never add `MUTATION_ACKNOWLEDGEMENT_PENDING`: that write may have landed, and a resend would save it twice.
 _NOT_YET = ("MUTATION_WARMING", "COLLECTION_STORE_BUSY")
 _READ = "query_records"
+# A proposal of rules records the files that the rules would cover, and its commit is refused when these have changed since.
+# The store writes a saved page's file after it has answered, so the file of a page that an earlier step saved can come in
+# between. The refusal says that nothing was saved, and the person then reviews a new proposal, as the build does.
+_REVIEW_AGAIN = "STALE_GOVERNANCE_POLICY"
 _WAIT_SECONDS = 120
 
 
@@ -313,25 +362,29 @@ async def build(call: Call, name: str, layout: str | None = None) -> list[dict[s
 
     A step the door refuses stops the build: a case would otherwise run against a vault the
     fixture did not describe. A save that the store could not take yet, and a refused read, are resent after the wait that
-    the refusal names, within a bound.
+    the refusal names, within a bound, and a commit whose review is out of date is sent again with a new proposal.
     """
+    planned = steps(name, layout)
     replies: list[Any] = []
-    for number, (tool, arguments) in enumerate(steps(name, layout), 1):
+    waited = [0] * len(planned)
+    while (number := len(replies)) < len(planned):
+        tool, arguments = planned[number]
         resolved = arguments(replies) if callable(arguments) else arguments
-        waited = 0
-        while True:
-            outcome = await call(tool, resolved)
-            refusal = outcome.reply.get("error") if isinstance(outcome.reply, dict) else None
-            if not outcome.error and refusal is None:
-                break
-            refusal = refusal if isinstance(refusal, dict) else {}
-            wait = (refusal.get("retry") or {}).get("after_s") or 1
-            if (refusal.get("code") not in _NOT_YET and tool != _READ) or waited + wait > _WAIT_SECONDS:
-                raise RuntimeError(f"fixture {name}: step {number}, {tool}, was refused after {waited}s of retries: "
-                                   f"{outcome.reply!r:.900}")
-            print(f"fixture {name}: {tool} was refused with {refusal.get('code')}, resending in {wait}s: {refusal.get('diagnostics')}",
-                  file=sys.stderr, flush=True)
-            await asyncio.sleep(wait)
-            waited += wait
-        replies.append(outcome.reply)
+        outcome = await call(tool, resolved)
+        refusal = outcome.reply.get("error") if isinstance(outcome.reply, dict) else None
+        if not outcome.error and refusal is None:
+            replies.append(outcome.reply)
+            continue
+        refusal = refusal if isinstance(refusal, dict) else {}
+        code, wait = refusal.get("code"), (refusal.get("retry") or {}).get("after_s") or 1
+        is_outdated = code == _REVIEW_AGAIN and resolved.get("operation") == "governance.commit"
+        if not (code in _NOT_YET or is_outdated or tool == _READ) or waited[number] + wait > _WAIT_SECONDS:
+            raise RuntimeError(f"fixture {name}: step {number + 1}, {tool}, was refused after {waited[number]}s of retries: "
+                               f"{outcome.reply!r:.900}")
+        print(f"fixture {name}: {tool} was refused with {code}, resending in {wait}s: {refusal.get('diagnostics')}",
+              file=sys.stderr, flush=True)
+        await asyncio.sleep(wait)
+        waited[number] += wait
+        if is_outdated:
+            replies.pop()  # the proposal, which is the step before its commit
     return replies
