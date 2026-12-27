@@ -278,12 +278,16 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 ### Requirement: The work on withheld pages does not show in a reply
 
-The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`, unless it reaches the one limit that keeps a lookup from holding a worker without end. That limit SHALL lie far above the work for a page that a person writes. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL be told that recent saves wait when, and only when, a stored page that it may see is among them. It SHALL get no figure, because the figures cover withheld pages too.
+The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`, unless it reaches the one limit that keeps a lookup from holding a worker without end. That limit SHALL lie far above the work for a page that a person writes. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer.
 
 #### Scenario: More withheld links than the read can check in its time
 
 - **WHEN** a page has so many withheld links in both directions that deciding about them takes longer than the read may spend on stored links
 - **THEN** the page read, the unit read and the inbound read each equal the one from a vault without the withheld pages
+
+### Requirement: A restricted caller hears of the waiting saves that it may see
+
+A restricted caller SHALL be told that recent saves wait when, and only when, a stored page that it may see is among them. It SHALL get no figure, because the figures cover withheld pages too.
 
 #### Scenario: A withheld page has a save that waits
 

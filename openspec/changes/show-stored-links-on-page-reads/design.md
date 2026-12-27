@@ -252,7 +252,9 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 | | A withheld linking page is behind | 2.5 |
 | | The successor of a linked Source is withheld | 2.5 |
 | G: The work on withheld pages does not show in a reply | More withheld links than the read can check in its time | 2.15 |
-| | A withheld page has a save that waits | 2.17 |
+| G: A restricted caller hears of the waiting saves that it may see | A withheld page has a save that waits | 2.17 |
+| | A page that the caller may see waits beside withheld ones | 2.22 |
+| | A waiting page is withheld now or gone | 2.22 |
 | G: An unchecked reply does not tell which pages have links | The store is behind for a restricted caller | 2.8 |
 | | Only withheld pages are left in a parser pass | 2.16 |
 | G: Every route of a page read decides about stored links | The engine meets a linked page | 1.1 |
