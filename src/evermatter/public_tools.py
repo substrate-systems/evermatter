@@ -1647,7 +1647,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none "
           "stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, "
           "so save what is still true in its own call. If a claim on the page still states it, end that one instead: edit_note it "
-          "with the new text and until, which keeps the tags, context and links you omit. An end still to come needs its last day. If the person names "
+          "with the new text and until, which keeps what you omit. An end still to come needs its last day. If the person names "
           "another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
