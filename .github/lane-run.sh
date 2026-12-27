@@ -1,5 +1,8 @@
 set -uo pipefail
 
+cat > "$T/proof.cmd" <<'PROOF'
+set -uo pipefail
+
 cd "$W"
 export PYTHONPATH="$W/src:$W/tests:$W/native:$W/benchmarks"
 export EVERMATTER_DISABLE_EMBEDDINGS=1
@@ -79,3 +82,120 @@ fi
 . infra/tool-versions.env
 section openspec node scripts/openspec_strict_gate.mjs -- npm exec --yes "@fission-ai/openspec@$OPENSPEC_VERSION" -- || red=1
 exit "$red"
+PROOF
+cat > "$T/timing.cmd" <<'TIMING'
+set -euo pipefail
+
+cd "$W"
+export PYTHONPATH="$W/src:$W/tests:$W/native:$W/benchmarks"
+export EVERMATTER_DISABLE_EMBEDDINGS=1
+export CARGO_TARGET_DIR="$T/rust"
+echo '=== Release timings on generated vaults ==='
+
+(while sleep 45; do echo "Release build still running (${SECONDS}s elapsed)"; done) &
+heartbeat=$!
+trap 'kill "$heartbeat" 2>/dev/null || true' EXIT
+cargo build --locked --release --manifest-path native/read-engine/Cargo.toml
+kill "$heartbeat"
+wait "$heartbeat" 2>/dev/null || true
+trap - EXIT
+export EVERMATTER_READ_ENGINE_BINARY="$CARGO_TARGET_DIR/release/evermatter-read"
+cat > "$T/test_upkeep_timing.py" <<'PY'
+import asyncio
+import json
+import statistics
+import time
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from evermatter import audit
+from test_audit_whole_parity import WIDE, ready, side
+from test_review_parity import Side as Review
+from test_review_queue_parity import Side as Ranked, page
+from test_search_parity import serving
+
+
+@WIDE
+@pytest.mark.parametrize("size", [32, 256, 1024])
+def test_upkeep_timing(side, engine, size):
+    async def measure():
+        async with serving():
+            await side.write({
+                f"Notes/Instrument {index}.md": page(
+                    f"Instrument {index}", f"An invented reading for instrument {index}.",
+                    type="insight", status="active", updated="2020-01-01",
+                )
+                for index in range(size)
+            })
+            await ready(side)
+            ranked = Ranked(side.root, side.engine, side.managed)
+            review = Review(side.root, side.engine, side.managed)
+            calls = (
+                ("ranked-stale", ranked, {"mode": "stale"}),
+                ("due-attention", review, {"mode": "attention"}),
+                ("duplicates", side, {"categories": sorted(audit.DUPLICATE_CATEGORIES)}),
+                ("whole-audit", side, {}),
+            )
+            invalid = []
+            for name, reader, arguments in calls:
+                await asyncio.to_thread(reader.python, arguments)
+                await asyncio.to_thread(reader.ask, arguments)
+                elapsed = {"python_ms": [], "rust_ms": []}
+                outcomes = Counter()
+                matches = 0
+                served_times, refusal_times = [], []
+
+                def timed(key, read):
+                    start = time.perf_counter()
+                    try:
+                        return read(arguments)
+                    finally:
+                        elapsed[key].append((time.perf_counter() - start) * 1000)
+
+                for repetition in range(7):
+                    functions = (
+                        ("python_ms", reader.python),
+                        ("rust_ms", reader.ask),
+                    )
+                    if repetition % 2:
+                        functions = functions[::-1]
+                    replies = {}
+                    for key, read in functions:
+                        replies[key] = await asyncio.to_thread(timed, key, read)
+                    answer = replies["rust_ms"]
+                    outcomes[answer.status if answer.served else answer.reason or answer.status] += 1
+                    (served_times if answer.served else refusal_times).append(elapsed["rust_ms"][-1])
+                    if answer.served:
+                        matches += json.dumps(answer.reply, ensure_ascii=False) == replies["python_ms"]
+
+                memory = Path(f"/proc/{engine[0].pid}/status").read_text()
+                rss = next(line.split()[1] for line in memory.splitlines() if line.startswith("VmHWM:"))
+                print(json.dumps({
+                    "pages_added": size, "layout_prefix": side.managed, "case": name,
+                    "matches": matches, "outcomes": outcomes, "engine_peak_rss_kib": int(rss),
+                    "elapsed": {key: {"n": len(values), "p50": statistics.median(values), "max": max(values)}
+                                for key, values in {**elapsed, "rust_served_ms": served_times,
+                                                    "rust_refused_ms": refusal_times}.items() if values},
+                }), flush=True)
+                if matches != outcomes["served"] or (name in ("ranked-stale", "duplicates") and not matches):
+                    invalid.append((name, matches, dict(outcomes)))
+            assert not invalid, invalid
+
+    asyncio.run(measure())
+PY
+python -m pytest --rootdir "$W" -q -s -p conftest "$T/test_upkeep_timing.py" -k nested
+TIMING
+
+proof=0
+timing=0
+bash "$T/proof.cmd" || proof=$?
+if test -x "$T/rust/debug/evermatter-read"; then
+    bash "$T/timing.cmd" || timing=$?
+else
+    echo 'No release timing ran because the debug build did not produce an engine.'
+    timing=1
+fi
+echo "Proof exit $proof, release timing exit $timing"
+exit "$((proof != 0 || timing != 0))"
