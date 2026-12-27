@@ -27,7 +27,7 @@ from .. import (
     page_lineage,
     trash_metadata,
 )
-from ..cli_ops import OpError
+from ..cli_ops import OpError, backfill_ids_route
 from ..governance import trusted_views
 from ..kbdir import managed_relative
 from ..vault import parse_frontmatter
@@ -293,8 +293,11 @@ def _target(vault: _Vault, named: str, opened: Callable[[str], bool] | None) -> 
     if page.path not in vault.raw:
         raise NotASource("this page is not a saved Source", "Delete any other page in the ordinary way.")
     if page.identity is None:
+        # A page that an import filed has none, and nothing gives it one by itself.
+        preview, apply = backfill_ids_route()
         raise NotASource(
-            "this page has no memory reference yet", "Ask again once the service has given the page its reference.")
+            "this page has no memory reference yet",
+            f"Preview {preview}, start it with {apply}, dry_run=false, the preview's plan_id and a why, then ask again.")
     return page
 
 

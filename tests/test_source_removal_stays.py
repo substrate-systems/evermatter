@@ -414,6 +414,15 @@ def test_a_refusal_for_a_part_names_its_source_only_when_that_is_open(closed):
     assert (owner in str(refused.value.as_public_dict())) == (not closed)
 
 
+def test_a_refusal_for_a_page_without_a_reference_names_the_step_that_gives_it_one():
+    """Defect: the hint told the owner to ask again later, and nothing gives the page a reference by itself."""
+    path = f"{SOURCES}/Videos/{raw_protection.PREFIX}film.md"
+    read = SimpleNamespace(by_id={}, pages={path: SimpleNamespace(path=path, trashed=False, identity=None)}, raw={path})
+    with pytest.raises(removal_set.NotASource) as refused:
+        removal_set._target(read, path, None)
+    assert "backfill-ids" in str(refused.value.as_public_dict())
+
+
 @pytest.mark.parametrize("excluded", [
     ["Sources/Threads"], ["/Sources/Threads/"], ["Sources"], ["Sources/Videos/dawn-film.md"], ["Sources/Vid"],
     ["_trash"], ["Notes", "Sources/Videos"], [],
