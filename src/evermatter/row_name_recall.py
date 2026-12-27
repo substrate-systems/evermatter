@@ -77,6 +77,8 @@ def _leaves_rows_out(session, index, until):
     Each collection is asked, not only those with a hit, so the answer does not tell that a withheld row matched. The
     read engine needs no such question: it serves no vault with a policy, an excluded folder or a tombstone.
     """
+    if session.authorization.access_blocked:
+        return True  # The access rules cannot be read, so the lookup served no row at all.
     if session.authorization.uniform_release():
         return False
     for cid in sorted(index.current):
