@@ -1082,6 +1082,10 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
         run: |
           cargo test --locked --manifest-path native/read-engine/Cargo.toml
+          # The compiler that the crate declares must build it too.
+          declared=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' native/read-engine/Cargo.toml)
+          rustup toolchain install "$declared" --profile minimal
+          cargo "+$declared" check --locked --manifest-path native/read-engine/Cargo.toml
           bash native/notices.sh native/read-engine
           uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
           wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
