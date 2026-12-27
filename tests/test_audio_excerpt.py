@@ -188,6 +188,7 @@ def test_an_excerpt_link_fetches_flac_of_the_effective_range_and_files_nothing(v
     assert fetched.status_code == 200, fetched.text
     assert fetched.headers["content-type"] == "audio/flac"
     assert unquote(fetched.headers["content-disposition"].split("''", 1)[1]) == "steps 3.000-6.000s.flac"
+    assert fetched.headers["cross-origin-resource-policy"] == "cross-origin"
     assert fetched.headers["cache-control"] == "no-store"
     samples, rate = _flac(fetched.content)
     assert abs(samples.shape[1] / rate - 3.0) < 0.01

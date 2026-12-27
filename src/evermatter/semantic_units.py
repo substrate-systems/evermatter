@@ -33,7 +33,7 @@ from . import (
     semantic_labels,
     semantic_language_registry,
 )
-from .relation_registry import RelationRegistry
+from .relation_registry import RelationRegistry, normalize_relation
 from .semantic_blocks import SemanticRelation
 
 _COMPACT_RE = re.compile(
@@ -783,20 +783,35 @@ def _identity_facts(units: list[SemanticUnit]) -> dict[str, dict[str, Any]]:
     """
     facts: dict[str, dict[str, Any]] = {}
     seen: dict[str, int] = {}
+    anonymous: dict[str, list[str]] = {}
     for unit in sorted(units, key=lambda item: (item.span.start_offset, item.form)):
         signature = hashlib.sha256(
             _stable_json(_semantic_unit_signature(unit)).encode("utf-8")
         ).hexdigest()
         earlier = seen.get(signature, 0)
         seen[signature] = earlier + 1
-        fingerprints = (
-            [fingerprint_semantic_unit(unit)] if unit.anchor else
-            [fingerprint_semantic_unit(unit, occurrence=number) for number in range(1, earlier + 2)]
-        )
+        if unit.anchor:
+            fingerprints = [fingerprint_semantic_unit(unit)]
+        else:
+            shared = anonymous.setdefault(signature, [])
+            shared.extend(fingerprint_semantic_unit(unit, occurrence=number)
+                          for number in range(len(shared) + 1, earlier + 2))
+            fingerprints = shared.copy()
         facts[occurrence_key(unit.form, unit.span, unit.source_hash)] = {
             "signature": signature, "fingerprints": fingerprints,
         }
     return facts
+
+
+def relation_spellings(candidates: SemanticUnitCandidates) -> Iterable[str]:
+    """Include unknown bullets and both the unit parser's and the graph's spelling of a label."""
+    for note in candidates.note_relations.candidates:
+        if note.raw_kind is not None:
+            yield note.kind
+    for item in candidates.rich:
+        for relation in item.heading.relations:
+            yield relation.kind
+            yield normalize_relation(relation.raw_kind)
 
 
 def structural_summary(candidates: SemanticUnitCandidates) -> dict[str, Any]:

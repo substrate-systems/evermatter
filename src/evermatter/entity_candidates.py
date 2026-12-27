@@ -9,7 +9,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import memory_refs, note_types
+from . import access, memory_refs, note_types
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
@@ -192,7 +192,7 @@ def resolve_entity_candidate(
                 f"Active families: {list(registry.families)}"
             )
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     matches: list[dict[str, str]] = []
     entities_root = kb_root(vault_root) / "Entities"
     for definition in registry.active_definitions:
@@ -316,7 +316,7 @@ def claimed_names(
                     if key in wanted:
                         found.setdefault(wanted[key], set()).add(rel_path)
 
-    visible = egress.restricted_release_filter(vault_root)
+    visible = access.outside_excluded(vault_root, egress.restricted_release_filter(vault_root))
     out: dict[str, tuple[str, ...]] = {}
     for name, paths in found.items():
         kept = sorted(

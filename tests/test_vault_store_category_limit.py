@@ -16,8 +16,10 @@ from contextlib import closing
 import pytest
 import test_vault_store_embeddings as store_vectors
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_sensitivity_lineage import HEALTH
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_readers import restrict_external
 
 from evermatter import find, lexstore, semantic_index, semantic_units
 from evermatter.collection_store import connection
@@ -227,6 +229,25 @@ def test_a_limit_batch_moves_the_store_revision_only_when_it_derives_a_page(
     assert batches[-1][0] == rederive.DONE
     assert {(derived_one, moved) for _outcome, derived_one, moved in batches} == {(True, 1), (False, 0)}
     assert sum(derived_one for _outcome, derived_one, _moved in batches) == 2
+
+
+@pytest.mark.parametrize("selector", ["tags: [secret]", HEALTH], ids=["tag-rule", "class-rule"])
+def test_a_limit_batch_drops_release_decisions_only_when_a_rule_reads_a_class(
+    derived_under_8, writer, selector,  # noqa: F811
+):
+    """A limit batch derives pages, so it can move their classes, as a batch of the full pass can."""
+    root = derived_under_8
+    restrict_external(root, selector)
+    cache = writer.handle.release_cache
+    cache.check()
+    cache.last_drop = None
+
+    outcomes = settle_to_the_end(root, writer)
+
+    assert outcomes[-1] == rederive.DONE
+    assert (cache.last_drop is not None) == (selector == HEALTH), cache.last_drop
+    # A history decision made inside the batch is made again after it.
+    assert meta(root, rederive.BATCH_REVISION) == str(rows(root, "SELECT revision FROM store_mode")[0][0])
 
 
 def test_a_store_interrupted_mid_scan_resumes_at_the_cursor_and_derives_each_page_once(
