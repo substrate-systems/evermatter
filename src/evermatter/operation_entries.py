@@ -81,6 +81,14 @@ class GuardPath:
 
 
 @dataclass(frozen=True, slots=True)
+class PageTarget:
+    """A custody field whose value locates a page, with the leaf's lookup rules."""
+
+    name: str
+    mode: Literal["ordinary", "editable", "source"] = "ordinary"
+
+
+@dataclass(frozen=True, slots=True)
 class Custody:
     """A covered write keeps its input when it is refused; its effect and target say how to check it."""
 
@@ -105,6 +113,7 @@ class Custody:
     names_itself: str | None = None
     #: Whether the save can find an earlier copy of what it sends and write nothing: that copy can lack part of the input.
     finds_copies: bool = False
+    page_targets: tuple[PageTarget, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -191,11 +200,12 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
     return []
 
 
-def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
+def _custody(effect: EffectKind, *target: str | PageTarget, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
              values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
              deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False) -> Custody:
-    return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies)
+    return Custody(effect, tuple(_path(field.name if isinstance(field, PageTarget) else field) for field in target),
+                   guard, profile, values, binding, tuple(_path(field) for field in pins), deletes, names_itself,
+                   finds_copies, tuple(field for field in target if isinstance(field, PageTarget)))
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -1099,26 +1109,26 @@ _REMAINING = {
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
         _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("entity_type", "name", "summary"), verb="saved", custody=_custody("create", "entity_type", "name")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
-        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", "path", "ref", binding="relation_review", guard=(
+        _row("accept-relation", "change_connections", ("path", "requested_relation", "ref", "expected_hash", "expected_fingerprint", "why", "vocabulary_ref", "vocabulary_fingerprint", "item_id"), ("why",), verb="updated", custody=_custody("update", PageTarget("path"), "ref", binding="relation_review", guard=(
             _guard("expected_hash", "content_hash", replaces=("item_id",)),
             _guard("expected_fingerprint", "as_sent", unsent="item_ref", replaces=("item_id",)),
         ))),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
     ), True),
     "observe_memory": ("operation", (
         _row("validate", "prepare_note", None, ("path",), kind="observation"),
-        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", "path", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
-        _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason", "relation_disposition", "relation_review_reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("add", "change_observations", None, ("path", "content", "category"), verb="saved", accepted_before_dispatch=True, custody=_custody("append", PageTarget("path", "editable"), pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("insert", "change_observations", None, ("path", "content", "category"), verb="saved", custody=_custody("append", PageTarget("path", "editable"), pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("update", "change_observations", None, ("path",), destructive=True, verb="updated", custody=_custody("update", PageTarget("path", "editable"), "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("remove", "change_observations", ("path", "unit", "unit_ref", "expected_fingerprint", "expected_hash", "expected_revision", "reason", "relation_disposition", "relation_review_reason"), ("path",), destructive=True, verb="updated", custody=_custody("update", PageTarget("path", "editable"), "unit_ref", "unit", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         # An embed or a move previews with validate_only, as a claim correction does, and commits with its token.
-        _row("embed", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("append", "path", "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("embed", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("append", PageTarget("path", "editable"), "unit_ref", pins=_UNIT_PINS)),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("embed", "prepare_note", _RELOCATION_FIELDS, ("path", "unit_ref"), kind="validate-embed", constraints=(_literal("validate_only", True, implied=True),)),
-        _row("move", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved", custody=_custody("update", "path", "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
+        _row("move", "change_observations", _RELOCATION_FIELDS, ("path", "unit_ref"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved", custody=_custody("update", PageTarget("path", "editable"), "unit_ref", guard=_UNIT_GUARD, binding="observation")),  # nosemgrep: ep-word-set -- closed tool-schema field names.
         _row("move", "prepare_note", _RELOCATION_FIELDS, ("path", "unit_ref"), kind="validate-move", constraints=(_literal("validate_only", True, implied=True),)),
         # A claim correction previews with validate_only, which reads like `validate`: it lands nothing and never queues.
-        _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
+        _row("supersede", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), verb="saved", custody=_custody("update", PageTarget("path", "editable"), "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
         _row("supersede", "prepare_note", None, ("path",), kind="validate-supersede", constraints=(_literal("validate_only", True, implied=True),)),
-        _row("assess", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated", custody=_custody("update", "path", "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
+        _row("assess", "change_observations", None, ("path",), constraints=(_literal("validate_only", False, True),), destructive=True, verb="updated", custody=_custody("update", PageTarget("path", "editable"), "unit_ref", "unit", "id", guard=_UNIT_GUARD, binding="observation")),
         _row("assess", "prepare_note", None, ("path",), kind="validate-assess", constraints=(_literal("validate_only", True, implied=True),)),
     ), True),
     "manage_memory_file": ("operation", (
@@ -1201,10 +1211,10 @@ _SAVES_NOW = _literal("validate_only", False, True)
 SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its closed custody data.
     "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title")),),
     "edit_memory": (CustodyRow((_SAVES_NOW,), _custody(
-        "update", "path", binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
+        "update", PageTarget("path", "editable"), binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
     )),),
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
-        "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
+        "update", PageTarget("old_path", "editable"), binding="predecessor", guard=(_guard("old_path", "checked"),),
     )),),
     # A correction replaces the Source it names, under the hash its caller read; any other capture adds one. An owner-only
     # capture finds an earlier copy only by a key that it carries (`client_artifacts._earlier_source`).
@@ -1216,7 +1226,7 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
         ), _custody("create", "title", "url", "source_identity")),
         CustodyRow((_literal("correction", None, True),), _custody(
             "create", "title", "url", "source_identity", finds_copies=True)),
-        CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", guard=(
+        CustodyRow((), _custody("update", PageTarget("correction.supersedes", "source"), binding="source_correction", guard=(
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
     ),

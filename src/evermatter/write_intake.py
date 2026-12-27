@@ -62,6 +62,7 @@ from . import (
     serving_vault,
     state_paths,
     write_intake_access,
+    write_intake_bound_target,
 )
 from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
@@ -880,6 +881,7 @@ class _Claim:
     requeued_refusal: str | None = None
     #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
     unverified: bool = False
+    page_keys: dict[str, str | None] = field(default_factory=dict)
 
     def claim_window(self) -> float | None:
         """How old the claim that this save runs through may be and still answer it.
@@ -2143,6 +2145,7 @@ def _claim_row(
         return max(0.05, row["next_attempt_at"] - now)
     try:
         arguments, principal, surface, inputs = _decoded(row)
+        page_keys = write_intake_bound_target.load(row)
     except (TypeError, ValueError) as error:
         log.warning("write intake save %s does not decode", row["id"], exc_info=True)
         failure = (_unproved_replay_effect().as_public_dict() if row["commit_reached"]
@@ -2203,6 +2206,7 @@ def _claim_row(
         progress=_progress(row) if inputs is not None else None,
         requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
         unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
+        page_keys=page_keys,
     )
 
 
@@ -2876,7 +2880,7 @@ def _finish_failed(
     # its own next step, so it takes no key. A failure that proves nothing committed keeps the key it gets, and so
     # does one whose effect is unknown, which a later save of its target makes read-first (decision 3).
     target = None if claim.inputs is not None else write_intake_kept.failure_target(
-        vault_root, claim.command, claim.arguments, claim.principal)
+        vault_root, claim.command, claim.arguments, claim.principal, page_keys=claim.page_keys)
     # Classified while the call is in memory; the write below stores it only where the row ends unresolved.
     read_first = write_intake_kept.read_first_of(claim.command, claim.arguments)
     with _write(vault_root) as conn:
@@ -3118,6 +3122,8 @@ class Admission:
     source_mode: SourceIntakeMode = "off"
     #: The identity whose claim a queued row of this call runs through, once that claim stayed unread or unknown.
     through_claim: ReplayOrigin | None = field(default=None, init=False)
+    #: The page that each page field named when the call started, for a replay that runs after the name moved on.
+    page_keys: dict[str, str | None] = field(default_factory=dict, init=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3146,6 +3152,9 @@ class Admission:
         in_flight = False
         after_wait = None
         rewound = False
+        if self.drainer.running and not self.claim_only and enabled():
+            # Before any wait: a page renamed while the save waits is still the page that its caller named.
+            self.page_keys = write_intake_bound_target.capture(self.drainer.vault_root, self.command, self.arguments)
         try:
             known = self._enter_origin()
             checked_at = min(checked_at, time.time())
@@ -4025,6 +4034,7 @@ class Admission:
             return self._publish_source(preparation, manifest, arguments, content,
                                         started=started, passed_claim=conflict.id)
         if inserted:
+            write_intake_bound_target.note_accepted(self.page_keys)
             _journal_queued(self, intake_id, "before_dispatch", started)
         return self._source_receipt(winner, accepted=inserted)
 
@@ -4058,6 +4068,7 @@ class Admission:
                 raise _scoped_retry_unavailable()
             return retained
         if inserted is not None:
+            write_intake_bound_target.note_accepted(self.page_keys)
             _journal_queued(self, inserted, reason, started)
         return receipt
 
@@ -4216,6 +4227,7 @@ class Admission:
             _add_replay_key(conn)
             conn.execute("UPDATE intake SET replay_key = ?, replay_digest = ?, replay_runs = 1 WHERE seq = ?",
                          (self.through_claim.key, self.through_claim.digest, seq))
+        write_intake_bound_target.keep(conn, intake_id, self.page_keys)
         if title is not None:
             _add_titles(conn)
             conn.execute("INSERT INTO intake_titles (seq, title) VALUES (?, ?)", (seq, title))
