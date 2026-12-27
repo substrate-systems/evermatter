@@ -747,6 +747,36 @@ def presentation_label(vault_root, path):
     return views.presentation_label(writer._operation, path)
 
 
+@canonical_read(projection=True, unavailable=lambda: None)
+def waiting_manifest_is_released(vault_root, path):
+    """Whether the caller may read the manifest at `path` as the store has it now, though its file is not written yet.
+
+    The release of a file compares it with what the store renders, so it refuses an older file to everybody. This is the
+    same decision over the text that the store will write: the store's own for that view, with the fields that the caller
+    may not read and the scopes of the text, behind the floors of a file. None when nothing can decide it now.
+    """
+    from ..governance import egress
+    from . import views
+
+    writer = bound_writer(vault_root)
+    if writer is None:
+        return None
+    found = writer.connection.execute("SELECT collection_id FROM collections WHERE manifest_path=?", (path,)).fetchone()
+    if found is None:
+        return None
+    operation = writer._operation
+    _version, text = views.render_view(writer.connection, views.store_identity(writer.connection),
+                                       {"kind": "manifest", "collection_id": found[0]}, None)
+    written = text.encode("utf-8")
+    decision = operation.projection_decision(
+        path, content=written,
+        manifest_for=lambda cid: writer._collection_manifest(writer._collection_row(cid))[0],
+    )
+    if decision is None or decision.level < egress.RELEASE_FLOOR:
+        return False
+    return egress.content_permits(vault_root, path, operation.who, snapshot=written)
+
+
 def presentation_wikilinks(vault_root):
     """Use a bound canonical namespace; offline migration supplies its own verified snapshot."""
     from .. import vault

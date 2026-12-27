@@ -20,7 +20,6 @@ from . import (
     access,
     capabilities,
     edit,
-    find,
     markdown_regions,
     memory_refs,
     note_types,
@@ -87,7 +86,7 @@ _RELOCATION_OPERATIONS = frozenset({"embed", "move"})
 #: The operations that preview with `validate_only`;
 #: an add or an update previews as `operation="validate"`.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
-_CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
+_VALIDATE_ONLY_PREVIEWED = frozenset({"supersede", "assess", "remove"})
 #: The operations that preview as `operation="validate"`.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
 _VALIDATE_PREVIEWED = frozenset({"add", "update"})
@@ -105,7 +104,7 @@ def profile_preview_step(op: str) -> str:
     """
     if op in _RELOCATION_OPERATIONS:
         return "relocate"
-    if op in _CLAIM_OPERATIONS:
+    if op in _VALIDATE_ONLY_PREVIEWED:
         return "observe_claim"
     return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
 
@@ -212,7 +211,7 @@ def observe_memory(
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
-    `validate_only` previews a supersede, assess, embed or move, as `validate` previews an add or
+    `validate_only` previews a supersede, assess, remove, embed or move, as `validate` previews an add or
     update: the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
@@ -483,7 +482,7 @@ def observe_memory(
                 normalized_content, link_warnings = vault.normalize_body_wikilinks(
                     normalized_content,
                     vault_root,
-                    resolver=find.writer_resolver_snapshot(vault_root),
+                    resolver=semantic_contract.save_resolver(vault_root),
                 )
             normalized_tags = _canonical_tags(tags or [])
             normalized_context = _canonical_context(context)
@@ -658,7 +657,7 @@ def observe_memory(
         if "[[" in normalized_content and (
             category_edit is None or normalized_content != category_edit.content
         ):
-            resolver = find.writer_resolver_snapshot(vault_root)
+            resolver = semantic_contract.save_resolver(vault_root)
             # Public reads show titles even when a legacy link uses an older spelling.
             if (
                 category_edit is not None
@@ -746,7 +745,7 @@ def observe_memory(
             # A rich unit that keeps its kind on update carries its own relations, so only a unit
             # that is compact lifts a provenance link to the page.
             if selected_kind in semantic_kinds.compact_kinds():
-                lift_resolver = find.writer_resolver_snapshot(vault_root)
+                lift_resolver = semantic_contract.save_resolver(vault_root)
                 lifted_frontmatter = _liftable_frontmatter_targets(
                     current.definitions.snapshots["relations"].typed
                     if current.definitions is not None
@@ -1038,6 +1037,7 @@ def observe_memory(
     # whole governed write rather than two unrelated halves. `validate` never
     # commits, so it stays entirely uninstrumented and byte-identical.
     timings = MutationTimings() if not previewing else None
+    source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
     try:
         try:
             with semantic_contract.call_context("write"):
@@ -1066,11 +1066,11 @@ def observe_memory(
                     retire_units=(removed_unit.unit_ref,)
                     if removed_unit is not None and removed_unit.unit_ref
                     else (),
+                    about_unit=source_unit,
                 )
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
-        source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
         anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:
@@ -1875,7 +1875,7 @@ def _plan_stored_relationships(
         )
     with store_read.request_snapshot(root):
         visible = vault.writer_link_visibility(root)
-        resolver = find.writer_resolver_snapshot(root) if arguments else None
+        resolver = semantic_contract.save_resolver(root) if arguments else None
         locators: list[tuple[str, str, str | None]] = []
         for kind, target in arguments:
             request_budget.checkpoint()
@@ -2368,10 +2368,10 @@ def _require_edit_request(
     """
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
-    if validate_only and op not in {"supersede", "assess"}:
+    if validate_only and op not in _VALIDATE_ONLY_PREVIEWED:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede, assess, embed or move; "
+            f"validate_only previews a supersede, assess, remove, embed or move; "
             f"preview {op} as operation validate",
         )
     # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call

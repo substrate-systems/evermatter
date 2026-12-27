@@ -35,7 +35,17 @@ COPIES = 8
 SAMPLE_PAUSE, MAP_PAUSE = 50, 10
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
+#: The names that rest after fewer. The hook of a coding agent stops asking for a while after two fetches in a row that
+#: took too long, so one late door is enough.
+_DEADLINES_OF = {read_door.RECALL_REST: 1}
 REST_SECONDS = 600.0
+#: The rest after too little memory, which only comparisons take. It is several times the window of the kernel's `avg10`,
+#: which begins it, so the next read finds a stall that lasts. A longer rest would lose the comparisons of many reads to
+#: one short stall.
+MEMORY_REST_SECONDS = 60.0
+#: The names whose rest is shorter unless the read that tries the door after it is late too. One late read in many begins
+#: a rest of theirs, so the long one would leave most of their reads to the worker although the door keeps up.
+_FIRST_REST_SECONDS_OF = {read_door.RECALL_REST: 60.0}
 #: The pass of a read that came during a rest. No door was asked.
 RESTING = "resting"
 _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
@@ -45,7 +55,8 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "engine_off", "no_lease", "gate_closed", "slots", "surface", "not_owner", "not_dispatched",
     "not_a_read", "saves_pending", "saves_unknown", "full_list",
-    "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable")
+    "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind", "door_unreachable", "level_alone",
+    "authorization_session")
 
 
 async def held_body(
@@ -69,15 +80,19 @@ async def held_body(
 
 
 class Rest:
-    """Whether a door is left alone for now. ``DEADLINES`` reads in a row that ran out of time, or one that found memory
-    short, begin a rest of ``REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends
-    it."""
+    """Whether a door is left alone for now. ``deadlines`` reads in a row that ran out of time begin a rest of
+    ``REST_SECONDS``, or of ``first_seconds`` for the first one, and one read that found memory short begins a rest of
+    ``MEMORY_REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends it."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadlines: int = DEADLINES, first_seconds: float = REST_SECONDS) -> None:
+        self._deadlines = deadlines
+        self._first_seconds = first_seconds
         #: Why the door rests, until a read after the rest's time says that it need not.
         self.reason: str | None = None
         self.until = 0.0
         self._late = 0
+        #: Which row of late reads this is. A read that ends such a row begins the next one.
+        self._row = 0
         self._trying = False
 
     def lasts(self) -> bool:
@@ -93,23 +108,50 @@ class Rest:
         self._trying = True
         return True
 
-    def ended(self, reason: str | None) -> None:
-        """Take the end of a read that the door got: why it passed, or None when it answered."""
+    def ended(self, reason: str | None) -> int | None:
+        """Take the end of a read that the door got: why it passed, or None when it answered. Returns the row of late
+        reads that it counts in, so that ``not_let_in`` may take it back, and None when it is in none."""
         self._trying = False
-        if reason in _DEADLINE_REASONS:
-            self._late += 1
-        elif reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
-            return  # An answer that began before the rest does not shorten it.
-        else:
-            self._late = 0
-        if reason == "memory" or self._late >= DEADLINES:
-            self.reason, self.until = "memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS
+        if reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
+            return None  # A read that began before the rest neither shortens it nor counts as the one that tries the door.
+        is_late = reason in _DEADLINE_REASONS
+        self._late, self._row = (self._late + 1, self._row) if is_late else (0, self._row + 1)
+        if reason == "memory":
+            self.reason, self.until = "memory", time.monotonic() + MEMORY_REST_SECONDS
+        elif self._late >= self._deadlines:
+            seconds = self._first_seconds if self._late == self._deadlines else REST_SECONDS
+            self.reason, self.until = "deadlines", time.monotonic() + seconds
         else:
             self.reason = None
+        return self._row if is_late else None
+
+    def not_let_in(self, row: int) -> None:
+        """Take back one read of ``row`` that ran out of time: the worker refused its caller, so the time went into a
+        login and not into an engine. Until that answer comes the read counts. A row that has ended meanwhile holds it
+        no more, and the late reads of others since then stay counted."""
+        if row != self._row:
+            return
+        self._late = max(0, self._late - 1)
+        if self.reason == "deadlines":
+            # This read is one of those that began the rest: one that ends during a rest is not counted.
+            self.reason, self.until = None if self._late < self._deadlines else self.reason, 0.0
 
     def as_json(self) -> dict[str, str]:
         ends = datetime.fromtimestamp(time.time() + self.until - time.monotonic(), UTC)
         return {"reason": self.reason, "until": ends.isoformat(timespec="seconds")}
+
+
+def rests_after(command: str) -> int:
+    """How many reads of a command in a row may run out of time before its callers are spared the door."""
+    return _DEADLINES_OF.get(command, DEADLINES)
+
+
+class _Rests(defaultdict[str, Rest]):
+    """The rest of each command that is on."""
+
+    def __missing__(self, command: str) -> Rest:
+        self[command] = rest = Rest(rests_after(command), _FIRST_REST_SECONDS_OF.get(command, REST_SECONDS))
+        return rest
 
 
 @dataclass(frozen=True)
@@ -148,7 +190,7 @@ class Copy:
         """Asks the worker to keep what its own read leaves to record, for the door to ask about. Only a recall is asked
         ``anew``: a worker of before that word keeps nothing for it, and a page has no map to be read without."""
         value = self.id
-        if self.first is not None and self.command == read_door.RECALL:
+        if self.first is not None and read_door.command_of(self.command) == read_door.RECALL:
             value += " anew"
         elif self.first is not None or self.sampled:
             value += " again"
@@ -218,7 +260,7 @@ class DoorUpstream:
         self._handed_back: dict[tuple[str, str], list[float]] = {}
         self._release: str | None = None
         #: The rest of each command that is on. A command whose reads are quick says nothing about a slow one's.
-        self._rests: defaultdict[str, Rest] = defaultdict(Rest)
+        self._rests = _Rests()
         #: The requests a door last asked copies of. They count while no door is ready, too.
         self._shadowed = read_door.Routes()
         self._shadows = False
@@ -263,12 +305,15 @@ class DoorUpstream:
         """The door's whole reply, or the header that tells the worker why there is none, and the copy that times the
         worker's answer. The caller ends that copy in any case.
 
-        A door that is gone or silent past its budget loses its routes until it answers a probe again. A reply that
-        comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
+        A door that is gone or silent past its budget loses its routes until it answers a probe again (but see ``_ask``).
+        A reply that comes later goes nowhere. A command that rests is not asked, so nobody waits for it. Nor is the door
+        asked for a hook's saved level alone, which it never answers.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
-        rest, reason = self._rests[command], RESTING
-        if rest.lets_in():
+        rest, reason, late = self._rests[command], RESTING, None
+        if read_door.asks_level_alone(command, headers, body):
+            reason = read_door.LEVEL_ALONE
+        elif rest.lets_in():
             reason, reply, sample = "door_unreachable", None, self._sample(command, body)
             asked = [(read_door.COMPARES_HEADER, read_door.SERVED)]
             if sample is not None:
@@ -277,27 +322,36 @@ class DoorUpstream:
                 reason, reply = await self._ask(command, httpx.Request(
                     scope["method"], self._client.base_url.copy_with(raw_path=target), headers=[*headers, *asked], content=body))
             finally:
-                rest.ended(reason)
+                late = rest.ended(reason)
                 if sample is not None and (reply is None or reply.kept != sample.id.encode("ascii")):
+                    if reply is not None:
+                        self._missed(sample, "memory" if reply.kept == b"memory" else "door_not_ready")
                     sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
                 # nosemgrep: ep-lexical-intent -- a tag that the door sets itself, no text of a person
                 if reply.kept == b"memory":
-                    self._samples["memory"] += 1
                     self._shadow_ended(command, "memory")
                 return replace(reply, sample=sample)
         self._passes[reason] += 1
         header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
-        return header, Copy(body, command, reason, self._count_handed_back)
+
+        def missed(copy: Copy, reason: str) -> None:
+            if late is not None and copy.status in read_door.NOT_LET_IN:
+                rest.not_let_in(late)
+            self._count_handed_back(copy, reason)
+
+        return header, Copy(body, command, reason, missed)
 
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
         """The door's reply within its budget, or why there is none. The door learns when this stops waiting.
 
         A process that stood still finds that wait over before it has read what came by then, and the door has written that
         reply down. So it looks once more, for as long as a reply may take to come. A large one that the door has begun to
-        send by then gets ``SILENCE_MS`` more to come whole."""
-        seconds = (read_door.budget_ms(command) + read_door.SILENCE_MS) / 1000
+        send by then gets as long again as a silence may last to come whole.
+
+        A door that is silent past a time of the command's own is late for that command alone, which then rests."""
+        seconds = (read_door.budget_ms(command) + read_door.silence_ms(command)) / 1000
         request.headers[read_door.UNTIL_HEADER.decode("ascii")] = f"{time.monotonic() + seconds:.4f}"
         begun: list[httpx.Response] = []
 
@@ -305,7 +359,7 @@ class DoorUpstream:
             yield seconds
             yield read_door.SEND_MS / 1000
             if begun and _said(begun[0], read_door.OUTCOME_HEADER) == read_door.SERVED:
-                yield read_door.SILENCE_MS / 1000
+                yield read_door.silence_ms(command) / 1000
 
         asking = asyncio.create_task(self._whole(request, begun))
         try:
@@ -313,7 +367,8 @@ class DoorUpstream:
                 if (await asyncio.wait({asking}, timeout=wait))[0]:
                     break
             else:
-                self.routes = None
+                if command not in read_door.SILENCES_MS:
+                    self.routes = None
                 return "door_silent", None
             content, response = asking.result(), begun[0]
         except httpx.HTTPError:
@@ -418,6 +473,7 @@ class DoorUpstream:
             return
         if copy.sampled:
             self._samples[reason] += 1
+            self._unasked[copy.command, read_door.MISSED_SAMPLE + reason] += 1
         elif _let_in(copy):
             self._unasked[copy.command, reason] += 1
 
@@ -427,8 +483,9 @@ class DoorUpstream:
             return RESTING
         if not self._shadows:
             return "door_not_ready"
-        recall = command == read_door.RECALL
-        return "slots" if sum((held == read_door.RECALL) is recall for held in self._copies.values()) >= COPIES else None
+        recall = read_door.command_of(command) == read_door.RECALL
+        held = sum((read_door.command_of(other) == read_door.RECALL) is recall for other in self._copies.values())
+        return "slots" if held >= COPIES else None
 
     async def _compare(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
@@ -455,7 +512,7 @@ class DoorUpstream:
         said = await (with_the_worker(copy) if copy.sampled else self._carry(copy, request, headers))
         if said != read_door.AGAIN:
             return
-        if copy.sampled or copy.command != read_door.RECALL:
+        if copy.sampled or read_door.command_of(copy.command) != read_door.RECALL:
             await once_more()
             return
         async with self._recalling:
@@ -500,7 +557,8 @@ class DoorUpstream:
             self._missed(copy, reason)
         elif copy.sampled and copy.first is None:
             self._samples["kept"] += 1
-        self._shadow_ended(copy.command, reason)
+        if reason not in _DEADLINE_REASONS or copy.status not in read_door.NOT_LET_IN:
+            self._shadow_ended(copy.command, reason)
         return reason
 
     def _shadow_ended(self, command: str, reason: str | None) -> None:

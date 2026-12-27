@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
-from .. import install_info, state_paths, vault, writer_lease
+from .. import access, install_info, state_paths, vault, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from . import admission, authority, connection, inventory, legacy, legacy_import
@@ -90,7 +90,7 @@ def _row(path, manifest=None, *, status, blocker=None, **found) -> dict:
     return row
 
 
-def preflight(vault_root, cursor=None) -> dict:
+def preflight(vault_root, cursor=None, *, opened=None) -> dict:
     """Report, per file collection, its rows, legacy audit status, proof result and blockers.
 
     Owner-only, because it reads every collection with full authority. The report holds
@@ -100,7 +100,8 @@ def preflight(vault_root, cursor=None) -> dict:
     is ``migratable`` only when no file collection is blocked and a writer-lease coordinator is
     configured; without one, a vault with something left to migrate is ``blocked`` with a
     vault-level ``blocker``. ``inventory`` pages every store and file collection; ``cursor`` is
-    its ``next_cursor``.
+    its ``next_cursor``. ``opened`` leaves out each collection whose path it refuses; the host
+    command gives none, because the migration it tries moves every collection.
     """
     from . import ownership
 
@@ -114,9 +115,13 @@ def preflight(vault_root, cursor=None) -> dict:
         coordinator = {"status": "unavailable", "code": error.code}
     proof = ownership.current(root)
     rows, pending, store_ids = candidates(root, ownership_proof=proof)
+    if opened is not None:
+        rows = [row for row in rows if opened(row["path"])]
+        pending = [manifest for manifest in pending if opened(manifest.path)]
+        store_ids = {entry["collection_id"] for entry in proof.entries if opened(entry["manifest_path"])}
     if pending:
         rows.extend(_prove_all(root, pending))
-    found = {**report(rows, store_ids), "inventory": inventory.page(root, rows, proof, after)}
+    found = {**report(rows, store_ids), "inventory": inventory.page(root, rows, proof, after, opened=opened)}
     if coordinator["status"] == "not_configured" and found["verdict"] != "nothing_to_migrate":
         # The apply would refuse, so the vault is not migratable here, whatever its collections prove.
         refusal = admission.coordination_required("the collections-store migration")
@@ -136,8 +141,8 @@ def tool_report(vault_root, cursor=None) -> dict:
     from . import runtime, served_import
     from .preview import bound_writer
 
-    found = preflight(vault_root, cursor)
     root = Path(vault_root).resolve()
+    found = preflight(vault_root, cursor, opened=access.indexable_filter(root)[1])
     stored = sum(row["authority"] == inventory.STORE for row in found["inventory"]["collections"])
     if stored and bound_writer(root) is None and not runtime.served(root):
         # A store-mode vault's CLI refuses `collections migrate` (`vault_store.cli_fence`), so only its service answers.

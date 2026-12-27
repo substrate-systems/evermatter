@@ -66,6 +66,7 @@ from .mutation_timings import MutationTimings, mutation_timing_span
 from .vault_store import read
 
 if TYPE_CHECKING:
+    from . import profile_lines
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
     from .vocabulary_auxiliaries import PrimaryAdmission
@@ -1035,6 +1036,8 @@ class CreationPreflight:
     #: The edges a `leave_out_refused` preflight found that the writer must leave out of the draft. A
     #: draft that still holds one never commits (`_refuse_blocked_creation`).
     left_out: tuple[relation_barrier.LeftOutEdge, ...] = ()
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     @property
     def draft_hash(self) -> str | None:
@@ -1075,6 +1078,7 @@ class CreationPreflight:
         if next_action := _review_next_action(self.profile, self.weak_relations):
             value["next_action"] = next_action
             value["review_token"] = creation_review(self.draft_id, self.draft_hash, self.draft_token)
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -1219,6 +1223,8 @@ class ExistingPreflight:
     #: how many it adds; a commit never carries them, because it refuses or has been reviewed.
     weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
     weak_relation_count: int = 0
+    #: What a profile page's preview says about the lines that are already there (`profile_lines`).
+    existing_lines: profile_lines.Existing | None = None
 
     def primary_write(self, root: Path) -> vault.PlannedWrite:
         return vault.PlannedWrite(root / self.path, self.after_source, guard=self.primary_guard)
@@ -1257,6 +1263,7 @@ class ExistingPreflight:
             value["next_action"] = next_action
             # An in-place change's proof is its transition token alone, so the token is its `review_token`.
             value["review_token"] = self.transition_token
+        value.update(_existing_lines_fields(self.existing_lines, value.get("next_action")))
         value.update(_weak_relations_fields(self.weak_relations, self.weak_relation_count))
         return value
 
@@ -1524,7 +1531,7 @@ def _recovery_feedback(
         and item.after_review is None
         and item.requested_decision is None
         and _recovery_result_reviewable(item.contract_result)
-        and preflight.after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+        and preflight.after_corpus.identity_owners(item.after.identity)
         == (item.after.path,)
     ]
     retained_entries = preflight.entries[:_RECOVERY_FEEDBACK_ENTRY_LIMIT]
@@ -2086,6 +2093,16 @@ def _review_next_action(
     return " ".join(steps) or None
 
 
+def _existing_lines_fields(existing: profile_lines.Existing | None, next_action: str | None) -> dict[str, Any]:
+    """The preview fields that name the lines a profile already has; what they say leads the `next_action`."""
+    if existing is None:
+        return {}
+    fields: dict[str, Any] = {"next_action": f"{existing.say} {next_action}" if next_action else existing.say}
+    if existing.lines:
+        fields["existing_lines"] = list(existing.lines)
+    return fields
+
+
 def _weak_relations_fields(weak: Sequence[relation_barrier.WeakEdge], count: int) -> dict[str, Any]:
     """The preview fields that name the weak relations a write adds; none when it adds none."""
     if not weak:
@@ -2121,8 +2138,7 @@ def _is_profile(vault_root: Path, *page_types: object, basis: note_types.Basis |
 _PROFILE_PREVIEW_STEPS = {
     ("public", "edit"): (
         "preview this exact change first (preview=true), show the owner the resulting lines, then send the same "
-        "call with `review` set to the preview's `review_token`. To remove a line, preview an edit_note change "
-        "that deletes it."
+        "call with `review` set to the preview's `review_token`."
     ),
     ("grouped", "edit"): (
         "preview this exact change first (validate_only=true), show the owner the resulting lines, then send the "
@@ -2133,7 +2149,7 @@ _PROFILE_PREVIEW_STEPS = {
         'preview this exact observation first (operation="validate"), show the owner the resulting lines, '
         "then send the same call with `transition_token` set to the preview's `transition_token`."
     ),
-    # A supersede or an assess previews with `validate_only`; `operation="validate"` would preview another change.
+    # A supersede, an assess or a remove previews with `validate_only`; `operation="validate"` would preview another change.
     ("grouped", "observe_claim"): (
         "preview this exact observation first (validate_only=true), show the owner the resulting lines, "
         "then send the same call with `transition_token` set to the preview's `transition_token`."
@@ -2146,7 +2162,7 @@ _PROFILE_PREVIEW_STEPS = {
         "preview it first by sending the same operation and arguments to inspect_memory. "
         "Follow the preview's `next_action` for when to commit."
     ),
-    # An insert or a remove has no preview of its own.
+    # An insert has no preview of its own.
     ("grouped", "observe_other"): (
         "this observation has no preview of its own: preview the same change as an edit_memory change "
         "(validate_only=true), show the owner the resulting lines, then send that edit_memory call with "
@@ -2352,6 +2368,7 @@ def preflight_existing(
     accepted_relation: tuple[str, str] | None = None,
     profile_step: str | None = None,
     profile_pages: tuple[str, ...] = (),
+    about_unit: semantic_units.SemanticUnit | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2360,6 +2377,7 @@ def preflight_existing(
     returned payload changes. `accepted_relation` is internal: only the relation
     queue's accept step sets it, never a wire parameter. `profile_pages` names the pages of
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
+    `about_unit` is the unit that the change is about, which a profile's preview does not list beside the new one.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     if validate_only:
@@ -2394,6 +2412,13 @@ def preflight_existing(
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
         # reads as a success. Leaf validation keeps reporting the findings: curation sets some aside for a later step.
         raise _contract_blocked(preflight.contract_result)
+    # A relocation can put a line on a profile too, and its preview shows only the changed lines of every page.
+    if validate_only and preflight.profile and profile_step != "relocate":
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.beside_change(
+            Path(vault_root), preflight.before, preflight.after, about_unit,
+        ))
     return preflight
 
 
@@ -2528,6 +2553,8 @@ def _preflight_existing(
     if operation != "tier2_overwrite":
         _reject_generic_structured_item_write(path, before_source)
 
+    # Every refusal above comes from the page and the call alone, so it does not wait for the corpus.
+    semantic_contract.require_store_corpus_for_save(root)
     with mutation_timing_span(timings, "preflight.source_closure"):
         closure_required = bool(
             operation == "tier2_overwrite"
@@ -2771,7 +2798,7 @@ def _preflight_existing(
             after.identity_kind != "exomem_id"
             or after.review_fingerprint is None
             or not semantic_contract.identity_owners_match(
-                after_corpus.identity_census.paths_by_identity.get(after.identity),
+                after_corpus.identity_owners(after.identity),
                 after.path,
                 folds=vault.vault_casefolds(root),
             )
@@ -3064,7 +3091,7 @@ def _commit_existing_locked(
         and preflight.applicability == "full"
         and preflight.after.identity_kind == "exomem_id"
         and preflight.after.review_fingerprint is not None
-        and preflight.after_corpus.identity_census.paths_by_identity.get(preflight.after.identity)
+        and preflight.after_corpus.identity_owners(preflight.after.identity)
         == (preflight.path,)
     )
     if stable_active:
@@ -4397,7 +4424,7 @@ def _move_evaluation_pairs(
     before_corpus: semantic_contract.SemanticCorpusContext,
     after_corpus: semantic_contract.SemanticCorpusContext,
 ) -> tuple[tuple[str, str], ...]:
-    """Return the deterministic fixed-point closure affected by a move, or by rewrites alone."""
+    """Return the pages that a move, or rewrites alone, affect, each with its path before."""
     pairs: dict[str, str] = (
         {new_path: old_path} if new_path is not None and old_path is not None else {}
     )
@@ -4405,10 +4432,9 @@ def _move_evaluation_pairs(
         if path != new_path:
             pairs[path] = path
 
-    # Corpus signatures already include authored resolution, identity/status,
-    # inbound/outbound qualifying sets, and registry disposition inputs. Iterate
-    # to a fixed point so later dependency dimensions can extend this without a
-    # one-hop assumption; the hard bound is the finite final corpus.
+    # A signature already includes authored resolution, identity/status, inbound/outbound
+    # qualifying sets, and registry disposition inputs. It reads the two corpora alone and
+    # nothing that this function found, so one pass over the pages finds every dependent.
     # A mover other than the owner is judged over its view, decided once.
     visible = vault.writer_link_visibility(after_corpus.vault_root)
     resolvers: dict[str, vault.WikilinkResolver | None] = {"before": None, "after": None}
@@ -4418,22 +4444,17 @@ def _move_evaluation_pairs(
             "after": after_corpus.link_resolver(),
         }
     candidates = after_corpus.eligible_compiled_paths | after_corpus.status_unavailable_paths
-    for _ in range(len(after_corpus.pages) + 1):
-        added = False
-        for path in sorted(candidates):
-            if path in pairs or path not in before_corpus.pages:
-                continue
-            if _move_dependency_signature(
-                before_corpus, path, visible=visible, resolver=resolvers["before"]
-            ) != _move_dependency_signature(
-                after_corpus, path, visible=visible, resolver=resolvers["after"]
-            ):
-                # A dependent whose standing changes needs its own class to be judged.
-                semantic_contract.require_page_status(after_corpus.pages[path])
-                pairs[path] = path
-                added = True
-        if not added:
-            break
+    for path in sorted(candidates):
+        if path in pairs or path not in before_corpus.pages:
+            continue
+        if _move_dependency_signature(
+            before_corpus, path, visible=visible, resolver=resolvers["before"]
+        ) != _move_dependency_signature(
+            after_corpus, path, visible=visible, resolver=resolvers["after"]
+        ):
+            # A dependent whose standing changes needs its own class to be judged.
+            semantic_contract.require_page_status(after_corpus.pages[path])
+            pairs[path] = path
     return tuple((pairs[path], path) for path in sorted(pairs))
 
 
@@ -4973,7 +4994,7 @@ def _plan_relocation_lifecycle(
             item.after.eligible_compiled
             and item.after.identity_kind == "exomem_id"
             and item.after.review_fingerprint is not None
-            and after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+            and after_corpus.identity_owners(item.after.identity)
             == (item.after.path,)
         )
         if not stable_active:
@@ -5602,7 +5623,7 @@ def preflight_recovery(
                 or not _recovery_result_reviewable(baseline_result)
                 or after.identity_kind != "exomem_id"
                 or after.review_fingerprint is None
-                or after_corpus.identity_census.paths_by_identity.get(after.identity)
+                or after_corpus.identity_owners(after.identity)
                 != (after.path,)
                 or not isinstance(requested_review, Mapping)
                 or set(requested_review) != {"transition_token", "transition_hash", "reason"}
@@ -5711,7 +5732,7 @@ def _plan_recovery_lifecycle(
             item.after.eligible_compiled
             and item.after.identity_kind == "exomem_id"
             and item.after.review_fingerprint is not None
-            and preflight.after_corpus.identity_census.paths_by_identity.get(item.after.identity)
+            and preflight.after_corpus.identity_owners(item.after.identity)
             == (item.after.path,)
         )
         if not stable_active:
@@ -5735,9 +5756,7 @@ def _plan_recovery_lifecycle(
                 assert item.entry.sidecar_source is not None
                 live_owner_paths = tuple(
                     path
-                    for path in preflight.before_corpus.identity_census.paths_by_identity.get(
-                        item.after.identity, ()
-                    )
+                    for path in preflight.before_corpus.identity_owners(item.after.identity) or ()
                     if not trash_metadata.is_inside_trash(path)
                 )
                 trash_proof = relation_review.LifecycleTrashProof(
@@ -6122,7 +6141,7 @@ def preflight_creation(
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
     with call_spans.span("preflight.creation", {}) as measured:
-        return _preflight_creation(
+        preflight = _preflight_creation(
             vault_root,
             measured,
             path=path,
@@ -6145,6 +6164,11 @@ def preflight_creation(
             reviewed_draft_hash=reviewed_draft_hash,
             leave_out_refused=leave_out_refused,
         )
+    if validate_only and preflight.profile:
+        from . import profile_lines
+
+        return replace(preflight, existing_lines=profile_lines.of_domain(Path(vault_root), preflight.semantic_state))
+    return preflight
 
 
 def _preflight_creation(

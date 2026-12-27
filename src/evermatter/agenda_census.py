@@ -18,7 +18,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import agenda, page_ids
+from . import access, agenda, page_ids
 from .cli_ops import OpError
 from .collection_store import connection, date_index
 from .query_engine import runtime
@@ -198,7 +198,8 @@ def _file_collections(root: Path) -> list[dict[str, Any]]:
     unreadable: list[collections.UnreadableManifest] = []
     try:
         # The ownership proof names the store's collections; discovery's file half returns the others.
-        manifests = collections.discover_file_manifests(root, ownership.current(root), lambda _path: True, unreadable)
+        opened = access.indexable_filter(root)[1] or (lambda _path: True)
+        manifests = collections.discover_file_manifests(root, ownership.current(root), opened, unreadable)
     except Exception:  # noqa: BLE001 - a failed discovery is named in the reply, never a failed census
         log.warning("agenda census: file collections could not be listed", exc_info=True)
         return [{"reason": "files_not_checked", "collection_id": None, "collection": None}]
