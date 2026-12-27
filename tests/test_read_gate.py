@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -292,6 +293,26 @@ def test_the_door_s_lease_ends_with_the_worker_s_grant_and_shows_its_window_as_a
     with manager._lock:
         manager._note_renewal_failed()
     assert manager.door_lease(2) is None, "no lease from a grant that may not outlast the next renewal"
+
+
+def test_a_read_does_not_wait_for_a_busy_manager_beyond_its_time(worker):
+    """Catches a read whose whole budget goes to the manager's lock, and that then waits on."""
+    held, free = threading.Event(), threading.Event()
+
+    def busy():
+        with worker.manager._lock:
+            held.set()
+            free.wait(HANG_SECONDS)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holder = pool.submit(busy)
+        try:
+            assert held.wait(HANG_SECONDS)
+            assert pool.submit(worker.manager.door_lease, 1, wait_seconds=0.1).result(HANG_SECONDS / 2) is None
+        finally:
+            free.set()
+        holder.result()
+    worker.manager.door_lease(1, wait_seconds=0.1).end()
 
 
 def test_a_token_the_coordinator_gave_away_closes_the_gate(worker):
