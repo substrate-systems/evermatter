@@ -916,6 +916,12 @@ item_schema:
       type: string
     parent:
       type: string
+    window_start:
+      type: date
+    window_end:
+      type: date
+follow_up:
+  vault_owner_default: true
 ---
 
 {"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}

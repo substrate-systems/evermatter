@@ -580,6 +580,10 @@ def init_vault(
         from . import original_pool
 
         storage = original_pool.activate_new(vault_root, authority=authority)
+        from . import planning
+
+        if (plan_list := planning.create_first_collection(vault_root)) is not None:
+            created.append(plan_list)
         report = {
             "vault": str(vault_root),
             "kb": str(kb),

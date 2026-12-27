@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
@@ -30,8 +32,11 @@ from . import structured_collections as collections
 from .collection_store import ownership
 from .collection_store.preview import QUERY_RECEIPT_BOUNDARY
 from .governance import egress
+from .kbdir import managed_join
 from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
+
+logger = logging.getLogger(__name__)
 
 _LIFECYCLES = frozenset({"active", "archived"})
 #: The eight core fields every Planning item schema declares, as their manifest specs: `title` is
@@ -644,6 +649,25 @@ def create_collection(
         receipt,
         [*receipt.get("warnings", ()), *(f"{w['code']}: {w['message']}" for w in core_fields_warnings(supplied))],
     )
+
+
+def create_first_collection(vault_root: Path) -> str | None:
+    """Give a vault that was just created its plan list, so that the first plan is an ordinary add.
+
+    Returns the vault-relative manifest path, or None when the list could not be made: a new vault without it
+    still works, and the first plan then creates it as in an older vault.
+    """
+    example = collections.manifest_authoring_contract()["examples"]["planning_work"]["manifest_text"]
+    text = example.replace(
+        "type: collection\ntitle: Intended work", f"type: collection\nevermatter_id: {uuid.uuid4()}\ntitle: Inbox", 1
+    )
+    path = managed_join(f"{record_governance.FIRST_PLANNING_FOLDER}/_collection.md")
+    try:
+        create_collection(vault_root, path, text, why="Every new memory starts with a plan list.")
+    except CollectionError as error:
+        logger.warning("new vault without a plan list: %s", error.code)
+        return None
+    return path
 
 
 def validate(
