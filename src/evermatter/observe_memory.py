@@ -19,6 +19,7 @@ from urllib.parse import unquote
 from . import (
     access,
     capabilities,
+    date_precision,
     edit,
     markdown_regions,
     memory_refs,
@@ -798,7 +799,9 @@ def observe_memory(
             dropped_outcome = (_dropped_relations_outcome(
                 dropped_relations, compact=selected_kind in semantic_kinds.compact_kinds(),
             ) if dropped_relations else None)
-        preserved_metadata = _preserved_metadata(base_unit)
+        preserved_metadata = _with_until_precision(
+            _preserved_metadata(base_unit), until, getattr(base_unit, "until", None),
+        )
         governed_passed = _governed_names(
             verdict=normalized_verdict,
             check_by=normalized_check_by,
@@ -3077,8 +3080,12 @@ def _canonical_check_by(value: str) -> str:
 
 def _canonical_date(value: str, key: str) -> str:
     candidate = semantic_units.calendar_date(value)
+    if candidate is None and key == "until" and (reduced := date_precision.reduced_end(value)):
+        return reduced[0]
     if candidate is None:
         message = f"{key} must be one exact ISO calendar date spelled YYYY-MM-DD"
+        if key == "until":
+            message += ", or a month or year alone, YYYY-MM or YYYY"
         if key == "as_of":
             message += ". If you only know the month or year, omit as_of and put it in the text"
         raise ObserveMemoryError(
@@ -3086,6 +3093,23 @@ def _canonical_date(value: str, key: str) -> str:
             message,
         )
     return candidate
+
+
+def _with_until_precision(
+    rows: tuple[tuple[str, str], ...], supplied: str | None, current: str | None,
+) -> tuple[tuple[str, str], ...]:
+    """`rows` with the precision that a supplied `until` states: a year or month alone names its own.
+
+    An omitted `until`, or the date the unit already holds, keeps the authored precision. Another date
+    or an empty string drops it, because it described the end that the call replaces.
+    """
+    if supplied is None:
+        return rows
+    reduced = date_precision.reduced_end(supplied)
+    if reduced is None and str(supplied).strip() == current:
+        return rows
+    kept = tuple(row for row in rows if row[0] != "until_precision")
+    return kept if reduced is None else (*kept, ("until_precision", reduced[1]))
 
 
 def _preserved_metadata(current: Any | None) -> tuple[tuple[str, str], ...]:

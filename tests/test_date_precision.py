@@ -405,3 +405,11 @@ def test_the_taught_doubt_about_a_relation_is_a_belief_unit_that_assesses_it() -
     relation, belief = document.units
     assert (relation.until, relation.until_precision) == ("2021-06-30", "month")
     assert [(item.kind, item.target) for item in belief.relations] == [("assesses", "[[#worked-together]]")]
+
+
+@pytest.mark.parametrize(("stated", "kept"), [
+    ("2015", ("2015-12-31", "year")), (" 2016-02 ", ("2016-02-29", "month")),
+    ("2015-03-31", None), ("2015-13", None), ("15", None), ("2015-3", None), ("last year", None), ("", None), (None, None),
+])
+def test_an_end_stated_as_a_year_or_a_month_gives_its_last_day_and_precision(stated, kept) -> None:
+    assert date_precision.reduced_end(stated) == kept

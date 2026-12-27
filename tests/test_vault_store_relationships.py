@@ -1,5 +1,7 @@
 """The store commits relationship history and projection work with its page changes."""
 
+import calendar
+import datetime as dt
 import hashlib
 import json
 import re
@@ -1204,8 +1206,17 @@ def test_a_one_line_observation_that_cites_a_source_lifts_it_to_the_page_in_stor
     assert inbound["count"] >= 1 and note in {item["path"] for item in inbound["inbound"]}, inbound
 
 
-def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(stored, monkeypatch):  # noqa: F811
-    """A client with only the tool list saves "used to work at" as one claim with `until`, then checks its save."""
+@pytest.mark.parametrize("grain", ["day", "month", "year"])
+def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(stored, monkeypatch, grain):  # noqa: F811
+    """A client with only the tool list saves "left this year" as one claim with `until`, then checks its save.
+
+    A period that is not over yet still ends the tie: "left this year" is history on the day it is said."""
+    today = dt.date.today()
+    sent, kept = {
+        "day": ("2020-12-31", "2020-12-31"),
+        "month": (f"{today:%Y-%m}", today.replace(day=calendar.monthrange(today.year, today.month)[1]).isoformat()),
+        "year": (f"{today:%Y}", f"{today:%Y}-12-31"),
+    }[grain]
     from test_consolidated_tools import _build, _tool
 
     from evermatter.collection_store import connection
@@ -1233,16 +1244,16 @@ def test_an_ended_relationship_saved_in_one_call_reads_as_history_in_store_mode(
     mcp = _build(monkeypatch)
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         saved = _tool(mcp, "add_observation", {
-            "note": person, "category": "fact", "kind": "claim", "until": "2020-12-31",
-            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020",
+            "note": person, "category": "fact", "kind": "claim", "until": sent,
+            "text": "Ida Berg no longer works at [[Harbour Bakery]]",
             "links": [{"relation": "works_at", "page": firm}],
         })
         assert "error" not in saved, saved
         read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"]}})
     links = read["stored_relationships"]["items"]
-    assert [(link["kind"], link["target_path"], link["until"], link["history"]) for link in links] == [
-        ("works_at", firm, "2020-12-31", True),
-    ], read
+    assert [
+        (link["kind"], link["target_path"], link["until"], link["until_precision"], link["history"]) for link in links
+    ] == [("works_at", firm, kept, grain, True)], read
 
 
 def test_linking_an_observation_to_a_link_it_already_holds_leads_with_one_outcome_line(stored, monkeypatch):  # noqa: F811

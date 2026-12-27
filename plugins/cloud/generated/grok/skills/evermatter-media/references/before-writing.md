@@ -36,8 +36,7 @@ script, see [Names in another script](writing.md#names-in-another-script).
 
 When the user states how two people or things relate, even in passing, record that relation as a typed
 edge in the same turn, within the engagement level. "I talked to Dana, who is Sam's wife" gives
-`- spouse_of [[Sam]]` on Dana's page; when her page exists, send it as one `add_observation` with the full
-statement, `kind` set to `claim` and that relation in `links`. When the text only puts two names together, as in "Dana and Sam
+`- spouse_of [[Sam]]` on Dana's page. When the text only puts two names together, as in "Dana and Sam
 both came", write no relation: the names stay wikilinks, and a weak relation such as `knows` is not
 a stand-in for one that was never stated.
 

@@ -123,6 +123,24 @@ def expected_date(row: str, value: object, precision: object) -> date | None:
     return given.replace(month=month, day=calendar.monthrange(given.year, month)[1])
 
 
+def reduced_end(value: object) -> tuple[str, str] | None:
+    """The `until` date and its precision for an end stated as a year or a month alone (`2015`, `2015-03`), else None."""
+    text = value.strip() if isinstance(value, str) else ""
+    grain = "year" if len(text) == len("YYYY") else "month"
+    try:
+        first = date.fromisoformat(f"{text}-01-01" if grain == "year" else f"{text}-01")
+    except ValueError:
+        return None
+    if not first.isoformat().startswith(f"{text}-") or len(text) == len("YYYY-MM-DD"):
+        return None
+    key = next(
+        item.key for item in precisions().values()
+        if item.grain == grain and item.bound == "exact" and DATE_ROWS[1] in item.applies_to
+    )
+    ended = expected_date(DATE_ROWS[1], first.isoformat(), key)
+    return None if ended is None else (ended.isoformat(), key)
+
+
 def is_history(until: object, precision: object, today: date) -> bool:
     """Whether a unit or edge that ends at `until`, to `precision`, is history on `today`."""
     start = history_start(until, precision)

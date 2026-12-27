@@ -1909,6 +1909,22 @@ def test_an_add_that_states_a_kind_a_verdict_and_dates_passes_the_call_and_lands
     assert "The window holds in July" in page.read_text(encoding="utf-8")
 
 
+def test_editing_an_end_keeps_its_precision_only_while_the_end_stays(tmp_path: Path) -> None:
+    """A client sends back the date that it read, so the same date must not turn a known year into a known day."""
+    page = _write_page(tmp_path)
+    unit = {"path": PAGE, "category": "rule", "kind": "claim"}
+    seen, held = [], {}
+    for step, until in enumerate(("2021", None, "2021-12-31", "2022-05", "2022-06-01", "")):
+        commands.op_observe_memory(
+            tmp_path, **unit, **held, operation="update" if held else "add", content=f"Reading {step}", until=until)
+        saved, = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units
+        held = {"unit_ref": saved.unit_ref, "expected_fingerprint": saved.fingerprint, "expected_hash": _page_hash(page)}
+        seen.append([line for line in page.read_text(encoding="utf-8").splitlines() if line.startswith("- until")])
+
+    year = ["- until: 2021-12-31", "- until_precision: year"]
+    assert seen == [year, year, year, ["- until: 2022-05-31", "- until_precision: month"], ["- until: 2022-06-01"], []]
+
+
 def test_observe_accepts_legacy_vault_reference_inside_governed_kb(
     tmp_path: Path,
 ) -> None:

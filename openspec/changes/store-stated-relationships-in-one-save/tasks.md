@@ -2,7 +2,8 @@
 
 - [x] 1.1 State the one-call rule in the listed `add_observation` description and the observer rule in its `text` field; cover an ended relationship and a page the person names; add `kind` to the example
 - [x] 1.2 Test through the MCP door that the example commits, and in a file vault and a store vault that an ended relationship is stored as history
-- [x] 1.3 Record the budget raise; regenerate the schemas and the packages
+- [x] 1.3 Accept a month or a year alone as `until`, and test adding, editing and reading it, a period that is not over included
+- [x] 1.4 Record the budget raise; regenerate the schemas and the packages
 
 ## 2. Proof
 

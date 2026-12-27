@@ -218,7 +218,7 @@ def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, 
         await _new_note(client, "Ida Berg")
         await _new_note(client, "Harbour Bakery")
         return await _call(client, "add_observation", {
-            "note": "Ida Berg", "category": "fact", "kind": "claim", "until": "2020-12-31",
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "until": "2020",
             "text": "Ida Berg worked at [[Harbour Bakery]] until 2020",
             "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
         })
@@ -227,7 +227,7 @@ def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, 
 
     assert "error" not in saved, saved
     claim = _vault_text(vault, "Ida Berg").split("## Claim", 1)[1]
-    assert "- until: 2020-12-31" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
+    assert "- until: 2020-12-31" in claim and "- until_precision: year" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
 
 
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
