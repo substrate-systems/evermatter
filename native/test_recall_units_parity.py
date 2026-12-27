@@ -398,9 +398,9 @@ def test_a_connector_recall_brings_the_whole_profile_as_python_does(
     if not nested:
         return  # The rules below are written for the nested layout. The record they rest on is shown for both.
     with request_scope(_external()):
-        assert hidden not in read_door_recall.withheld(root, answer)
+        assert hidden not in read_door_recall.withheld(root, answer, {"turn": TOPICS[0]})
         _withhold(root, hidden, ceiling=0)
-        assert read_door_recall.withheld(root, answer) == [hidden]
+        assert read_door_recall.withheld(root, answer, {"turn": TOPICS[0]}) == [hidden]
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
