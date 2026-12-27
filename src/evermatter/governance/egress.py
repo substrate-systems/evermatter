@@ -2491,11 +2491,15 @@ def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callabl
 
 
 def _access_identity(vault_root: Path, who: RequestPrincipal) -> tuple:
-    """What the key of a kept verdict names of `_access.yaml`: nothing while it hides no page."""
-    fingerprint, indexable = access.request_indexable_filter(vault_root)
-    if indexable is None or not caller_restricted(vault_root, principal=who):
+    """What the key of a kept verdict names for a caller that something can be withheld from; nothing for another.
+
+    That caller shares no kept verdict with one that nothing can be withheld from: `_access.yaml`, which the key
+    names while it hides a page, and the page beside a captured file decide for the first alone.
+    """
+    if not caller_restricted(vault_root, principal=who):
         return ()
-    return (("access", fingerprint),)
+    fingerprint, indexable = access.request_indexable_filter(vault_root)
+    return ("restricted",) if indexable is None else ("restricted", ("access", fingerprint))
 
 
 def _named_as_absent(vault_root: Path, path: str, who: RequestPrincipal, policy: Policy) -> bool:
@@ -2772,11 +2776,15 @@ def content_permits_filter(
     return permits
 
 
-def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool:
+def _page_local_path(
+    vault_root: Path, rel_path: str, *, withheld: bool, who: RequestPrincipal | None = None,
+) -> bool:
     """Whether a verdict for this path can depend on the page's own bytes alone.
 
     Markdown only: a binary is classified from companions, which are other pages.
-    So is a captured Markdown file that has a page beside it.
+    So is a captured Markdown file that has a page beside it, except for a caller `who`
+    that nothing can be withheld from: that page says nothing about its answer, and
+    the key of a kept verdict names such a caller apart (`_access_identity`).
     A RAW-marked path reads a live authorization session and its companion. A
     bound collection writer decides from its own operation. A path in a
     collection's placement layer is decided from the store's database while a
@@ -2787,8 +2795,11 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    if (not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path)
-            or membership_module.has_page_beside(vault_root, rel_path)):
+    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
+        return False
+    if (membership_module.is_captured_text(rel_path)
+            and (who is None or caller_restricted(vault_root, principal=who))
+            and membership_module.has_page_beside(vault_root, rel_path)):
         return False
     if withheld:
         from ..vault_store import read
@@ -2884,7 +2895,7 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
-        return allowed, publish and _page_local_path(root, rel_path, withheld=not allowed)
+        return allowed, publish and _page_local_path(root, rel_path, withheld=not allowed, who=who)
 
     return AdmittedPredicate(Admission(identity, decide, lambda paths, publish: _stored_admission_many(
         root, paths, publish, policy=compiled, who=who, identity=identity, scalar=decide, content_only=True,
@@ -5228,7 +5239,7 @@ def page_release_filter(
 
     def released(rel_path: str, publish: bool) -> tuple[bool, bool]:
         if not content_permits(root, rel_path, who):
-            return False, publish and _page_local_path(root, rel_path, withheld=True)
+            return False, publish and _page_local_path(root, rel_path, withheld=True, who=who)
         boundary_key = connector_boundary.cache_identity(root, who)
         key = (rel_path, boundary_key)
         if key not in memo:
@@ -5248,7 +5259,7 @@ def page_release_filter(
         decision = memo[key]
         allowed = decision is not None and decision.level >= RELEASE_FLOOR
         return allowed, (publish and decision is not None and _decision_is_page_local(decision)
-                         and _page_local_path(root, rel_path, withheld=not allowed))
+                         and _page_local_path(root, rel_path, withheld=not allowed, who=who))
 
     return AdmittedPredicate(Admission(
         lambda: _release_admission_identity(
@@ -13004,7 +13015,7 @@ def release_walk_filter(
         allowed, local = verdict(rel_path)
         # The path proof opens a withheld page, so only a walk that publishes pays it.
         return allowed, publish and local and _page_local_path(
-            vault_root, rel_path, withheld=not allowed
+            vault_root, rel_path, withheld=not allowed, who=who
         )
 
     def identity() -> tuple | None:
