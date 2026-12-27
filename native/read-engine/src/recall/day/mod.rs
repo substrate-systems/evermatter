@@ -6,7 +6,7 @@ mod carried;
 mod due;
 mod manifest;
 mod owner;
-mod records;
+pub(super) mod records;
 mod subject;
 mod vocabulary;
 

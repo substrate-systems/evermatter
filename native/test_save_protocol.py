@@ -1,0 +1,208 @@
+"""Run the save core's side of the wire against the worker's client: ``evermatter.save_protocol``.
+
+Run it as ``native/test_read_engine.py`` says; it uses the same engine.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import re
+import signal
+import sqlite3
+import time
+import uuid
+from pathlib import Path
+
+import pytest
+from test_read_engine import (  # noqa: F401 - fixtures
+    OWNER,
+    built_engine,
+    engine,
+    release,
+    runtime_dir,
+    store,
+    store_path,
+)
+
+from evermatter import read_engine_client, read_gate, save_protocol, save_settle
+from evermatter.collection_store import core_witness
+
+pytestmark = [
+    pytest.mark.timeout(240),
+    pytest.mark.skipif(not os.path.isdir("/proc"), reason="the engine runs on Linux"),
+]
+RUST = Path(__file__).resolve().parent / "read-engine/src/save/mod.rs"
+#: An owner from whom the connector ceiling withholds nothing, so each command gets to its own answer.
+CALLER = {**OWNER, "unrestricted": True,
+          "ceiling": {"denied_scope_ids": [], "read_view_scope": None, "restricts": False}}
+
+
+@pytest.fixture
+def client(engine):  # noqa: F811
+    found = save_protocol.SaveClient(engine[1])
+    found.reopen_store(1)
+    yield found
+    found.end_grant()
+
+
+@pytest.fixture
+def grant(client, store, tmp_path):  # noqa: F811
+    """Grant the store as the worker does, or with one field changed."""
+    boundary = save_protocol.Boundary(
+        **{each.name: tmp_path / each.name for each in dataclasses.fields(save_protocol.Boundary)})
+
+    def give(**changes):
+        frame = {
+            "store": store[1](), "fencing_token": 1, "follows": True, "coordinated": False,
+            "expires_ns": boot_ns() + 60_000_000_000, "sqlite_version": "3.51.3",
+            "boundary": boundary, "journal": tmp_path / "journal", "pointer_writes": tmp_path / "pointer-writes",
+        }
+        return client.grant(**{**frame, **changes})
+
+    return give
+
+
+def boot_ns() -> int:
+    return int(read_gate.boot_clock() * 1e9)
+
+
+def ask(client, store, command="add_observation", **changes):  # noqa: F811
+    given = save_protocol.Given.here(request_id="r", receipt_id=None)
+    frame = {"token": save_protocol.new_token(), "principal": CALLER, "given": given, "budget_ms": 2000,
+             "store": store[1](), **changes}
+    return client.save(command, {"path": "a"}, **frame)
+
+
+def lease(client) -> bool:
+    return read_engine_client.probe(client.socket_path)["saves"]["lease"]
+
+
+def declared(block: str) -> str:
+    """The body of one item of the engine's contract, without its comments."""
+    body = RUST.read_text(encoding="utf-8").split(f"pub {block} {{\n", 1)[1].split("\n}\n", 1)[0]
+    return re.sub(r"//.*", "", body)
+
+
+def wire(names: list[str]) -> list[str]:
+    """A Rust enum's names as serde's ``snake_case`` spells them."""
+    return [re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower() for name in names]
+
+
+def variants(enum: str) -> list[str]:
+    return wire(re.findall(r"\w+", declared(f"enum {enum}")))
+
+
+def test_both_sides_spell_every_row_status_and_command_alike():
+    """Catches a name that changed on one side only. A witness row that Python does not find makes it drop its caches
+    on every read, and an outcome row that it does not find makes it save again."""
+    rows = dict(re.findall(r'pub const (\w+): &str = "([^"]+)";', declared("mod rows")))
+    assert rows == {
+        "OUTCOME": save_settle.OUTCOME, "RESULT": save_settle.RESULT, "SAVED": save_settle.SAVED,
+        "COMMITS": core_witness.COMMITS, "REVISIONS": core_witness.REVISIONS, "MIXED": core_witness.MIXED,
+    }
+    assert variants("Command") == list(save_protocol.COMMANDS)
+    assert variants("Status") == [
+        save_protocol.SAVED, save_protocol.ANSWERED, save_protocol.REFUSED, save_protocol.UNSETTLED]
+
+
+def test_every_command_is_known_and_its_refusal_leaves_the_store_and_the_token_free(client, store, grant, monkeypatch):  # noqa: F811
+    """Catches a field or a command that one side spells differently. The engine refuses it as a bad frame, so that
+    command would go to Python for good. A command that the engine decides refuses this call for reasons of its own."""
+    answers = []
+    read = save_protocol._read
+    monkeypatch.setattr(save_protocol, "_read", lambda answer, token: answers.append(answer) or read(answer, token))
+    assert grant() is None
+    ported = set(wire(re.findall(r"Command::(\w+) => Some\(", RUST.read_text(encoding="utf-8"))))
+    with sqlite3.connect(store[0]) as held:
+        before = list(held.iterdump())
+        for command in save_protocol.COMMANDS:
+            refused = ask(client, store, command)
+            assert refused.status == "refused" and refused.reason != "bad_frame", command
+            assert (refused.reason == "not_ported") == (command not in ported), command
+        assert list(held.iterdump()) == before
+    fields = {each.name for each in dataclasses.fields(save_protocol.SaveReply)}
+    assert {frozenset(answer) for answer in answers} == {frozenset({"id", "token", *fields})}
+
+    unknown = ask(client, store, "read_page")
+    assert (unknown.status, unknown.reason) == ("refused", "bad_frame")
+    # A token without a time could not be pruned, so none is ever stored.
+    timeless = ask(client, store, token=uuid.uuid4().hex)
+    assert (timeless.status, timeless.reason) == ("refused", "bad_frame")
+    counted = read_engine_client.probe(client.socket_path)["saves"]
+    assert counted["refused"]["bad_frame"] == 2
+    assert sum(counted["refused"].values()) == len(save_protocol.COMMANDS) + 2
+
+
+def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client, store, grant):  # noqa: F811
+    """Catches a refusal that leaves open which table differs, and one that hands out a text of the vault."""
+    with sqlite3.connect(store[0]) as held:
+        held.execute("INSERT INTO store_mode VALUES (1, 'store', 1, '2026-02-10T09:00:00Z', '0.0.0')")
+    assert grant() is None
+    for state, named in (({}, "no inputs"), ({"inputs": {}}, "missing field"),
+                         ({"inputs": {"versions": {"unicode": "13.0.0"}}}, "no tables of Unicode 13.0.0"),
+                         ({"inputs": {"versions": "Quokka census"}}, "invalid type: string")):
+        refused = ask(client, store, state=state)
+        assert refused.reason == "registry_skew" and named in refused.skew, state
+        assert "Quokka" not in refused.skew
+
+
+def test_the_core_holds_a_grant_only_while_the_worker_can_stand_behind_it(client, grant):
+    """Catches a grant that outlives what it rests on: the core would write beside a new owner, or unseen by the
+    caches."""
+    assert not lease(client)
+    assert grant(sqlite_version="3.50.4") == "sqlite_unfixed"
+    assert grant(follows=False) == "not_followed"
+    assert not lease(client)
+
+    assert grant() is None
+    assert lease(client)
+    assert grant(follows=False) == "not_followed", "a worker that stops following takes the grant back"
+    assert not lease(client)
+
+    assert grant(expires_ns=boot_ns() + 200_000_000) is None
+    time.sleep(0.25)
+    assert not lease(client), "the grant outlived its time"
+
+    assert grant() is None
+    client.end_grant()
+    deadline = time.monotonic() + 5
+    while lease(client):
+        assert time.monotonic() < deadline, "the grant outlived the connection that carried it"
+        time.sleep(0.01)
+
+    assert grant() is None
+    assert client.close_store(1)
+    assert not lease(client), "the grant outlived the acknowledged close"
+
+
+def test_an_engine_of_another_release_gets_no_grant_and_no_save(client, store, grant, monkeypatch):  # noqa: F811
+    """Catches an engine that an upgrade left running. It would save by the rules of its own release."""
+    monkeypatch.setattr(client, "release", "an earlier one")
+    refused = ask(client, store)
+    assert (refused.status, refused.reason) == ("refused", "engine_version")
+    assert grant() == "engine_version"
+    assert not lease(client)
+
+
+def test_a_save_with_half_a_character_never_leaves_this_process(client, store, grant):  # noqa: F811
+    """Catches an error of the encoder in place of an answer. The route takes only an answer to Python's save."""
+    assert grant() is None
+    refused = ask(client, store, principal={**CALLER, "name": "kelp \ud83d"})
+    assert (refused.status, refused.reason) == ("refused", "unencodable")
+    assert not read_engine_client.probe(client.socket_path)["saves"]["refused"]
+
+
+def test_a_save_that_was_sent_and_not_answered_is_unsettled(client, engine, store):  # noqa: F811
+    """Catches silence that is called refused: Python would save again beside a core that may still commit."""
+    process, _socket = engine
+    assert ask(client, store).status == "refused"  # its connection stays open for the next one
+    process.send_signal(signal.SIGSTOP)
+    try:
+        os.waitid(os.P_PID, process.pid, os.WSTOPPED)  # a busy machine lets it answer once more after the signal
+        silent = ask(client, store, budget_ms=100)
+        assert (silent.status, silent.reason) == ("unsettled", "engine_timeout")
+        unsent = ask(client, store, budget_ms=100)
+        assert (unsent.status, unsent.reason) == ("refused", "engine_unavailable")
+    finally:
+        process.send_signal(signal.SIGCONT)

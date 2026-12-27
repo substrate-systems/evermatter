@@ -236,3 +236,45 @@ def test_export_on_a_cloud_cell_says_that_it_runs_on_a_self_hosted_vault(tmp_pat
         commands.op_manage_packs(tmp_path, "export", pack="mine", selection={"version": "1.0.0", "title": "Mine", "description": "Mine."})
 
     assert refusal.value.code == "PACK_EXPORT_SELF_HOSTED_ONLY" and "self-hosted" in refusal.value.remediation
+
+
+@pytest.mark.parametrize("stop", ["refusal", "deadline"])
+def test_a_switch_that_stops_says_what_is_done_and_that_the_same_call_ends_it(service, monkeypatch, stop):  # noqa: F811
+    """A person would take a pack for switched off while one of its skills still answers."""
+    from test_domain_packs_upgrade import SHELF_PAGE, with_shelf_skill
+
+    target = service.root / ZIP
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(zipped(with_shelf_skill(files_of())))
+    source = {"zip": ZIP}
+    plan_id = leaf(call(service, action="preview", source=source))["plan_id"]
+    leaf(call(service, action="install", source=source, plan_id=plan_id))
+    set_field, seen = switch.set_frontmatter_field, []
+
+    def interrupt(root, *, path, **arguments):
+        if stop == "refusal" and seen:
+            raise OpError("TEST_SWITCH_STOP", "test interrupted the second switch")
+        result = set_field(root, path=path, **arguments)
+        seen.append(path)
+        if stop == "deadline":
+            request_budget.current().deadline = time.monotonic() + request_budget.DELIVERY_RESERVE_SECONDS / 2
+        return result
+
+    with monkeypatch.context() as interrupted, request_budget.bound_to(240):
+        interrupted.setattr(switch, "set_frontmatter_field", interrupt)
+        answer = call(service, action="disable", pack="reading-list")
+    entry = pack_record.read(service.root, "reading-list").entry
+    done, left = (next(part for part in entry.parts.values() if part.kind == "skill" and (part.target in seen) is is_done)
+                  for is_done in (True, False))
+    for said in (leaf(answer)["outcome"], answer["user_summary"]):
+        assert f"is not finished. Skills that are done: {done.id}." in said and left.id not in said, said
+        assert "Run pack.disable again for reading-list to finish." in said, said
+    assert "unfinished_switch" not in str(answer)
+    assert entry.switch_pending == "disable" and entry.state == "installed"
+    listed = leaf(call(service, action="list"))["packs"]
+    assert [pack["switch_pending"] for pack in listed if pack["id"] == "reading-list"] == [True]
+
+    assert "Switched off" in leaf(call(service, action="disable", pack="reading-list"))["outcome"]
+    entry = pack_record.read(service.root, "reading-list").entry
+    assert entry.switch_pending is None and entry.state == "disabled"
+    assert {front_of(service.root, page)["status"] for page in (SKILL_PAGE, SHELF_PAGE)} == {switch.off_status()}

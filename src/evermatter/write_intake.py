@@ -961,6 +961,21 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     return deadline
 
 
+@contextmanager
+def uncapped() -> Iterator[None]:
+    """Let the calls inside wait past the cap of `busy_wait_cap`.
+
+    For the step that says how the caller's save ended. The save spent the cap before it, and a refusal here would
+    read as a save that never began.
+    """
+    cap = _WAIT_CAP.set(None)
+    try:
+        with save_answer.unbounded():
+            yield
+    finally:
+        _WAIT_CAP.reset(cap)
+
+
 def intake_replay_running() -> bool:
     """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
     return _REPLAY.get() is not None

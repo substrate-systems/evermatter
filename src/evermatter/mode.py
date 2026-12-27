@@ -40,7 +40,8 @@ import math
 import os
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -459,9 +460,13 @@ def write_mode(value: str) -> Path:
         raise ValueError(
             f"unknown mode: {value!r} (expected one of {CANON} or an alias {tuple(_ALIASES)})"
         )
-    data = read_config()
-    data.update(schema=1, mode=canonical)
-    return write_config(data)
+    with changed_config() as data:
+        data.update(schema=1, mode=canonical)
+    return config_path()
+
+
+#: How long a program waits for another one that changes the config file, which takes milliseconds.
+CONFIG_LOCK_SECONDS = 5.0
 
 
 class UnreadableConfig(ValueError):
@@ -474,24 +479,29 @@ class UnreadableConfig(ValueError):
         self.path = path
 
 
-def write_config(data: dict) -> Path:
-    """Replace the whole config file with `data`: synced, then renamed into place.
+@contextmanager
+def changed_config() -> Iterator[dict]:
+    """Yield the settings, and replace the whole config file with them at the end: synced, then renamed into place.
 
-    The one writer of this shared file: `mode`, `prominence`, the dreamer setting
-    and the delegation envelope each read-modify-write it through here, so a
-    power cut leaves the old file or the new one, never a truncated one that
-    `read_config` would read as `{}`.
+    The one writer of this shared file: `mode`, `prominence`, the dreamer setting, the delegation envelope and the
+    switches of the save core each change it in here. Only one program at a time does, so none writes back what another
+    has just turned off. A power cut leaves the old file or the new one, never a truncated one that `read_config` would
+    read as `{}`. Nothing is written when the block raises.
     """
+    from filelock import FileLock
+
     path = config_path()
-    # Callers read leniently, so a damaged file reads as {} and a rewrite would drop an opt-out it holds.
-    if (problem := config_state()[1]) is not None:
-        raise UnreadableConfig(path, problem)
     # Replace the link's target, not the link: a regular file in its place would leave the target unread.
     target = path.resolve() if path.is_symlink() else path
     target.parent.mkdir(parents=True, exist_ok=True)
-    # A number the strict reader accepts, such as 1e400, must not come back as Infinity, which it refuses.
-    durable_write.replace_text(target, json.dumps(data, indent=2, allow_nan=False))
-    return path
+    with FileLock(target.with_name(f".{target.name}.lock"), timeout=CONFIG_LOCK_SECONDS):
+        # Callers read leniently, so a damaged file reads as {} and a rewrite would drop an opt-out it holds.
+        if (problem := config_state()[1]) is not None:
+            raise UnreadableConfig(path, problem)
+        data = read_config()
+        yield data
+        # A number the strict reader accepts, such as 1e400, must not come back as Infinity, which it refuses.
+        durable_write.replace_text(target, json.dumps(data, indent=2, allow_nan=False))
 
 
 # --------------------------------------------------------------- live application
