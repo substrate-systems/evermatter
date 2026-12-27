@@ -328,7 +328,65 @@ The release publishes the package in jobs that no other job needs. A wheel on th
 
 Alternatives considered: a dependency of the main package, which would make every install fail where no wheel exists; a hash of the engine in the main wheel, or the wheels on PyPI before the main package, which would both make the main package wait for the engine's builds, and a build that waits for a runner has no time limit; the engine among the service's own packages, which would put its files on the service's import path.
 
-The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. Hosted images need a build step that installs the wheel.
+The first wheels are for Linux on x86_64 and aarch64. macOS has no build yet. Windows needs another transport first, because the engine answers on a Unix socket. The Cloud image builds the same binary from its own release (D12).
+
+### D12. A Cloud cell keeps its HTTP worker and runs the engine as a child
+
+The cell serves one vault in one container. The worker keeps the listener, sign-in, writer lease and save queue.
+A separate door would keep another Python runtime and copies of the vault's file names and pending saves.
+A read can wait for the worker's interpreter lock. Reconsider that trade if overlapping requests miss the warm budget.
+
+The image builds the locked engine for its target architecture and includes its dependency notices.
+Only the serving worker in store mode reads `EVERMATTER_CLOUD_READ_ENGINE=on` at start.
+It grants the engine 256 MiB including the request reserve, and keeps the socket and writer gate in a private directory under `/tmp`.
+This route needs no second copy of the models. The child receives no service credentials.
+
+The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
+The process switch alone serves nothing natively. Each command follows its own switch,
+`EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
+In `shadow` Python answers and the cell compares. Only `on` may release a native reply, and only after this cell has qualified
+the command on this image. An image without a digest in `EVERMATTER_CELL_IMAGE_DIGEST` qualifies nothing, and readiness says so. A rollback can withdraw either command independently.
+The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
+It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
+an unsupported read, a timeout or a change of authority leaves the whole command to Python.
+Search and recall stay in Python. The cell switch does not turn on the managed installation's switches.
+Before a rollout, qualify the commands under D10 with private comparison and memory evidence.
+
+The worker probes and replaces a failed child with growing delays. Readiness says whether it is attached, why not, and each command's mode.
+An engine failure leaves a capable worker ready, so that a restart never cuts off saves or Python reads.
+The HTTP lifespan stops the child and drains the worker on shutdown.
+Setting `off`, omitting the setting or starting an image without the binary keeps the cell on Python.
+No choice changes the store format or enrols a vault in store mode.
+
+### Hosted cell read qualification
+
+Python answers until each command earns the right to use the engine on this image. The final image first passes the home gate and a rehearsal using invented vaults. Local qualification and withdrawal belong to one cell and one command. The master engine setting and both command settings default off. Shadow keeps Python in front. Limited readers and non-cell installations retain their existing paths.
+
+### One private pair
+
+Use the image lane's authenticated offer and `serve_cell`, and capture at `released` in `command_surface.py`, before notices. Choose samples before seeing a reply. After delivery, hold one bounded in-memory pair until the cell is idle by `CellTraffic`. Recheck the unrestricted owner, policy and expiry. Drop moved or expired pairs. Use the same connector formatting and compare the store revision, audit head, policy and correction stamps. The delivered read retains its ordinary effects.
+
+Run comparison reads outside foreground tracking, with a compare-only owner scope for the night, and no ingress proof. Keep engine release checks and collect only would-be intents. Python uses the read-again and unlogged paths and a note-only boundary receipt writer. Neither copy records a receipt, query log, use, heat or last-read mark. The driver reports only exception types. Compare connections and the cell child use memory-backed SQLite temporary data with a 16 MiB compare allowance. Oversize reads earn no credit. The child does not inherit volume temporary storage. Admit work only with memory, swap and dump protections established.
+
+Apply the home judge and its completeness predicate. Unknown state, a move, incomplete Python, a cap refusal or an ordinary hand-back earns no match. A release asymmetry in what was kept back can block. A warm Python read can verify a cold original only at the same state. A new pair cannot credit a moved original. Use existing body and reply caps and an 8 MiB frame cap. Leave the home judge and evidence store in their lanes.
+
+### One night and a child restart
+
+From 00:00 to 06:00 UTC, start at a date-derived position and wrap once. Walk page snapshots and governed collection manifests. Rotate whole page, unit and continuation reads, and plain, filtered and sorted record queries. Use one bounded representative equality value per supported field. Release snapshots before waiting. Start after 30 seconds idle, yield to traffic and skip import, drain and pressure. Wait at least one second and 50 times the last pair's wall time between night pairs. A stopped cell stays stopped.
+
+Use normalised arguments and process-keyed digests in RAM. Count 300 distinct equal requests per command and take 30 more candidates for margin. Below 300, require all distinct requests the vault yields to match, with a minimum of 30. A partial walk only qualifies through the 300-match route. Restart the engine child inside this night and require 20 further equal requests. Persist qualification for the image only after those checks. Worker restarts on that image preserve active qualification and discard unfinished counts. A different image starts with Python again.
+
+### Withdrawal and resources
+
+The first unexplained difference before activation durably blocks the command on that image and cancels all its progress. A sampled difference after activation closes routing and writes the block before attempting confirmation. Only an equal second pair at the same state can reopen it. Failed writes fail closed. There is one slot shared by night work, samples and confirmation. There is no active-boot counter.
+
+Use `media_brakes.admits` for anonymous memory, with the comparison and foreground reserves and child grant. On memory pressure or unknown headroom, drop the pair and rest. Stop the idle child before retrying a media admission refused for memory. Dead children hand back immediately. Slow attempts obey the existing route budget and three timeouts rest the command for ten minutes. Python and store readiness remain independent of the child.
+
+### Operator and proof
+
+Publish daily totals by command, verdict and fixed class on the health listener. Restore excludes the counter file. Databases, logs, receipts, backups and health never receive a comparison request, reply, derived key or per-request evidence. The owner may rerun a read privately. Node root can inspect live process memory.
+
+First exercise synthetic request, page, row and error sentinels through equal, different, interrupted and oversized reads against a comparison-off control. Then prove credit, withdrawal, restart, motion, pressure, slow and dead children, and the health and restore boundaries. Rehearse 1,000 pairs per command across three invented vault sizes on the final image. Run those pairs unpaced and test pacing in one short segment. Measure the foreground and child memory and wait bounds before enabling the switches.
 
 ## Risks / Trade-offs
 

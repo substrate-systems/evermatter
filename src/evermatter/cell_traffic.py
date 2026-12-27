@@ -51,6 +51,7 @@ class CellTraffic:
         self._lock = threading.Lock()
         self._flush_lock = threading.Lock()
         self._inflight = 0
+        self._request_epoch = 0
         self._last_request_at: float | None = None
         now = clock()
         self._first_hour, self._requests, self._seconds = self._load(int(now // HOUR_SECONDS))
@@ -122,12 +123,18 @@ class CellTraffic:
             self._accrue(now)
             self._requests[int(now // HOUR_SECONDS) - self._first_hour] += 1
             self._inflight += 1
+            self._request_epoch += 1
             self._last_request_at = self._monotonic()
 
     def request_finished(self) -> None:
         with self._lock:
             self._inflight = max(0, self._inflight - 1)
             self._last_request_at = self._monotonic()
+
+    def request_epoch(self) -> int:
+        """Changes as soon as foreground traffic takes the cell."""
+        with self._lock:
+            return self._request_epoch
 
     def readiness_fields(self) -> dict[str, object]:
         """The two fields the readiness `traffic` block gains; never the history."""
