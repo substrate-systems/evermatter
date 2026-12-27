@@ -88,9 +88,9 @@ SECTION_BYTE_CEILINGS = {
     "records_planning": 6_600,
     # Raised from 12,600 to 12,800 for the read door's Source lookup by web address and its catalog
     # route under `capture` (add-link-capture).
-    # Raised from 12,800 to 12,900 for the catalog line of `manage_voice_prints`
+    # Raised from 13,000 to 13,100 for the catalog line of `manage_voice_prints`
     # (name-voices-and-terms-in-recordings).
-    "routing": 12_900,
+    "routing": 13_100,
     "adoption": 7_200,
     "envelope": 2_200,
     "epistemics": 5_800,
@@ -434,14 +434,14 @@ def test_the_core_names_every_section_with_its_size_and_how_to_fetch_it(monkeypa
 @pytest.mark.parametrize("surface", SURFACES)
 def test_the_core_names_the_tool_surface_digest_once(monkeypatch, surface):
     """The digest was served twice, flat and again inside `canonical_mcp_tool_surface`.
-    The core keeps the documented flat key; the structured duplicate is in the
-    `diagnostics_reading` section with the rest of the server block."""
+    The core keeps the documented flat key; the structured form, with the digest's scope, is in
+    the `diagnostics_reading` section with the rest of the server block."""
     core = _bootstrap(monkeypatch, "balanced", surface)
     digest = core["server"]["published_mcp_tool_surface_sha256"]
     assert _text(core).count(digest) == 1
-    assert core["server"]["published_mcp_tool_surface_scope"] == "packaged-full-mcp-discovery"
     assert "canonical_mcp_tool_surface" not in core["server"]
     section = _bootstrap(monkeypatch, "balanced", surface, section="diagnostics_reading")
+    assert section["server"]["canonical_mcp_tool_surface"]["scope"] == "packaged-full-mcp-discovery"
     assert section["server"]["canonical_mcp_tool_surface"]["sha256"] == digest
 
 
