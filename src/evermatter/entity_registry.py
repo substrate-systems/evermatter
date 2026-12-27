@@ -77,13 +77,14 @@ def _build_registry(
     type_registry: EntityTypeRegistry | None = None,
 ) -> Mapping[str, EntityRecord]:
     records: dict[str, EntityRecord] = {}
+    from .vault_store import directory as store_directory
+
     entities_root = kb_root(vault_root) / "Entities"
     registry = type_registry or load_entity_types(vault_root)
     for definition in registry.active_definitions:
-        folder = entities_root / definition.folder
-        if not folder.is_dir():
-            continue
-        for path in sorted(folder.glob("*.md"), key=lambda item: item.name.casefold()):
+        folder = (entities_root / definition.folder).relative_to(vault_root).as_posix()
+        pages = [vault_root / rel for rel in store_directory.page_paths(vault_root, folder)]
+        for path in sorted(pages, key=lambda item: item.name.casefold()):
             if path.name.casefold() == "index.md" or not recall_policy.is_recall_candidate(
                 vault_root, path
             ):

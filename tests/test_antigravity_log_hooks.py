@@ -54,6 +54,7 @@ class Client:
             monkeypatch.delenv(name, raising=False)
         for name in ("_LOOK_ENDS", "_FILE_CHECK_ENDS"):
             monkeypatch.setattr(capture, name, 60.0)  # a loaded test machine
+        monkeypatch.setattr(capture, "_account_level", False)  # `main` sets it for the process; a later test must not see it
 
     def _run(self, module, payload: object, *flags: str) -> dict:  # noqa: ANN001
         for name, value in {"HOOK_CLIENT": "antigravity", "RETRIEVE_INJECT": "mcp"}.items():  # as the commands set them

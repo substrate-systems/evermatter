@@ -641,7 +641,7 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
 ):
     from test_collection_store_s1_gate import _until
 
-    from evermatter import request_budget, semantic_contract
+    from evermatter import find, request_budget, semantic_contract
     from evermatter.collection_store.preview import bound_writer
     from evermatter.governance import egress
 
@@ -688,6 +688,8 @@ def test_a_served_save_filters_only_once_after_the_store_leaf(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        # The corpus warm starts the enrichment warm. A save that meets it is handed back and tried again.
+        assert find.await_recall_resolver_warm(15)
         if fallback:
             server = runtime._SERVERS[stored.resolve()]
 
@@ -5729,7 +5731,11 @@ def test_a_projector_drain_holds_the_boundary_per_record_and_a_foreground_write_
     print(json.dumps(figures))
     if report := os.environ.get("EVERMATTER_SERVED_DRILL_REPORT"):
         Path(report).write_text(json.dumps(figures, indent=1), encoding="utf-8")
-    assert [r.getMessage() for r in caplog.records if r.name.startswith("evermatter.vault_store")] == []
+    # By level: a line at INFO from before `set_level` is kept when an earlier test lowered the logger's level.
+    assert [
+        r.getMessage() for r in caplog.records
+        if r.name.startswith("evermatter.vault_store") and r.levelno >= logging.WARNING
+    ] == []
     assert sorted(imported.imported) == sorted(batch)
     # The wall figures above are a report: on a loaded host one fsync can stall a single hold or
     # wait for a second, which says nothing about the drain. The checks use what load does not

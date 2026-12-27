@@ -2,7 +2,8 @@
 
 A person's agent brings a large, realistic folder into a Cloud cell through the shipped CLI, files
 it page by page through the MCP tools, and discards what stays staged. A second, media-heavy folder
-follows into the same cell. The cell runs on a TopoLVM volume sized for a run that consumes each staged copy: both folders once, what the
+follows into the same cell, and then the run observes the cell for two hours. It judges whether a search finds what was
+filed (`Watch`, `large_import_search`), and not whether the index queues are empty. The cell runs on a TopoLVM volume sized for a run that consumes each staged copy: both folders once, what the
 cell derives from them and one more copy of its lexical catalogue while that rebuilds, taken in the order that
 the run goes (`large_import_fixture.fullest_volume_bytes`). The volume is below what a run that leaves the
 first folder's staged copies would need, and below twice the data, so the run only fits if filing removes
@@ -23,7 +24,7 @@ import json
 import shutil
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from kubernetes.utils.quantity import parse_quantity
 
 from . import drill_cluster, host_speed, platform
 from . import large_import_fixture as fixture
+from . import large_import_search as search
 from .infra import docker_labels
 from .mcp_client import TenantClient, ToolResult
 from .native_import import UPLOAD_ONLY, retain_cli_diagnostics, run_cli_import
@@ -50,18 +52,25 @@ MAX_POOL_GIB = 95
 SAMPLE_SECONDS = 10
 IMPORT_JOB_PHASE = "transfer"
 IMPORT_JOB_SAMPLE_SECONDS = 0.5
-DRAIN_POLLS, DRAIN_SECONDS, DRAIN_TIMEOUT = 3, 15, 3600
+DRAIN_POLLS, DRAIN_SECONDS = 3, 15  # when a mailbox run calls its queues drained; this mode only records them
+READING_SECONDS = 600  # between two readings of the cell's state
+READING_RETRY_SECONDS = 15
+READING_ATTEMPTS = 3  # at a settle point and at the end of each observed hour, where an unread reading fails the run
+SEARCH_AGAIN_SECONDS = 10
+OBSERVED_HOUR, SMOKE_HOUR = 3600, 600  # the run observes the cell for two of them after the last `file` call
+LAST_READING_SECONDS = 600  # what the deadline must leave for the reading at the end of the observation
 INDEX_LAPS = {"notes": 1, "media": 3}
 GATEWAY_REQUIRED = "CLOUD_GATEWAY_REQUIRED"  # the cell's documented refusal of a control-plane tool
 APP_LOG_TAIL_BYTES = 20 << 20  # kept per file of the cell's app log; the pod's /tmp holds at most 64 MiB
 TRANSIENT_ATTEMPTS = 8
 MUTATION_BUSY = "MUTATION_BUSY"  # a write that the vault's write boundary refused; the call may be repeated
 BUSY_RETRIES = 30  # refusals of one call before the run calls it a livelock and fails it
-# What is bounded, against the workflow's 265-minute step and the deadline default of 240 minutes:
+# What is bounded, against the workflow's 350-minute step and the deadline default of 325 minutes. GitHub ends a job after
+# 360 minutes. The observation and the reading after it take 130, so a runner may use 195 for all that comes before:
 # - While the stage runs, a tool call is cancelled at the deadline, and so is a kubectl call (`timeout` ends kubectl in the
 #   node's container, `infra.K3s.kubectl`). Far from the deadline a kubectl call ends at `shell.DEFAULT_TIMEOUT_SECONDS`.
 # - Once the stage has ended its work, its evidence reads each take at most WRAP_UP_READ_SECONDS and all of them
-#   WRAP_UP_SECONDS. The stage ends at minute 250 at the latest. These limits stop with the stage.
+#   WRAP_UP_SECONDS. The stage ends at minute 335 at the latest. These limits stop with the stage.
 # - `__main__` then writes the report and copies the logs the stage kept, before the post checks read the cluster.
 #   `scenarios.snapshot_logs` fails on its first read that takes over WRAP_UP_READ_SECONDS, and the diagnostics
 #   (`__main__._collect_diagnostics`) take five reads of one minute at most: about nine minutes are left for teardown.
@@ -111,8 +120,9 @@ print(json.dumps(found))
 STAGE_GONE_SCRIPT = "import json, os, sys; print(json.dumps(not os.path.exists('/data/vault/_Imports/' + sys.argv[1])))"
 INDEX_SCRIPT = """import json, sys, time
 from pathlib import Path
-from evermatter import adoption_plan
+from evermatter import adoption_plan, layout
 root = Path('/data/vault')
+layout.bind(root)
 laps, index = [], []
 for _ in range(int(sys.argv[1])):
     started = time.perf_counter()
@@ -189,6 +199,87 @@ except FileNotFoundError:
     pass
 print(json.dumps({'head': head, 'rows': rows}))
 """
+# The Source page of each original that the named adoption runs list as filed. This script and the next one bind the
+# vault's layout first: a new process reads every vault as `nested`, and a cell's vault may have the `root` layout.
+FILED_SCRIPT = """import json, sys
+from pathlib import Path
+from evermatter import adoption_run, layout
+root = Path('/data/vault')
+layout.bind(root)
+store, found = adoption_run.AdoptionRunStore(root), {}
+for run_id in sys.argv[1:]:
+    for original, outcome in (store.load(run_id).get('outcomes') or {}).items():
+        if outcome.get('target_path'):
+            found[original] = outcome['target_path']
+print(json.dumps(found))
+"""
+# Which filed pages a search would miss, and how many pages meaning search covers. It loads no model and writes nothing.
+# Each look reads the custody (the pages that wait for an index), then the rows, then the files: a row that arrives in
+# between cannot make a late page look exact. A page that is not in order is looked at once more at the end. Custody that
+# cannot be read leaves the whole reading unread, never "nothing waits".
+STATE_SCRIPT = """import hashlib, json, os, sys
+os.environ['EVERMATTER_DISABLE_EMBEDDINGS'] = '1'
+from pathlib import Path
+from evermatter import adoption_run, derived_receipts, layout, lexstore
+root, ask = Path('/data/vault'), json.loads(sys.argv[1])
+class Unread(Exception):
+    pass
+def look(pages, with_waiting):
+    custody = derived_receipts.snapshot_pending_visibility(root, limit=1, footprint_only=True)
+    after = getattr(custody, 'after_hashes', None)
+    if custody.outcome not in ('complete', 'overflow') or after is None:
+        raise Unread('the custody could not be read: outcome ' + str(custody.outcome) + ', after hashes ' + ('missing' if after is None else 'read'))
+    wanted = sorted(set(pages) | set(custody.paths)) if with_waiting else sorted(pages)
+    rows, states = lexstore.page_content_hashes(root, wanted), {}
+    for page in wanted:
+        try:
+            digest = hashlib.sha256((root / page).read_bytes()).hexdigest()
+        except OSError:
+            states[page] = 'unreadable'
+            continue
+        if rows.get(page) != digest:
+            states[page] = 'no_exact_row'
+        elif page in custody.paths and after.get(page) != digest:
+            states[page] = 'hidden'
+        else:
+            states[page] = 'in_order'
+    return custody.paths, states
+def meaning(waiting):
+    from evermatter import embeddings, recall_migration
+    status = recall_migration.disk_status(root)
+    serving = embeddings.get_embedding_index(root)
+    current = serving.file_mtimes() if status['serving'] else {}
+    building = {}
+    if status['building']:
+        building = embeddings.get_embedding_index(root, path=serving.path.parent / status['building']['sidecar']).file_mtimes()
+    eligible = covered = built = 0
+    for _file, page in recall_migration._eligible_pages(root):
+        eligible += 1
+        covered += current.get(page.rel_path) == page.mtime and page.rel_path not in waiting
+        built += building.get(page.rel_path) == page.mtime
+    return {'eligible': eligible, 'covered': covered, 'not_covered': eligible - covered, 'current_in_building': built}
+def read():
+    layout.bind(root)
+    pages, store = set(ask['paths']), adoption_run.AdoptionRunStore(root)
+    for run_id in ask['runs']:
+        pages |= {outcome['target_path'] for outcome in (store.load(run_id).get('outcomes') or {}).values() if outcome.get('target_path')}
+    waiting, states = look(pages, True)
+    found = {'judged': len(pages), 'waiting': len(waiting), 'meaning': None,
+             'released': sum(states[page] == 'in_order' for page in waiting),
+             'waiting_without_exact_row': sum(states[page] == 'no_exact_row' for page in waiting)}
+    if ask['meaning']:
+        try:
+            found['meaning'] = meaning(waiting)
+        except Exception as error:  # the word census still counts
+            found['meaning_error'] = type(error).__name__ + ': ' + str(error)[:200]
+    again = {page: states[page] for page in pages if states[page] != 'in_order'}
+    second = look(again, False)[1] if again else {}
+    return {**found, 'looked_again': again, 'out_of_order': {page: state for page, state in second.items() if state != 'in_order'}}
+try:
+    print(json.dumps(read()))
+except Unread as why:
+    print(json.dumps({'unread': str(why)}))
+"""
 # The queues that hold files still to be indexed. A reading that fails is None, never 0.
 DRAIN_SCRIPT = """import json
 from pathlib import Path
@@ -220,8 +311,8 @@ def counters(name):
     return {key: int(value) for key, _, value in pairs if value.isdigit()}
 memory, events = counters('memory.stat'), counters('memory.events')
 anon = memory.get('anon')
-kinds = {key: memory[key] for key in ('anon', 'file', 'shmem', 'file_mapped', 'file_dirty', 'file_writeback', 'slab_reclaimable',
-                                      'slab_unreclaimable', 'kernel_stack', 'pagetables', 'percpu', 'sock') if key in memory}
+kinds = {key: memory[key] for key in ('anon', 'file', 'shmem', 'file_mapped', 'file_dirty', 'file_writeback', 'kernel', 'slab',
+                                      'slab_reclaimable', 'slab_unreclaimable', 'kernel_stack', 'pagetables', 'percpu', 'sock') if key in memory}
 # What the kernel cannot reclaim at the limit. It counts shmem as file memory, so anon does not hold it.
 unreclaimable = None if anon is None else sum(memory.get(key, 0) for key in (
     'anon', 'shmem', 'slab_unreclaimable', 'kernel_stack', 'pagetables', 'sec_pagetables', 'percpu', 'sock'))
@@ -342,6 +433,7 @@ class LargeImportPlan:
     wrap_up_started: float | None = None  # a time.monotonic() value, set once when the scenario has ended
     active: bool = False  # the stage is running: only then do its call limits apply
     read_seconds: float = WRAP_UP_READ_SECONDS  # the longest one read of the cluster's state may take as evidence
+    watch: Watch | None = None  # set while the stage runs: what it learns about searches meanwhile
 
     def begin_stage(self) -> None:
         self.active, self.wrap_up_started = True, None
@@ -1059,6 +1151,8 @@ async def file_pages(agent: Agent, plan: LargeImportPlan, folder: Folder,
             agent.where = (f"{folder.name} folder, file call {sum(len(page['file_steps']) for page in pages.values()) + 1}, "
                            f"{len(pages)} pages so far")
             reply, took = await agent.import_op("file", **fields)
+            if plan.watch is not None:
+                await plan.watch.call_ended(reply["run_id"], time.monotonic())
             page = pages.setdefault(reply["run_id"], {"page": len(pages) + 1, "run_id": reply["run_id"], "file_seconds": 0.0,
                                                       "file_steps": []})
             step = file_step(reply, took, before=filed_before)
@@ -1190,6 +1284,16 @@ def kernel_log() -> Any:
     return run(["sudo", "--non-interactive", "dmesg", "--ctime"], check=False, timeout=60)
 
 
+def save_kernel_log(ctx: Context) -> dict[str, Any]:
+    """Keep the runner's kernel log with the diagnostics, and say how the read of it ended."""
+    diagnostics = ctx.stack.workdir / "diagnostics"
+    diagnostics.mkdir(exist_ok=True)
+    kernel = kernel_log()
+    (diagnostics / "runner-dmesg.txt").write_text(kernel.stdout + kernel.stderr, encoding="utf-8")
+    return {"returncode": kernel.returncode, "bytes": len((kernel.stdout + kernel.stderr).encode()),
+            "file": "runner-dmesg.txt in the diagnostics artifact"}
+
+
 def save_import_failure_evidence(ctx: Context) -> dict[str, Any]:
     """Keep what decides an out-of-memory kill of the import Job, before the run is torn down.
 
@@ -1197,18 +1301,15 @@ def save_import_failure_evidence(ctx: Context) -> dict[str, Any]:
     anyone looks, so the log of cellctl's pod is kept too: it records the container's reason and exit code before the
     controller deletes the Job. A read that failed says so by its return code, and its line list is null, never empty.
     """
+    kernel = save_kernel_log(ctx)
     diagnostics = ctx.stack.workdir / "diagnostics"
-    diagnostics.mkdir(exist_ok=True)
-    kernel = kernel_log()
-    (diagnostics / "runner-dmesg.txt").write_text(kernel.stdout + kernel.stderr, encoding="utf-8")
     controller = ctx.kubectl("logs", "--namespace", platform.CLOUD_NAMESPACE, "deployment/cellctl", "--tail=-1", check=False)
     controller_log = controller.stdout + controller.stderr
     (diagnostics / "cellctl-at-failure.log").write_text(controller_log, encoding="utf-8")
     failures = ([line for line in controller_log.splitlines() if JOB_FAILED_LOG_PHRASE in line]
                 if controller.returncode == 0 else None)
     return {
-        "runner_dmesg": {"returncode": kernel.returncode, "bytes": len((kernel.stdout + kernel.stderr).encode()),
-                         "file": "runner-dmesg.txt in the diagnostics artifact"},
+        "runner_dmesg": kernel,
         "cellctl_log": {"returncode": controller.returncode, "bytes": len(controller_log.encode()),
                         "file": "cellctl-at-failure.log in the diagnostics artifact"},
         # The first 20 lines that name a failed import Job, and how many there were; both null when the read failed.
@@ -1257,8 +1358,9 @@ def save_cell_app_logs(ctx: Context, label: str) -> dict[str, Any]:
     for name, item in found.items():
         tail = gzip.decompress(base64.b64decode(item["tail"]))
         (diagnostics / f"cell-app-{label}-{Path(name).name}").write_bytes(tail)
-        kept[name] = {"file_bytes": item["size"], "kept_bytes": len(tail),
-                      "space_waits": space_waits(tail.decode("utf-8", errors="replace"))}
+        text = tail.decode("utf-8", errors="replace")
+        kept[name] = {"file_bytes": item["size"], "kept_bytes": len(tail), "space_waits": space_waits(text),
+                      "repair_passes": search.repair_passes(text)}
     return kept
 
 
@@ -1342,74 +1444,332 @@ async def discard(ctx: Context, agent: Agent, plan: LargeImportPlan, folder: Fol
     return leftover, [] if gone is True else ["the stage folder is still in the vault after the discard"]
 
 
-def check_index(queues: Mapping[str, Any]) -> list[str]:
-    """The index build finished; without that, the memory it needed and what it makes searchable are unproven."""
-    if queues["state"] == "drained":
-        return []
-    return [f"the index queues were not empty after {queues['seconds']:.0f} s: {json.dumps(queues['last_counts'])}"]
+async def read_queues(ctx: Context) -> dict[str, int | None] | None:
+    """How many files each index queue holds. It decides nothing: a queue can grow while search gets better."""
+    try:
+        return await asyncio.to_thread(exec_json, ctx, DRAIN_SCRIPT, attempts=1)
+    except OutOfTime:
+        raise
+    except Exception:  # noqa: BLE001 - an unread queue stays unknown
+        return None
 
 
-async def wait_index(ctx: Context, *, deadline: float | None = None) -> dict[str, Any]:
-    """Report whether every index queue was empty on three successive readings before the deadline."""
-    started = time.monotonic()
-    deadline = min(started + DRAIN_TIMEOUT, deadline) if deadline is not None else started + DRAIN_TIMEOUT
-    polls: list[dict[str, int | None]] = []
-    counts: list[dict[str, Any]] = []  # each reading that differs from the one before: a slow queue moves, a stuck one does not
-    while True:
+class Watch:
+    """What the run learns about searches while it files and after: readings, sampled words, and the pod's restarts.
+
+    `run` takes the periodic readings beside the `file` calls. At most one reading and one search are in flight, and the
+    searches have an `Agent` of their own, because `Agent.where` belongs to one caller.
+    """
+
+    def __init__(self, ctx: Context, plan: LargeImportPlan, agent: Agent) -> None:
+        self.ctx, self.plan, self.agent = ctx, plan, agent
+        self.hour = SMOKE_HOUR if plan.smoke else OBSERVED_HOUR
+        self.started = time.monotonic()
+        self.run_ids: list[str] = []
+        self.unread_runs: list[str] = []
+        self.unread_calls: list[str] = []
+        self.texts: dict[str, str] = {}  # a staged text file and its path in the fixture
+        self.seen: set[str] = set()
+        self.filed: dict[str, search.Filed] = {}
+        self.last_call_ended: float | None = None
+        self.readings: list[dict[str, Any]] = []
+        self.samples: list[search.Sample] = []
+        self.pods: list[dict[str, Any]] = []
+        self.pod_spans: list[str] = []
+        self.queues_at_the_end: dict[str, int | None] | None = None
+        self._last_reading = self.started
+        self._one_reading = asyncio.Lock()
+        self._stopping = asyncio.Event()
+        self._leaving: str | None = None  # the pod that an upload or a discard is about to replace
+        self.readings_broke: str | None = None
+
+    async def pause(self, seconds: float) -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._stopping.wait(), max(0.0, seconds))
+
+    async def pause_until(self, moment: float) -> None:
+        while (left := moment - time.monotonic()) > 0 and not self._stopping.is_set():
+            await self.pause(left)
+
+    # --- what was filed, and when ---
+
+    def begin_folder(self, folder: Folder) -> None:
+        stage = f"{fixture.STAGE_DIR}/{folder.import_id}"
+        self.texts.update({f"{stage}/{entry.path}": entry.path for entry in folder.entries if entry.disposition == fixture.FILED_TEXT})
+        self.samples += [search.Sample(folder.name, spec.path, spec.sample) for spec in folder.specs if spec.sample]
+
+    async def call_ended(self, run_id: str, ended: float) -> None:
+        """Read which pages the `file` call that just ended has filed. A call files into one run, the one it names; a run
+        whose read failed is read again, and the lost read fails the census, because its pages got a later clock."""
+        self.last_call_ended = ended
+        if run_id not in self.run_ids:
+            self.run_ids.append(run_id)
+        runs = list(dict.fromkeys([*self.unread_runs, run_id]))
         try:
-            polls.append(await asyncio.to_thread(exec_json, ctx, DRAIN_SCRIPT, attempts=1))
-        except StepFailure:
-            polls.append({"unread": None})
-        if len(polls) < 2 or polls[-1] != polls[-2]:
-            counts.append({"at_seconds": round(time.monotonic() - started, 1), **polls[-1]})
-        if is_drained(polls):
-            state = "drained"
-            break
-        if time.monotonic() >= deadline:
-            state = "timed_out"
-            break
-        await asyncio.sleep(DRAIN_SECONDS)
-    return {"state": state, "seconds": round(time.monotonic() - started, 1), "polls": len(polls), "last_counts": polls[-1],
-            "counts": counts}
+            found = await asyncio.to_thread(exec_json, self.ctx, FILED_SCRIPT, *runs)
+        except OutOfTime:
+            raise
+        except Exception as error:  # noqa: BLE001 - reported as a problem of the census
+            self.unread_runs = runs
+            self.unread_calls.append(f"{type(error).__name__}: {str(error)[:200]}")
+            return
+        self.unread_runs = []
+        search.note_filed(self.filed, self.seen, found, self.texts, ended)
+        for page, item in self.filed.items():
+            for sample in self.samples:
+                if sample.page is None and item.text and item.original == sample.original:
+                    sample.page, sample.filed_at = page, item.at
+
+    # --- readings of the cell's state ---
+
+    async def _read_state(self, ask: Mapping[str, Any]) -> tuple[float, dict[str, Any]]:
+        """When the reading started, and its reply; a reading that failed says why under `unread`."""
+        async with self._one_reading:
+            started = time.monotonic()
+            try:
+                return started, await asyncio.to_thread(exec_json, self.ctx, STATE_SCRIPT, json.dumps(ask), attempts=1)
+            except OutOfTime:
+                raise
+            except Exception as error:  # noqa: BLE001 - an unread reading is reported and passes nothing
+                return started, {"unread": f"{type(error).__name__}: {str(error)[:300]}"}
+
+    async def take_reading(self, point: str | None = None) -> None:
+        """Judge every page that is due. At a named point a failed reading is tried again, each time with a new start."""
+        for attempt in range(READING_ATTEMPTS if point else 1):
+            if attempt:
+                await self.pause(READING_RETRY_SECONDS)
+            started, state = await self._read_state({"runs": self.run_ids, "paths": [], "meaning": True})
+            self._last_reading = started
+            judged = search.judge_reading(state, self.filed, started)
+            if judged["unread"] is None:
+                break
+        self.readings.append({"at_seconds": round(started - self.started, 1), "seconds": round(time.monotonic() - started, 1),
+                              "point": point, "attempts": attempt + 1, **judged, "meaning_error": state.get("meaning_error")})
+        await self.look_at_pod()
+
+    async def run(self) -> None:
+        """A reading every ten minutes from the first filed page on, until `stop`."""
+        while not self._stopping.is_set():
+            due = self._last_reading + READING_SECONDS
+            if time.monotonic() < due:
+                await self.pause_until(due)
+            elif not self.run_ids:
+                self._last_reading = time.monotonic()
+            else:
+                with contextlib.suppress(OutOfTime):
+                    await self.take_reading()
+                    continue
+                return  # the run's own next call meets the same deadline and reports it
+
+    async def stop(self, task: asyncio.Task) -> None:
+        """End the periodic readings. One that is in flight gets a minute, so that it does not use up the time for the logs."""
+        self._stopping.set()
+        await asyncio.wait({task}, timeout=WRAP_UP_READ_SECONDS)
+        task.cancel()
+        (ended,) = await asyncio.gather(task, return_exceptions=True)
+        if isinstance(ended, Exception):
+            self.readings_broke = f"{type(ended).__name__}: {str(ended)[:300]}"
+
+    # --- the sampled words ---
+
+    @contextlib.asynccontextmanager
+    async def searching(self, folder: str) -> AsyncIterator[None]:
+        """Search for the folder's sampled words while the body files and settles; then the late ones know their state."""
+        samples = [sample for sample in self.samples if sample.folder == folder]
+        settled, looks = asyncio.Event(), []
+        task = asyncio.create_task(self._search(samples, settled, looks))
+        try:
+            yield
+            settled.set()
+            await task
+            for sample in samples:
+                self._look_when_late(sample, looks)
+            await asyncio.gather(*looks)
+        finally:
+            for pending in (task, *looks):
+                pending.cancel()
+            await asyncio.gather(task, *looks, return_exceptions=True)
+
+    async def _search(self, samples: Sequence[search.Sample], settled: asyncio.Event, looks: list[asyncio.Task]) -> None:
+        again: dict[str, float] = {}
+        while not settled.is_set():
+            now = time.monotonic()
+            for sample in samples:
+                self._look_when_late(sample, looks)
+            ready = [sample for sample in samples if sample.filed_at is not None and sample.found_after is None
+                     and again.get(sample.word, now) <= now]
+            if not ready:
+                await self.pause(1)
+                continue
+            # The one that waited longest since its last search, or since it was filed, goes first.
+            sample = min(ready, key=lambda item: again.get(item.word, item.filed_at))
+            self.agent.where = f"search for the sampled word of {sample.original}"
+            sample.searches += 1
+            reply: dict[str, Any] = {}
+            try:
+                reply, _ = await self.agent.call("search_memory", {"query": sample.word, "detail": "full"})
+            except OutOfTime:
+                raise
+            except StepFailure as error:
+                sample.error = str(error)[:300]
+            if sample.page in hit_paths(reply):
+                sample.found_after = round(time.monotonic() - sample.filed_at, 1)
+            again[sample.word] = time.monotonic() + SEARCH_AGAIN_SECONDS
+
+    def _look_when_late(self, sample: search.Sample, looks: list[asyncio.Task]) -> None:
+        """Read once what the page of a late sample is, beside the searches, so that it holds up no other sample."""
+        if sample.late(time.monotonic()) and sample.state is None and sample.state_error is None:
+            sample.state_error = "not read yet"
+            looks.append(asyncio.create_task(self._look(sample)))
+
+    async def _look(self, sample: search.Sample) -> None:
+        _, state = await self._read_state({"runs": [], "paths": [sample.page], "meaning": False})
+        sample.state_error = state.get("unread")
+        if sample.state_error is None:
+            sample.state = state["out_of_order"].get(sample.page, search.IN_ORDER)
+
+    # --- the pod ---
+
+    @contextlib.asynccontextmanager
+    async def replacing(self, by: str) -> AsyncIterator[None]:
+        """The body replaces the cell's pod on purpose. The old pod serves on until it stops, so it is still looked at; a
+        pod that is there for a moment only, between two Jobs of an import, is not one that served."""
+        await self.look_at_pod(final=True)
+        self._leaving = self.pods[-1]["pod"] or "unread"
+        try:
+            yield
+        finally:
+            self.pod_spans.append(by)
+            self._leaving = None
+
+    async def look_at_pod(self, *, final: bool = False) -> None:
+        span, leaving = len(self.pod_spans), self._leaving
+        for attempt in range(READING_ATTEMPTS if final else 1):
+            if attempt:
+                await self.pause(READING_RETRY_SECONDS)
+            look = {"span": span, "pod": None, "restarts": None, "reason": None, "final": final, "unread": None}
+            try:
+                health = await asyncio.to_thread(pod_health, self.ctx)
+                cell = next(item for item in health.get("containers") or [] if item["name"] == "exomem")
+                look.update(pod=health["pod"], restarts=cell["restarts"], reason=cell["last_termination_reason"])
+                break
+            except OutOfTime:
+                raise
+            except StopIteration:
+                look["unread"] = "the cell has no pod with its container"
+            except Exception as error:  # noqa: BLE001 - an unread restart count passes nothing
+                look["unread"] = f"{type(error).__name__}: {str(error)[:200]}"
+        if leaving is None or look["pod"] == leaving:
+            self.pods.append(look)
+
+    # --- the result ---
+
+    def meaning_at(self, point: str) -> dict[str, Any] | None:
+        return next((reading["meaning"] for reading in reversed(self.readings) if reading["point"] == point), None)
+
+    def criteria(self) -> dict[str, list[str]]:
+        census = search.check_census(self.readings, [search.settle_point(name) for name in CELL_COLLECTION])
+        census += [f"the run object could not be read after a `file` call, so its pages got a later clock: {why}" for why in self.unread_calls]
+        if self.readings_broke:
+            census.append(f"the periodic readings ended early: {self.readings_broke}")
+        if missing := sorted(set(self.texts) - self.seen):
+            census.append(f"{len(missing)} text files were never listed as filed, so no reading judged them: {', '.join(missing[:3])}")
+        return {"census": census, "sample_words": search.check_samples(self.samples),
+                "no_restart": search.check_restarts(self.pods, self.pod_spans),
+                "meaning_search": search.check_meaning(*map(self.meaning_at, (
+                    search.settle_point(list(CELL_COLLECTION)[-1]), search.FIRST_HOUR, search.SECOND_HOUR)))}
+
+    def report(self) -> dict[str, Any]:
+        def since(moment: float | None) -> float | None:
+            return None if moment is None else round(moment - self.started, 1)
+
+        first, second = self.meaning_at(search.FIRST_HOUR), self.meaning_at(search.SECOND_HOUR)
+        return {
+            "criteria": criteria_report(self.criteria()),
+            "last_file_call_ended_at_seconds": since(self.last_call_ended),
+            "observed_hour_seconds": self.hour,
+            "readings": [{**reading, "late_count": None if reading["late"] is None else len(reading["late"]),
+                          "late": None if reading["late"] is None else reading["late"][:search.LISTED_PAGES]} for reading in self.readings],
+            "readings_file": "large-import-readings.jsonl.gz in the diagnostics artifact, with every late page",
+            "gaps": search.census_gaps(self.readings),
+            "samples": [{"folder": sample.folder, "file": sample.original, "word": sample.word, "page": sample.page,
+                         "filed_at_seconds": since(sample.filed_at), "found_after_seconds": sample.found_after, "searches": sample.searches,
+                         "state_when_late": sample.state, "state_error": sample.state_error, "last_search_error": sample.error}
+                        for sample in self.samples],
+            "pods": search.pods_report(self.pods, self.pod_spans),
+            "meaning": {search.FIRST_HOUR: first, search.SECOND_HOUR: second,
+                        "projected_finish_hours": search.projected_finish_hours(first, second, self.hour)},
+            "index_queues_at_the_end": self.queues_at_the_end,
+            "search_calls": self.agent.stats(),
+        }
+
+
+def criteria_report(criteria: Mapping[str, Sequence[str]]) -> dict[str, dict[str, Any]]:
+    return {key: {"passed": not problems, "problems": list(problems[:10]), "problem_count": len(problems)}
+            for key, problems in criteria.items()}
+
+
+def hit_paths(reply: Any) -> list[str]:
+    return [hit.get("path") for hit in (reply.get("hits") if isinstance(reply, dict) else None) or []]
 
 
 def check_recall(reply: Any, marked_pages: Sequence[str]) -> list[str]:
     """A search for the marked file's phrase returns the Source page that the file became."""
-    hits = {hit.get("path") for hit in (reply.get("hits") if isinstance(reply, dict) else None) or []}
-    return [] if hits & set(marked_pages) else ["a search for the marked file's own words did not return its Source page"]
+    return [] if set(hit_paths(reply)) & set(marked_pages) else ["a search for the marked file's own words did not return its Source page"]
 
 
-async def check_sources(ctx: Context, agent: Agent, folder: Folder) -> tuple[list[str], list[str]]:
-    """Every filed file has a Source with its SHA-256, read back from the Source pages in the pod, and search finds one."""
+async def recall_marked_file(agent: Agent, folder: Folder, marked_pages: Sequence[str]) -> list[str]:
+    """Search for the marked file's own phrase, then open the hit by its path: a page that still waits can have no `ref`."""
+    try:
+        reply, seconds = await agent.call("search_memory", {"query": folder.sentinel, "detail": "full"})
+        folder.report["recall"] = {"seconds": seconds, "marked_pages": list(marked_pages)}
+        if problems := check_recall(reply, marked_pages):
+            return problems
+        path = next(path for path in hit_paths(reply) if path in marked_pages)
+        opened, folder.report["recall"]["open_seconds"] = await agent.call("read_page", {"page": path})
+    except OutOfTime:
+        raise
+    except StepFailure as error:
+        return [f"the marked file could not be searched and then opened by its path: {str(error)[:300]}"]
+    return [] if folder.sentinel in json.dumps(opened) else [f"opening the marked file's hit by its path {path} did not give its text"]
+
+
+async def check_sources(ctx: Context, folder: Folder) -> list[str]:
+    """Every filed file has a Source with its SHA-256, read back from the Source pages in the pod."""
     staged = f"{fixture.STAGE_DIR}/{folder.import_id}/{folder.marked_path}"
     found = await asyncio.to_thread(exec_json, ctx, INDEX_SCRIPT, str(INDEX_LAPS[folder.name]), staged)
-    problems = fixture.check_sources(folder.entries, folder.import_id, found["sources"])
     folder.report["read_import_index"] = {
         "source_pages": found["entries"], "lap_seconds": found["laps"],
-        "what": "adoption_plan.read_import_index over the vault, run in the cell's pod after the index queues "
-                "drained; one lap per listed number, each a full walk of the Sources folder",
+        "what": "adoption_plan.read_import_index over the vault, run in the cell's pod after the folder's discard, while "
+                "the cell still indexes; one lap per listed number, each a full walk of the Sources folder",
     }
-    body, seconds = await agent.call("search_memory", {"query": folder.sentinel, "detail": "full"})
-    folder.report["recall"] = {"seconds": seconds, "marked_pages": found["marked"]}
-    return problems, check_recall(body, found["marked"])
+    return fixture.check_sources(folder.entries, folder.import_id, found["sources"])
+
+
+@contextlib.contextmanager
+def phase_of(out: dict, sampler: Sampler, label: str) -> Iterator[None]:
+    """Label the samples of a phase and add its seconds to the report."""
+    sampler.label = label
+    started = time.monotonic()
+    print(f"[rehearsal] large-import {label}: start", flush=True)
+    try:
+        yield
+    finally:
+        out["phases"][label] = round(out["phases"].get(label, 0) + time.monotonic() - started, 1)
+        print(f"[rehearsal] large-import {label}: {out['phases'][label]}s", flush=True)
 
 
 async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dict, sampler: Sampler, name: str,
                      space: dict[str, int]) -> dict[str, list[str]]:
-    """One folder, from generation to the index check. Returns its criteria as lists of problems."""
+    """One folder, from generation to the source check. Returns its criteria as lists of problems.
 
-    @contextlib.contextmanager
-    def phase(step: str) -> Iterator[None]:
-        label = f"{name}.{step}"
-        sampler.label = label
-        agent.where = label
-        started = time.monotonic()
-        print(f"[rehearsal] large-import {label}: start", flush=True)
-        try:
-            yield
-        finally:
-            out["phases"][label] = round(out["phases"].get(label, 0) + time.monotonic() - started, 1)
-            print(f"[rehearsal] large-import {label}: {out['phases'][label]}s", flush=True)
+    What a search finds is judged at the folder's settle point, before the discard, which stops the cell on purpose.
+    """
+    watch = plan.watch
+
+    def phase(step: str) -> contextlib.AbstractContextManager[None]:
+        agent.where = f"{name}.{step}"
+        return phase_of(out, sampler, f"{name}.{step}")
 
     plan.require_time(f"the {name} folder was generated", seconds=600)
     with phase("generate"):
@@ -1419,35 +1779,65 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
     # The import Job holds the volume, so the upload replaces the cell pod and its log folder.
     folder.report["cell_app_logs_before_upload"] = await keep_cell_app_logs(ctx, f"{name}-before-upload")
     with phase("upload"):
-        row = await upload(ctx, plan, folder)
+        async with watch.replacing(f"{name} upload"):
+            row = await upload(ctx, plan, folder)
     folder.report["import_row"] = import_summary(row)
     with phase("stage_proof"):
         criteria["manifest_proof"] = await prove_stage(ctx, agent, folder, row)
-    with phase("paging"):
-        paging = await page_stage(ctx, agent, plan, folder)
+    watch.begin_folder(folder)
+    async with watch.searching(name):
+        with phase("paging"):
+            paging = await page_stage(ctx, agent, plan, folder)
+        await asyncio.to_thread(enospc_count, ctx, space)
+        folder.report["pod_after_paging"] = await asyncio.to_thread(pod_health, ctx)
+        criteria["manifest_proof"] += paging["manifest_proof"]
+        criteria["filing"], criteria["no_space_failure"] = paging["filing"], paging["no_space_failure"]
+        criteria["compact_reply"] = paging["compact_reply"]
+        if criteria["no_space_failure"]:
+            # The stage is still on the volume; going on to the next folder would only repeat the failure.
+            raise StepFailure(f"the {name} folder could not be filed: {criteria['no_space_failure'][0]}")
+        criteria["consumed"] = fixture.check_consumed(folder.entries, folder.consumed)
+        plan.require_time(f"the {name} folder settled", seconds=search.FIND_SECONDS)
+        with phase("settle"):
+            # One second more, so that the pages of the last call were filed more than 300 seconds before the reading.
+            await watch.pause_until(watch.last_call_ended + search.FIND_SECONDS + 1)
+            await watch.take_reading(search.settle_point(name))
+    folder.report["index_queues"] = await read_queues(ctx)
+    with phase("recall"):
+        criteria["recall"] = await recall_marked_file(
+            agent, folder, [page for page, item in watch.filed.items() if item.text and item.original == folder.marked_path])
     await asyncio.to_thread(enospc_count, ctx, space)
-    folder.report["pod_after_paging"] = await asyncio.to_thread(pod_health, ctx)
-    criteria["manifest_proof"] += paging["manifest_proof"]
-    criteria["filing"], criteria["no_space_failure"] = paging["filing"], paging["no_space_failure"]
-    criteria["compact_reply"] = paging["compact_reply"]
-    if criteria["no_space_failure"]:
-        # The stage is still on the volume; going on to the next folder would only repeat the failure.
-        raise StepFailure(f"the {name} folder could not be filed: {criteria['no_space_failure'][0]}")
-    criteria["consumed"] = fixture.check_consumed(folder.entries, folder.consumed)
     plan.require_time(f"the {name} folder's leftover was discarded", seconds=300)
     with phase("discard"):
-        leftover, criteria["discarded"] = await discard(ctx, agent, plan, folder)
+        async with watch.replacing(f"{name} discard"):
+            leftover, criteria["discarded"] = await discard(ctx, agent, plan, folder)
     criteria["residual"] = fixture.check_residual(folder.entries, folder.residual) + leftover
-    with phase("index_drain"):
-        folder.report["index_queues"] = await wait_index(ctx, deadline=plan.deadline)
-    criteria["index_drained"] = check_index(folder.report["index_queues"])
-    await asyncio.to_thread(enospc_count, ctx, space)
-    folder.report["pod_after_index"] = await asyncio.to_thread(pod_health, ctx)
     with phase("source_check"):
-        criteria["sources"], criteria["recall"] = await check_sources(ctx, agent, folder)
-    folder.report["criteria"] = {key: {"passed": not problems, "problems": problems[:10], "problem_count": len(problems)}
-                                 for key, problems in criteria.items()}
+        criteria["sources"] = await check_sources(ctx, folder)
+    folder.report["criteria"] = criteria_report(criteria)
     return criteria
+
+
+async def observe(plan: LargeImportPlan, out: dict, sampler: Sampler, watch: Watch) -> None:
+    """Watch the cell until two hours after the last `file` call, with a reading at the end of each hour.
+
+    When the deadline comes first, the cell is watched for as long as one more reading still fits. The run then fails, and
+    its report holds every reading up to that point."""
+    if watch.last_call_ended is None:
+        raise StepFailure("no `file` call ended, so there is nothing to observe")
+    last_start = time.monotonic() + plan.remaining() - LAST_READING_SECONDS
+    points = [(watch.last_call_ended + hours * watch.hour, point) for hours, point in ((1, search.FIRST_HOUR), (2, search.SECOND_HOUR))]
+    in_time = [(due, point) for due, point in points if due <= last_start]
+    short = len(in_time) < len(points)
+    with phase_of(out, sampler, "cell.observe"):
+        for due, point in [*in_time, *([(last_start, search.TIME_SHORT)] if short else [])]:
+            await watch.pause_until(due)
+            await watch.take_reading(point)
+        watch.queues_at_the_end = await read_queues(watch.ctx)
+        await watch.look_at_pod(final=True)
+    if short:
+        raise StepFailure(f"the run's deadline came before the end of the observation: the last reading began {max(0.0, last_start - watch.last_call_ended) / 60:.0f} "
+                          f"of {2 * watch.hour // 60} minutes after the last `file` call, so the report holds the readings and no verdict on the whole time")
 
 
 async def volume_state(ctx: Context) -> dict[str, Any]:
@@ -1522,11 +1912,11 @@ def calibrated_timings(out: Mapping[str, Any], environment: Mapping[str, Any]) -
 
 
 def measurements(out: dict, sampler: Sampler, environment: Mapping[str, Any]) -> dict[str, Any]:
-    """The five figures the packet asks for, each with what it is and where it came from."""
+    """The figures the packet asks for, each with what it is and where it came from."""
     summary = sampler.summary()
     every = summary["all"]
-    # The index builds while files are filed and again after the discard restarts the cell, so both windows are given.
-    drain = {label: peak for label, peak in summary["by_phase"].items() if label.endswith((".paging", ".index_drain"))}
+    # The index builds while files are filed, until the settle point and while the run observes the cell.
+    building = {label: peak for label, peak in summary["by_phase"].items() if label.endswith((".paging", ".settle", ".observe"))}
     final = next((folder["read_import_index"] for folder in reversed(list(out["folders"].values()))
                   if "read_import_index" in folder), None)
     return {
@@ -1545,10 +1935,10 @@ def measurements(out: dict, sampler: Sampler, environment: Mapping[str, Any]) ->
                                   "peak_memory_anon_bytes": peak["peak_memory_anon_bytes"],
                                   "cgroup_memory_peak_bytes": peak["cgroup_memory_peak_bytes"],
                                   "ticks_with_cell_reading": peak["ticks_with_cell_reading"]}
-                          for label, peak in drain.items()},
+                          for label, peak in building.items()},
             "memory_limit_bytes": every["memory_limit_bytes"],
-            "what": "the cell's memory while files were filed and while the index queues drained (a lower "
-                    "bound per tick); cgroup_memory_peak_bytes is the kernel's high-water mark for the pod since "
+            "what": "the cell's memory while files were filed, until each settle point and while the run observed the cell "
+                    "(a lower bound per tick); cgroup_memory_peak_bytes is the kernel's high-water mark for the pod since "
                     "it started, and a discard restarts the pod, so it covers the window since the last restart",
             "source": "memory.current, memory.stat anon and memory.peak of the pod's cgroup",
         },
@@ -1587,13 +1977,16 @@ async def _stage_body(ctx: Context, plan: LargeImportPlan) -> None:
         raise RuntimeError(f"the cell's adoption ceiling and import reserve are {in_cell}, "
                            f"the fixture and the volume were sized for {[plan.ceiling, plan.reserve]}")
     agent, sampler = Agent(ctx.a.client, plan), Sampler(ctx, node=plan.node)
-    task = asyncio.create_task(sampler.run())
+    watch = plan.watch = Watch(ctx, plan, Agent(ctx.a.client, plan))
+    task, readings = asyncio.create_task(sampler.run()), asyncio.create_task(watch.run())
     space: dict[str, int] = {}
-    folders: dict[str, dict[str, list[str]] | None] = {"notes": None, "media": None}
+    # `cell` holds the criteria of the whole run, which no one folder can answer.
+    folders: dict[str, dict[str, list[str]] | None] = {"notes": None, "media": None, "cell": None}
     volume = {"before": await volume_state(ctx)}
     try:
-        for name in folders:
+        for name in CELL_COLLECTION:
             folders[name] = await run_folder(ctx, agent, plan, out, sampler, name, space)
+        await observe(plan, out, sampler, watch)
     except StepFailure as error:
         plan.start_wrap_up()
         out["findings"].append({"phase": sampler.label, "message": str(error)[:1500], "deadline": isinstance(error, OutOfTime)})
@@ -1608,7 +2001,11 @@ async def _stage_body(ctx: Context, plan: LargeImportPlan) -> None:
             out["import_failure_evidence"] = await asyncio.to_thread(save_import_failure_evidence, ctx)
     finally:
         plan.start_wrap_up()
+        await watch.stop(readings)
         await sampler.stop(task)
+        folders["cell"], out["search"] = watch.criteria(), {
+            **watch.report(), "word_index_checkpoint": search.checkpoint_age(sampler.rows),
+            "memory_by_kind": search.memory_by_kind(sampler.rows)}
         with contextlib.suppress(Exception):
             volume["after"] = await volume_state(ctx)
         out["volume"].update(volume)
@@ -1619,6 +2016,11 @@ async def _stage_body(ctx: Context, plan: LargeImportPlan) -> None:
         (ctx.stack.workdir / "diagnostics").mkdir(exist_ok=True)
         with gzip.open(ctx.stack.workdir / "diagnostics" / "large-import-samples.jsonl.gz", "wt") as handle:
             handle.writelines(json.dumps(row) + "\n" for row in sampler.rows)
+        with gzip.open(ctx.stack.workdir / "diagnostics" / "large-import-readings.jsonl.gz", "wt") as handle:
+            handle.writelines(json.dumps(reading) + "\n" for reading in watch.readings)
+        if "import_failure_evidence" not in out:  # which holds the kernel log of a failed run
+            with contextlib.suppress(Exception):
+                out["runner_kernel_log"] = await asyncio.to_thread(save_kernel_log, ctx)
         with contextlib.suppress(Exception):
             await asyncio.to_thread(save_cell_logs, ctx)
         out["cell_app_logs"] = await keep_cell_app_logs(ctx, "end")

@@ -40,6 +40,7 @@ import logging
 import mimetypes
 import operator
 import os
+import posixpath
 import re
 import sqlite3
 import textwrap
@@ -64,7 +65,6 @@ from .. import (
     find_corpus,
     held_fs,
     item_keys,
-    layout,
     media_types,
     memory_refs,
     obsidian_links,
@@ -2622,12 +2622,63 @@ def _guard_pass_for(vault_root: Path) -> _GuardPass | None:
     return current
 
 
+def stored_spelling(path: str) -> bool:
+    """Whether `path` is written as the vault stores a path. A folder may end in one slash."""
+    parts = PurePosixPath(path)
+    return (not parts.is_absolute() and ".." not in parts.parts and "\\" not in path
+            and path in (parts.as_posix(), f"{parts.as_posix()}/"))
+
+
+def _held_as_page(vault_root: Path, path: str, who: RequestPrincipal,
+                  artifact_copy: reserved_paths.GenericFileCopy | None) -> bool:
+    """Whether a held copy is a file that this restricted caller could also ask for as a page.
+
+    Such a file has two decisions, as an original and as a page, and the narrower one is the answer.
+    """
+    if artifact_copy is None or not _is_markdown_path(path) or not caller_restricted(vault_root, principal=who):
+        return False
+    from ..collection_store.connection import CollectionStoreError
+
+    try:
+        return not _file_policy_empty(vault_root, policy_module.load(vault_root), rel_path=path)
+    except CollectionStoreError:
+        return True  # The file cannot be placed, so nothing exempts it.
+
+
+def _held_bytes(artifact_copy: reserved_paths.GenericFileCopy, length: int) -> bytes:
+    """The first `length` bytes of a held copy."""
+    if artifact_copy.private_path is None:
+        return reserved_paths.read_held(artifact_copy, 0, length)
+    with artifact_copy.private_path.open("rb") as copied:
+        return copied.read(length)
+
+
+def _held_page_text(artifact_copy: reserved_paths.GenericFileCopy) -> bytes | None:
+    """The whole held file for the decision on it as a page. None when it is too long to decide or cannot be read."""
+    if artifact_copy.size > _MAX_DECIDED_TEXT:
+        return None
+    try:
+        return _held_bytes(artifact_copy, artifact_copy.size)
+    except (OSError, reserved_paths.ReservedPathLeafError):
+        return None
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
-    """Apply `_access.yaml`, current container dependencies and content floors to a real path."""
+    """Apply `_access.yaml`, current container dependencies and content floors to a real path.
+
+    A held Markdown file is judged as an original and as the page that it also is; both must pass.
+    Rules name an item by its stored path, so a restricted caller gets no answer for another spelling of it.
+    """
+    if not stored_spelling(path) and caller_restricted(vault_root, principal=who):
+        return False
+    if _held_as_page(vault_root, path, who, artifact_copy):
+        text = _held_page_text(artifact_copy)
+        if text is None or not _content_permits(vault_root, path, who, snapshot=text, on_unavailable=on_unavailable):
+            return False
     current = None if snapshot is not None or derived or artifact_copy is not None or _registry_projection else _guard_pass_for(vault_root)
     if current is None:
         return _content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy,
@@ -2725,6 +2776,7 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     """Whether a verdict for this path can depend on the page's own bytes alone.
 
     Markdown only: a binary is classified from companions, which are other pages.
+    So is a captured Markdown file that has a page beside it.
     A RAW-marked path reads a live authorization session and its companion. A
     bound collection writer decides from its own operation. A path in a
     collection's placement layer is decided from the store's database while a
@@ -2735,7 +2787,8 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
+    if (not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path)
+            or membership_module.has_page_beside(vault_root, rel_path)):
         return False
     if withheld:
         from ..vault_store import read
@@ -2898,6 +2951,7 @@ def container_parent_allows(
 ) -> bool:
     """Meet current parent authority before any cached child disclosure or model scoring.
 
+    A stored Markdown original has the page that describes it for a parent: a limited caller reads it with that page.
     ``binding`` is a container member's parent that release already validated from held evidence,
     so the member's own bytes need no second read; it is still rechecked below.
     """
@@ -2907,7 +2961,7 @@ def container_parent_allows(
         parent = binding if binding is not None else document_containers.parent_binding_for_path(
             vault_root, rel_path, content=content, artifact_copy=artifact_copy)
         if parent is None:
-            return True
+            return artifact_copy is not None or captured_page_permits(vault_root, rel_path, principal, purpose=purpose)
         # Recheck the validated binding before using its fingerprint without a local inode.
         parent = document_containers._require_identity(vault_root, parent.path, parent.sha256, parent.size)
     except (ValueError, OSError, reserved_paths.ReservedPathLeafError):
@@ -3094,12 +3148,26 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy)
+    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy, described=True)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
     access_withholds = _access_withholds_filter(root, who)
     answers = {}
+    # A restricted caller gets a captured file only with the page beside it. A page that is released whole takes
+    # nothing from the file, so the file's own class answers; any other page is weighed by the scalar chain.
+    beside = page_admission.pages_beside(root, scope_sets) if caller_restricted(root, principal=who) else {}
+    pages = dict.fromkeys(page for found in beside.values() for page in found)
+    whole = set()
+    if pages and not content_only:
+        page_sets = page_admission.scopes_many(root, list(pages), policy)
+        wholly = {
+            scopes: connector_boundary.permits_scopes(bound, scopes) and _decision_from_scopes(
+                scopes, policy=policy, audience=who.audience_id, purpose=purpose, active_grants=policy.grants,
+            ).level >= LEVEL_FULL for scopes in set(page_sets.values())
+        }
+        whole = {page for page, scopes in page_sets.items() if wholly[scopes] and not access_withholds(page)
+                 and not lifecycle.is_tombstoned_in(tombstones, page)}
     for path in paths:
         scopes = scope_sets.get(path)
         if scopes is None:
@@ -3117,6 +3185,9 @@ def _stored_admission_many(
                 permitted = decision.level >= minimum_level
             classes[scopes] = (permitted, decision)
         permitted, decision = classes[scopes]
+        if permitted and not whole.issuperset(beside.get(path, ())):
+            answers[path] = scalar(path, publish)
+            continue
         # A deletion and `_access.yaml` decide by the path, before the scopes of the page.
         floored = access_withholds(path) or (
             check_tombstones and lifecycle.is_tombstoned_in(tombstones, path))
@@ -3130,7 +3201,7 @@ def _stored_admission_many(
                 policy=policy, audience=who.audience_id, outcome="released" if allowed else "withheld",
                 principal=who, purpose=purpose, content_hash=content_hash, size=size,
             )
-        answers[path] = (allowed, publish)
+        answers[path] = (allowed, publish and path not in beside)
     return answers
 
 
@@ -3234,6 +3305,9 @@ def _decide_path(
             purpose=purpose, content=raw, artifact_copy=artifact_copy,
             binding=held.parent if held is not None else None):
         return Decision(DISCLOSURE_MIN)
+    # The check of a parent asks this too. Held evidence without a parent skips that check.
+    if held is not None and held.parent is None and not captured_page_permits(vault_root, rel_path, who, purpose=purpose):
+        return Decision(DISCLOSURE_MIN)
     canonical = projection_decision(
         vault_root, rel_path, policy=policy, audience=audience, purpose=purpose,
         authorization_context=authorization_context, content=raw if raw is not None else b"",
@@ -3253,6 +3327,7 @@ def _decide_path(
         # companion descriptors are implemented.
         found = deciding_scopes(vault_root, who, policy, lambda unproven: membership_module.evaluate_path_only(
             vault_root, rel_path, policy, artifact_copy=artifact_copy, unproven=unproven,
+            undecided_page_names_all=not caller_restricted(vault_root, principal=who),
         ).require_classified())
         if found is None:
             return None
@@ -5051,7 +5126,9 @@ class _HeldRead:
         named = [(index, _unit_page_path(unit)) for index, unit in enumerate(self.units) if self.held.versions[index]]
         named = [(index, path) for index, path in named if path]
         # One batched read of the store's page metadata, so no later live decision's stat asks the store a query of its own.
-        read.prime_page_metadata(self.root, [path for _, path in named])
+        read.prime_page_metadata(self.root, [path for _, path in named] + [
+            place for _, path in named if membership_module.is_captured_text(path)
+            for place in membership_module.page_places(path)])
         ordinary = [(index, path) for index, path in named if _page_local_path(self.root, path, withheld=False)]
         # One batched stat for the units about to be probed; a page with no stat is decided live, as one whose stat raised was.
         stats = find_corpus.page_stats([self.root / path for _, path in ordinary], self.root)
@@ -5745,6 +5822,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None and intent_resolution.witnesses:
+        from ..vault_store import read as store_read
+
         # The slice checks lexical refusals. The final map guard must still catch later withdrawals.
         witness = {"anchors": intent_resolution.witnesses}
         # Checking a page for the status does not serve the page.
@@ -5754,8 +5833,10 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
-        if invalid or any(
-            not any((vault_root / reading).is_file() for reading in readings)
+        # A saved page stands in the store before its file is written.
+        held = store_read.held_lookup(vault_root, frozenset().union(*interpretations.values()))
+        if invalid or not all(
+            any((vault_root / reading).is_file() if (stored := held(reading)) is None else stored for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
@@ -7207,6 +7288,8 @@ def _release_level_for_markdown_snapshot(
         return DISCLOSURE_MIN
     if not content_permits(vault_root, rel_path, principal, snapshot=raw):
         return DISCLOSURE_MIN
+    if not captured_page_permits(vault_root, rel_path, principal, purpose=purpose):
+        return DISCLOSURE_MIN
     if _file_policy_empty(vault_root, policy, rel_path=rel_path):
         return DISCLOSURE_MAX
     if policy.blocked or not principal.resolved:
@@ -7539,7 +7622,12 @@ def _annotate_page(
     for name in _PAGE_PROVENANCE_FIELDS:
         referenced.update(_iter_path_strings(page.get(name)))
 
+    # A page of a folder that the access file closes is no page for any caller, the owner too.
+    opened = access.request_indexable_filter(vault_root)[1]
+
     def _below_floor(rel: str) -> bool:
+        if opened is not None and not opened(rel):
+            return True
         ref_decision = _decide_path(
             vault_root,
             rel,
@@ -7665,21 +7753,26 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     """Map directory-carrying references onto the vault paths they name.
 
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
-    both are tried against the filesystem — two `is_file()` calls per
-    reference, versus the whole-vault walk a stem lookup would cost on every
-    page carrying provenance. An unresolvable reference is kept verbatim so
+    both are tried — two lookups per reference, versus the whole-vault walk a
+    stem lookup would cost on every page carrying provenance. The store answers
+    for a page that it holds, whether or not its file is written yet. An unresolvable reference is kept verbatim so
     `_decide_path` fails it closed rather than silently dropping it from the
     set of things that must be decided.
     """
-    out: set[str] = set()
-    for token in targets:
-        candidate = token if token.lower().endswith(".md") else f"{token}.md"
-        if (vault_root / candidate).is_file():
-            out.add(candidate)
-            continue
-        prefixed = managed_form(candidate)
-        out.add(prefixed if (vault_root / prefixed).is_file() else candidate)
-    return out
+    from ..vault_store import read as store_read
+
+    candidates = {token if token.lower().endswith(".md") else f"{token}.md" for token in targets}
+    prefixed = {candidate: managed_form(candidate) for candidate in candidates}
+    stored = store_read.held_lookup(vault_root, (*candidates, *prefixed.values()))
+
+    def exists(rel: str) -> bool:
+        held = stored(rel)
+        return store_read.holds_file(vault_root, rel) if held is None else held
+
+    return {
+        prefixed[candidate] if not exists(candidate) and exists(prefixed[candidate]) else candidate
+        for candidate in candidates
+    }
 
 
 def _strip_page_provenance(
@@ -10040,7 +10133,8 @@ def release_level_for(
         if record:
             _record_blocked_outcome(who.audience_id)
         return DISCLOSURE_MIN
-    decision = _decide_path(
+    decide = functools.partial(
+        _decide_path,
         vault_root,
         rel_path,
         policy=policy,
@@ -10049,10 +10143,16 @@ def release_level_for(
         grants_hash=_grants_hash(policy),
         authorization_session=who.authorization_session_id,
         authorization_context=who.verified_authorization_session,
-        artifact_copy=artifact_copy,
         tombstones=tombstones,
-        page_snapshot=page_snapshot,
     )
+    decision = decide(artifact_copy=artifact_copy, page_snapshot=page_snapshot)
+    if decision is not None and _held_as_page(vault_root, rel_path, who, artifact_copy):
+        text = _held_page_text(artifact_copy)
+        page = None if text is None else decide(page_snapshot=text)
+        if page is not None and page.release_strip:
+            page = replace(page, level=DISCLOSURE_MIN)  # The file cannot leave without what the page strips.
+        if page is None or page.level < decision.level:
+            decision = page
     level = None if decision is None else decision.level
     if require_unstripped and decision is not None and decision.release_strip:
         level = DISCLOSURE_MIN
@@ -10386,6 +10486,7 @@ def _release_level_for_path_only_snapshot(
             return scopes
         return membership_module.evaluate_path_only(
             vault_root, rel_path, policy, resolve_bytes=resolve_bytes, unproven=unproven,
+            undecided_page_names_all=not caller_restricted(vault_root, principal=who),
         ).require_classified()
 
     try:
@@ -10462,6 +10563,31 @@ def _release_level_for_path_only_snapshot(
     return decision.level
 
 
+def captured_page_permits(vault_root: Path, rel_path: str, who: RequestPrincipal, *, purpose: str | None) -> bool:
+    """`_page_beside_permits` for a read of a page. Only the folders of captured material hold a Markdown original."""
+    return not membership_module.is_captured_text(rel_path) or _page_beside_permits(
+        vault_root, rel_path, who, minimum_level=LEVEL_FULL, purpose=purpose, proven=True)
+
+
+def _page_beside_permits(
+    vault_root: Path, rel_path: str, who: RequestPrincipal, *, minimum_level: int, purpose: str | None,
+    proven: bool = False,
+) -> bool:
+    """Whether each page that describes a stored Markdown original lets this caller have its complete bytes.
+
+    By path, such a file is decided as the page that it also is. A held copy is decided as an original, with its page.
+    """
+    if not _is_markdown_path(rel_path) or not caller_restricted(vault_root, principal=who):
+        return True
+    try:
+        pages = membership_module.describing_pages(vault_root, rel_path, proven=proven)
+    except membership_module.MembershipUnresolved:
+        return False
+    levels = (release_level_for(vault_root, page.rel_path, principal=who, purpose=purpose, record=False,
+                                require_unstripped=True) for page in pages)
+    return all(level is not None and level >= minimum_level for level in levels)
+
+
 def _binary_boundary(
     vault_root: Path,
     rel_path: str,
@@ -10475,6 +10601,9 @@ def _binary_boundary(
 ) -> bool:
     """Own direct download/frame authorization when no command dispatcher does. `refused` withholds what the level
     alone would release."""
+    refused = refused or (artifact_copy is None and not _page_beside_permits(
+        vault_root, rel_path, principal if principal is not None else effective_principal(),
+        minimum_level=minimum_level, purpose=purpose))
     decision = "withheld" if refused else "release_authorized"
     if _collector() is not None:
         level = release_level_for(
@@ -10484,6 +10613,7 @@ def _binary_boundary(
             purpose=purpose,
             receipt_decision=decision,
             artifact_copy=artifact_copy,
+            require_unstripped=True,
         )
         return level is not None and level >= minimum_level and not refused
     with disclosure_boundary(vault_root, boundary_name) as collector:
@@ -10494,6 +10624,7 @@ def _binary_boundary(
             purpose=purpose,
             receipt_decision=decision,
             artifact_copy=artifact_copy,
+            require_unstripped=True,
         )
         allowed = level is not None and level >= minimum_level and not refused
         emit_boundary_receipt(collector)
@@ -12369,8 +12500,8 @@ class _PageView:
         self.printed = frozenset(map(str, entries))  # An answer can print an entry that is no text as one.
         paths = {text for text in _strings(entries, keys=True) if "[[" not in text and (_entry_page_paths(text) or _names_a_file(text))}
         spellings = {spelling for entry in paths for spelling in (entry, *_entry_page_paths(entry))}
-        self.entries = re.compile(r"(?<![\w/])(?:%s)(?![\w/])" % "|".join(
-            re.escape(spelling) for spelling in sorted(spellings, key=len, reverse=True))) if spellings else None
+        named = "|".join(re.escape(spelling) for spelling in sorted(spellings, key=len, reverse=True))
+        self.entries = re.compile(rf"(?<![\w/])(?:{named})(?![\w/])") if spellings else None
         self.flat, kept = _flat(text)
         self.spans = [(bisect.bisect_left(kept, start), bisect.bisect_left(kept, end)) for start, end in blocked]
 
@@ -12736,6 +12867,16 @@ def _trash_record_filter(vault_root: Path, shown: Callable[[str], bool]) -> Call
         return any(f"{name}{end}" in beside and shown(f"{copy}{end}") for end in ("", ".md"))
 
     return named
+
+
+def stored_row_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Callable[[str], bool] | None:
+    """`release_walk_filter` for rows that were collected earlier, without the pages of an `excluded` folder.
+
+    A walk skips such a folder, so its own filter need not say so. A row can be older than the closing of the folder.
+    """
+    return access.outside_excluded(vault_root, release_walk_filter(vault_root, principal=principal, purpose=purpose))
 
 
 def release_walk_filter(
@@ -13104,8 +13245,11 @@ def hidden_parents(vault_root: Path) -> Callable[[str], bool] | None:
     return None if released is None else functools.cache(lambda path: not released(path))
 
 
-def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
-    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
+def release_basis(vault_root: Path, *, purpose: str | None = None, reads_pages: bool = True) -> ReleaseBasis:
+    """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it.
+
+    With `reads_pages` as False the bound writer's operation does not count, for a question to the rules about a path.
+    """
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
@@ -13121,7 +13265,7 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
+    withheld = withheld or (reads_pages and not _bound_operation_decides_as(root, compiled, who, declared_purpose))
     return ReleaseBasis(
         filtering, withheld, compiled, who, declared_purpose, bound, tombstones,
         "" if withheld else _grants_hash(compiled),
@@ -13132,19 +13276,25 @@ def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBas
 _NO_FILE_HAS_THIS_NAME = "6f1d0c5e-any-file"
 
 
-def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
-    """Whether path evidence alone proves a folder or an unaddressable file is withheld."""
+def browse_path_concealment(vault_root: Path, *, undecided: bool = False) -> Callable[[str, bool], bool]:
+    """Whether path evidence alone proves a folder or an unaddressable file is withheld.
+
+    `undecided` is the answer where the rules cannot be read, and for a folder whose scopes cannot be read. A listing
+    keeps False, because it judges each file too. A caller that shows something for the folder alone passes True.
+    """
     basis: ReleaseBasis | None = None
 
     def concealed(path: str, directory: bool) -> bool:
         nonlocal basis
         if basis is None:
-            basis = release_basis(vault_root)
-        if layout.at_former_place(path):
+            basis = release_basis(vault_root, reads_pages=False)
+        if raw_protection.owner_only(path):
             return caller_restricted(vault_root, principal=basis.who)
         if _access_withholds(vault_root, path, basis.who):
             return True
-        if basis.withheld or basis.policy.empty:
+        if basis.withheld:
+            return undecided
+        if basis.policy.empty:
             return False
         try:
             if directory:
@@ -13159,7 +13309,7 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
                     vault_root, path, basis.policy, resolve_bytes=False,
                 ).scope_ids
         except membership_module.MembershipUnresolved:
-            return False
+            return undecided and directory
         return not basis.ceiling.admits(scopes) or decide(
             scopes, audience=basis.who.audience_id, purpose=basis.purpose, policy=basis.policy,
         ).level < RELEASE_FLOOR
@@ -13554,15 +13704,21 @@ def write_target_withheld(
     that writer pays, and the owner never does (`False` for the owner and on
     an ungoverned vault), with one exception: a page in an `excluded` folder
     of `_access.yaml` is absent for every caller, as it is for every read.
+
+    The file is judged where it lies: `a//b`, `a/../b` and a link that leads
+    to it name the same file.
     """
     from .. import access
 
+    root = Path(vault_root)
     rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
-    if rel and access.refuse_if_excluded(Path(vault_root), rel):
+    rel = posixpath.normpath(rel) if rel else ""
+    indexable = access.indexable_filter(root)[1]
+    if rel and indexable is not None and not all(map(indexable, _names_of(root, rel))):
         from ..vault_store import read as store_read
 
         try:
-            return store_read.holds_file(Path(vault_root), rel)
+            return store_read.holds_file(root, rel)
         except OSError:
             return True
     # A bound store filters the owner's walk too (it leaves out the trash, for one); that view
@@ -13576,10 +13732,19 @@ def write_target_withheld(
 
     try:
         # A stored page exists while the store holds it, whatever its projection shows.
-        exists = bool(rel) and store_read.holds_file(Path(vault_root), rel)
+        exists = bool(rel) and store_read.holds_file(root, rel)
     except OSError:
         return False
-    return exists and not keep(rel)
+    return exists and not all(map(keep, _names_of(root, rel)))
+
+
+def _names_of(root: Path, rel: str) -> tuple[str, ...]:
+    """The path itself, and the path of the file that it leads to when a folder or the name is a link."""
+    try:
+        lies = (root / rel).resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError, RuntimeError):
+        return (rel,)
+    return (rel,) if lies == rel else (rel, lies)
 
 
 class _ProvenWithheld:
@@ -13659,7 +13824,11 @@ def visible_page_filter(
     the set the request holds (`proven_withheld_scope`).
     """
     keep = restricted_release_filter(vault_root, principal=principal, purpose=purpose)
-    return None if keep is None else page_filter_over(vault_root, keep, withheld=withheld)
+    if keep is None:
+        return None
+    visible = page_filter_over(vault_root, keep, withheld=withheld)
+    # A restricted caller's release decision asks `_access.yaml` itself. A bound store gives the owner one that does not.
+    return visible if caller_restricted(vault_root, principal=principal) else access.outside_excluded(vault_root, visible)
 
 
 def page_filter_over(
@@ -14053,12 +14222,7 @@ def _download_text_refusal(
     size = len(snapshot) if snapshot is not None else artifact_copy.size
 
     def read(length: int) -> bytes:
-        if snapshot is not None:
-            return snapshot[:length]
-        if artifact_copy.private_path is None:
-            return reserved_paths.read_held(artifact_copy, 0, length)
-        with artifact_copy.private_path.open("rb") as copied:
-            return copied.read(length)
+        return snapshot[:length] if snapshot is not None else _held_bytes(artifact_copy, length)
 
     from ..adopt import _TEXT_IMPORT_SUFFIXES
 
@@ -14119,9 +14283,10 @@ def original_download_filter(
         if verdict is None:
             # `release_level_for` runs the same `content_permits` itself, so no second check is run here.
             level = release_level_for(
-                vault_root, original, principal=who, purpose=purpose, record=False,
+                vault_root, original, principal=who, purpose=purpose, record=False, require_unstripped=True,
             )
-            verdict = decided[original] = level is not None and level >= LEVEL_FULL
+            verdict = decided[original] = level is not None and level >= LEVEL_FULL and _page_beside_permits(
+                vault_root, original, who, minimum_level=LEVEL_FULL, purpose=purpose)
         return verdict
 
     return allowed
@@ -14160,13 +14325,14 @@ def release_download_filter(
             level = (
                 release_level_for(
                     vault_root, path, principal=who, purpose=purpose, record=False,
-                    policy=policy, tombstones=tombstones,
+                    policy=policy, tombstones=tombstones, require_unstripped=True,
                 )
                 # `release_level_for` runs `content_permits` itself; a snapshot is the one argument it cannot see.
                 if snapshot is None or content_permits(vault_root, path, who, snapshot=snapshot)
                 else None
             )
-            verdict = decided[key] = level is not None and level >= LEVEL_FULL
+            verdict = decided[key] = level is not None and level >= LEVEL_FULL and _page_beside_permits(
+                vault_root, path, who, minimum_level=LEVEL_FULL, purpose=purpose)
         return verdict
 
     return allowed
@@ -15141,6 +15307,11 @@ def filter_withheld_entries(
         return _named_paths(entry, directory, location)
 
     def _named_paths(entry, directory, location=()):
+        if (_current_parent_binding is not None and location[:2] == ("revision_history", "revisions")
+                and len(location) == 3 and isinstance(entry, Mapping) and "path" in entry):
+            # A kept revision names the path that the bound page had then. The history admitted it at that path,
+            # and after a move no file has it, so here it is decided as the page it belongs to.
+            entry = {**entry, "path": _current_parent_binding[1]}
         return _entry_candidate_paths(
             entry, directory,
             reference_markup=_reference_markup if explicit_reference_markup else None,

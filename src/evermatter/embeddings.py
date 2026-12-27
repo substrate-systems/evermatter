@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import contextlib
 import functools
-import gc
 import hashlib
 import logging
 import math
@@ -41,10 +40,12 @@ from . import (
     call_spans,
     embedding_backend,
     index_paths,
+    media_open,
     mode,
     model_cache,
     recall_policy,
     recall_space,
+    runtime_heap,
     runtime_resources,
     vecstore,
 )
@@ -211,7 +212,7 @@ def unload_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -229,7 +230,7 @@ def unload_activation_model() -> bool:
         with contextlib.suppress(Exception):  # unload must never raise
             release()
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -242,7 +243,7 @@ def unload_reranker() -> bool:
             return False
         m, _RERANKER = _RERANKER, None
     del m
-    gc.collect()
+    runtime_heap.collect_all()
     accel.empty_cache()
     return True
 
@@ -257,7 +258,7 @@ def unload_clip_model() -> bool:
         query, _CLIP_QUERY_MODEL = _CLIP_QUERY_MODEL, None
     had_image = image is not None
     del image, query
-    gc.collect()
+    runtime_heap.collect_all()
     if had_image:
         accel.empty_cache()
     else:
@@ -740,8 +741,7 @@ def _sample_video_keyframes(
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     cap = _max_video_keyframes()
     frames: list[tuple[float, object]] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return frames
         stream = container.streams.video[0]
@@ -946,7 +946,7 @@ def _iter_iframe_metrics(path: Path) -> list[tuple[float, int, np.ndarray]]:
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     out: list[tuple[float, int, np.ndarray]] = []
-    with av.open(str(path)) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             return out
         stream = container.streams.video[0]
@@ -987,12 +987,11 @@ def _decode_frames_at(
     each time is a keyframe's own (`_keyframe_at`).
     """
     try:
-        import av
+        import av  # noqa: F401 - says what is missing before the reader opens
     except ImportError as e:
         raise ClipUnavailable(f"PyAV not installed: {e}") from e
     images: list[object] = []
-    av_source = path if hasattr(path, "read") else str(path)
-    with av.open(av_source) as container:
+    with media_open.open_media(path) as container:
         if not container.streams.video:
             if hashes is not None:
                 hashes.extend([None] * len(ts_list))
@@ -1296,8 +1295,10 @@ def _chunks_for_page(vault_root: Path, page, *, allow_encode: bool = True) -> li
         # A picture's metadata terms are a paragraph of their own (`picture_terms.PICTURE_TERMS_VERSION`).
         terms = getattr(page, "metadata_terms", "")
         return chunk_text(page.title, f"{body}\n\n{terms}" if terms else body)
+    from .preserve import extracted_heading_at
+
     body = page.body or ""
-    idx = body.find("## Extracted text")
+    idx = extracted_heading_at(body)
     if idx == -1:
         return chunk_text(page.title, page.search_body)
     head = body[:idx]

@@ -36,13 +36,14 @@ from evermatter import (
     move_file,
     preserve,
     recover_from_trash,
+    vocabulary_resolution,
 )
 from evermatter import vault as vault_module
-from evermatter import vocabulary_resolution
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.create_file import CreateFileError
+from evermatter.governance.principal import RequestPrincipal, request_scope
 from evermatter.vault_portability import PortabilityError, case_twins, check_path_collisions
 from evermatter.vault_store import (
     case_check,
@@ -667,6 +668,32 @@ def test_an_outside_case_only_folder_rename_imports_every_page_as_a_move_on_a_vo
 # -- the check's work -------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("closed", ("Notes/Garden/Foo.md", "Notes/Garden"))
+def test_a_name_that_differs_by_case_from_a_closed_one_is_refused_without_that_name(served, writer, closed):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=(write.PagePut(f"{NOTES}/Garden/Foo.md", BODY),),
+    ))
+    kb = NOTES.rsplit("/", 1)[0]
+    (served / kb / "_access.yaml").write_text(f"excluded:\n  - {closed}\n", encoding="utf-8")
+    path = f"{NOTES}/garden/fOO.md"
+    told = []
+    for act in (
+        lambda: create_file.create_file(served, path=path, content=BODY.decode(), validate_only=True),
+        lambda: create_file.create_file(served, path=path, content=BODY.decode()),
+        lambda: move_file.move_file(served, old_path=BETA, new_path=path, validate_only=True),
+        lambda: move_file.move_file(served, old_path=BETA, new_path=path),
+        lambda: write.commit(writer, put(path, BODY)),
+    ):
+        with pytest.raises((CreateFileError, move_file.MoveFileError, OpError)) as error:
+            act()
+        told.append(f"{error.value} {vars(error.value)}")
+
+    # A closed page alone leaves its folder open, and an open folder gives a new path its spelling.
+    assert "Foo" not in "".join(told)
+    assert closed != "Notes/Garden" or "Garden" not in "".join(told)
+    assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE lower(path) = ?", path.lower()) == [(1,)]
+
+
 def keyed(extra_pages):
     """A key table that holds a 200-page folder and ``extra_pages`` more pages, in folders of 100."""
     paths = [f"Archive/Old/p{number}.md" for number in range(200)]
@@ -694,7 +721,7 @@ def checked(db, change):
         binaries=(),
         removed=[move.src for move in change.moves],
     )
-    case_check.verify(db, plan)
+    case_check.verify(db, plan, Path())
     db.set_progress_handler(None, 0)
     db.set_trace_callback(None)
     return steps[0], statements
@@ -722,6 +749,38 @@ def test_the_check_takes_the_same_steps_on_a_larger_store_and_seeks_the_key_inde
     for statement in {s for s in statements if s.lstrip().upper().startswith("SELECT")}:
         plan = [detail for *_, detail in small.execute("EXPLAIN QUERY PLAN " + statement)]
         assert plan and not any(detail.startswith("SCAN") for detail in plan), (statement, plan)
+
+
+@pytest.mark.parametrize("left_over", ["empty", "with a stray file"])
+def test_a_folder_that_only_the_disk_has_is_no_split(served, writer, left_over):  # noqa: F811
+    """A merge can leave the emptied half of a split on disk. No page is there, so nothing is left to merge."""
+    write.commit(writer, put("Knowledge Base/Notes/Sea Trials/First.md", b"# First\n"))
+    emptied = served / "Knowledge Base/Notes/sea-trials"
+    emptied.mkdir(parents=True)
+    if left_over != "empty":
+        (emptied / "stray.txt").write_text("not a page")
+    asked = served / "Knowledge Base/Notes/Sea Trials"
+    assert vault_module.folder_split_warnings(served, asked) == []
+    write.commit(writer, put("Knowledge Base/Notes/sea-trials/Second.md", b"# Second\n"))
+    assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(served, asked))
+
+
+@pytest.mark.parametrize("kind", ["store", "files"])
+def test_a_split_is_named_to_the_owner_alone_and_costs_a_restricted_caller_no_read(
+    served, writer, tmp_path, monkeypatch, kind,  # noqa: F811
+):
+    """Defect: the advice named a withheld folder, and then its time told of one."""
+    root = served if kind == "store" else tmp_path / "files"
+    for folder in ("Sea Trials", "sea-trials"):
+        if kind == "store":
+            write.commit(writer, put(f"Knowledge Base/Notes/{folder}/First.md", b"# First\n"))
+        else:
+            (root / f"Knowledge Base/Notes/{folder}").mkdir(parents=True)
+    asked = root / "Knowledge Base/Notes/Sea Trials"
+    assert "'sea-trials'" in " ".join(vault_module.folder_split_warnings(root, asked))
+    monkeypatch.setattr(read, "snapshot", lambda *_a, **_k: pytest.fail("the store was read"))
+    with request_scope(RequestPrincipal(audience_id="external", resolved=True, surface="hosted")):
+        assert vault_module.folder_split_warnings(root, asked) == []
 
 
 def _twin_on_disk(root, twin):

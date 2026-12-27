@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             result["version"] = args.archive_version_id
             args.termination_log.write_text(json.dumps(result), encoding="ascii")
             return 0
-        cell_lease.embed_in_store_mode("export", args.vault)
+        cell_lease.embed_for_store("export", args.vault)
         cli_fence.require("cell-export", args.vault)
         usage = filesystem_use(args.vault.parent)
         _check_cell(args.vault.parent, cell_id)
@@ -340,7 +340,7 @@ def _run_phase(args: argparse.Namespace) -> int:
                 executor.admit()
         if args.phase != steps.UPLOAD:  # the upload sends the packed spool and reads no vault
             # The pause drains a store-mode vault under the export lease; the pack reads its staged copy.
-            cell_lease.embed_in_store_mode("export", args.vault)
+            cell_lease.embed_for_store("export", args.vault)
             cli_fence.require("cell-export", args.vault)
         # The pause measures the cell volume. The pack and the upload measure their staging claim through
         # the spool, because the upload mounts only that directory of the claim.

@@ -102,8 +102,11 @@ def large_import(report: dict) -> None:
         print(f"- **cell at the deadline** (write boundary): {json.dumps(run['hang_evidence'].get('boundary'), default=str)[:600]}")
     for problem in (run.get("volume") or {}).get("problems", []):
         print(f"- **volume:** {problem}")
+    found = run.get("search") or {}
+    if found:
+        large_import_search(found)
     print("\n| folder | criterion | passed | problems |\n|---|---|---|---|")
-    for name, folder in run.get("folders", {}).items():
+    for name, folder in [*run.get("folders", {}).items(), ("cell", found)]:
         for criterion, result in (folder.get("criteria") or {}).items():
             problems = "; ".join(result["problems"]).replace("|", "\\|").replace("\n", " ")[:300]
             print(f"| {name} | {criterion} | {result['passed']} | {problems} |")
@@ -112,6 +115,22 @@ def large_import(report: dict) -> None:
         print(f"| {phase} | {seconds} |")
     for name, value in run.get("measurements", {}).items():
         print(f"\n**{name}**\n\n```json\n{json.dumps(value, indent=2)}\n```")
+
+
+def large_import_search(found: dict) -> None:
+    """What a person could find while the import ran and after it; the criteria follow in the table."""
+
+    def known(value: object) -> object:
+        return "unknown" if value is None else value
+
+    print(f"- census: {len(found['readings'])} readings of the filed text pages, {len(found['gaps'])} gaps; "
+          f"late pages by reading: {[known(reading.get('late_count')) for reading in found['readings']]}")
+    waits = [sample["found_after_seconds"] for sample in found["samples"] if sample["found_after_seconds"] is not None]
+    print(f"- sampled words: {len(waits)} of {len(found['samples'])} found; slowest after {known(max(waits, default=None))} s")
+    print(f"- pods that served: {len(found['pods']['served'])}; replaced on purpose: {len(found['pods']['replaced_on_purpose'])}")
+    left = [known((found["meaning"].get(point) or {}).get("not_covered")) for point in ("after_first_hour", "after_second_hour")]
+    print(f"- pages that meaning search does not cover: {left[0]} after the first hour, {left[1]} after the second; "
+          f"projected finish in {known(found['meaning']['projected_finish_hours'])} hours")
 
 
 def release_rollout(report: dict) -> None:

@@ -285,6 +285,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (_section("Keep a file that has no file handle"), _NO_HANDLE),
         (r"Save it with the person's own browser\n   \(the next section\), or save the text",
          "Ask the person for the text or the file,\n   or save the text"),
+        (_section("Save a video by its address"), ""),
         (_section("Save the media behind a link"), ""),
         (r"(?m)^\| Open, check, rotate or close a governed session \|.*\n", ""),
         (_section("Recover a stored original"), _RECOVER + "\n"),
@@ -409,8 +410,8 @@ _SINGLE_REWRITES = {
          r"retype a file\.",
          "With no file handle, follow [the upload-block reference](../evermatter/references/upload-block.md). Never shorten "
          "or reword a file's text."),
-        (r"For the media behind a link, such as a video post, follow \[Save the media behind a link\][^:]*: the person runs "
-         r"`evermatter save` on their own machine, .*? its comments\.",
+        (r"For a video link, first follow \[Save a video by its address\].*?\[Save the media behind a link\][^:]*: the person "
+         r"runs `evermatter save` on their own machine, .*? its comments\.",
          "For the media behind a link, such as a video post, save the link and the person's note, and file the media only "
          "when the person gives you the file."),
     ),

@@ -540,6 +540,10 @@ async def row_found(session: MeasuredSession, marker: str) -> bool:
     return any(row.get("marker") == marker for row in listed.structured.get("rows") or [])
 
 
+def refusal(result: ToolResult) -> str:
+    return result.error_code or ("TOOL_ERROR" if result.is_error else "ok")
+
+
 async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) -> dict[str, Any]:
     """The last acknowledged page and row, a hot clone at once (commits may sit only in its WAL), the
     product's restore into a new claim, then the restored cell: page, row, fence generation and a write."""
@@ -548,13 +552,22 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
     marker = f"restore-{secrets.token_hex(6)}"
     detail: dict[str, Any] = {}
     async with mcp(store) as session:
+        # The marker stands in the body alone: a refusal can repeat the title that was asked for.
+        title = f"Restore page {secrets.token_hex(6)}"
         page = await session.governed_write({
-            "title": f"Restore page {marker}",
-            "content": f"# Restore page {marker}\n\n## Observations\n\n- [measure] restore marker {marker} #measure\n"})
+            "title": title, "content": f"# {title}\n\n## Observations\n\n- [measure] restore marker {marker} #measure\n"})
+        page_path = page.structured.get("path")
         row = await retried(lambda: session.call("add_record", {
             "collection": ROW_COLLECTION, "item": {"marker": marker}, "new_collection": {"natural_key": ["marker"]},
             "why": "The store-mode measurement's restore check: the last acknowledged row before a hot clone."}))
-        # A queued row is accepted, not yet acknowledged: the row counts once a read on the source returns it.
+        # A queued page or row is accepted, not yet acknowledged: it counts once a read on the source returns it.
+        deadline = time.monotonic() + ROW_ACKNOWLEDGE_SECONDS
+        page_acknowledged = False
+        while page_path and not page.is_error and page.error_code is None and time.monotonic() < deadline:
+            if marker in (await session.call("read_page", {"page": page_path})).text():
+                page_acknowledged = True
+                break
+            await asyncio.sleep(1.0)
         deadline = time.monotonic() + ROW_ACKNOWLEDGE_SECONDS
         row_acknowledged = False
         while not row.is_error and row.error_code is None and time.monotonic() < deadline:
@@ -562,8 +575,9 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
                 row_acknowledged = True
                 break
             await asyncio.sleep(1.0)
-    detail["acknowledged"] = {"page": page.error_code or "ok", "row": "ok" if row_acknowledged else
-                              row.error_code or ("TOOL_ERROR" if row.is_error else "not_visible")}
+    detail["acknowledged"] = {name: "ok" if seen else "not_visible" if refusal(saved) == "ok" else refusal(saved)
+                              for name, saved, seen in (("page", page, page_acknowledged), ("row", row, row_acknowledged))}
+    detail["page_state"] = page.structured.get("state")
     clone = job.docker.volume("store-final-clone")
     store.clone(clone)
     taken = backup(job, store, clone, repo, retention="hourly", timeout=phase.remaining())
@@ -583,8 +597,17 @@ async def restore_check(job: Job, store: Arm, repo: str, phase: gates.PhaseRun) 
         return {"facts": facts, "detail": detail}
     detail["start"] = start_measured(job, restored, phase)
     async with mcp(restored) as session:
-        found = await session.call("read_page", {"page": f"Restore page {marker}"})
-        facts["page"] = marker in json.dumps(found.structured) if page.error_code is None else None
+        if page_acknowledged:
+            by_path = await retried(lambda: session.call("read_page", {"page": page_path}))
+            facts["page"] = marker in by_path.text()
+            # A cell that has just started refuses titles until its title index is built. That wait is measured, not judged.
+            asked = time.monotonic()
+            first = await session.call("read_page", {"page": title})
+            by_title = await retried(lambda: session.call("read_page", {"page": title}))
+            detail["restored_page"] = {
+                "by_path": refusal(by_path), "by_title_at_once": refusal(first), "by_title": refusal(by_title),
+                "title_has_body": marker in by_title.text(), "title_seconds": time.monotonic() - asked,
+                "stored": restored.probe.ask({"op": "page", "path": page_path})}
         facts["row"] = await row_found(session, marker) if row_acknowledged else None
         after = await retried(lambda: session.governed_write(note("restored", 0)))
         facts["write"] = after.error_code is None and not after.is_error

@@ -221,7 +221,7 @@ OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLO
 `EVERMATTER_MEDIA_ENGINES` limits which engines run, for example `documents,ocr`.
 Unset, a personal install runs every engine and a Cloud cell runs none. cellctl
 renders the variable into a Cloud cell, for one cell or as the fleet default.
-HEIC photos are not decoded; see `docs/runbooks/cloud-media.md`.
+HEIC photos are read only with libheif 1.23.7 or newer. The `ml`, `cuda` and `cloud` images and the `image-codecs` extra hold it; with an older one the photos are kept and wait. See `docs/runbooks/cloud-media.md`.
 
 Lean / CPU-only boxes can skip all of this — set
 `EVERMATTER_DISABLE_MEDIA_EXTRACTION`; uploads still work, just without server-side
@@ -563,7 +563,7 @@ evermatter --version --json
 kb --version
 ```
 
-On macOS/Linux, `bash scripts/upgrade.sh` provides the same behavior with
+On Linux, `bash scripts/upgrade.sh` provides the same behavior with
 `--cli-sync auto|always|never`.
 
 A second service on the same machine (its own unit, port and vault, such as a
@@ -2081,7 +2081,9 @@ to default PyPI — whose arm64 torch wheel **includes the MPS (Metal) backend**
 Apple Silicon gets GPU acceleration for the torch models with **no extra wheels**
 (see "Apple Silicon" below).
 
-**Apple Silicon (MPS / Metal).** Device selection is centralized in
+**Apple Silicon (MPS / Metal): written ahead, not usable today.** Evermatter does not
+serve a vault on a Mac yet (section 6), so this passage and the next one describe code
+that waits for that. Device selection is centralized in
 `evermatter.accel.select_device` (priority CUDA → MPS → CPU). The torch models — bge
 text embedder, bge reranker, and CLIP — auto-select the Metal GPU when no CUDA is
 present, so interactive `find`, note-write embedding, and CLIP image search run on
@@ -2968,8 +2970,7 @@ change therefore cannot strand a transport session on the old process. OAuth
 is still enforced on every request; a genuinely expired, revoked, or invalid
 credential still requires authorization, but a normal restart does not.
 
-**macOS / Linux:** `bash scripts/restart.sh` — launchd `kickstart -k` on macOS,
-`systemctl --user restart` on Linux. It truncates `logs/exomem.log` and tails it
+**Linux:** `bash scripts/restart.sh` runs `systemctl --user restart`. It truncates `logs/exomem.log` and tails it
 (a repo-mode/dev install; a packaged install's `exomem.log` lives under its
 resolved log directory instead — see § Logs below).
 

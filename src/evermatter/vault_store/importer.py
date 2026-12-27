@@ -121,7 +121,7 @@ class Verdict(enum.Enum):
     ADOPT = enum.auto()
     #: A projected file is missing and Evermatter did not remove it: a person deleted it.
     GONE = enum.auto()
-    #: A held delete whose file is back with Evermatter's own bytes: nothing is left to review.
+    #: A hold whose file has Evermatter's own bytes: nothing is left to review.
     CLEAR = enum.auto()
 
 
@@ -139,8 +139,14 @@ def judge(facts: Facts, disk: OnDisk | None) -> Verdict:
     A held page is already settled for a person: bytes that the hold already keeps are nothing new,
     a later change replaces the held bytes, and a later delete leaves the held row as it is. A hold
     of a delete is the exception that clears, because the file is back and nothing was lost. A
-    binary's hold keeps no bytes, so it settles nothing.
+    binary's hold keeps no bytes, so it settles nothing. A hold of an edit clears too when the bytes
+    that it keeps are the ones that Evermatter recorded as its own file.
     """
+    if (
+        disk is not None and facts.held_kind == HELD_EDIT and facts.manifest is not None
+        and disk.sha256 == facts.held_sha256 == facts.manifest.sha256
+    ):
+        return Verdict.CLEAR
     if ownership.relation_source(facts.path) is not None:
         if disk is None:
             if facts.intent is not None and facts.intent.operation == "delete":
@@ -383,7 +389,7 @@ class Importer:
         with self._exclusive, self._filesystem() as filesystem:
             self._retry_renames(filesystem, report)
             known = self._known_hashes()
-            held_deletes = self._held_deletes()
+            settled_holds = self._settled_holds()
             seen: set[str] = set()
             hashed: dict[str, tuple[held_fs.FileVersion, str]] = {}
             differing: list[str] = []
@@ -411,9 +417,9 @@ class Importer:
                             kept = (version, sha256)
                 else:
                     sha256 = kept[1]
-                # A held delete is settled even when the file is back with the recorded bytes: only
-                # the settle can tell a person's restore from a file that was never missing.
-                if sha256 in known.get(rel, ()) and rel not in held_deletes:
+                # Such a hold is settled even when the file has the recorded bytes: only the settle can
+                # clear it, and tell a person's restore from a file that was never missing.
+                if sha256 in known.get(rel, ()) and rel not in settled_holds:
                     report.unchanged += 1
                     if kept is not None:
                         hashed[rel] = kept
@@ -566,11 +572,13 @@ class Importer:
                 known[path].add(sha256)
         return {path: frozenset(hashes) for path, hashes in known.items()}
 
-    def _held_deletes(self) -> frozenset[str]:
-        """The paths with a held delete, which a sweep settles whatever bytes the file holds."""
+    def _settled_holds(self) -> frozenset[str]:
+        """The holds that a sweep settles although it knows the file's bytes: each held delete, and each
+        held edit whose bytes are the ones that Evermatter recorded as its own file."""
         with read.snapshot(self._root) as view:
             rows = view.connection.execute(
-                "SELECT path FROM store_held WHERE kind = ?", (HELD_DELETE,)
+                "SELECT h.path FROM store_held h LEFT JOIN store_manifest m ON m.path = h.path "
+                "WHERE h.kind = ? OR h.sha256 = m.sha256", (HELD_DELETE,)
             )
             return frozenset(path for (path,) in rows)
 
@@ -1101,7 +1109,7 @@ class Importer:
             return
         page = ownership.classify(rel) is ownership.Ownership.PAGE
         if verdict is Verdict.CLEAR:
-            self._clear_held_delete(writer, rel)
+            projector.release_hold(writer, facts.held_row)
             report.cleared.append(rel)
         elif verdict is Verdict.GONE:
             if page:
@@ -1122,7 +1130,7 @@ class Importer:
         verdict: Verdict, report: ImportReport,
     ) -> None:
         if verdict is Verdict.CLEAR:
-            self._clear_held_delete(writer, rel)
+            projector.release_hold(writer, facts.held_row)
             report.cleared.append(rel)
             return
         if disk is None:
@@ -1130,6 +1138,14 @@ class Importer:
             self._hold(writer, rel, HELD_DELETE, facts, facts.manifest.sha256, None, report)
             return
         if disk.body is not None and not facts.held:
+            page = relationship_files.source_path(rel)
+            revision = None if page is None else relationship_files.rendered_revision(writer.connection, page, disk.body)
+            if revision is not None:
+                # Evermatter's own file, whose record a crash lost.
+                with writer.handle.transaction(collection_free=True) as tx:
+                    write.record_manifest(tx, rel, disk.sha256, disk.size, disk.mtime_ns, revision)
+                report.unchanged += 1
+                return
             try:
                 decoded = relationship_files.parse(disk.body.splitlines(keepends=True))
                 change = relationship_files.plan_import(
@@ -1274,12 +1290,6 @@ class Importer:
         if refusal.code != write.NOT_OWNED:
             raise refusal
         report.unjudged[rel] = refusal.code
-
-    @staticmethod
-    def _clear_held_delete(writer: CollectionWriter, rel: str) -> None:
-        # A hold is the vault store's own row: no collection's release reads it.
-        with writer.handle.transaction(collection_free=True) as tx:
-            tx.execute("DELETE FROM store_held WHERE path = ? AND kind = ?", (rel, HELD_DELETE))
 
     def _hold(
         self,

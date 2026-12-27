@@ -112,8 +112,9 @@ _OWED: dict[Path, float] = {}
 def scope(root: Path) -> Iterator[None]:
     """Let the store's lease check accept derived-row work on ``root`` without the vault boundary.
 
-    Only this module and the two jobs that re-derive rows (``rederive.settle`` and ``scope_pass.settle``) enter it,
-    and each writes derived rows only: ``write.commit`` refuses inside it, so a canonical commit still needs the boundary.
+    Only this module and the store thread's own jobs over derived rows enter it (``rederive``, ``scope_pass``,
+    ``sensitivity_lineage`` and ``text_merge``), and each writes derived rows only: ``write.commit`` refuses inside it,
+    so a canonical commit still needs the boundary.
     """
     token = _SCOPE.set(Path(root).resolve())
     try:
@@ -563,8 +564,12 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+def holds_back_file(
+    conn: Connection, revision: int, file_name: str, seen: Callable[[str], bool] | None = None,
+) -> bool:
     """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    ``seen``, when given, leaves out each page that it refuses.
 
     A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
     pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
@@ -573,10 +578,10 @@ def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
     suffix = "/" + file_name
     rows = _queue_rows(
         conn,
-        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        "SELECT path FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?)",
         (revision, file_name, len(suffix), suffix),
     )
-    return bool(rows)
+    return any(seen is None or seen(path) for (path,) in rows or ())
 
 
 def caught_up(
