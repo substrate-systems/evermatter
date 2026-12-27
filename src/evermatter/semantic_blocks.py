@@ -34,8 +34,12 @@ _HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
 _METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
 _NORMALIZE_RE = re.compile(r"[\s-]+")
-#: Matches in every row that `_METADATA_RE` and `normalize_label` read as `id`, and in some that they do not.
-_MAYBE_ID_ROW_RE = re.compile(r"(?<=[^\S\r\n]|-)_*id[\s_-]*:", re.IGNORECASE)
+#: The characters that `str.splitlines` ends a line at.
+_LINE_ENDS = r"\n\r\v\f\x1c-\x1e\x85\u2028\u2029"
+#: Finds every row that `_METADATA_RE` and `normalize_label` read as `id`, in the text as a whole. No part of it
+#: crosses a line, so it takes one pass.
+_ID_ROW_RE = re.compile(
+    rf"(?:\A|[{_LINE_ENDS}])[^\S{_LINE_ENDS}]*[-*+][^\S{_LINE_ENDS}](?:[^\S{_LINE_ENDS}]|[_-])*id[ _-]*:", re.IGNORECASE)
 # Leading rows the language itself owns. A block whose only rows are these is
 # not "a block with content" — it has no body. `verdict` and `check_by` belong
 # here for the same reason `category` does: they are governed metadata, so a
@@ -281,7 +285,7 @@ def parse_semantic_blocks(
 
 def may_read_block_names(markdown: str) -> bool:
     """Whether `scan_semantic_blocks` can parse a section of `markdown` for the block names of its paragraphs."""
-    return "^" in markdown and _MAYBE_ID_ROW_RE.search(markdown) is not None
+    return "^" in markdown and _ID_ROW_RE.search(markdown) is not None
 
 
 def scan_semantic_blocks(markdown: str) -> tuple[SemanticBlockCandidate, ...]:

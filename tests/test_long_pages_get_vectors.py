@@ -189,6 +189,11 @@ def test_every_section_whose_block_names_are_read_is_known_beforehand(monkeypatc
     assert read and semantic_blocks.may_read_block_names(source)
 
 
+@pytest.mark.parametrize("text", ["Your ID: 5 ^", "id: a ^", "- your id: a ^", "- a\nid: b ^", "- idea: a ^", "-id: a ^"])
+def test_a_word_id_in_running_text_is_no_named_section(text: str) -> None:
+    assert not semantic_blocks.may_read_block_names("## Talk\n" + text + "\n")
+
+
 def scan_page(text: str) -> str:
     return preserve._render_sidecar(
         artifact_name="scan.pdf", scope="Personal", category="documents", date_iso="2026-01-02", text=text,
