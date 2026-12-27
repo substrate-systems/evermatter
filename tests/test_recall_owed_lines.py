@@ -269,6 +269,31 @@ def test_owed_lines_cost_no_only_find_no_first_lead_and_no_rule(blocks: dict[str
     assert cut
 
 
+@pytest.mark.parametrize("found", [
+    pytest.param({"records": {"state": "ready", "omitted": 0, "entries": [
+        {"state": "ready", "summary": "Bills: 7 rows match. " + "Row: paid at the counter, 24 crowns. " * 20}]}}, id="rows"),
+    pytest.param({"positions": {"state": "ready", "items": [
+        {"title": "The kiln", "text": "Fire the glaze below 1200 degrees. " * 12, "ref": "evermatter://memory/kiln#u1"}]}}, id="a position"),
+])
+def test_owed_lines_that_no_step_took_make_no_refusal(found: dict[str, Any]) -> None:
+    """The rows leave before a standing line. When the lines alone then fit, the reply held nothing that the turn reached
+    and was refused, at sizes where a reply without the lines gives the rows."""
+    owed = {
+        "stance": _stance(*(f"{wish} " * 3 for wish in WISHES * 3)),
+        "domain_profiles": _profiles(_entry("Depot", "depot", *(f"{goal} " * 3 for goal in ("Braise slowly.", "Reduce the stock.", "Serve warm.")))),
+    }
+    without, owing = (_packet(task_context=None, **found, **blocks) for blocks in ({}, owed))
+    named, answered = len('"stance","domain_profiles",'), 0
+    for size in range(500, _size(owing), 20):
+        if _fit(without, size) is None:
+            continue
+        fitted = _fit(owing, size + named)
+        assert fitted is not None, size
+        assert set(found) <= set(fitted.reply), size
+        answered += 1
+    assert answered
+
+
 #: Every part of a reply in the order of design decision 2, without the leads' second reference and the shortest status.
 ORDER = (
     "unnamed", "empty rules' text", "owner_page", "related", "domain_registers", "skills list", "map", "learning",
