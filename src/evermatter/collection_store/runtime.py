@@ -3561,6 +3561,9 @@ class StoreServer:
                 if token is None or handle is None or handle._closed or runtime._writer_token != token:
                     return None
                 try:
+                    if refreshed:
+                        # The release that refused this read's first try may have found no fresh grant.
+                        manager.renew_lapsed_grant(token, lock_waits.holding)
                     if borrow:
                         # A write's reply trusts a fresh grant: its leaf just committed under this token after a
                         # fence check that asked the coordinator, and its snapshot refuses every store write.
