@@ -82,6 +82,9 @@ def searches(service) -> dict:
         "a value in a table of text": ("dataset_values", search(service, "plover marker")),
         "every detail": ("served", search(service, "policy", detail="full")),
         "a filter": ("served", search(service, "policy", types=["insight"])),
+        "the newest pages": ("served", search(service, "")),
+        "the newest pages of a kind": ("served", search(service, "", types=["insight"], limit=1)),
+        "the newest pages of a project": ("served", search(service, "", projects=["harbor"])),
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
@@ -90,6 +93,7 @@ def searches(service) -> dict:
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
         "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
+        "a stranger who asks for the newest pages": ("not_owner", search(service, "", stranger=True)),
     }
 
 
@@ -222,6 +226,7 @@ def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
     ({"query": "links kelp counted grew twice"}, {"auto_rerank": True}),
     ({"query": "kelp"}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "kelp"}, {"auto_rerank": True}),
+    ({"query": ""}, {"auto_rerank": True, "embeddings": True}),
     ({"query": "links kelp counted grew twice", "rerank": False}, {"auto_rerank": True}),
 ])
 def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, engine, monkeypatch, args, state):  # noqa: F811

@@ -74,8 +74,6 @@ VECTORS = REPOSITORY / "native" / "read-engine" / "src" / "search" / "word_vecto
 
 #: The scoreboard's searches that Python answers for now, each with the engine's reason.
 REFUSED = {
-    "search-empty-query": "args_unported",
-    "search-no-arguments": "args_unported",
     "search-limit-zero": "args_unported",
     "search-deep": "args_unported",
     "search-junk-continuation": "args_unported_more",
@@ -123,6 +121,13 @@ SEARCHES = (
 )
 #: A filter makes every lane as deep as the pages that pass it, so the newest crate also gets the vote of its words.
 FILTERED = {"query": "brine", "types": ["insight"]}
+#: Searches without words list the newest pages, the ones without a day last.
+LISTED = (
+    {"query": "", "limit": 100}, {"query": "", "limit": 100, "detail": "full"}, {"query": " \t", "limit": 1},
+    {"query": "", "types": ["insight"], "limit": 3}, {"query": "", "tags": ["KELP"]}, {"types": ["no such type"]},
+    {"query": "", "options": {"exclude_file_types": ["note"]}}, {"query": "", "projects": ["alpha"], "limit": 50},
+    {"query": None, "types": ["insight"], "limit": 100, "options": {"rerank": False}},
+)
 
 
 @asynccontextmanager
@@ -162,7 +167,7 @@ def logged_searches(log: Path) -> list[dict]:
     return [{key: value for key, value in row.items() if key not in stamps} for row in rows]
 
 
-def lenders(path: str, hit: dict) -> set[str]:
+def lenders(path: str, hit: dict, query: str) -> set[str]:
     """The units beside its own page, at `path`, that a hit shows something of: the collection of a row that cites it, the page
     that replaces it, the picture of its video, and the part that holds the words that matched."""
     paths = {SIGHTINGS for _ in hit.get("cited_by", ())}
@@ -172,6 +177,8 @@ def lenders(path: str, hit: dict) -> set[str]:
         paths.add(f"{hit['scene_frame']}.md")
     if hit.get("matched_part", 1) > 1:
         paths.add(extraction_parts.part_path(Path(path), hit["matched_part"]).as_posix())
+    if not query.strip():
+        paths |= {newer for newer, source in NEWER.items() if source == path}
     return paths
 
 
@@ -201,7 +208,7 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     links = {name for hit in oracle["hits"] for name in re.findall(r"\[\[([^]|#]+)", hit.get("excerpt", ""))}
     beside -= {path for path, unit in ours if unit is None and heading(path) in links}
     assert [unit for unit in ours if unit in released] == released, shape
-    assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
+    assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit, logged["query"])}, shape
     # A dataset's values leave at the full level or not at all, so the door must know them.
     values = [hit for hit in oracle["hits"] if "id" not in hit]
     assert [json.loads(record["fragment"]) for record in served.records if record.get("whole")] == values, shape
@@ -233,6 +240,9 @@ FOLDER = "Knowledge Base/Notes/Insights"
 TALKS = "Knowledge Base/Sources/Talks"
 SIGHTINGS = "Knowledge Base/Records/Cargo/_collection.md"
 LOST = "Lost quay rule"
+#: Pages that are newer than the page of the file that they belong to. Without words that one shows the text of the newest.
+NEWER = {f"{KEPT}/papers/.long-log.pdf.parts/part-03.md": f"{KEPT}/papers/long-log.pdf.md",
+         f"{KEPT}/video/crossing.mp4.frame-1.png.md": f"{KEPT}/video/crossing.mp4.md"}
 
 
 def file_page(at: int, title: str, body: str, **front) -> str:
@@ -321,7 +331,7 @@ def kept_pages() -> dict[str, str]:
         # A person read the first word in another way, and a search reads that.
         f"{KEPT}/scans/slipway.png.md": with_readings(file_page(
             210, "Slipway", extracted("Raiis of the slipway."), evidence_file=f"{KEPT}/scans/slipway.png",
-            binary_sha256="0" * 64, **picture), "Raiis of the slipway.",
+            binary_sha256="0" * 64, updated="2025-02-01", **picture), "Raiis of the slipway.",
             media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "Rails", None)),
         f"{KEPT}/scans/pier.png.md": file_page(
             2, "Pier", extracted("Planks of the pier."), evidence_file=f"{KEPT}/scans/pier.png",
@@ -333,10 +343,11 @@ def kept_pages() -> dict[str, str]:
         # A picture and a document that were not read to their end, as the label of each says, and a note with the picture.
         f"{KEPT}/scans/sluice.png.md": file_page(
             220, "Sluice", extracted(ocr_facts.with_incomplete_notice("Millrace paddles.", ocr_facts.LIMIT)),
-            evidence_file=f"{KEPT}/scans/sluice.png", extracted_by=ocr_facts.incomplete_engine("tesseract"), **picture),
+            evidence_file=f"{KEPT}/scans/sluice.png", extracted_by=ocr_facts.incomplete_engine("tesseract"),
+            updated="2025-02-01", **picture),
         f"{KEPT}/papers/weir.pdf.md": file_page(
             221, "Weir", extracted("Eel ladders."), media_type="document", evidence_file=f"{KEPT}/papers/weir.pdf",
-            extracted_by=ocr_facts.incomplete_engine("pdfium")),
+            extracted_by=ocr_facts.incomplete_engine("pdfium"), updated="2025-02-01"),
         f"{FOLDER}/Penstock.md": "# Penstock\n\nThe penstock turns slowly: [[sluice.png]].\n",
         f"{KEPT}/papers/wall-report.pdf.md": file_page(
             5, "Wall report", extracted(long), media_type="document", evidence_file=f"{KEPT}/papers/wall-report.pdf"),
@@ -346,7 +357,7 @@ def kept_pages() -> dict[str, str]:
             7, "Crossing", "The ferry crosses.", media_type="video", evidence_file=f"{KEPT}/video/crossing.mp4"),
         f"{KEPT}/video/crossing.mp4.frame-1.png.md": file_page(
             8, "Crossing at one second", extracted("Ferry and gulls."), parent_media=f"{KEPT}/video/crossing.mp4",
-            evidence_file=f"{KEPT}/video/crossing.mp4.frame-1.png", frame_ts=1.0, **picture),
+            evidence_file=f"{KEPT}/video/crossing.mp4.frame-1.png", frame_ts=1.0, updated="2025-02-07", **picture),
         f"{log}.md": file_page(
             9, "Long log", extracted("The watch began at the lighthouse."), media_type="document", evidence_file=log,
             extraction_parts=2, next_part=".long-log.pdf.parts/part-02.md"),
@@ -404,7 +415,7 @@ def kept_pages() -> dict[str, str]:
         pages[f"{KEPT}/papers/.long-log.pdf.parts/part-{number:02d}.md"] = extraction_parts.render_part(
             artifact_name="long-log.pdf", source_name="long-log.pdf.md", inherited={"type": "source"}, number=number,
             total=2, text=text, next_link=None, exomem_id=f"00000000-0000-4000-8000-{100 + number:012d}",
-            date_iso="2025-02-04")
+            date_iso="2025-02-07")
     return pages
 
 
@@ -525,6 +536,17 @@ KEPT_SEARCHES = (
     ({"query": "tide", "options": {"scope": "vault"}, "types": ["source"]}, None),
     ({"query": "tallow 17"}, None),
     ({"query": "heron gauge"}, "dataset_values"),
+    # Without words: a video and a document show the text of their newest page, and a video the picture of its last scene.
+    ({"query": "", "limit": 25}, None),
+    ({"query": "", "limit": 2}, None),
+    ({"query": "", "file_types": ["video"]}, None),
+    ({"query": "", "file_types": ["document"], "limit": 2}, None),
+    ({"query": "", "file_types": ["image"], "limit": 4}, None),
+    # The older ones are the files that were not read to their end, and one that a person read in another way.
+    ({"query": "", "limit": 100}, "page_unported"),
+    ({"query": "", "file_types": ["document"]}, "page_unported"),
+    ({"query": "", "file_types": ["image"]}, "page_unported"),
+    ({"query": "", "options": {"scope": "vault"}, "types": ["insight"], "limit": 100}, None),
     # Python looks for the values of a dataset only when nothing filters the pages.
     ({"query": "EE81 7700 1234", "types": ["source"]}, None),
     ({"query": "ferry", "types": [" Insight "]}, None),
@@ -592,7 +614,7 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
             asked = [(case.id, case.args) for case in cases.load(BENCHMARK / "public_cases.jsonl")
                      if case.op == "search" and case.fixture == "open"]
-            asked += [(query, {"query": query}) for query in SEARCHES]
+            asked += [(query, {"query": query}) for query in SEARCHES] + [(json.dumps(args), args) for args in LISTED]
             [skill] = [kind.key for kind in note_types.shipped(note_types.agent_skill)]
             asked.append(("skills alone", {"query": "almanac", "types": [skill]}))
             graphed = plain = 0
@@ -615,6 +637,7 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
             deep = [await same_deep_search(client, engine_client, vault_root, log, args) for args in (
                 {"query": "kelp", "limit": 1}, {"query": "links kelp counted grew", "detail": "full"}, FILTERED,
+                {"query": "", "limit": 3},
                 {"query": "zzyzx"})]
             for part in ("claims", "semantic_units", "neighborhood"):
                 assert any(found["pack"][part] for found in deep), part
@@ -852,6 +875,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
                 301, "Quay bell", f"See {link}: the bell rang at dawn.\n\n## Relations\n\n- supports: {link}\n", type="insight"))
             await settled(vault_root, [first["path"], bell])
             assert (await asked("lantern fee", limit=1))[0] == [told]
+            assert told in (await asked("", limit=100))[0], "control: the page is in the list before it is replaced"
             titles, reply = await asked("bell rang dawn")
             assert told in titles and f"[[{told}]]" in reply, "control: a neighbour, and the title of a link"
             titles, reply = await asked("bell rang dawn", types=["insight"])
@@ -864,7 +888,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
             await settled(vault_root, [first["path"], second["path"]])
             assert (await asked("lantern fee", limit=1))[0] == ["Lantern fee"]
             for query, args in (("lantern fee", {}), ("twelve marks to the pilot", {}), ("bell rang dawn", {}),
-                                ("bell rang dawn", {"types": ["insight"]})):
+                                ("bell rang dawn", {"types": ["insight"]}), ("", {"limit": 100})):
                 titles, reply = await asked(query, **args)
                 assert told not in reply, (query, args)
                 assert link in reply or "Quay bell" not in titles, "the link stays as it was stored"
