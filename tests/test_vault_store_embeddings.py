@@ -10,10 +10,13 @@ that dies in the resume case is a real child process, killed by the operating sy
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import multiprocessing
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import zlib
@@ -27,7 +30,8 @@ import test_vault_store_migration as migration
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
 from hard_kill import KILLED, kill_self
-from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_collection_store_migration import stop_writer
+from test_managed_collections_migration import coordinator_url, loopback_coordinator  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA
 
 from evermatter import (
@@ -58,6 +62,7 @@ from evermatter.embedding_index import (
     StoreRecord,
     StoreStamp,
 )
+from evermatter.governance.principal import library_scope
 from evermatter.ranking_config import DEFAULT_RANKING
 from evermatter.vault_store import mode, read, rederive, vectors, write
 
@@ -341,6 +346,81 @@ def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stor
 
     assert recall_migration.status(stored)["state"] == ends
     assert recall_migration.coverage_unchecked(stored) is marked
+
+
+def vector_paths(root):
+    """The acceptance run's reading of the sidecar, made by its own child program."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    done = subprocess.run(
+        [sys.executable, "-c", rehearsal._VECTOR_PATHS_CHILD, str(root)],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    return json.loads(done.stdout)
+
+
+def test_the_acceptance_start_embeds_the_files_outside_the_store_and_adds_no_sidecar(
+    stored, encoder, monkeypatch, tmp_path
+):
+    """The preparation of the read pairs: the drain alone leaves these files out, so the file mode
+    would search more vectors than the store mode."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    from evermatter import __main__ as entry
+
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    draft = stored / rehearsal.DOT_NOTE
+    draft.parent.mkdir()
+    draft.write_text("---\ntitle: Draft\n---\n# Draft\n\nA lantern in a dot-folder.\n", encoding="utf-8")
+    catch_up(stored)
+    before = vector_paths(stored)
+    answer = tmp_path / "job.json"
+    # Set to itself, so that the teardown puts the job back after the start's program has replaced it.
+    monkeypatch.setattr(recall_migration, "run", recall_migration.run)
+    monkeypatch.setattr(entry, "main", lambda: recall_migration.run(stored, threading.Event()) != "current")
+    monkeypatch.setattr(sys, "argv", ["-c", str(answer)])
+
+    with pytest.raises(SystemExit) as left:
+        exec(rehearsal._SERVE_KEEPING_THE_JOB, {})
+
+    after = vector_paths(stored)
+    assert not left.value.code and json.loads(answer.read_text())["ended"] == "current"
+    encoded = rehearsal.encoded_by_job(before, after)
+    assert rehearsal.DOT_NOTE in encoded and any(rel.endswith("/_collection.md") for rel in encoded)
+    assert not any(vectors.owned(rel) for rel in encoded)
+    assert set(encoded) == set(after["outside"]) - set(before["outside"])
+    assert after["sidecars"] == before["sidecars"] == [index_paths.EMBEDDINGS_SIDECAR]
+    assert set(before["chunks"]) == set(after["chunks"]) - set(encoded), "the drain's rows stand"
+
+
+def test_a_generated_trial_vault_holds_a_collection_manifest_and_a_note_in_a_dot_folder(tmp_path):
+    """A trial on a generated vault must cover the files that only the recall job embeds."""
+    from test_store_mode_rehearsal_preflight import SCRIPT, rehearsal
+
+    if sys.platform != "linux":
+        pytest.skip("the driver runs on Linux only: it reads /proc")
+    generated, never = tmp_path / "vault", tmp_path / "live"
+    never.mkdir()
+
+    def drive(command, *extra):
+        done = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), command, "--vault", str(generated), "--never", str(never),
+                "--scratch", str(tmp_path / f"{command}-scratch"), "--out", str(tmp_path / f"{command}-out"), *extra,
+            ],
+            capture_output=True, text=True, timeout=90,
+        )
+        assert done.returncode == 0, done.stdout[-600:] + done.stderr[-1500:]
+
+    drive("synth", "--pages", str(rehearsal.MIN_PAGES))
+    drive("prepare", "--stage-to", str(tmp_path / "stage"))
+
+    walked = {path.relative_to(generated).as_posix() for path in index_paths.iter_index_markdown(generated)}
+    outside = {rel for rel in walked if not vectors.owned(rel)}
+    assert rehearsal.DOT_NOTE in outside and any(rel.endswith("/_collection.md") for rel in outside)
 
 
 def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_failing_pages(stored, writer, encoder):
@@ -1088,6 +1168,571 @@ def test_a_workstation_service_keeps_a_store_mode_vaults_vectors_level_with_the_
         )
     finally:
         drain.stop()
+
+
+def rehearsal_child(program, root, stdin=None):
+    """One of the acceptance run's child programs on ``root``, as the run starts it."""
+    done = subprocess.run(
+        [sys.executable, "-c", program, str(root)], input=json.dumps(stdin),
+        capture_output=True, text=True, timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    return json.loads(done.stdout)
+
+
+def test_the_acceptance_run_checks_the_queue_of_a_migration_against_its_tables_and_a_fresh_resolution(vault):
+    """The re-migrated store row must see a page queued too many or too few, and a settled page whose
+    scope set is not the one that a fresh resolution gives."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.governance import scope_sets
+    from evermatter.vault_store import rederive, scope_pass
+
+    (vault / BETA).write_text("---\ntitle: Beta\ntype: note\nsensitivity: [health]\n---\n# Beta\n\nA tide table.\n")
+    migration.build_indexes(vault)
+    assert migration.migrate_apply(vault) == 0
+
+    checked = rehearsal_child(rehearsal._VERIFY_CHILD, vault)
+
+    assert checked["differences"] == []
+    assert BETA in checked["scope_rows_queued"] and ALPHA not in checked["scope_rows_expected"]
+    assert rehearsal.queue_mismatch(checked) == ([], [])
+    queued = checked["scope_rows_queued"]
+    assert rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, queued)["left"] == queued
+
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        held, retry = CollectionWriter(vault, handle), scope_pass.Retry()
+        while scope_pass.settle(vault, held, retry) == rederive.ADVANCED:
+            pass
+    settled = rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, queued)
+    assert (settled["left"], settled["differs"], settled["unchecked"]) == ([], [], [])
+
+    with closing(sqlite3.connect(connection.store_path(vault))) as store, store:
+        store.execute("INSERT INTO scope_set(scope_set_id, scope_ids) VALUES ('other', '[\"other\"]')")
+        assert store.execute(
+            "UPDATE page_scope_set SET scope_set_id = 'other' WHERE path = ? AND state = ?",
+            (BETA, scope_sets.RESOLVED),
+        ).rowcount == 1
+    assert rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, queued)["differs"] == [BETA]
+
+
+def scoped_vault(root, selector, *, video_block):
+    """A vault with a scope by `selector`, a health page, a page with a relationships block and a video with a frame.
+
+    `video_block` gives the video's page a block too, so its frame inherits from a page whose block migration strips.
+    """
+    from test_vault_store_readers import restrict_external
+
+    from evermatter.vault_store import relationship_files
+
+    notes, video = root / "Knowledge Base/Notes", root / "Knowledge Base/Evidence/Video"
+    (root / BETA).write_text("---\ntitle: Beta\ntype: note\nsensitivity: [health]\n---\n# Beta\n\nA tide table.\n")
+    clip = b"---\ntitle: Clip\ntype: source\n---\n\nA clip.\n"
+    (video / "clip.mp4.frames").mkdir(parents=True, exist_ok=True)
+    (video / "clip.mp4").write_bytes(b"\0video")
+    (video / "clip.mp4.md").write_bytes(relationship_files.splice_block(clip, ["A line."]) if video_block else clip)
+    (video / "clip.mp4.frames/scene-001.jpg.md").write_text(
+        "---\ntitle: Frame\ntype: source\nparent_media: Knowledge Base/Evidence/Video/clip.mp4\n---\n\nA frame.\n"
+    )
+    plain = b"---\ntitle: Linked\ntype: note\n---\n# Linked\n\nA harbour walk.\n"
+    (notes / "Linked.md").write_bytes(relationship_files.splice_block(plain, ["A line."]))
+    restrict_external(root, selector)
+    migration.build_indexes(root)
+    assert migration.migrate_apply(root) == 0
+
+
+def run_the_store_passes(root, *, registry=True):
+    """What a served store does between two requests: the lineage pass and the scope pass, to their end. First a
+    ``registry`` pass, which derives every page again and with them the listed files outside the store."""
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import rederive, scope_pass, sensitivity_lineage
+
+    with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle:
+        held, retry = CollectionWriter(root, handle), scope_pass.Retry()
+        if registry:
+            with handle.transaction() as tx:
+                revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
+                rederive.record_overlay_change(tx, revision + 1)
+        for _ in range(100):
+            outcomes = (
+                rederive.settle(root, held), sensitivity_lineage.settle(root, held), scope_pass.settle(root, held, retry)
+            )
+            if rederive.ADVANCED not in outcomes:
+                return
+    raise AssertionError("the store passes never ended")
+
+
+def store_table_reports(root):
+    """The lineage comparison and the snapshot of the kept rows and unit aliases, as the run reads them. Nothing
+    is rolled back here, so the snapshot before a rollback is the snapshot after it."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    kept = rehearsal_child(rehearsal._KEPT_ROWS_CHILD, root, rehearsal.SNAPSHOT_COLUMNS)
+    return {
+        "lineage_after_serving": rehearsal_child(rehearsal._LINEAGE_CHILD, root),
+        "kept_rows_before": kept,
+        "kept_rows_after": kept,
+    }
+
+
+def scope_row_check(root, checked, tables=None, early=None):
+    """The re-migrated store row from the acceptance run's own children, as the run reads them after serving."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    report = {
+        "after_migrate": checked,
+        "scope_rows_before_serving": early or {"compared": 0, "open": [], "unchecked": []},
+        "scope_pass_after_serving": rehearsal_child(rehearsal._SCOPE_PASS_CHILD, root),
+        "scope_queue_after_serving": rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, root, checked["scope_rows_queued"]),
+        **(tables or store_table_reports(root)),
+    }
+    return (*rehearsal.remigrated_store_verdict(report), report["scope_queue_after_serving"])
+
+
+CITER = "Knowledge Base/Notes/Citer.md"
+
+
+def copy_database(source, target):
+    with closing(sqlite3.connect(source)) as held, closing(sqlite3.connect(target)) as into:
+        held.backup(into)
+
+
+def damaged(store, *statements):
+    """Run each statement on the store, in one transaction, and return the rows that the last one changed."""
+    with closing(sqlite3.connect(store)) as conn, conn:
+        return [conn.execute(statement).rowcount for statement in statements][-1]
+
+
+@pytest.fixture(scope="module")
+def scoped_build(tmp_path_factory):
+    """`scoped_vault` under a class policy, built once, with its store saved as migrated and as its passes leave it.
+
+    A module fixture runs before the function ones that isolate a test, so its build isolates itself.
+    """
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    from evermatter import init, kbdir
+    from evermatter.collection_store import connection
+
+    base = tmp_path_factory.mktemp("scoped-build")
+    with loopback_coordinator(base) as url, pytest.MonkeyPatch.context() as process:
+        process.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+        process.setenv("EVERMATTER_CONFIG_PATH", str(base / "no-such-exomem-config.json"))
+        process.setenv("EVERMATTER_WARM_COALESCE_SECONDS", "0")
+        process.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.NESTED)
+        migration.patch_store_mode(base, process, url)
+        kbdir.unbind()
+        with library_scope():
+            root = migration.file_mode_vault(base)
+            # A citation, so that the lineage holds a claim, an edge and a class that a page has from another.
+            (root / CITER).write_text(
+                "---\ntitle: Citer\ntype: note\nsources: ['[[Beta]]']\n---\n# Citer\n\nReads the tide table.\n"
+            )
+            scoped_vault(root, 'sensitivity: ["health"]', video_block=True)
+            store = connection.store_path(root)
+            copy_database(store, base / "migrated.sqlite")
+            checked = rehearsal_child(rehearsal._VERIFY_CHILD, root)
+            run_the_store_passes(root)
+            copy_database(store, base / "served.sqlite")
+        stop_writer()
+        kbdir.unbind()
+    return SimpleNamespace(base=base, root=root, store=store, checked=checked)
+
+
+@pytest.fixture
+def scoped_store(scoped_build, monkeypatch, coordinator_url):  # noqa: F811
+    """`scoped_build` with the owner's environment for this test, its store as the passes left it."""
+    migration.patch_store_mode(scoped_build.base, monkeypatch, coordinator_url)
+    copy_database(scoped_build.base / "served.sqlite", scoped_build.store)
+    with library_scope():
+        yield scoped_build
+    stop_writer()
+
+
+def test_the_acceptance_run_passes_the_store_that_each_damage_starts_from(scoped_store):
+    verdict, reason, settled = scope_row_check(scoped_store.root, scoped_store.checked)
+
+    assert verdict == "pass", (reason, settled)
+
+
+def test_the_acceptance_run_checks_every_scope_row_after_serving_under_a_class_policy(scoped_store):
+    """A class policy leaves migration no scope row to diff: a missing row, a wrong one and a pass that never ran
+    must each fail the row after serving, on a page that migration did not queue as on one it did."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    vault, checked = scoped_store.root, scoped_store.checked
+    copy_database(scoped_store.base / "migrated.sqlite", scoped_store.store)
+    linked = "Knowledge Base/Notes/Linked.md"
+    assert checked["class_policy"] is True
+    assert sorted(checked["compared_tables"]) == sorted(rehearsal.DERIVED_TABLES)
+    assert checked["file_tables_wrong"] == {}
+    assert checked["scope_rows_held"] == {"page_scope_set": 0, "scope_set": 0}
+    assert linked in checked["scope_rows_queued"] and ALPHA not in checked["scope_rows_queued"]
+    assert rehearsal.queue_mismatch(checked) == ([], [])
+
+    verdict, reason, _ = scope_row_check(vault, checked)
+    assert verdict == "fail" and "the scope pass did not finish" in reason, reason
+
+    run_the_store_passes(vault)
+    tables = store_table_reports(vault)
+    verdict, reason, settled = scope_row_check(vault, checked, tables)
+    assert verdict == "pass", (reason, settled)
+    with closing(sqlite3.connect(scoped_store.store)) as store:
+        stored = store.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0]
+    assert settled["compared"] == stored > len(checked["scope_rows_queued"])
+    with closing(sqlite3.connect(scoped_store.store)) as store:
+        # The check compares something: the health page's row names the class scope.
+        assert store.execute(
+            "SELECT t.scope_ids FROM page_scope_set s JOIN scope_set t ON t.scope_set_id = s.scope_set_id "
+            "WHERE s.path = ?", (BETA,)
+        ).fetchone() == ('["01ARZ3NDEKTSV4RRFFQ69G5FAV"]',)
+
+    with closing(sqlite3.connect(scoped_store.store)) as store, store:
+        row = store.execute("SELECT * FROM page_scope_set WHERE path = ?", (ALPHA,)).fetchone()
+        assert store.execute("DELETE FROM page_scope_set WHERE path = ?", (ALPHA,)).rowcount == 1
+    verdict, _, settled = scope_row_check(vault, checked, tables)
+    assert (verdict, settled["differs"]) == ("fail", [ALPHA])
+
+    with closing(sqlite3.connect(scoped_store.store)) as store, store:
+        store.execute(f"INSERT INTO page_scope_set VALUES ({','.join('?' * len(row))})", row)
+        store.execute("INSERT INTO scope_set(scope_set_id, scope_ids) VALUES ('other', '[\"other\"]')")
+        assert store.execute(
+            "UPDATE page_scope_set SET scope_set_id = 'other' WHERE path = ? AND state = 'resolved'", (ALPHA,)
+        ).rowcount == 1
+    verdict, _, settled = scope_row_check(vault, checked, tables)
+    assert (verdict, settled["differs"]) == ("fail", [ALPHA])
+
+
+def test_a_scope_row_from_before_serving_fails_only_when_it_is_too_open(scoped_store):
+    """The migration derives some pages itself when it ends, so a store in good order can hold their rows."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    vault, store = scoped_store.root, scoped_store.store
+    copy_database(scoped_store.base / "migrated.sqlite", store)
+    with closing(sqlite3.connect(store)) as conn, conn:
+        conn.execute("ATTACH ? AS served", (str(scoped_store.base / "served.sqlite"),))
+        for table in rehearsal.SCOPE_ROW_TABLES:
+            conn.execute(f"INSERT INTO {table} SELECT * FROM served.{table}" + (
+                " WHERE path IN (?, ?)" if table == "page_scope_set" else ""
+            ), (ALPHA, BETA) if table == "page_scope_set" else ())
+    checked = rehearsal_child(rehearsal._VERIFY_CHILD, vault)
+    assert checked["scope_rows_held"]["page_scope_set"] == 2
+    early = rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, None)
+    assert (early["compared"], early["open"], early["unchecked"]) == (2, [], [])
+
+    # The health page's row says that no scope holds it.
+    alpha_set = f"(SELECT scope_set_id FROM page_scope_set WHERE path = '{ALPHA}')"
+    assert damaged(store, f"UPDATE page_scope_set SET scope_set_id = {alpha_set} WHERE path = '{BETA}'") == 1
+    opened = rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, None)
+    assert opened["open"] == [BETA]
+    # A stricter row waits for the service and shows nothing.
+    assert damaged(store, f"UPDATE page_scope_set SET state = 'unresolved', scope_set_id = NULL WHERE path = '{BETA}'") == 1
+    assert rehearsal_child(rehearsal._SCOPE_QUEUE_CHILD, vault, None)["open"] == []
+
+    copy_database(scoped_store.base / "served.sqlite", store)
+    tables = store_table_reports(vault)
+    assert scope_row_check(vault, checked, tables, early)[0] == "pass"
+    verdict, reason, _ = scope_row_check(vault, checked, tables, opened)
+    assert verdict == "fail" and "1 scope rows place a page" in reason, reason
+
+
+#: One damage for each table of the scope rows: rows lost, and rows with a wrong value. `run` repeats the store's
+#: own passes after it, as a service that starts on the damaged store does.
+_DAMAGE = {
+    "page rows lost": ("DELETE FROM page_scope_set", False),
+    "page rows wrong": ("UPDATE page_scope_set SET sha256 = 'other'", False),
+    "scope sets lost": ("DELETE FROM scope_set", False),
+    "scope sets wrong": ("UPDATE scope_set SET scope_ids = '[\"' || scope_set_id || '\"]'", False),
+    "items lost": ("DELETE FROM sensitivity_items", True),
+    "items of other bytes": ("UPDATE sensitivity_items SET content = 'other'", True),
+    "classes lost": ("DELETE FROM sensitivity_support", True),
+    "classes wrong": ("UPDATE sensitivity_support SET class = 'financial'", True),
+    "pages queued": ("INSERT OR IGNORE INTO scope_set_queue(path) SELECT path FROM store_pages", False),
+}
+
+
+@pytest.mark.parametrize("name", _DAMAGE)
+def test_the_acceptance_run_passes_no_store_with_a_damaged_scope_or_class_table(scoped_store, name):
+    """The scope rows are derived from the class tables, so a fault there shows on both sides of that comparison:
+    a store that lost the class of a health page, or that withholds every page, passed the row."""
+    damage, run = _DAMAGE[name]
+    assert damaged(scoped_store.store, damage) > 0
+    if run:
+        damaged(scoped_store.store, "DELETE FROM scope_set_queue", "UPDATE page_scope_set SET epoch = 'earlier'")
+        run_the_store_passes(scoped_store.root, registry=False)  # A registry pass would repair the damage.
+
+    verdict, reason, _ = scope_row_check(scoped_store.root, scoped_store.checked)
+
+    assert verdict != "pass", reason
+
+
+#: A wrong value in each lineage table that the run compares with a fresh derivation.
+_LINEAGE_WRONG = {
+    "sensitivity_items": "UPDATE sensitivity_items SET content = 'other'",
+    "sensitivity_support": "UPDATE sensitivity_support SET class = 'financial'",
+    "sensitivity_names": "UPDATE sensitivity_names SET lookup_key = lookup_key || '-other'",
+    "sensitivity_claims": "UPDATE sensitivity_claims SET target = target || '-other'",
+    "sensitivity_edges": "UPDATE sensitivity_edges SET lookup_key = lookup_key || '-other'",
+}
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["lost", "wrong"])
+@pytest.mark.parametrize("table", _LINEAGE_WRONG)
+def test_the_acceptance_run_fails_a_store_that_lost_or_changed_a_lineage_row(scoped_store, table, lost):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    assert set(_LINEAGE_WRONG) == set(rehearsal.LINEAGE_TABLES)
+    assert damaged(scoped_store.store, f"DELETE FROM {table}" if lost else _LINEAGE_WRONG[table]) > 0
+
+    found = rehearsal_child(rehearsal._LINEAGE_CHILD, scoped_store.root)
+
+    verdict, reason = rehearsal.lineage_tables_verdict(found)
+    assert verdict == "fail" and table in reason, (reason, found)
+
+
+OUTSIDE = "Beta.md"
+_OUTSIDE_ITEM = f"(SELECT item_id FROM sensitivity_items WHERE key = '{OUTSIDE}')"
+_CITER_ITEM = f"(SELECT item_id FROM sensitivity_items WHERE key = '{CITER}')"
+_SHORT = f"substr(lookup_key, {len('knowledge base/') + 1})"
+_FULL = "lookup_key LIKE 'knowledge base/%'"
+
+#: A store whose lineage also holds a file outside the store, and that file's class on the page that cites it:
+#: what then happens to the store or to the file, and the table that the run must name for it.
+_BESIDE_AN_OUTSIDE_FILE = {
+    "nothing": ((), None, None),
+    "the file's item is lost, with what it gave the citing page": (
+        (f"DELETE FROM sensitivity_support WHERE class = 'financial' AND item_id = {_CITER_ITEM}",
+         f"DELETE FROM sensitivity_edges WHERE {_OUTSIDE_ITEM} IN (citer, target, stater)",
+         *(f"DELETE FROM {table} WHERE {column} = {_OUTSIDE_ITEM}" for table, column in (
+             ("sensitivity_claims", "stater"), ("sensitivity_names", "item_id"), ("sensitivity_support", "item_id"),
+             ("sensitivity_items", "item_id"),
+         )),
+         "DELETE FROM sensitivity_owed", "DELETE FROM sensitivity_work", "DELETE FROM store_derivation_queue"),
+        None, "sensitivity_items",
+    ),
+    "the file's item lost its class": (
+        (f"DELETE FROM sensitivity_support WHERE class = 'financial' AND item_id = {_OUTSIDE_ITEM}",),
+        None, "sensitivity_support",
+    ),
+    "the citing page lost the file's class": (
+        (f"DELETE FROM sensitivity_support WHERE class = 'financial' AND item_id = {_CITER_ITEM}",),
+        None, "sensitivity_support",
+    ),
+    "the file's item lost its names": (
+        (f"DELETE FROM sensitivity_names WHERE item_id = {_OUTSIDE_ITEM}",), None, "sensitivity_names",
+    ),
+    "the file changed": ((), "# Beta\n\nAnother text.\n", "sensitivity_items"),
+    "the file is gone": ((), "", "sensitivity_items"),
+    # The page's file stays on disk, and nothing in the store waits for it.
+    "an owned page lost its stored bytes": (
+        (f"DELETE FROM store_pages WHERE path = '{ALPHA}'", f"DELETE FROM sensitivity_owed WHERE key = '{ALPHA}'",
+         "DELETE FROM store_derivation_queue"),
+        None, "sensitivity_items",
+    ),
+    "a claim that an earlier release wrote": (
+        (f"INSERT OR IGNORE INTO sensitivity_claims SELECT stater, {_SHORT}, reverse, target "
+         f"FROM sensitivity_claims WHERE {_FULL}",),
+        None, "sensitivity_claims",
+    ),
+}
+
+
+@pytest.fixture
+def outside_file(scoped_store):
+    """A labelled Markdown file outside the store that a stored page cites, listed as the importer lists it and then
+    derived by the store's passes."""
+    from evermatter.collection_store import connection
+    from evermatter.collection_store.writer import CollectionWriter
+    from evermatter.vault_store import ownership, write
+
+    file = scoped_store.root / OUTSIDE
+    assert ownership.classify(OUTSIDE) is not ownership.Ownership.PAGE
+    file.write_text("---\ntitle: Beta\ntype: note\nsensitivity: [financial]\n---\n# Beta\n\nA price list.\n")
+    try:
+        with connection.open_writer(connection.store_path(scoped_store.root), lease_check=lambda: True) as handle:
+            write.commit(
+                CollectionWriter(scoped_store.root, handle),
+                write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(OUTSIDE,)),
+            )
+        run_the_store_passes(scoped_store.root)
+        yield file
+    finally:
+        file.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("name", _BESIDE_AN_OUTSIDE_FILE)
+def test_the_acceptance_run_derives_a_file_outside_the_store_and_excuses_no_other_item(scoped_store, outside_file, name):
+    """A lost page passed as a file outside the store, and so did such a file whose item lacked its class."""
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    statements, text, table = _BESIDE_AN_OUTSIDE_FILE[name]
+    with closing(sqlite3.connect(scoped_store.store)) as store:
+        assert store.execute(
+            "SELECT COUNT(*) FROM sensitivity_support WHERE class = 'financial' "
+            f"AND item_id IN ({_OUTSIDE_ITEM}, {_CITER_ITEM})"
+        ).fetchone() == (2,)
+    if statements:
+        damaged(scoped_store.store, *statements)
+    if text == "":
+        outside_file.unlink()
+    elif text is not None:
+        outside_file.write_text(text)
+
+    tables = store_table_reports(scoped_store.root)
+    found = tables["lineage_after_serving"]
+
+    verdict, reason = rehearsal.lineage_tables_verdict(found)
+    assert (verdict, found["excused"]) == ("pass" if table is None else "fail", {}), (reason, found)
+    assert table is None or table in {*found["lost"], *found["wrong"]}, found
+    if table is None:  # The row's other comparison, of the classes, knows the file too.
+        verdict, reason, _ = scope_row_check(scoped_store.root, scoped_store.checked, tables)
+        assert verdict == "pass", reason
+
+
+#: The test vault has removed no page, so each table of kept rows gets one row here, and then a change to it.
+_KEPT_ROWS = (
+    "INSERT INTO sensitivity_retired(lookup_key, class, reverse, name_id) VALUES ('gone', 'health', 0, 'name-1')",
+    "INSERT INTO sensitivity_removals(removal_id, item, inherited, unresolved) VALUES ('removal-1', 'gone.md', 0, 1)",
+    "INSERT INTO sensitivity_retired_unknown(lookup_key, reverse, removal_id, name_id) "
+    "VALUES ('gone', 0, 'removal-1', 'name-1')",
+    "INSERT INTO sensitivity_assessments(name_id, prior, assessed, actor, at) "
+    "VALUES ('name-1', '[]', '[]', 'owner', '2026-01-01T00:00:00Z')",
+)
+_KEPT_WRONG = {
+    "sensitivity_retired": "UPDATE sensitivity_retired SET class = 'financial'",
+    "sensitivity_removals": "UPDATE sensitivity_removals SET item = 'other.md'",
+    "sensitivity_retired_unknown": "UPDATE sensitivity_retired_unknown SET reverse = 1",
+    "sensitivity_assessments": "UPDATE sensitivity_assessments SET assessed = '[\"health\"]'",
+}
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["lost", "wrong"])
+@pytest.mark.parametrize("table", _KEPT_WRONG)
+def test_the_acceptance_run_fails_a_store_that_lost_or_changed_a_row_kept_of_a_removed_page(scoped_store, table, lost):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    def kept():
+        return rehearsal_child(rehearsal._KEPT_ROWS_CHILD, scoped_store.root, rehearsal.KEPT_COLUMNS)
+
+    assert set(_KEPT_WRONG) == set(rehearsal.KEPT_COLUMNS)
+    damaged(scoped_store.store, *_KEPT_ROWS)
+    before = kept()
+    # The assessment log is append-only by trigger, which a damaged store need not have kept.
+    assert damaged(
+        scoped_store.store,
+        f"DROP TRIGGER IF EXISTS {table}_append_only_{'delete' if lost else 'update'}",
+        f"DELETE FROM {table}" if lost else _KEPT_WRONG[table],
+    ) > 0
+
+    verdict, reason = rehearsal.kept_rows_verdict(before, kept())
+
+    assert verdict == "fail" and reason.startswith(f"{table}: "), reason
+
+
+@pytest.mark.parametrize("lost", [True, False], ids=["lost", "wrong"])
+def test_the_acceptance_run_fails_a_store_that_lost_or_changed_a_unit_alias(scoped_store, lost):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    def held():
+        return rehearsal_child(rehearsal._KEPT_ROWS_CHILD, scoped_store.root, rehearsal.SNAPSHOT_COLUMNS)
+
+    # The test vault has no unit alias, so it gets one here, and a second unit to rebind it to.
+    damaged(
+        scoped_store.store,
+        "INSERT INTO store_unit_ids(id, parent_path, anchor) "
+        "VALUES ('alias-unit', 'Knowledge Base/Notes/Linked.md', 'kept')",
+        "INSERT INTO store_unit_ids(id, parent_path, anchor) "
+        "VALUES ('other-unit', 'Knowledge Base/Notes/Linked.md', 'other')",
+        "INSERT INTO store_unit_aliases(old_ref, unit_id) VALUES ('old-reference', 'alias-unit')",
+    )
+    before = held()
+    assert damaged(
+        scoped_store.store,
+        "DELETE FROM store_unit_aliases" if lost else "UPDATE store_unit_aliases SET unit_id = 'other-unit'",
+    ) > 0
+
+    verdict, reason = rehearsal.unit_aliases_verdict(before, held())
+
+    assert verdict == "fail" and "lost or changed" in reason, reason
+
+
+_STORED_RELATIONSHIPS = (
+    "INSERT INTO store_unit_ids(id, parent_path, anchor) VALUES ('unit-1', 'Knowledge Base/Notes/Linked.md', 'one')",
+    "INSERT INTO store_relationships(id, source_unit_id, relation_type, target_page_path, created_revision) "
+    "VALUES ('live-1', 'unit-1', 'supports', 'Knowledge Base/Notes/Gone.md', 1)",
+    "INSERT INTO store_relationships(id, source_unit_id, relation_type, target_page_path, created_revision, "
+    "retired_revision) VALUES ('retired-1', 'unit-1', 'supports', 'Knowledge Base/Notes/Beta.md', 1, 2)",
+)
+#: The damage, and the change that the relationships row must name for it.
+_RELATIONSHIP_DAMAGE = {
+    "live lost": ("DELETE FROM store_relationships WHERE id = 'live-1'", "relationships lost"),
+    "live wrong": (
+        "UPDATE store_relationships SET relation_type = 'contradicts' WHERE id = 'live-1'", "relationships changed"
+    ),
+    "retired lost": ("DELETE FROM store_relationships WHERE id = 'retired-1'", "retired lost"),
+    "unit ids lost": ("DELETE FROM store_unit_ids", "unit ids lost"),
+    "unit ids wrong": ("UPDATE store_unit_ids SET anchor = 'two'", "unit ids changed"),
+}
+
+
+@pytest.mark.parametrize("name", _RELATIONSHIP_DAMAGE)
+def test_the_acceptance_run_fails_a_store_that_lost_or_changed_a_stored_relationship(scoped_store, name):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    def snapshot():
+        return rehearsal_child(rehearsal._RELATIONSHIPS_CHILD, scoped_store.root)
+
+    damaged(scoped_store.store, *_STORED_RELATIONSHIPS)
+    before = snapshot()
+    damage, change = _RELATIONSHIP_DAMAGE[name]
+    assert damaged(scoped_store.store, damage) > 0
+
+    verdict, reason = rehearsal.relationships_verdict({
+        "relationships_before": before, "relationships_after": snapshot(), "relationship_retirements_exported": [],
+    })
+
+    assert verdict == "fail" and change in reason, reason
+
+
+#: A wrong value in each table whose rows hold the files.
+_FILE_WRONG = {
+    "store_pages": "UPDATE store_pages SET sha256 = 'other'",
+    "store_binaries": "UPDATE store_binaries SET size = size + 1",
+    "store_manifest": "DELETE FROM store_manifest",
+    "store_path_keys": "UPDATE store_path_keys SET path_key = path_key || '-other'",
+}
+
+
+@pytest.mark.parametrize("table", _FILE_WRONG)
+def test_the_acceptance_run_sees_a_file_table_that_differs_from_the_files(scoped_store, table):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    assert set(_FILE_WRONG) == set(rehearsal.FILE_TABLES)
+    copy_database(scoped_store.base / "migrated.sqlite", scoped_store.store)  # the diff reads a migrated store
+    assert damaged(scoped_store.store, _FILE_WRONG[table]) > 0
+
+    checked = rehearsal_child(rehearsal._VERIFY_CHILD, scoped_store.root)
+
+    assert list(checked["file_tables_wrong"]) == [table]
+
+
+def test_the_acceptance_run_keeps_the_table_diff_of_scope_rows_without_a_class_scope(vault):
+    from test_store_mode_rehearsal_preflight import rehearsal
+
+    scoped_vault(vault, "tags: [secret]", video_block=True)
+
+    checked = rehearsal_child(rehearsal._VERIFY_CHILD, vault)
+
+    assert checked["class_policy"] is False and checked["scope_rows_held"]["page_scope_set"] > 0
+    # The frame inherits from a page whose block the migration strips, so its queued row differs from the files'.
+    assert checked["differences"] == [] and checked["explained"]["queued_inheriting_rows"] > 0
+    run_the_store_passes(vault)
+    verdict, reason, settled = scope_row_check(vault, checked)
+    assert verdict == "pass" and "queued scope rows settled in service" in reason, reason
+    assert settled["compared"] == len(checked["scope_rows_queued"])
 
 
 STATEMENTS = (

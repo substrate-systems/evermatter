@@ -1309,7 +1309,8 @@ Linux. Windows migration awaits NTFS acceptance.
 Use an existing collection store and a loopback lease coordinator with
 `EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host`. Upgrade every host that can open the
 vault to a build that checks the vault's store-mode marker before migration.
-Keep the service's vault, state root, and lease environment in your shell.
+Keep the service's vault, state root, and lease environment in your shell, and
+`EVERMATTER_SOURCE_ERASURE_POLICY` if the service sets it.
 Start the service once to build the indexes, then stop it and set
 `EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN`.
 
@@ -1327,6 +1328,52 @@ To return to files, stop the service. From a directory outside the vault, run
 Use a new or empty export directory. Add `--export-held` to keep unimported
 edits in the export before the store's pages replace the Markdown projections.
 Check for `mode=file` before starting the service again.
+
+Migration refuses with `VAULT_STORE_SOURCE_ERASURE_IN_USE` while
+`EVERMATTER_SOURCE_ERASURE_POLICY` in its environment enables source erasure, or an
+admitted erasure is unfinished, because store mode cannot erase a captured Source yet.
+
+A rollback also stops later managed upgrades on the same state root from moving the vault. Your own
+`store-mode migrate --apply` ends that. `docs/managed-service-upgrades.md` describes the managed move,
+what it needs and `--decline-store-migration`.
+
+#### Restore the backup from before the move
+
+A rollback keeps the changes made since the move, so prefer it. Restore the backup
+only to discard those changes or when the store is lost. The coordinator remembers
+the moved store. The restored vault therefore needs a new state root and a new coordinator
+database: with the old coordinator database every save refuses with `WRITER_LEASE_REQUIRED`,
+and with the old state root the service still serves the store's newer pages and
+refuses saves with `COLLECTION_STORE_DIVERGED`.
+
+1. Stop the service and its lease coordinator. Keep the old vault, state root and coordinator
+   database until the last step passes.
+2. Find the snapshot id. The managed move reports it in the upgrade result, under
+   `handoff.vault_store.migration.backup.backup.snapshot_id`. `restic snapshots` on the
+   repository lists every snapshot with its time.
+3. Restore the vault to a new directory:
+   `evermatter backup restore --snapshot <id> --target <new-vault>`.
+   With `include_originals` set to `false`, the backup holds no copy of the originals,
+   so copy those from the old vault.
+4. Create an empty state root and point `EVERMATTER_STATE_ROOT` at it. Point
+   `EVERMATTER_VAULT_PATH` at the restored vault. The service rebuilds its indexes there.
+   Do not copy the backup's machine-local state into it: that state belongs to the old
+   vault path, and the service refuses it at another one.
+5. Start the coordinator with a new, empty database path. Other vaults that use the old
+   database need their own coordinator with it.
+6. Prepare the new state root:
+   `evermatter maintain --migrate-state --offline --vault <new-vault>`.
+7. If the vault's collections were already in the store before the move, adopt the copy that
+   the backup holds, with the operator credential set. Run
+   `evermatter collections adopt-local --vault <new-vault> --why "<reason>" --dry-run`, then
+   the same command with `--preview-id <id>` instead of `--dry-run`. Without this step those
+   collections refuse with `COLLECTION_STORE_UNAVAILABLE`.
+8. Start the service, save a test note, and check for `mode=file` in
+   `evermatter store-mode status`.
+9. Configure a backup for the restored vault. The backup settings belong to a vault path,
+   so the restored vault has none until you add it.
+10. To keep the restored vault in files, pass `--decline-store-migration` to each managed
+    upgrade. The new state root holds no record of a rollback, so an upgrade can move the vault again.
 
 If a former holder refuses with `VAULT_STORE_CLAIM_DISPLACED`, follow its
 offline rollback instructions on that state root. If it reports

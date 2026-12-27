@@ -4293,6 +4293,10 @@ def _init_main(argv: list[str]) -> int:
             print("  Originals are stored once, however many filings share their bytes.")
         else:
             print(f"  {storage['action']}")
+    if (reason := report.get("store_mode_reason")) is not None:
+        print("  This vault is in "
+              + ("store mode and ready to use. The move reported: " if report["store_mode"]
+                 else "file mode and ready to use. It is not in store mode because: ") + reason)
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(

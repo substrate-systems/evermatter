@@ -221,7 +221,7 @@ Each answer has its own code and is retryable or a stated status. The snapshot r
 - `QUERY_REBUILDING` with progress: a derived collection's rows rebuild from its import log, so no complete committed rows exist to serve.
 - `DERIVED_BEHIND` from a lookup of pages by id, such as the plan-progress review's (`memory_refs.paths_for_ids_read_only`), while more pages wait for derivation than one lookup reads (`backlog_too_large`). It never gives a false absence (D10). The dispatcher's read classification of the call (`invocation_is_read_only`, which also routes it) picks its message: a read, including the read action of a command that can write, names the lookup that it could not answer, and a write or a delete, including one outside the writer, says that nothing was saved. A store read gives no other derivation refusal: `rows_behind` answers page reads (`require_caught_up`), and none of them is a store read.
 
-Each code's message names what the caller does next, and its diagnostics carry the exit reason.
+Each code's message names what the caller does next, except `QUERY_TIMEOUT`, which names no step, and `QUERY_COST_LIMIT`, which names one only when a retry can succeed. The diagnostics carry the exit reason.
 
 ### D9. A read names the caller's unsettled writes
 
@@ -338,11 +338,11 @@ The stages ship in order. Each stage changes release decisions, so each stage ge
   4. an export flush started while the store thread is held makes neither read wait or refuse, and the flush finishes after the hold ends.
   It replaces `test_a_contended_records_query_leaves_held_candidates_on_the_store_route`, which asserts today's refusal.
 - **Differential test**, per exit class while the queue route exists (D3), then behaviour tests.
-- **Allowance.** A restricted read whose release differs by row, on a collection of 100,000 rows, ends within the Records deadline with its page or `QUERY_COST_LIMIT` (D11). The tests prove the allowance on a smaller collection. The timing at 100,000 rows is not measured yet: task 7.5 gives the drill the restricted client that measures it.
+- **Allowance.** A restricted read whose release differs by row, on a collection of 100,000 rows, ends within the Records deadline with its page, `QUERY_COST_LIMIT` or `QUERY_TIMEOUT` (D11). The tests prove the allowance on a smaller collection. The timing at 100,000 rows is not measured yet: task 7.5 gives the drill the restricted client that measures it.
 - **Drill.** A contended Records cell in `.github/workflows/store-load-drill.yml`. A synthetic maintenance job runs units back to back. Most units are short, and some last longer than the mutation timeout. Between units the store thread serves saves, runs its ticks, and attempts its checkpoint. The serial saver targets 2.4 saves per second into the linked collection, which the inspection and the title lookup read again, so that the paged collection keeps its stated size. It records the rate of saves acknowledged as committed for the whole cell and both policy windows. Use the measured rate to judge whether the cell reached the vault's load target. Eight clients read without pause, and one of them is restricted by Access rules. A policy change lands mid-cell. The drill runs cells at 5,000 and 100,000 rows and interleaves cells with readers and without them. The drill reports these bars.
   - zero store reads refused `COLLECTION_STORE_BUSY`;
   - the reads on the queue route by exit reason before S4, and zero after;
-  - filtered pages within the Records bounds at 5,000 and 100,000 rows;
+  - filtered pages within the Records bounds at 5,000 rows for every client, and at 100,000 rows for the owners;
   - the reader-gate wait at p95, and `QUERY_BUSY` counts for store reads and for reserve users;
   - WAL frames held by open snapshots at or under `CHECKPOINT_WAL_PAGES` after each due copy, the frames that each truncating copy moves and the time the gate stays closed per attempt, and the store thread's wait in the checkpoint window, each at p95;
   - `QUERY_RELEASE_CHANGED` and sourced-append refusals, counted. The owner clients rotate a filtered page, a title lookup, and an inspection of link counts. A page read joins the outer snapshot and never compares commits, so the title lookups and inspections are the reads that read again. The drill reports the refusal share, the reads that read again, and their tries by kind of read. The bar for the share is zero. A refusal means that a collection kept changing until its read's lifetime ended.

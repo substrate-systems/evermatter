@@ -1224,6 +1224,44 @@ except BaseException:
 PY
 }
 
+# Say in plain words what an upgrade did with the vault's files and store. Reads the operator's result or status
+# JSON on stdin, and prints nothing for a release that moves no vault.
+evermatter_store_outcome() {
+    local python="$1"
+    "$python" -c '
+import json, sys
+result = json.load(sys.stdin)
+handoff = result.get("handoff") or (result.get("last_transition") or {}).get("handoff") or {}
+record = handoff.get("vault_store") or {}
+state, reason = record.get("state"), str(record.get("reason") or "").rstrip(".")
+held = record.get("in_store") or (record.get("migration") or {}).get("in_store")
+stored = ""
+if isinstance(held, dict) and (held.get("pages") or held.get("collections")):
+    count = held.get("collections") or 0
+    collections = "{} collection{}".format(count, "" if count == 1 else "s")
+    if not held.get("pages"):
+        stored = " In the store: {}, and no pages.".format(collections)
+    elif count:
+        stored = " In the store: the pages and {}.".format(collections)
+    else:
+        stored = " In the store: the pages, and no collections."
+if state == "migrated":
+    late = ", but the move also reported: " + reason if reason else ""
+    print("The vault moved into the store{}.{}".format(late, stored))
+elif state == "already-store":
+    print("The vault was in the store already.")
+elif state == "declined":
+    print("The vault stays in files, because this upgrade was told not to move it.")
+elif state == "refused":
+    # A vault that went back stays back, so for it no later upgrade tries.
+    again = "" if reason.startswith("VAULT_STORE_ROLLED_BACK") else " The next upgrade tries again."
+    print("The vault stays in files. Reason: {}.{}{}".format(reason or "not recorded", stored, again))
+elif state is not None:
+    print("It is unknown whether the vault moved into the store. Reason: {}. `evermatter store-mode status` shows "
+          "what is in the store.".format(reason or "the move did not finish"))
+' 2>/dev/null
+}
+
 # Print the report's outcome, failed step and next step, or nothing when there is no report.
 evermatter_print_unattended_report() {
     local python="$1" runtime="$2"
@@ -1240,7 +1278,7 @@ line = "Unattended install: " + str(report.get("outcome", "unknown"))
 if report.get("step"):
     line += " at " + str(report["step"])
 print(line)
-for key, label in (("detail", "Detail"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
+for key, label in (("detail", "Detail"), ("vault_store", "Vault"), ("restored_version", "Launcher restored to"), ("warm_state", "Matrix warm"), ("next_step", "Next step")):
     if report.get(key):
         print(f"  {label}: {report[key]}")
 PY
