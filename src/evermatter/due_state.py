@@ -4711,6 +4711,9 @@ def _served_rows(
         access.policy_fingerprint(vault_root),
         projection_token,
         review_token,
+        # Two apps of one owner share an audience, and only one of them may see the owner's queues. No path stands
+        # for that decision, so no verdict asked again would tell the two apart.
+        egress_module.owner_only_aggregate(vault_root, principal=who) is None,
     )
     monotonic = time.monotonic()
     # The suite's inline seam runs a refresh inside the call that scheduled it,
@@ -4785,13 +4788,13 @@ def _served_rows(
 
 
 def _serve_slot(key: tuple[Any, ...]) -> tuple[Any, ...]:
-    """What a served build may be reused for: vault, audience, resolution, purpose and access rules.
+    """What a served build may be reused for: vault, audience, resolution, purpose, access rules and the owner's queues.
 
     The authorization session, the day and the two content tokens are left out.
     A build reused under another session is safe because a reuse re-asks the
     release plane every verdict the build asked, as the requesting principal.
     """
-    return key[0], key[1], key[3], key[4], key[6]
+    return key[0], key[1], key[3], key[4], key[6], key[9]
 
 
 def _newest_served_build(key: tuple[Any, ...]) -> dict[str, Any] | None:
