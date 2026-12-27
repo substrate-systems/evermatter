@@ -660,10 +660,12 @@ def _any_unchanged(packet: Mapping[str, Any]) -> bool:
 def _cut_short(packet: Mapping[str, Any], fired: frozenset[str]) -> bool:
     """Whether this one call left the packet with less than the vault gives: it ran out of time, a lane failed, or the
     text encoder was not ready. A cut that only the vocabulary notice paid for took nothing that a shadow compares."""
-    generation = packet.get("generation")
+    # A packet with maps says the encoder's state beside its leads.
+    encoder = [block.get("semantic_evidence") for block in (packet.get("generation"), packet.get("turn_slice"))
+               if isinstance(block, Mapping)]
     return (
         "out_of_time" in fired
-        or isinstance(generation, Mapping) and generation.get("semantic_evidence") in _ENCODER_LATE
+        or not _ENCODER_LATE.isdisjoint(encoder)
         or any(entry.get("reason") in _GAPS_OF_ONE_CALL for entry in _missing_entries(packet))
     )
 

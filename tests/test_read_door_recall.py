@@ -557,7 +557,8 @@ def test_a_line_that_both_releases_took_out_is_no_leak_of_a_cut_recall():
     ({"missing": [{"reason": "task_lookup_budget"}]}, True), ({"missing": [{"reason": "lane_failed"}]}, True),
     ({"turn_slice": {"state": "ready", "items": [], "missing": [{"reason": "task_lookup_unavailable"}]}}, True),
     ({"missing": [{"reason": "task_candidates_truncated"}]}, False),
-    ({"generation": {"semantic_evidence": "warming"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
+    ({"generation": {"semantic_evidence": "warming"}}, True),
+    ({"turn_slice": {"state": "ready", "items": [], "semantic_evidence": "busy"}}, True), ({"generation": {"semantic_evidence": "unavailable"}}, False),
     ({}, False),
 ])
 def test_the_worker_marks_a_recall_that_it_cut_short(said, cut):
