@@ -682,7 +682,10 @@ def _rekey(world: _World, index, step, titles):
     old, new = _key(edit), _key_fields(edit, index, step)
     if not old:
         raise _refused(index, step, "the collection has no natural key, so each row keeps the identity it was given")
-    if step.get("was", old) != old:
+    was = step.get("was", old)
+    if not isinstance(was, list) or not all(isinstance(name, str) for name in was):
+        raise _refused(index, step, "was is the list of key fields that the step starts from")
+    if was != old:
         raise _refused(index, step, "another call changed the collection's key meanwhile; send the same call again",
                        cause=KEY_CHANGED)
     if new == old:

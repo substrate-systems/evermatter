@@ -182,7 +182,7 @@ Where the agent learns that a reshape exists: on the surfaces it reads in an ord
 - The `rekey` names the key that it starts from (`was`). Where another writer changed the key meanwhile, the step is refused and the save reads the list again, so it neither replaces that writer's key nor sends the agent to a second list.
 - A refused key change names the way that fits its cause. A list that is too large, or that has a row without a value, cannot hold the occurrence, so it goes to a list of its own. A bound leaves the change to the user, because a second list would split one that they designed. Under `off` the agent proposes nothing.
 - A list kept in files takes no new key. Its append is refused as before, and the refusal names a list of its own.
-- Beside `new_collection` the fields join the new list's key, so the first row already starts a list that keeps occurrences apart.
+- Beside `new_collection` the fields join the new list's key, so the first row already starts a list that keeps occurrences apart. Where the title already names a list, a taken key is refused, and the refusal asks for the same call without `new_collection`.
 - The receipt names the fields that the key gained (`kept_apart_by`), for whoever reviews the change. The text for the user does not.
 - What a wrong use costs: a correction sent as an occurrence becomes a second row beside the wrong one, and the key stays wider. A later save of the same item on another date then adds a row without asking, where the narrower key would have refused it. The undo is refused until the extra rows are retracted, since they collide under the old key.
 - An engine that saves rows in place of the service hands every call with `occurrence_by` over, because a key change writes a shape-history entry, which only the service writes.
@@ -223,6 +223,8 @@ A plain `user_summary` discloses nothing that the path did not: the path already
 What surfaces and what stays silent: the agent tells the user when a change alters what they get. Examples are a new detail it will keep, two of their lists becoming one, a list set aside or brought back. It stays silent about reshaping that leaves what they get unchanged. Whether a change matters is the agent's judgement in context. The server's part is a closed rule per step kind for `user_summary`.
 
 Why the capture reminder changes: plain replies no longer carry the marker, so the old regex would miss real saves on clients where it was the only signal. Reading the agent's prose for a marker is also the kind of word matching the repository forbids (C6).
+
+A refusal needs the same care as a receipt. An agent that corrects a refused call often writes a note between the calls, such as which argument it now leaves out, and the user reads it. The rule that ends every failed write therefore also tells the agent to write nothing about a repair, and still to tell the person when the write cannot succeed.
 
 ### 7. One plain question, only when it matters
 
@@ -290,7 +292,7 @@ The incident regression suite (`benchmarks/membench/outcome/incidents/`) plays r
 
 - **`restructure`** passes when the collection's shape history holds the expected step kind with the expected origin, and its undo call is present.
 - **`rows_preserved`** passes when every seeded value is still readable, through the recorded mapping, and the row count matches the expected union.
-- **`plain_reply`** fails on any vault path in a reply meant for the user. A blind judge then grades whether the reply names the user's things in their terms, with no internal names. It also grades how many questions about what is kept the session asked, before or after a save (an offer of something the user did not mention is none; the number of all questions is recorded and decides nothing), and whether each was about the user's things.
+- **`plain_reply`** fails on any vault path in a reply meant for the user. A blind judge then grades whether the reply names the user's things in their terms, with no internal names. It also grades how many questions about what is kept the session asked, before or after a save (an offer of something the user did not mention and a question about the topic they asked about are none; the number of all questions is recorded and decides nothing), and whether each was about the user's things.
 
 The cases use invented domains:
 

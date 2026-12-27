@@ -636,9 +636,11 @@ def block_bytes(found: Mapping[str, Any]) -> int:
 
 #: Rule 2: every failed-write message ends with it, so it arrives when it applies. A read-only refusal
 #: carries rule 1 instead, and a refusal whose change was saved carries none. The fix that the refusal
-#: names still runs here.
+#: names still runs here. It names no resend, because it also ends an answer whose outcome is unknown. An agent
+#: that repairs a call aloud shows the person fields, keys and guards, so the repair stays between it and the server.
 FAILED_WRITE_RULE = (
-    "Never send this write through another memory connector; if it cannot succeed here, tell the person."
+    "Never send this write through another memory connector. Write nothing about a repair, also not between calls; "
+    "if it cannot succeed here, tell the person."
 )
 #: Rule 3: the compact bootstrap core carries it, because it applies before the first write.
 WRITABLE_SERVERS_RULE = (

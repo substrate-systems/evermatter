@@ -64,8 +64,9 @@ Start after `capture-structured-work-automatically` merges. Merge after the comp
 
 - [x] 8.1 Add the `restructure`, `rows_preserved` and `plain_reply` checks to `benchmarks/membench/outcome/incidents/`.
 - [x] 8.2 Add the cases that design.md lists, in invented domains, for the hooked and the hookless actor.
-- [ ] 8.3 Run the parent change's head against this change at one draw. Read every failure's trace and fix its cause. Run both heads at three draws for the comparison that the merge rests on, and hand over the passing cases at three draws. State the hookless actor's cost before the paid run and record each paid run in the eval-runs collection.
+- [ ] 8.3 Run the parent change's head against this change at one draw. Read every failure's trace and fix its cause. Run both heads at three draws for the comparison that the merge rests on, and hand over the passing cases at three draws. The definition of a counted question changed after results were seen, so judge every kept reply of both heads again under the final text, passes included, and say so in each run record. State the hookless actor's cost before the paid run and record each paid run in the eval-runs collection.
 - [x] 8.4 If replies still name internals once the reshape works (8.3), carry the plain-words sentence on the write receipt that the reply is composed from. The custom-instruction blocks and the per-turn capture rules have no room under their caps (design decision 6). Applied: the replies still named collections, fields, keys and rows, so every Records and Planning write reply carries `say` (`mutation_terminal.PLAIN_REPLY`), and the key-taken refusal ends with the same instruction.
+- [x] 8.5 Tell the agent, in the rule that ends every failed write, to write nothing about a repair (`serving_vault.FAILED_WRITE_RULE`).
 
 ## 9. Refresh after capture-structured-work-automatically archives
 

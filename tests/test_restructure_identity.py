@@ -857,6 +857,16 @@ def test_an_author_renames_a_list_beside_one_of_which_they_read_only_some_rows(s
             writer.preview_restructure(diary, why=WHY, steps=[{"step": "retitle", "title": "Work"}])
 
 
+def test_a_rekey_that_names_its_start_wrongly_is_told_so_and_not_to_resend(store):
+    """Defect: a `was` that is no list read as another writer's change, so the advice to resend never ended."""
+    store.create_collection(manifest_path(), manifest_text(), why=WHY, scaffold=False)
+
+    with pytest.raises(collections.CollectionError, match="list of key fields") as refused:
+        store.restructure_collection(CID, why=WHY, steps=[{"step": "rekey", "key": ["title", "count"], "was": "title"}])
+
+    assert "cause" not in refused.value.details
+
+
 @pytest.mark.parametrize("hidden", [True, False], ids=["a hidden field", "a readable field"])
 def test_an_occurrence_told_apart_by_a_field_the_caller_cannot_read_changes_no_key(store, tmp_path, monkeypatch, hidden):
     """The caller cannot tell a repeat from the same row, so the key must not move on a guess, and the answer must

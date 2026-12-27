@@ -696,6 +696,34 @@ def test_a_save_whose_new_field_is_refused_changes_no_key(service, monkeypatch):
     assert _ledger_state(service) == before
 
 
+def test_a_wrong_value_in_a_declared_field_named_as_new_changes_no_key(service):
+    """Defect: a name in new_fields was left out of the check, also when the list declares it."""
+    served_ledger(service)
+    before = _ledger_state(service)
+    item = {"title": "first", "count": "many", "seen_on": "2026-12-02", "score": 4.5, "done": False}
+
+    with pytest.raises(OpError, match="SCHEMA_FIELD_TYPE"):
+        _occurrence(service, "", item=item, new_fields=["count"])
+
+    assert _ledger_state(service) == before
+
+
+@pytest.mark.parametrize("arguments, says", [
+    ({"item": {"title": "first", "count": 9, "seen_on": "2026-11-20", "score": 4.5, "done": False, "place": "north"},
+      "new_fields": ["place"]}, "the same values in occurrence_by"),
+    ({"item": {"title": "first", "count": 9, "seen_on": "2026-12-02", "score": 4.5, "done": False},
+      "new_collection": NEW}, "without new_collection"),
+], ids=["with a new field", "with a list that exists"])
+def test_a_taken_key_never_asks_for_the_call_that_was_just_sent(service, arguments, says):
+    """Defect: the refusal told the agent to add occurrence_by, which the call carried."""
+    served_ledger(service)
+
+    with pytest.raises(OpError, match="RECORD_") as refused:
+        _occurrence(service, "", **arguments)
+
+    assert says in refused.value.remediation and "with options {occurrence_by" not in refused.value.remediation
+
+
 def test_an_occurrence_with_a_new_field_is_one_save_that_names_both_changes(service):
     served_ledger(service)
     item = {"title": "first", "count": 2, "seen_on": "2026-12-02", "score": 4.5, "done": False, "place": "north"}

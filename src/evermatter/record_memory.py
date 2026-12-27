@@ -439,7 +439,7 @@ def record_memory(
             _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if action == "save_view":
             return _save_view(vault_root, values)
-        kept_apart: Callable[[], tuple[str, ...]] = tuple
+        kept_apart = None
         if occurrence_by is not None:
             _require_occurrence_fields(values, occurrence_by)
             if new_collection is not None:
@@ -447,9 +447,16 @@ def record_memory(
             else:
                 kept_apart = partial(_keep_apart, vault_root, values, occurrence_by, new_fields)
         if new_fields is not None:
-            with named_row:
-                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references, kept_apart)
-        key_gained = kept_apart()
+            try:
+                with named_row:
+                    return _with_new_fields(
+                        vault_root, action, values, new_fields, new_collection, references, kept_apart)
+            except OpError as refused:
+                if occurrence_by is None or refused.code not in _KEY_TAKEN:
+                    raise
+                # The row's own save does not know that the call named occurrence_by, and would ask for it again.
+                raise OpError(refused.code, refused.message, _STILL_TAKEN_REMEDY, details=refused.details) from refused
+        key_gained = kept_apart() if kept_apart is not None else ()
         if automatic_collection.creates_from_row(action, collection, new_collection):
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
@@ -728,7 +735,8 @@ def record_memory(
         if (isinstance(error, CollectionError) and action == "append" and error.code in _KEY_TAKEN
                 and item_key is None and held is None):
             # The code's own remedy is to update the stored row, which replaces an earlier occurrence.
-            remediation = _KEY_TAKEN_REMEDY if occurrence_by is None else _STILL_TAKEN_REMEDY
+            remediation = (_KEY_TAKEN_REMEDY if occurrence_by is None else
+                           _STILL_TAKEN_REMEDY if new_collection is None else _LIST_EXISTS_REMEDY)
         reason = reply_names.retired_reason(vault_root, error) if isinstance(error, CollectionError) else error.reason
         if isinstance(error, CollectionError) and error.code == "SCHEMA_UNKNOWN_FIELD" and action in {"append", "update"}:
             details, reason = _unknown_field_route(vault_root, action, values, details or {}, reason)
@@ -843,6 +851,11 @@ _STILL_TAKEN_REMEDY = (
     "is a further occurrence, name in occurrence_by the field that differs between the two; for a list kept in files, "
     "keep this and later occurrences in a list of their own: add_record with new_collection, a title of its own and a "
     "natural_key that holds the date too."
+)
+#: The remedy when `new_collection` came with `occurrence_by` and the title already names a list, whose key stays.
+_LIST_EXISTS_REMEDY = (
+    "A list of this title already exists and holds a row with this key. Send the same add_record again without "
+    "new_collection: occurrence_by then keeps both rows in that list."
 )
 #: The remedy when the list itself cannot take the key that would keep both rows: too large, or a row without a value.
 _OWN_LIST_REMEDY = (
@@ -1333,7 +1346,7 @@ def _held_reader(
 
 def _with_new_fields(
     vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any, references: Any = None,
-    kept_apart: Callable[[], tuple[str, ...]] = tuple,
+    kept_apart: Callable[[], tuple[str, ...]] | None = None,
 ) -> dict[str, Any]:
     """`add_record` or `edit_record` with `new_fields`: add the fields the call names, typed from its values, then run the write.
 
@@ -1364,19 +1377,22 @@ def _with_new_fields(
         _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
+            if kept_apart is not None:
+                # Fields that the manifest has no place for are refused here, before the key changes.
+                automatic_collection.with_added_fields(text, added)
         except CollectionError as refusal:
             raise CollectionError(
                 refusal.code, refusal.reason,
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
-        key_gained = kept_apart()
+        key_gained = kept_apart() if kept_apart is not None else ()
         revised = _add_fields(vault_root, manifest, added, values["why"])
         # The addition moved the container hash. A caller's guard that named the hash it started from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
         if values["expected_container_hash"] == revised["before_container_hash"]:
             values = {**values, "expected_container_hash": revised["after_container_hash"]}
     else:
-        key_gained = kept_apart()
+        key_gained = kept_apart() if kept_apart is not None else ()
     reply = _naming_key(record_memory(vault_root, action, **values), key_gained)
     return {**reply, "automatic": True, "added_fields": added} if added else reply
 
@@ -1427,8 +1443,10 @@ def _keep_apart(vault_root: Path, values: Mapping[str, Any], names: list[str], n
         further = tuple(name for name in names if name not in key)
         if not further or store_created is None:
             return ()
+        # `_with_new_fields` checks a field that the list lacks. One that the list declares keeps its value here.
         probe = {**values, "collection": manifest.collection_id,
-                 "item": {name: value for name, value in values["item"].items() if name not in (new_fields or ())}}
+                 "item": {name: value for name, value in values["item"].items()
+                          if name not in (new_fields or ()) or name in manifest.schema.fields}}
         probe, _conversions = _as_row_call(vault_root, "append", probe, lambda current=manifest: current)
         if preview.row_save_refusal(vault_root, "records", "append", dict(probe), released_manifest=manifest) is not None:
             return ()
