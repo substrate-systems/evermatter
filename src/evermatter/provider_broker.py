@@ -29,7 +29,13 @@ from . import client_artifacts as artifacts
 from .acquisition_broker import UsedGrants, refusal
 from .cli_ops import OpError
 from .cloud_artifact_transport import GRANT_AUDIENCE, MAX_GRANT_CHARS
-from .cloud_list_transport import LIST_FIELDS, LIST_OPERATION, LIST_WINDOW_SECONDS, MAX_LIST_BYTES, list_digest
+from .cloud_list_transport import (
+    LIST_FIELDS,
+    LIST_OPERATION,
+    LIST_WINDOW_SECONDS,
+    MAX_LIST_BYTES,
+    list_digest,
+)
 
 if TYPE_CHECKING:
     from .artifact_broker import ArtifactBroker

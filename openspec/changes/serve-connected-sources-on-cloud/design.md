@@ -34,7 +34,7 @@ What the person's own client sends goes out as asked. The service asks for no se
 
 ### D4: The switch is on the broker
 
-The pack's `hosted` column says that the product supports the provider on Cloud. The broker's own setting says for which cells it is on: a list of cells, or a separate value for all. An empty list means no cell. The chart's schema refuses an unknown provider and a malformed cell name. A cell that is not in the list gets `CONNECTED_SOURCE_OFF`, as today. A cell in the `business` column stays refused by the pack, also when all cells are on. The link acquisition setting stays untouched: a change there restarts each cell and also governs links that people save.
+The pack's `hosted` column says that the product supports the provider on Cloud. The broker's own setting says for which cells it is on: a list of cells, or a separate value for all. An empty list means no cell. The chart's schema refuses an unknown provider and a malformed cell name. A cell that is not in the list gets `CONNECTED_SOURCE_OFF`, as today. A cell in the `business` column stays refused by the pack, also when all cells are on. The broker refuses it as well: the chart gives the broker each cell's column from the link acquisition settings that cellctl gives the cells, and the broker reads the row's state for that column. A cell with no column is `hosted`. The link acquisition setting stays untouched: a change there restarts each cell and also governs links that people save.
 
 ### D5: Prove the account once and keep no token
 
