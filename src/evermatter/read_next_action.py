@@ -259,12 +259,14 @@ def _records_call(cuts: Sequence[Any]) -> tuple[str, dict[str, Any]] | None:
 
 
 def title_move(arguments, collection=""):
+    """The lookup of a title: in a collection whose rows had no room, else of a title that only looks like a stored one."""
     offered = _offered("record_memory", arguments)
     if offered is None:
         return None
     tool, args = offered
     say = (_records_say(collection, tool) if collection else
-           f"Check the title with {tool} before saying the record is missing.")
+           f"Check the title with {tool}. If it finds nothing, use {capabilities.active_call_text('search_memory', {})} "
+           "before saying the record is missing.")
     return {"state": RECORDS_QUERY, "say": say, "tool": tool, "args": args}
 
 
@@ -468,6 +470,19 @@ def attach(packet: dict[str, Any], *, search: bool = False, trigger: str | None 
         return 0
 
 
+def hold(packet: dict[str, Any], held: int) -> int:
+    """Charge the full room for the move after `attach`, as ``hold`` does there, and return what is charged now.
+
+    For a collection that a later step of the recall reached. Without room for it the attached move stays as it is.
+    """
+    budget = packet.get("budget")
+    more = MAX_CHARS - held
+    if budget is None or budget.get("used_chars", 0) + more > budget["limit_chars"]:
+        return held
+    budget["used_chars"] = budget.get("used_chars", 0) + more
+    return MAX_CHARS
+
+
 def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, trigger: str | None = None,
                    turn: str = "") -> None:
     """After the records block: swap in `records_query` when it ranks highest, and charge the final move's real length.
@@ -478,12 +493,6 @@ def settle_records(packet: dict[str, Any], cuts: Sequence[Any], held: int, *, tr
     try:
         if held != MAX_CHARS:
             return
-        if not cuts:
-            from . import recall_summary
-            from .records_digest import Cut
-
-            if title := recall_summary.weak_title(packet):
-                cuts = [Cut("", {"action": "find_title", "title": title})]
         if cuts:
             found = move(packet, trigger=trigger, turn=turn, records=cuts)
             if found is not None and found["state"] == RECORDS_QUERY:
@@ -507,8 +516,7 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
     asks for something other than leads stays, because it may not come again and `user_summary` asks for the search.
     With ``found_rows`` recall found rows by their words, so the move does not say that it found nothing.
     """
-    earlier = packet.get("next_action") or {}
-    if earlier.get("state") in _KEPT_WHEN_UNFINISHED:
+    if (packet.get("next_action") or {}).get("state") in _KEPT_WHEN_UNFINISHED:
         return
     try:
         action = _move_for("unfinished", packet, "")
@@ -516,12 +524,32 @@ def attach_unfinished(packet: dict[str, Any], *, found_rows: bool = False) -> No
             return
         if found_rows:
             action["say"] = action["say"].replace(" and found no lead", "")
-        budget = packet.get("budget")
-        if budget is not None:
-            used = budget.get("used_chars", 0) + len(action["say"]) - len(earlier.get("say", ""))
-            if used > budget["limit_chars"]:
-                raise ValueError("no room for the move of an unfinished recall")
-            packet["budget"] = {**budget, "used_chars": used}
-        packet["next_action"] = action
+        _replace(packet, action)
     except Exception:  # noqa: BLE001 - an optional move never fails the read
         packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+def attach_title(packet: dict[str, Any], title: str) -> None:
+    """Point a recall that found nothing at the lookup of ``title``, which looks like a stored name, instead of at a search.
+
+    Only the plain search step gives way: every other move answers something that recall did find. Never raises.
+    """
+    if (packet.get("next_action") or {}).get("state") != "slice_empty":
+        return
+    try:
+        action = title_move({"action": "find_title", "title": title})
+        if action is not None:
+            _replace(packet, action)
+    except Exception:  # noqa: BLE001 - an optional move never fails the read
+        packet.setdefault("diagnostics", []).append("next_action_unavailable")
+
+
+def _replace(packet: dict[str, Any], action: dict[str, Any]) -> None:
+    """Put `action` in the place of the packet's move and charge the difference."""
+    budget = packet.get("budget")
+    if budget is not None:
+        used = budget.get("used_chars", 0) + len(action["say"]) - len((packet.get("next_action") or {}).get("say", ""))
+        if used > budget["limit_chars"]:
+            raise ValueError("no room for the move that takes the place of another")
+        packet["budget"] = {**budget, "used_chars": used}
+    packet["next_action"] = action

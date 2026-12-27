@@ -8354,8 +8354,7 @@ def op_activate_context(
                         # next session start, while the move that says rows were cut keeps its room.
                         next_action_held = read_next_action.attach(
                             packet, trigger=trigger, turn=turn,
-                            hold=records_digest.reaches_strongly(packet, records_linked) or (
-                                bool(turn or bounded.focus) and records_digest.row_name_recall.applies(vault_root)),
+                            hold=records_digest.reaches_strongly(packet, records_linked),
                         )
                         read_next_action.attach_later_turns(packet, continuity)
                         # Reserved above, so it fits; a withheld packet carries none of the owner's schedule.
@@ -8376,6 +8375,9 @@ def op_activate_context(
                                 row_names = records_digest.lookup_names(
                                     vault_root, packet, store_reads, str(turn or ""), bounded.focus or "",
                                 )
+                                if row_names is not None and row_names.groups:
+                                    # A collection that a name reached can end without room for its rows, too.
+                                    next_action_held = read_next_action.hold(packet, next_action_held)
                                 listed = subject_records.for_packet(
                                     vault_root, packet, turn, _packet_leads(packet), store_reads,
                                 )

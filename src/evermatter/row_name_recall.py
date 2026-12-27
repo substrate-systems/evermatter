@@ -122,7 +122,8 @@ def _choose(root, session, index, stretches, until, state):
             if not strong and (not span.weak or not index.db.execute(
                     "SELECT 1 FROM names WHERE key=? AND collection=? AND field=? AND spelling=? LIMIT 1",
                     (key, cid, name, span.text)).fetchone()):
-                unproven.append(span)
+                if span.likely:
+                    unproven.append(span)
                 continue
             counted = n > row_names.MAX_ROWS and flags == row_name_index.KEY_PART
             accepted.append((not strong, span, cid, name, key, n, counted))

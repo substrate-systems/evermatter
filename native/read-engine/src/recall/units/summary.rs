@@ -110,9 +110,8 @@ impl Part for Summary {
         let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
         let opening = opening(unfinished, weak.is_some(), unchecked && empty);
         if let Some(title) = weak.filter(|_| !unfinished) {
-            if draft.get("next_action").is_none_or(|action| {
-                !matches!(text(action, "state"), "method_reset" | "review_due" | "records_query")
-            }) {
+            // `read_next_action.attach_title`: only the plain search step gives way.
+            if draft.get("next_action").is_some_and(|action| text(action, "state") == "slice_empty") {
                 if let Some(mut action) = recall.frame.row_names.as_ref().and_then(|rules| rules.title_move.clone()) {
                     let J::Obj(fields) = &mut action else { return Err(Reason::BadFrame) };
                     let Some((_, J::Obj(args))) = fields.iter_mut().find(|(name, _)| name == "args") else {

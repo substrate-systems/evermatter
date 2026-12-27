@@ -1074,7 +1074,7 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
-    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+    vault_root, engine, tmp_path, packets, register, monkeypatch,  # noqa: F811
 ):
     manifest = ledger("Visits", "", "a4").replace("[night]", "[keeper, night]").replace(
         "keeper: {type: string}", "keeper: {type: string, required: true}")
@@ -1084,13 +1084,20 @@ def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
     turns = ["what about North Quay Inn?", "have we watched Quillmere?"]
 
     async def misses(client, engine_client):
-        turn = "have we watched quillmere?"
-        packets.clear()
-        await client.call_tool(*public_call("recall_context", {"turn": turn}))
-        weak = await answered(engine_client, vault_root, turn)
-        assert weak.status == "served", weak.reason
-        assert weak.reply["next_action"]["args"]["title"] == "quillmere"
-        assert weak.reply["next_action"] == packets[-1]["packet"]["next_action"]
+        # A weak name, first with the catalogue that asks for its own step, then without one. An everyday word in small
+        # letters changes nothing, and neither does a capital that only the start of the sentence gives.
+        for catalogue, turn, title in (("on", "quillmere?", None), ("off", "quillmere?", "quillmere"),
+                                       ("off", "what about QUILLMERE?", "QUILLMERE"),
+                                       ("off", "have we watched quillmere?", None), ("off", "Quillmere was busy.", None)):
+            monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", catalogue)
+            packets.clear()
+            await client.call_tool(*public_call("recall_context", {"turn": turn}))
+            weak = await answered(engine_client, vault_root, turn)
+            assert weak.status == "served", (catalogue, turn, weak.reason)
+            expected = packets[-1]["packet"]
+            assert (weak.reply["next_action"].get("args") or {}).get("title") == title, (catalogue, turn)
+            assert [weak.reply.get(name) for name in ("next_action", "user_summary", "limits")] == [
+                expected.get(name) for name in ("next_action", "user_summary", "limits")], (catalogue, turn)
         ordinary = await answered(engine_client, vault_root, "unrelated")
         assert ordinary.status == "served", ordinary.reason
         assert "title" not in ordinary.reply.get("next_action", {}).get("args", {})
