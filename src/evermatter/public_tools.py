@@ -22,12 +22,18 @@ from typing import Annotated, Any, Literal, get_args
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic_core import PydanticCustomError
 
-from . import planning_values, prominence, sensitivity_classes, serving_vault, vault_skills
+from . import (
+    file_belonging,
+    planning_values,
+    prominence,
+    sensitivity_classes,
+    serving_vault,
+    vault_skills,
+)
 from .context_refs import parse_ref
 from .episode_capture import MAX_ABOUT_ENTRIES, MAX_DECIDED, MAX_SUBJECT_CHARS, recap_items
 from .evidence_title import MAX_TITLE_CHARS
 from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX, UPLOAD_EXCLUDED_FIELDS
-from . import file_belonging
 from .memory_refs import REF_PREFIX
 from .query_compat import public_filter_annotation
 from .semantic_authoring import LINK_NAMED_IDENTITIES_GUIDANCE
@@ -964,13 +970,7 @@ def _asks_for_fetch(wire: Mapping[str, Any]) -> bool:
 
 
 def _save_source(wire: dict[str, Any], ctx: Context) -> Translated:
-    options = wire.get("options") or {}
     fetch_link = _asks_for_fetch(wire)
-    if wire.get("belongs_to") is not None and (refusal := file_belonging.unsupported_route(
-        {"belongs_to": wire["belongs_to"], "adoption": options.get("adoption"),
-         "correction": options.get("correction"), "upload": wire.get("upload"), "fetch_link": fetch_link},
-    )) is not None:
-        raise Refusal(refusal.code, refusal.message)
     if wire.get("upload") is not None:
         for field in ("files", "content"):
             if wire.get(field) is not None:
@@ -1027,10 +1027,7 @@ class SaveEvidence(Wire):
 
 def _save_evidence(wire: dict[str, Any], ctx: Context) -> Translated:
     options = wire.get("options") or {}
-    if wire.get("belongs_to") is not None and (refusal := file_belonging.unsupported_route(
-        {"belongs_to": wire["belongs_to"], "adoption": options.get("adoption"),
-         "archive": options.get("archive"), "upload": wire.get("upload")},
-    )) is not None:
+    if refusal := file_belonging.archive_refusal({"belongs_to": wire.get("belongs_to"), "archive": options.get("archive")}):
         raise Refusal(refusal.code, refusal.message)
     if wire.get("upload") is not None:
         for field in ("files", "text", "name"):

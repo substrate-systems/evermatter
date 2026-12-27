@@ -141,12 +141,15 @@ def _stored_description(text: str, sent: str | None) -> str | None:
 def fields_left_out(
     vault_root: Path, hit: duplicates.Duplicate, *, filename: str, description: str | None,
     sensitivity: Sequence[str] | None = None, title: str | None = None, domain: str | None = None,
+    belongs_to: Sequence[str] | None = None,
 ) -> tuple[dict[str, str | None], ...]:
     """The caller-provided fields that the earlier page does not hold, in the shape capture reuse names them.
 
     A field the caller omitted, or that equals the kept value, is not listed. The scope and category are
     applied: the page lists that family. Classes read as a comma-separated list, or `none` for an empty one.
     """
+    from . import file_belonging
+
     kept_name = PurePosixPath(hit.payload.artifact_path or "").name
     provided_name = preserve._sanitize_filename(filename)  # noqa: SLF001 - the stored name's own derivation
     caption = with_newline(description.strip(), "\n") if description and description.strip() else None
@@ -160,7 +163,7 @@ def fields_left_out(
         resolved = vocabulary_resolution.resolve_topics(taxonomy, (domain,)).resolved or (domain,)
         if set(resolved) & {*topics, *vocabulary_resolution.resolve_topics(taxonomy, tuple(topics)).resolved}:
             domain = None
-    return tuple(
+    return tuple(file_belonging.differences(vault_root, belongs_to, hit.payload.frontmatter)) + tuple(
         {"field": name, "provided": provided, "kept": kept}
         for name, provided, kept in (
             ("filename", provided_name or None, kept_name or None),
@@ -179,12 +182,14 @@ def fields_left_out(
 def _page_duplicate(
     vault_root: Path, hit: duplicates.Duplicate, *, families: tuple[Family, ...], sha256: str, filename: str,
     description: str | None, sensitivity: Sequence[str] | None = None, title: str | None = None, domain: str | None = None,
+    belongs_to: Sequence[str] | None = None,
 ) -> DuplicateArtifact:
     """The reuse receipt's artifact view of a found page: where the bytes live, and what the page did not take."""
     return DuplicateArtifact(
         hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref, families=families,
         fields_not_applied=fields_left_out(
             vault_root, hit, filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            belongs_to=belongs_to,
         ),
     )
 
@@ -192,7 +197,8 @@ def _page_duplicate(
 def reuse(
     vault_root: Path, *, scope: str, category: str, sha256: str, protected: bool, filename: str,
     description: str | None = None, sensitivity: Sequence[str] | None = None,
-    title: str | None = None, domain: str | None = None, refuses_repeat: bool = False,
+    title: str | None = None, domain: str | None = None,
+    belongs_to: Sequence[str] | None = None,
 ) -> EvidenceLookup:
     """The Evidence page that already holds these bytes, with the requested family listed on it.
 
@@ -213,13 +219,9 @@ def reuse(
     same = any(same_family(pair, wanted) for pair in families)
     if not same and (protected or not connector_boundary.effect_admission(vault_root)(hit.path)):
         return EvidenceLookup()
-    if refuses_repeat:
-        from .file_belonging import unsupported
-
-        raise unsupported("repeat saves")
     duplicate = _page_duplicate(
         vault_root, hit, families=families, sha256=sha256, filename=filename, description=description,
-        sensitivity=sensitivity, title=title, domain=domain,
+        sensitivity=sensitivity, title=title, domain=domain, belongs_to=belongs_to,
     )
     if same:
         return EvidenceLookup(duplicate)

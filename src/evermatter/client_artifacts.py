@@ -1794,14 +1794,15 @@ def _replayed_source(
 
 def _replayed_evidence(
     vault_root: Path, found: AdoptionReceiptSnapshot, artifact: StagedArtifact, *, protected: bool,
-    sensitivity: Sequence[str] | None,
+    sensitivity: Sequence[str] | None, belongs_to: Sequence[str],
 ) -> dict[str, object]:
-    """`_replayed_source` for Evidence, whose hand-over carries no field of its page but the sensitivity."""
+    """Compare the filename, sensitivity and page links of a repeated Evidence hand-over."""
     out = _replayed_outcome(found.receipt, diarize=artifact.diarize, tracks=artifact.tracks)
     hit = _replayed_page(vault_root, found, artifact, lane=duplicates.EVIDENCE, protected=protected)
     if hit is not None:
         out["fields_not_applied"] = list(evidence_reuse.fields_left_out(
-            vault_root, hit, filename=artifact.filename, description=None, sensitivity=sensitivity))
+            vault_root, hit, filename=artifact.filename, description=None, sensitivity=sensitivity,
+            belongs_to=belongs_to))
     return out
 
 
@@ -2027,6 +2028,7 @@ def _preserve_evidence_adoption(
     adoption: object,
     raw_protection: bool = False,
     sensitivity: tuple[str, ...] | None = None,
+    belongs_to: Sequence[str] = (),
 ) -> dict:
     prepared = _adoption_inputs(files, adoption)
     if isinstance(prepared, dict):
@@ -2099,7 +2101,7 @@ def _preserve_evidence_adoption(
                 outcomes[selected_index] = _failed(artifact.file_id, error)
                 return _finish_adoption(outcomes)
             outcomes[selected_index] = _replayed_evidence(
-                vault_root, receipt, artifact, protected=protected, sensitivity=sensitivity)
+                vault_root, receipt, artifact, protected=protected, sensitivity=sensitivity, belongs_to=belongs_to)
             return _finish_adoption(outcomes)
 
         manager = active_manager()
@@ -2122,7 +2124,7 @@ def _preserve_evidence_adoption(
                     # another key, name or family, cannot both find nothing.
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
-                        filename=artifact.filename, sensitivity=sensitivity,
+                        filename=artifact.filename, sensitivity=sensitivity, belongs_to=belongs_to,
                     )
                     duplicate = held.duplicate
                     if duplicate is None:
@@ -2145,12 +2147,12 @@ def _preserve_evidence_adoption(
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
-                                sensitivity=sensitivity,
+                                sensitivity=sensitivity, belongs_to=belongs_to,
                             )
                         payload = _with_unavailable_warning(result.as_dict(), held.available, "this file")
             if raced is not None:
                 outcomes[selected_index] = _replayed_evidence(
-                    vault_root, raced, artifact, protected=protected, sensitivity=sensitivity)
+                    vault_root, raced, artifact, protected=protected, sensitivity=sensitivity, belongs_to=belongs_to)
                 return _finish_adoption(outcomes)
 
             if _wrote(duplicate):
@@ -2229,15 +2231,19 @@ def capture_source_artifacts(
     transport's: nothing here reads a MIME type or an extension to decide it.
     """
     if adoption is not None:
-        return _capture_source_adoption(
+        from . import file_belonging
+
+        links = file_belonging.resolve(vault_root, belongs_to)
+        adopted = _capture_source_adoption(
             vault_root,
             source_schema=source_schema,
             title=title,
             files=files,
             adoption=adoption,
-            source_fields=source_fields,
+            source_fields={**source_fields, "belongs_to": links.links},
             transcriptions=transcriptions,
         )
+        return links.report_adoption(vault_root, adopted)
 
     # Before anything is staged: a malformed transcription refuses the call, as it does for Evidence.
     transcripts = _transcriptions_by_file(transcriptions, files)
@@ -2267,7 +2273,7 @@ def capture_source_artifacts(
             return _commit_staged_sources(
                 vault_root, source_schema=source_schema, title=title, staged=prepared,
                 outcomes=outcomes, source_fields=source_fields, import_key=import_key,
-                transcripts=transcripts,
+                transcripts=transcripts, belongs_to=belongs_to,
             )
 
     staged, outcomes = stage_source_inputs(vault_root, files)
@@ -2437,17 +2443,18 @@ def _commit_staged_sources(
                     operation="capture_source_artifacts_commit",
                 ):
                     body_started = True
+                    if belongs_to is not None and links is None:
+                        links = file_belonging.resolve(vault_root, belongs_to)
+                    sent = {**source_fields, "belongs_to": links.links} if links else source_fields
                     resumed = None
                     if import_capture is not None:
-                        previous, repaired, resumed = import_capture.lookup(
-                            vault_root, artifact, refuses_repeat=belongs_to is not None,
-                        )
+                        previous, repaired, resumed = import_capture.lookup(vault_root, artifact)
                         if repaired:
                             wrote_import_receipt = True
                             mark_active_mutation_committed()
                         if previous is not None:
                             duplicate = _as_stored(
-                                vault_root, previous, artifact.sha256, title=title, sent=source_fields)
+                                vault_root, previous, artifact.sha256, title=title, sent=sent)
                             outcomes[index] = _earlier_source_outcome(vault_root, artifact, duplicate, transcript)
                             if repaired:
                                 warnings = list(outcomes[index].get("warnings", []))
@@ -2467,13 +2474,9 @@ def _commit_staged_sources(
                     else:
                         duplicate, available = _earlier_source(
                             vault_root, artifact.sha256, raw_protection=bool(source_fields.get("raw_protection")),
-                            title=title, sent=source_fields,
+                            title=title, sent=sent,
                         )
-                    if duplicate is not None and belongs_to is not None:
-                        raise file_belonging.unsupported("repeat saves")
                     if duplicate is None:
-                        if belongs_to and links is None:
-                            links = file_belonging.resolve(vault_root, belongs_to)
                         diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
@@ -2505,7 +2508,7 @@ def _commit_staged_sources(
                             import_capture=import_capture,
                             _import_resume=resumed,
                             transcript=transcript,
-                            belongs_to=links.links if links is not None else None,
+                            belongs_to=links.for_write(belongs_to) if links else None,
                             **source_fields,
                         )
                         try:
@@ -2584,9 +2587,6 @@ def _commit_staged_sources(
                     artifact.file_id, SafeFetchError(error.code, error.reason)
                 )
             except OpError as error:
-                if error.code == file_belonging.UNSUPPORTED:
-                    outcomes[index] = _failed(artifact.file_id, SafeFetchError(error.code, error.message))
-                    continue
                 if not _refused_before_commit(error, body_started=body_started):
                     raise
                 outcomes[index] = _busy_failed(artifact.file_id)
@@ -2612,7 +2612,10 @@ def _commit_staged_sources(
     if sensitivity_reports:
         out["sensitivity"] = _call_sensitivity(vault_root, sensitivity_reports)
     if links is not None:
-        out.update(links.report(vault_root, (row.get("page") for row in resolved if row["outcome"] == "stored")))
+        out.update(links.report(vault_root, (
+            row.get("page") for row in resolved
+            if row["outcome"] == "stored" and row.get("state") != "already_stored"
+        )))
     if source_fields.get("custody_only") is True:
         # The resolved mark (a correction carries its predecessor's): the outcome line says so.
         out["custody_only"] = True
@@ -2625,6 +2628,7 @@ def capture_source_correction(
     source_schema: object,
     title: str,
     correction: Mapping[str, object],
+    belongs_to: list[str] | None = None,
     **source_fields: object,
 ) -> dict:
     """Correct a binary Source's metadata with no new upload: its stored original becomes the successor's.
@@ -2650,6 +2654,7 @@ def capture_source_correction(
     plan = source_corrections.prepare_correction(vault_root, correction)
     metadata, _body, _front = parse_frontmatter(plan.old_source)
     carried = add_module.correction_carry(plan.old_source)
+    carried.pop("belongs_to", None)  # The writer copies these verbatim only when no new link resolves.
     source_fields = {**source_fields, **{name: value for name, value in carried.items() if source_fields.get(name) is None}}
     if source_fields.get("source_type") is None:
         raise add_module.kind_required(vault_root, supplied=None)
@@ -2704,7 +2709,7 @@ def capture_source_correction(
     )
     return _commit_staged_sources(
         vault_root, source_schema=source_schema, title=title, staged={0: staged}, outcomes=[None],
-        correction_speech_original=speech_original,
+        correction_speech_original=speech_original, belongs_to=belongs_to,
         source_fields={
             **source_fields,
             # The plan read above, so `add` commits it without scanning every canonical Source again.
@@ -2772,6 +2777,8 @@ def preserve_artifacts(
     """
     from . import file_belonging
 
+    if refusal := file_belonging.archive_refusal(locals()):
+        raise refusal
     if archive not in (None, "members"):
         raise OpError(
             "INVALID_PRESERVE",
@@ -2822,7 +2829,8 @@ def preserve_artifacts(
     if adoption is not None:
         if transcriptions:
             _refuse_transcriptions("transcriptions are not accepted with an adoption")
-        return _preserve_evidence_adoption(
+        links = file_belonging.resolve(vault_root, belongs_to)
+        adopted = _preserve_evidence_adoption(
             vault_root,
             scope=scope,
             category=category,
@@ -2830,7 +2838,9 @@ def preserve_artifacts(
             adoption=adoption,
             raw_protection=raw_protection,
             sensitivity=declared_sensitivity,
+            belongs_to=links.links,
         )
+        return links.report_adoption(vault_root, adopted)
     # Before the empty-batch shortcut: a malformed destination is a property of
     # the call, so `files=[]` with `scope="a/b"` must refuse rather than report
     # a successful batch of nothing.
@@ -2931,15 +2941,15 @@ def preserve_artifacts(
                     # second copy of one fact into an append-only tree, and two identical files, in this
                     # batch or two calls, must not both find nothing. So the lookup runs under the same hold
                     # that stores a miss.
+                    if belongs_to and links is None:
+                        links = file_belonging.resolve(vault_root, belongs_to)
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
                         filename=artifact.filename, description=description, sensitivity=current_sensitivity,
                         title=page_title if title is not None else None, domain=domain,
-                        refuses_repeat=belongs_to is not None,
+                        belongs_to=links.links if links else None,
                     )
                     if held.duplicate is None:
-                        if belongs_to and links is None:
-                            links = file_belonging.resolve(vault_root, belongs_to)
                         with artifact.path.open("rb") as stream:
                             result = preserve_stream(
                                 vault_root,
@@ -3038,9 +3048,6 @@ def preserve_artifacts(
             except (PreserveError, SafeFetchError) as error:
                 outcomes[index] = _failed(artifact.file_id, error)
             except OpError as error:
-                if error.code == file_belonging.UNSUPPORTED:
-                    outcomes[index] = _failed(artifact.file_id, SafeFetchError(error.code, error.message))
-                    continue
                 if not _refused_before_commit(error, body_started=body_started):
                     raise
                 outcomes[index] = _busy_failed(artifact.file_id)

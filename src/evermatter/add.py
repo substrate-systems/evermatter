@@ -178,6 +178,7 @@ class AddResult:
             out["capture_outcome"] = self.capture_outcome
         if self.duplicate_of is not None:
             out["duplicate_of"] = self.duplicate_of
+        if self.duplicate_of is not None or self.fields_not_applied:
             out["fields_not_applied"] = self.fields_not_applied or []
         if self.same_url is not None:
             out["same_url"] = self.same_url
@@ -644,6 +645,8 @@ def add(
         correction if isinstance(correction, source_corrections.CorrectionPlan)
         else source_corrections.prepare_correction(vault_root, correction) if correction is not None else None
     )
+    if correction_plan is not None and belongs_to is None:
+        belongs_to = correction_carry(correction_plan.old_source).get("belongs_to")
     recap_warnings: list[str] = []
     if correction_plan is not None and artifact is None and not raw_protection and extra_frontmatter is None:
         from . import episode_capture
@@ -696,7 +699,7 @@ def add(
                 expected_sha256=expected_sha256,
                 correction=correction_plan,
                 document_form=document_form, identity_check=identity_check, ingested_into=ingested_into,
-                custody_only=custody_only, sensitivity=sensitivity,
+                custody_only=custody_only, sensitivity=sensitivity, belongs_to=belongs_to,
                 _allocation=_allocation,
                 _prepare=prepare_raw if _prepare is not None else None,
                 _validate_inputs=_validate_inputs,
@@ -811,17 +814,15 @@ def add(
             source_capture.require_authority(vault_root)
             if original_digest != capture_input_digest:
                 raise source_capture.SourceCaptureError("SOURCE_IDENTITY_CONFLICT: identity already binds different capture inputs")
-            if belongs_to is not None:
-                from .file_belonging import unsupported
-
-                raise unsupported("repeat saves")
-            from . import capture_attempts, source_custody
+            from . import capture_attempts, file_belonging, source_custody
 
             source_custody.require_publishable(vault_root, reference)
+            stored = duplicates.readable_page(vault_root, path) if belongs_to else None
             if source_custody.available():
                 capture_attempts.record_observed(vault_root, reference)
             return AddResult(
                 path=path, ref=reference, warnings=identity_warnings, capture_outcome="reused",
+                fields_not_applied=file_belonging.differences(vault_root, belongs_to, stored.frontmatter) if stored else None,
                 sensitivity=sensitivity_classes.stored_report(vault_root, path),
             )
     # Identity decides an identity-bearing capture alone; an artifact, a correction, an adoption, an
@@ -838,12 +839,9 @@ def add(
             vault_root, sha256=duplicates.text_payload_sha256(content), lane=duplicates.SOURCES, protected=False
         )
         if lookup.hit is not None:
-            if belongs_to is not None:
-                from .file_belonging import unsupported
-
-                raise unsupported("repeat saves")
             return _reused_capture(vault_root, lookup.hit, _fields_not_applied(
-                lookup.hit, declared_sensitivity=classification.classes if sensitivity is not None else None,
+                vault_root, lookup.hit, belongs_to=belongs_to,
+                declared_sensitivity=classification.classes if sensitivity is not None else None,
                 title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
                 domain=domain_resolution.key if domain_resolution else None,
                 projects=list(dict.fromkeys(projects or ())), document_form=_form_key(vault_root, document_form),
@@ -1488,7 +1486,7 @@ def correction_carry(old_source: str) -> dict[str, object]:
         **{name: metadata[name] for name in ("source_type", "url", "domain", "document_form")
            if isinstance(metadata.get(name), str) and metadata[name]},
         **({"custody_only": True} if metadata.get("custody_only") is True else {}),
-        **{name: [str(item) for item in metadata[name]] for name in ("tags", "projects")
+        **{name: [str(item) for item in metadata[name]] for name in ("tags", "projects", "belongs_to")
            if isinstance(metadata.get(name), list) and metadata[name]},
     }
     if why := stored_why(old_source):
@@ -1497,7 +1495,8 @@ def correction_carry(old_source: str) -> dict[str, object]:
 
 
 def _fields_not_applied(
-    hit: duplicates.Duplicate, *, declared_sensitivity: Sequence[str] | None, title: str | None, kind: str,
+    vault_root: Path, hit: duplicates.Duplicate, *, belongs_to: Sequence[str] | None,
+    declared_sensitivity: Sequence[str] | None, title: str | None, kind: str,
     url: str | None, tags: list[str], why_captured: str | None, domain: str | None, projects: list[str],
     document_form: str | None, custody_only: bool | None,
 ) -> list[dict[str, object]]:
@@ -1505,10 +1504,12 @@ def _fields_not_applied(
 
     A field the caller omitted, or that equals the kept value, is not listed. Lists compare as sets.
     """
+    from . import file_belonging
+
     kept = hit.payload.frontmatter
     why = "\n".join(why_captured.strip().splitlines()) if why_captured and why_captured.strip() else None
     provided_url, kept_url = url.strip() if url and url.strip() else None, kept.get("url")
-    return [
+    return file_belonging.differences(vault_root, belongs_to, kept) + [
         {"field": field_name, "provided": provided, "kept": stored}
         for field_name, provided, stored in (
             ("title", None if title is None else title.strip(), kept.get("title")),
@@ -1542,7 +1543,7 @@ def fields_left_out(
     url: str | None = None, tags: list[str] | None = None, why_captured: str | None = None,
     projects: list[str] | None = None, sensitivity: Sequence[str] | None = None, document_form: str | None = None,
     link: Mapping[str, str] | None = None, discussion: str | None = None, custody_only: bool | None = None,
-    **_unworded: object,
+    belongs_to: Sequence[str] | None = None, **_unworded: object,
 ) -> tuple[dict[str, str | None], ...]:
     """What the caller says about a file that the earlier Source `hit` of these bytes does not hold, as text values.
 
@@ -1562,7 +1563,8 @@ def fields_left_out(
             sensitivity_classes.SensitivityError) as error:
         log.debug("a reused file's metadata compares as it was sent: %s", error)
     rows = _fields_not_applied(
-        hit, declared_sensitivity=classes, title=title, kind=kind, url=url, tags=_clean_tags(tags),
+        vault_root, hit, belongs_to=belongs_to, declared_sensitivity=classes,
+        title=title, kind=kind, url=url, tags=_clean_tags(tags),
         why_captured=why_captured, domain=topic, projects=list(dict.fromkeys(projects or ())),
         document_form=_form_key(vault_root, document_form), custody_only=custody_only,
     )

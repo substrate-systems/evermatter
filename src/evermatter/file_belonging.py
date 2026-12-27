@@ -1,13 +1,21 @@
-"""Resolve and report the pages that a direct save links from its own page."""
+"""Resolve and report the pages that a save links from its own page."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import duplicates, memory_refs, page_names, request_budget, reserved_paths, transcript_links, vault
+from . import (
+    duplicates,
+    memory_refs,
+    page_names,
+    request_budget,
+    reserved_paths,
+    transcript_links,
+    vault,
+)
 from .cli_ops import OpError
 from .governance import egress
 from .vault_store import read as store_read
@@ -21,36 +29,38 @@ DESCRIPTION = (
     "Leave out what has no page; never guess."
 )
 REPLY_FIELDS = ("linked_to", "not_linked")
-UNSUPPORTED = "BELONGS_TO_UNSUPPORTED"
 _VALUE_LIMIT = 120
 
 
-def unsupported(route: str) -> OpError:
-    return OpError(UNSUPPORTED, f"belongs_to is not supported yet for {route}.")
-
-
-def unsupported_route(arguments: Mapping[str, object]) -> OpError | None:
-    if arguments.get(FIELD) is None:
-        return None
-    for field, route in (
-        ("upload", "uploads"),
-        ("adoption", "adoption"),
-        ("correction", "corrections"),
-        ("archive", "archive members"),
-    ):
-        if arguments.get(field) is not None:
-            return unsupported(route)
-    return unsupported("link fetches") if arguments.get("fetch_link") else None
+def archive_refusal(arguments: Mapping[str, object]) -> OpError | None:
+    if arguments.get(FIELD) is not None and arguments.get("archive") == "members":
+        return OpError(
+            "INVALID_PRESERVE", "Archive members have no shared page. Remove belongs_to or keep the archive whole."
+        )
+    return None
 
 
 @dataclass(frozen=True)
 class Resolution:
     pages: tuple[page_names.PageIdentity, ...]
     missed: tuple[str, ...]
+    bindings: dict[str, str]
+
+    def for_write(self, requested: list[str] | None) -> tuple[str, ...] | None:
+        # Only an explicit empty list clears a correction. A failed lookup carries the old links.
+        return self.links if self.pages or requested == [] else None
 
     @property
     def links(self) -> tuple[str, ...]:
         return tuple(transcript_links.link_to(page.path) for page in self.pages)
+
+    def report_adoption(self, root: Path, result: dict) -> dict:
+        if result["summary"]["stored"]:
+            result.update(self.report(root, (
+                row["adoption"]["page_path"] for row in result["files"]
+                if row.get("adoption") and row["outcome"] == "stored"
+            )))
+        return result
 
     def report(self, root: Path, saved_paths: Iterable[str | None]) -> dict[str, list[str]]:
         if not (self.pages or self.missed):
@@ -78,12 +88,20 @@ def _display(value: str) -> str:
     return f"“{line[:_VALUE_LIMIT]}{'…' if len(line) > _VALUE_LIMIT else ''}”"
 
 
-def resolve(root: Path, values: list[str] | None) -> Resolution:
+def resolve(root: Path, values: list[str] | dict[str, str] | None, *, ticket: bool = False) -> Resolution:
     """Resolve each exact name in the caller's view, in call order, once per page."""
     found: dict[str, page_names.PageIdentity] = {}
     missed: list[str] = []
-    if values is not None and (not isinstance(values, list) or len(values) > MAX_PAGES
-                               or not all(isinstance(value, str) for value in values)):
+    bindings: dict[str, str] = {}
+    # Bound refs and stored paths have already been chosen. Only a new list can name pages by title.
+    bound = isinstance(values, dict) and not ticket
+
+    if values is not None and (
+        not (bound or isinstance(values, list))
+        or len(values) > MAX_PAGES
+        or not all(isinstance(value, str) for value in values)
+        or (bound and not all(isinstance(word, str) for word in values.values()))
+    ):
         raise OpError("INVALID_ARGUMENT", f"Give belongs_to as a list of up to {MAX_PAGES} page names.")
 
     def linkable(path: str) -> bool:
@@ -97,10 +115,14 @@ def resolve(root: Path, values: list[str] | None) -> Resolution:
         named = value.strip()
         if named.startswith("[[") and named.endswith("]]"):
             named = named[2:-2].strip()
-        shown = _display(value)
+        shown = _display(values[value] if bound else value)
         missing = f"{shown} named no page that could take a link"
         try:
-            path = page_names.resolve_page(root, named, field=FIELD, prefer=page_names.prefer_editable, admit=linkable)
+            # A path stays literal, even if another page has that title.
+            if bound and not memory_refs.names_reference(named):
+                path = named
+            else:
+                path = page_names.resolve_page(root, named, field=FIELD, prefer=page_names.prefer_editable, admit=linkable)
             if not path.endswith(".md"):
                 path += ".md"
             # An unresolved name comes back as a path. Read the actual Markdown from the file or the store.
@@ -112,8 +134,13 @@ def resolve(root: Path, values: list[str] | None) -> Resolution:
             if identity is None:
                 missed.append(missing)
             else:
+                if ticket:
+                    bindings.setdefault(memory_refs.ref_from_markdown(raw.decode("utf-8")) or path, value)
                 found.setdefault(path, identity)
         except page_names.AmbiguousTitle as error:
+            if bound:
+                missed.append(missing)
+                continue
             candidates = ", ".join(
                 f"{_display(row['title'])} ({row['id']})" for row in error.details.get("candidates", [])
             )
@@ -132,4 +159,31 @@ def resolve(root: Path, values: list[str] | None) -> Resolution:
         except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the save survives lookup faults
             log.debug("Could not check a page named in belongs_to", exc_info=True)
             missed.append(f"{shown} could not be checked")
-    return Resolution(tuple(found.values()), tuple(missed))
+    return Resolution(tuple(found.values()), tuple(missed), bindings)
+
+
+def prepare_upload(root: Path, *, command: str, values: list[str] | None, arguments: dict, **upload) -> dict:
+    """Bind the names that resolved. The upload receipt may repeat only the sender's words for a miss."""
+    from . import upload_handoff
+
+    links = resolve(root, values, ticket=True)
+    if links.bindings or values == []:
+        arguments[FIELD] = links.bindings or []
+    reply = upload_handoff.prepare_upload(root, save={"command": command, "arguments": arguments}, **upload)
+    if links.missed:
+        reply["not_linked"] = [
+            f"{reason}, so link the saved file on the right page after sending it." for reason in links.missed
+        ]
+    return reply
+
+
+def differences(root: Path, requested: Sequence[str] | None, fields: Mapping[str, object]) -> list[dict[str, str]]:
+    """Compare by page. A stored pointer is never itself evidence of permission to name the target."""
+    if not requested:
+        return []
+    held = transcript_links.links_in(fields.get(FIELD))[:MAX_PAGES]
+    with egress.decide_without_receipt(root):
+        visible = resolve(root, {link: link for link in held}).links
+    if set(requested).issubset(visible):
+        return []
+    return [{"field": FIELD, "provided": ", ".join(requested), "kept": ", ".join(visible) or "none"}]

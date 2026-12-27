@@ -4460,7 +4460,7 @@ def _add_source(
                 document_form=document_form,
                 custody_only=custody_only,
                 sensitivity=sensitivity,
-                belongs_to=links.links if belongs_to is not None else None,
+                belongs_to=links.for_write(belongs_to),
             )
     except add_module.AddError as e:
         # FastMCP serializes raised exceptions; we want a structured shape.
@@ -6204,10 +6204,11 @@ def op_preserve(
     # reader can tell apart.
     from . import evidence_reuse, file_belonging
 
+    links = file_belonging.resolve(vault_root, belongs_to)
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
         filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-        refuses_repeat=belongs_to is not None,
+        belongs_to=links.links,
     )
     duplicate = held.duplicate
     if duplicate is not None:
@@ -6233,7 +6234,6 @@ def op_preserve(
             return receipt
         # Nothing was written, so the call settles with the request identity and no commit.
         return as_reused(receipt)
-    links = file_belonging.resolve(vault_root, belongs_to)
     try:
         result = preserve_module.preserve(
             vault_root,
@@ -11051,12 +11051,7 @@ def op_capture_source(
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
-    from . import file_belonging, link_record, source_imports, write_intake
-
-    if belongs_to is not None and write_intake.intake_replay_running():
-        raise file_belonging.unsupported("waiting saves")
-    if (refusal := file_belonging.unsupported_route(locals())) is not None:
-        raise refusal
+    from . import file_belonging, link_record, source_imports
 
     if derivative is not None:
         from . import image_lineage
@@ -11069,9 +11064,12 @@ def op_capture_source(
             raise ValueError(
                 "INVALID_FETCH_LINK: a link fetch takes url only; remove content, files and upload and send them in a "
                 "separate save_source call")
-        return link_acquisition.acquire(
+        reply = link_acquisition.acquire(
             vault_root, title=title, url=url, source_kind=source_kind or source_type, domain=domain,
             projects=projects, tags=tags, why=why_captured, sensitivity=sensitivity, document_form=document_form)
+        if belongs_to:
+            reply["not_linked"] = ["A link fetch links no pages. Add a link to the saved Source on the right page later."]
+        return reply
 
     if upload is not None:
         # A reservation is a model object that the ticket store cannot write; a reserved capture sends its own text.
@@ -11192,7 +11190,7 @@ def op_capture_source(
         else _resolve_source_kind_argument(vault_root, source_type, source_kind)
     )
     if upload is not None:
-        from . import document_forms, upload_handoff
+        from . import document_forms
 
         try:
             safe_name = add_module.source_artifact_name(upload["filename"])
@@ -11217,11 +11215,10 @@ def op_capture_source(
             "sensitivity": sensitivity, "link": link, "correction": correction,
             "import_identity": import_identity,
         }
-        return upload_handoff.prepare_upload(
+        return file_belonging.prepare_upload(
             vault_root, lane="source", expected_sha256=expected_sha256,
-            filename=upload["filename"], path=upload["path"],
-            save={"command": "capture_source",
-                  "arguments": {key: value for key, value in arguments.items() if value is not None}})
+            filename=upload["filename"], path=upload["path"], command="capture_source", values=belongs_to,
+            arguments={key: value for key, value in arguments.items() if value is not None})
     from . import source_result_attribution
 
     out: dict
@@ -11240,7 +11237,8 @@ def op_capture_source(
         }
         if metadata_only:
             captured = client_artifacts.capture_source_correction(
-                vault_root, source_schema=source_schema, title=title, correction=correction, **source_fields,
+                vault_root, source_schema=source_schema, title=title, correction=correction,
+                belongs_to=belongs_to, **source_fields,
             )
         else:
             with client_artifacts.batch_refusal(files, adoption):
@@ -11863,10 +11861,6 @@ def op_preserve_evidence(
         title: One line, at most <MAX_TITLE_CHARS> characters, that says what it is; else the first sentence of the description.
         domain: The subject domain, an open key such as meals; it lands in the page's topics.
     """
-    from . import file_belonging, write_intake
-
-    if belongs_to is not None and write_intake.intake_replay_running():
-        raise file_belonging.unsupported("waiting saves")
     return op_preserve(
         vault_root,
         scope=scope,
@@ -11920,12 +11914,10 @@ def op_preserve_artifacts(
             sentence of the description. Several files keep their file names.
         domain: The subject domain, an open key such as meals; each new original's page holds it in topics.
     """
-    from . import client_artifacts, file_belonging, write_intake
+    from . import client_artifacts, file_belonging
     from . import due_state as due_state_module
 
-    if belongs_to is not None and write_intake.intake_replay_running():
-        raise file_belonging.unsupported("waiting saves")
-    if (refusal := file_belonging.unsupported_route(locals())) is not None:
+    if (refusal := file_belonging.archive_refusal(locals())) is not None:
         raise refusal
     if upload is None and not files and adoption is None and not transcriptions and archive is None:
         raise ValueError(
@@ -11960,18 +11952,15 @@ def op_preserve_artifacts(
             vault_root, scope=scope, category=category, filename=declaration["filename"], raw_protection=raw_protection,
         )
         preserve_module.admit_destination(vault_root, artifact)
-        from . import upload_handoff
-
-        reply = upload_handoff.prepare_upload(
+        reply = file_belonging.prepare_upload(
             vault_root, lane="evidence", expected_sha256=None,
-            filename=declaration["filename"], path=declaration["path"],
-            save={"command": "preserve_artifacts",
-                  "arguments": {"scope": scope, "category": category,
-                                **({"description": caption} if caption else {}),
-                                **({"title": title} if title else {}),
-                                **({"domain": domain} if domain else {}),
-                                **({"sensitivity": checked_sensitivity} if checked_sensitivity else {}),
-                                **({"raw_protection": True} if raw_protection else {})}})
+            filename=declaration["filename"], path=declaration["path"], command="preserve_artifacts", values=belongs_to,
+            arguments={"scope": scope, "category": category,
+                       **({"description": caption} if caption else {}),
+                       **({"title": title} if title else {}),
+                       **({"domain": domain} if domain else {}),
+                       **({"sensitivity": checked_sensitivity} if checked_sensitivity else {}),
+                       **({"raw_protection": True} if raw_protection else {})})
         if warnings:
             reply["warnings"] = warnings
         return reply
@@ -19517,10 +19506,6 @@ def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mappi
         return reserved_paths_module.mutation_refusal(reserved)
     if (refusal := refusal_before_waiting(command, vault_root, arguments)) is not None:
         return refusal
-    if arguments.get("belongs_to") is not None:
-        from . import file_belonging
-
-        return file_belonging.unsupported("waiting saves")
     # Queue-only: a direct call waits on the store thread too, and keeps the writer's per-row report.
     if command.name == operation_entries.RECORDS.command:
         return record_memory_module.queue_refusal(arguments)
@@ -19543,7 +19528,7 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
     if arguments.get("belongs_to") is not None:
         from . import file_belonging
 
-        if (refusal := file_belonging.unsupported_route(arguments)) is not None:
+        if (refusal := file_belonging.archive_refusal(arguments)) is not None:
             return refusal
     rules = _ARGUMENT_RULES.get(command.name)
     operations = None if rules is None else operation_entries.register_operations(command.name)
