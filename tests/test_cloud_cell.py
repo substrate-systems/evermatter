@@ -28,6 +28,63 @@ PREVIOUS_TOKEN = "previous-bearer-token-value-for-tests-32"  # noqa: S105
 LEGACY_VERSION = "2025-11-25"
 
 
+def test_native_reads_require_an_explicit_cell_opt_in() -> None:
+    enabled = {cloud_cell.READ_ENGINE_ENV: "on"}
+    cell = {cloud_cell.CLOUD_MODE_ENV: "1"}
+    assert not cloud_cell.read_engine_enabled(enabled)
+    assert not cloud_cell.read_engine_enabled(cell)
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "off"})
+    assert not cloud_cell.read_engine_enabled({**cell, cloud_cell.READ_ENGINE_ENV: "unknown"})
+    assert cloud_cell.read_engine_enabled({**cell, **enabled})
+
+
+def test_a_cell_says_what_its_read_engine_settings_do(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_comparison, cell_read_engine, read_engine_client
+
+    for name in (cloud_cell.READ_ENGINE_ENV, "EVERMATTER_READ_DOOR_READ_MEMORY", "EVERMATTER_READ_DOOR_RECORD_MEMORY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    assert not cell_read_engine.asked_for()
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "of")  # a value that nobody knows is shown, and it does nothing
+    assert cell_read_engine.asked_for()
+    inner = object()
+    absent = tmp_path / "evermatter-read"
+    monkeypatch.setattr(read_engine_client, "engine_binary", lambda *_: absent)
+    assert cell_read_engine.lifespan(inner, tmp_path) is inner
+    assert cell_read_engine.status() == {
+        "attached": False, "reason": "switched_off", "comparison": "switched_off",
+        "commands": {"read_memory": "off", "record_memory": "off"}}
+    monkeypatch.setenv(cloud_cell.READ_ENGINE_ENV, "on")
+    monkeypatch.setattr("sys.platform", "linux")
+    cell_read_engine.lifespan(inner, tmp_path)
+    assert cell_read_engine.status()["reason"] == "no_binary"
+    absent.write_text("")
+    absent.chmod(0o755)
+    assert cell_read_engine.lifespan(inner, tmp_path) is inner, "a vault of files has no store to read"
+    assert cell_read_engine.status()["reason"] == "no_store"
+    monkeypatch.setattr("evermatter.vault_store.mode.store_mode_active", lambda _root: True)
+    monkeypatch.setenv("EVERMATTER_READ_DOOR_READ_MEMORY", "on")
+    monkeypatch.delenv(cell_read_comparison.IMAGE_ENV, raising=False)
+    monkeypatch.setattr(cell_read_comparison, "state", "switched_off")
+    assert cell_read_comparison.lifespan(inner, tmp_path, None, "cell") is not inner
+    assert cell_read_engine.status()["comparison"] == "no_image", "nothing can earn a native read on an unnamed image"
+
+
+def test_the_engine_of_another_release_is_named_as_the_reason(monkeypatch, tmp_path) -> None:
+    from evermatter import cell_read_engine, read_engine_client
+
+    def refuses(*_args, **_options):
+        raise read_engine_client.EngineFailure("engine_version")
+
+    engine = cell_read_engine.CellEngine(tmp_path / "engine", binary=lambda: None, memory_bytes=1)
+    monkeypatch.setattr(read_engine_client, "probe", refuses)
+    monkeypatch.setattr(cell_read_engine, "_running", engine)
+    with pytest.raises(read_engine_client.EngineFailure):
+        engine._probe()  # noqa: SLF001
+    said = cell_read_engine.status()
+    assert (said["attached"], said["reason"]) == (False, "engine_version")
+
+
 def _spy_dotenv(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
     calls: list[tuple] = []
     monkeypatch.setattr(server, "load_dotenv", lambda *a, **k: calls.append((a, k)))

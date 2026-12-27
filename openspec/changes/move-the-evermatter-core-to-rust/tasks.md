@@ -108,8 +108,23 @@ Each task closes when its piece's own change archives. That change holds the pie
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
 
+## Cloud cells (design D12)
+
+- [ ] C1 Build the matching engine and notices into the Cloud image. Check an offline start under the pod restrictions.
+- [ ] C2 Share the worker's sign-in, gate, release checks and save queue for page reads and row queries. Prove Python fallback.
+- [ ] C3 Exercise child failure, readiness, shutdown during a save and rollback. Measure the worker, engine and whole cell under load.
+- [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
+
 ## 6. Closure
 
 - [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
 - [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+
+## 7. Compare reads inside a hosted cell
+
+- [ ] 7.1 Prove that comparison reads keep customer data and read marks off disk, logs and backup inputs. Route would-be receipts to a note-only writer and bound private SQLite temporary data.
+- [ ] 7.2 Compare one pair at the released reply using the home judge. Keep image-local counters, close the route on the first blocking difference, and cover movement, pressure and child failures.
+- [ ] 7.3 Generate and pace night requests, qualify each command on local evidence, restart the child and check 20 further reads before opening routing.
+- [ ] 7.4 Publish daily totals on the health listener and exclude counters from restore.
+- [ ] 7.5 Rehearse 1,000 unpaced comparisons per command across three invented vault sizes on the final image. Prove a paced segment, traffic yield, restart, latency and memory bounds before enabling the switches.
