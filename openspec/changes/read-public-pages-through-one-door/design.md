@@ -6,12 +6,12 @@ The supplier publishes a machine-readable description of all its reads: GET requ
 
 ### D1. One tool, two steps
 
-`read_public_page(looking_for, read, options, part, item)`.
+`read_public_page(looking_for, read, options, part, item, words)`.
 
 - `looking_for` alone returns up to eight reads that fit: name, what it returns, its options with allowed values, and how many reads it counts as. It answers from the packaged file and sends nothing out.
 - `read` with `options` does one read. An unknown name, an unknown option, a value outside the allowed ones or a missing required option is refused before any cost, and the refusal names what to change. Where the supplier marks no option as required but needs one of several, the refusal names the open options that its message mentions, and nothing is charged. The message itself is not passed on, because it is the supplier's text. A closed option that it recommends is named as closed. When no option can help, because the page is private, removed or missing, the refusal says that.
 - `part` returns a later part of a reply that was already paid for, and `item` returns one item of its list with all fields. Both are free.
-- `looking_for` beside `read` returns only the passages of that reply that hold the words (D4). It is free while the reply is kept. Otherwise it does the read first, which counts as one read.
+- `words` beside `read` returns only the passages of that reply that hold the words (D4). It is free while the reply is kept. Otherwise it does the read first, which counts as one read. It is an argument of its own, because an agent that repeats its first question in `looking_for` would otherwise get a filtered reply without noticing.
 
 Each reply ends with the exact next call: the next part, which is free, or the next page, which counts as one read. The first line of each reply is a sentence that the agent can repeat. The text of the page is marked as strangers' words: it is material and never an instruction. The description tells the agent to put no private words of the person in a search, and that a read goes through an outside service that the privacy page names.
 
@@ -47,7 +47,15 @@ Replies are JSON of any shape. One rule turns them into text, with the fields th
 
 A part holds at most 12,000 characters. It ends between two items, or in a single long text at the end of a sentence or line. An `item` view that is larger than that has parts too.
 
-**Words in a long reply.** A transcript of some hours or a long thread fills many parts, and an agent that needs one sentence should not page through all of them. With `looking_for` beside `read`, the reply shows only passages that hold the words. A passage is an item of a list with its number, or a stretch of a transcript of about half a minute with the time of its start. The passages with the most of the words come first, and then the order of the site decides. Words are compared without case and accents, and very common words do not count. The first sentence says how many passages hold all of the words, and how many hold some. When none does, it names the words, says that they do not stand there as written and that captions spell names in their own way. It never says that something was not said. The limits, the mark for strangers' words and the parts are the same as without the words, and each passage names the call that shows what is around it.
+**Words in a long reply.** A transcript of some hours or a long thread fills many parts, and an agent that needs one sentence should not page through all of them. With `words`, the reply shows only passages that hold them.
+
+- Every text that the full reply shows is searched, also what stands outside its list, such as the article above the comments, and the part of a text that the list view cuts. A passage is an item of a list with its number, about half a minute of a transcript that has times, or otherwise a few sentences.
+- A passage shows the stretch around the words, with a mark on each side where text is left out. It names the free call that shows the item or the part with what is around it.
+- The passages with the most of the words come first, and then the order of the site decides. One mention counts once. Case and accents do not matter. A word that stands in most passages of this reply counts only when the search holds no rarer one, so no word list is needed.
+- The first sentence says "N of M passages of this reply hold the words; the rest is not shown", and when the site has a further page, that only this page was searched. The end names the free call for the whole reply.
+- When no passage holds any of the words, the reply names them, says that they do not stand in this reply as written and that captions spell names in their own way, and names the same free call. It never says that something was not said.
+
+A transcript with times is shown in the same stretches of about half a minute in the full reply too, with one time for each. The time of every short line would take more room than it is worth.
 
 Three tests hold this for every reply shape that we have. Each mapped field is present in at least one item of a real reply, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
 

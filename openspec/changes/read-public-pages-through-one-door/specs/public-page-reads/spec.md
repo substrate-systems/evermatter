@@ -74,21 +74,34 @@ A reply SHALL come in parts of a bounded size, in the order of the site, and SHA
 - **THEN** the first part shows at least five posts with their text, author, date and link
 - **AND** the view of one item returns all of its fields at no cost
 
-#### Scenario: One sentence in a long transcript
-
-- **WHEN** a call names a read and words, and the transcript fills many parts
-- **THEN** the reply holds the passages with those words, each with its time, and says how many hold all of the words
-- **AND** it costs nothing while the reply is kept
-
-#### Scenario: The words do not stand in the reply
-
-- **WHEN** no passage of the reply holds any of the words
-- **THEN** the reply names the words, advises another spelling, and does not say that the page or the speaker never said it
-
 #### Scenario: A read needs a value from an earlier reply
 
 - **WHEN** replies to a comment need a token that came with the comment under another name
 - **THEN** the reply holds a handle for it under the name of the option, and a call with the handle works while the reply is kept
+
+### Requirement: Words can be found in a reply
+
+A call that names a read and words SHALL return only the passages of that reply that hold them, those with the most of the words first. Every text that the full reply shows SHALL be searched. Each passage SHALL show the words themselves. The reply SHALL say how many of how many passages it shows and that the rest is left out, and SHALL name the free call for the whole reply. While the reply is kept, this SHALL cost nothing.
+
+#### Scenario: One sentence in a long transcript
+
+- **WHEN** the transcript fills many parts and one passage holds all of the words
+- **THEN** that passage comes first, with its time where the reply has one
+
+#### Scenario: The words stand outside the list
+
+- **WHEN** the words stand in an article and the list of the reply holds the comments under it
+- **THEN** the reply shows the sentences of the article around the words
+
+#### Scenario: The words stand late in a long text
+
+- **WHEN** the list view would cut the text of an item before the words
+- **THEN** the passage shows the stretch around the words, and marks what is left out
+
+#### Scenario: The words do not stand in the reply
+
+- **WHEN** no passage of the reply holds any of the words
+- **THEN** the reply names the words, advises another spelling, says whether the site has a further page, and does not say that nobody said it
 
 ### Requirement: Replies stay with the person
 
