@@ -46,7 +46,7 @@ A failure inside its window, an unconfirmed save of any age, a landed save insid
 
 - a shorter form steps in for a wish and never costs a rule or one of the first two leads;
 - the form without titles steps in for a wish too. The count, the way to the review and the sentence on unconfirmed saves stay in every form, and "for a find without room, titles yield" holds as before;
-- where no form holds one more wish, rule or first lead than another, the choice is today's. A small reply, where no wish fits, so behaves as before.
+- where no form holds one more wish, rule or first lead than another, the choice is today's. A small reply without room for any of these in another form so behaves as before. Where a small reply has room for a rule in one form and for the only lead in another, the rule decides now, and the count of blocks decided before.
 
 The other choice was to let titles yield only to a find. It keeps more titles and gives back fewer wishes, because the line with the title is the longest part that is left at that level.
 

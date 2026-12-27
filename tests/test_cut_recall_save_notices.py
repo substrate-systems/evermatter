@@ -24,7 +24,6 @@ from test_dismissal_guidance_places import (  # noqa: F401 - fixtures among them
     _recall,
     _refreshed,
     _saved,
-    _shipped_read_limit,
     drainer,
     managers,
     server,
@@ -336,6 +335,7 @@ def test_a_block_gives_the_step_of_its_unconfirmed_saves_once_beside_other_saves
 
     block = _recall(server, vault, who, fits._small(), max_chars=12000)["unsettled_writes"]  # noqa: SLF001
 
+    assert block["state"] == "ready", block
     assert len(block["saves"]) == 5
     open_saves = [save for save in block["saves"] if save.get("committed", False) is None]
     assert {save["ref"] for save in open_saves} == set(unsure) and all(save["title"] for save in block["saves"])

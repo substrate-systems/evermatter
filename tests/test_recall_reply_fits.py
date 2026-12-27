@@ -1115,15 +1115,17 @@ def _finds_before(fitted: Any, wishes: int = 0) -> tuple[int, ...]:
 
 
 @pytest.mark.parametrize("noticed", (True, False), ids=("with a notice", "without a notice"))
-def test_a_reply_without_room_for_a_wish_in_any_form_takes_the_form_that_it_took_before(
+def test_a_reply_that_no_form_gives_a_wish_a_rule_or_a_first_lead_more_takes_the_form_that_it_took_before(
     vault: Path, beside_saves, monkeypatch: pytest.MonkeyPatch, noticed: bool,
 ) -> None:
+    """Two long wishes fit in no small reply, so there the rows and the blocks that the turn reached decide, as before."""
     packet = _packet(stance=_wishes(2, 60))
-    notices, compared = _saves("Kiln glaze notes", "Shelf notes", noticed=noticed), 0
+    notices, half, compared = _saves("Kiln glaze notes", "Shelf notes", noticed=noticed), _half_of(packet, vault), 0
 
-    for size in range(1800, 4200, 200):
+    for size in range(1800, 3600, 150):
         forms = [beside_saves(packet, notices, size, form) for form in write_intake_recall.LEVELS]
-        if any(form.get("stance") for form in forms):
+        assert not any(form.get("stance") for form in forms), size
+        if len({_first_kept(form, half) for form in forms if "error" not in form}) > 1:
             continue
         reply = beside_saves(packet, notices, size)
         with monkeypatch.context() as patch:
@@ -1152,11 +1154,11 @@ def test_the_sentence_on_old_failures_never_costs_a_lead_or_a_wish(vault: Path, 
 def test_old_failures_keep_their_whole_notices_until_a_reply_is_cut_beside_them(
     vault: Path, beside_saves, noticed: bool,
 ) -> None:
-    packet, notices = _small(), _saves(past=3, noticed=noticed)
+    packet, notices = _small(agenda=None), _saves(past=3, noticed=noticed)
     sentence = write_intake_notice.short_line(3)
     seen = []
 
-    for size in range(9000, 1700, -100):
+    for size in range(8000, 1700, -100):
         reply, whole = beside_saves(packet, notices, size), beside_saves(packet, notices, size, write_intake_recall.WHOLE)
         if "error" in reply:
             assert "error" in whole, size
