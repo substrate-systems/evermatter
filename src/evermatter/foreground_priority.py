@@ -296,6 +296,15 @@ def check_cancelled() -> None:
     from . import request_budget
 
     request_budget.checkpoint()
+    check_stopped()
+
+
+def check_stopped() -> None:
+    """Cancel this thread's owned scope once it is told to stop.
+
+    Unlike `check_cancelled` it asks no request budget, so it fits between the units of a read that a request
+    also runs with a deadline check of its own. It never waits, so the caller may hold a lock.
+    """
     stop = getattr(_local, "stop", None)
     if stop is not None and stop.is_set():
         raise BulkCancelled()

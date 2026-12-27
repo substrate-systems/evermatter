@@ -117,6 +117,7 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
         elif block is None and (scopes := write_intake._unsettled_scopes(who)):  # noqa: SLF001
             # Another process released this packet, so its counts are read here once more.
             block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
+            block = None if block is None else write_intake.for_recall(block)
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
     return RecallNotices(block, counts, checked), _without(released, block)
 
@@ -132,7 +133,9 @@ def agree(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool | None:
     notices, blocks = ([reply.get(key) for reply in replies] for key in (write_intake_notice.NOTICE_KEY, "unsettled_writes"))
     if notices[0] == notices[1] and blocks[0] == blocks[1]:
         return True
-    unread = [block == write_intake._UNKNOWN_UNSETTLED for block in blocks]  # noqa: SLF001
+    # As a reply carries it: `render_unsettled_writes` takes the sentence for the person out of the block.
+    unknown = {key: value for key, value in write_intake._UNKNOWN_UNSETTLED.items() if key != write_intake._SPOKEN}  # noqa: SLF001
+    unread = [block == unknown for block in blocks]
     if any(map(write_intake_notice.in_full, notices)):
         alike = write_intake_notice.agree(*notices), blocks[0] == blocks[1] or (None if any(unread) else False)
         return False if False in alike else None
@@ -382,7 +385,8 @@ def _worded(block: dict[str, Any], level: int, *, named: frozenset[str], alone: 
     return {
         **{key: value for key, value in block.items() if key != "summary"},
         **({"summary": summary.strip()} if summary else {}),
-        write_intake._SPOKEN: (say if level < NO_NAMES else counted)(for_person=True),  # noqa: SLF001
+        write_intake._SPOKEN: write_intake.recall_spoken(  # noqa: SLF001
+            facts.wording if level < NO_NAMES else {**facts.wording, "names": (), "later_names": ()}),
         **({"redeem_call": write_intake_kept.redeem_call(ANY_REF)} if once else {}),
         "saves": saves,
         "truncated": block["truncated"] or len(saves) < len(block["saves"]),

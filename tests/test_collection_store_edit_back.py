@@ -1357,7 +1357,7 @@ def test_a_view_edit_committed_beside_a_queued_request_re_renders_under_continuo
         demanding.clear()
 
 
-@pytest.mark.parametrize("minimum", [0.0, None], ids=["window-ends-for-the-request", "window-runs-its-minimum"])
+@pytest.mark.parametrize("minimum", [0.0, 3600.0], ids=["window-ends-for-the-request", "window-runs-its-minimum"])
 def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, monkeypatch, minimum):
     """Defect: the tick's publication window kept the store thread for its whole run of rows while
     a request queued, so the request waited out the window. The window ends between rows now, the
@@ -1367,34 +1367,32 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
     from evermatter.collection_store import runtime
     from evermatter.collection_store.writer import CollectionWriter
 
-    if minimum is not None:
-        monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", minimum)
+    # The shipped minimum is a wall-clock bound, which a store thread that gets no processor time can spend before
+    # its first row. So the window is either past its minimum at once or never.
+    assert runtime.VIEWS_WINDOW_MIN_SECONDS > 0
+    monkeypatch.setattr(runtime, "VIEWS_WINDOW_MIN_SECONDS", minimum)
 
     root = served.root
     server = runtime._server(root)
-    release, ticked = threading.Event(), threading.Event()
+    release, queued, windowed = threading.Event(), threading.Event(), threading.Event()
     tick = runtime.StoreServer._views_tick
 
-    def one_tick_per_release(current):
-        if not release.is_set():
+    def ticks_until_the_window(current):
+        """No tick before the release, then ticks up to the one that reached its publication window."""
+        if not release.is_set() or windowed.is_set():
             return 0.05
-        release.clear()
         try:
             return tick(current)
         finally:
-            ticked.set()
+            if queued.is_set():
+                windowed.set()
 
-    def run_one_tick():
-        ticked.clear()
-        release.set()
-        assert ticked.wait(10), "the views tick did not run"
-
-    monkeypatch.setattr(runtime.StoreServer, "_views_tick", one_tick_per_release)
+    monkeypatch.setattr(runtime.StoreServer, "_views_tick", ticks_until_the_window)
     receipt = owner(root, "record_memory", action="append", collection=CID,
                     item={"title": "Stopped", "count": 1}, why="capture", response_detail="full")
     relative = receipt["diagnostics"]["operational"]["affected_paths"][0]
     until(lambda: store_rows(root, "SELECT state FROM projection_state WHERE path=?", (relative,)) != [])
-    queued, results = threading.Event(), []
+    results = []
     reconcile = CollectionWriter.reconcile_views
 
     def queue_a_request_mid_window(writer, **kwargs):
@@ -1411,10 +1409,14 @@ def test_a_views_tick_stops_a_window_between_rows_for_a_queued_request(served, m
         return result
 
     monkeypatch.setattr(CollectionWriter, "reconcile_views", queue_a_request_mid_window)
-    run_one_tick()
+    # A starved tick publishes its row without a stop. A store thread that gets no processor time for the
+    # starvation bound would turn the tick under test into one, so nothing starves here.
+    monkeypatch.setattr(runtime, "MAINTENANCE_DEFER_SECONDS", 3600.0)
+    monkeypatch.setattr(runtime, "VIEWS_POLL_DEFER_SECONDS", 3600.0)
+    release.set()
 
-    assert queued.is_set(), "the tick never reached its publication window"
-    if minimum is None:
+    assert windowed.wait(60), "no tick reached its publication window"
+    if minimum:
         assert "projection_pending" not in results[0]["warnings"], "the window stopped before its first row"
         assert results[0]["examined"] >= 1
         return

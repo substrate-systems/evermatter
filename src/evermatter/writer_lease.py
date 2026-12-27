@@ -40,7 +40,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from functools import cached_property, partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any, NamedTuple, get_args
 
 from filelock import ReadWriteLock, Timeout
 
@@ -54,6 +54,7 @@ from . import (
     read_door,
     read_gate,
     request_budget,
+    request_side,
     save_answer,
     sidecar_store,
     write_advice,
@@ -4726,6 +4727,7 @@ class IdempotencyStore:
                 return _derived_acknowledgement_pending(result, acknowledgement_error)
 
         replace_unknown = False
+        unknown_attempt: str | None = None
         while True:
             with call_spans.span("mutation.idempotency_claim"):
                 disposition, stored = self._claim_or_inspect(
@@ -4738,24 +4740,13 @@ class IdempotencyStore:
                     existing_only=existing_only,
                     claim_input=claim_input,
                     replace_unknown=replace_unknown,
+                    unknown_attempt=unknown_attempt,
                 )
             if disposition == "owner":
                 break
-            if (disposition == "outcome_unknown" and unknown_hold is not None and not replace_unknown
-                    and not isinstance(stored, _HeadReportOwed)):
-                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
-                held = unknown_hold()
-                if isinstance(held, BaseException):
-                    raise held
-                if held is not None:
-                    return held
-                # One replacement: a terminal that a replacement meets again answers as unknown below.
-                from . import write_intake
-
-                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
-                replace_unknown = True
-                continue
+            may_replace = not replace_unknown
             if disposition == "pending":
+                swept = stored
                 waited = self._wait_for_terminal(
                     key,
                     digest,
@@ -4770,6 +4761,23 @@ class IdempotencyStore:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
+                # Only the attempt that a sweep was ending may be replaced, for the intake may hold the call for it.
+                # Any other send that ended unknown may have saved during the wait, so its waiter answers unknown.
+                may_replace = may_replace and swept is not None and stored == swept
+            if (disposition == "outcome_unknown" and unknown_hold is not None and may_replace
+                    and not isinstance(stored, _HeadReportOwed)):
+                # Read for a hold outside the claim's transaction: the intake is never read under this write lock.
+                held = unknown_hold()
+                if isinstance(held, BaseException):
+                    raise held
+                if held is not None:
+                    return held
+                # One replacement: a terminal that a replacement meets again answers as unknown below.
+                from . import write_intake
+
+                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
+                replace_unknown, unknown_attempt = True, stored
+                continue
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -5073,6 +5081,7 @@ class IdempotencyStore:
         existing_only: Callable[[], bool] | None = None,
         claim_input: tuple[str, str | None] | None = None,
         replace_unknown: bool = False,
+        unknown_attempt: str | None = None,
     ) -> tuple[str, Any]:
         from .write_intake import prepare_refusal_retry, replay_can_reclaim
 
@@ -5121,6 +5130,8 @@ class IdempotencyStore:
                         if (disposition[0] != "outcome_unknown" or isinstance(disposition[1], _HeadReportOwed)
                                 or not (reconcile_abandoned or replace_unknown)):
                             return disposition
+                        if replace_unknown and row[5] != unknown_attempt:
+                            return disposition  # another send took the key since the intake was read, and may have saved
                         if row[4] and _probe_owner_liveness(self.state_dir, row[4]):
                             return disposition
                         if replace_unknown:
@@ -5339,21 +5350,52 @@ class IdempotencyStore:
         )
         return self._exact_evidence(commit_evidence, row[0], attempt)
 
-    def settle_dead_claim(self, key: str, commit_evidence: Any) -> None:
-        """Apply the retry path's transition to a dead owner's `executing` claim.
+    @contextmanager
+    def dead_claim(self, key: str, row: tuple[Any, ...]) -> Iterator[_ExecutionAttempt | None]:
+        """Hold the dead `executing` claim `row` of `key` for the body, or give None when it is no longer that claim.
+
+        A sweep reads how the save ended outside the claim's transaction, and files it. A retry that took the claim
+        between the two would save what the sweep files as never saved, so the claim has an owner until
+        `settle_dead_claim`, and a retry waits for it. A body that ends without that leaves the claim dead, for the
+        next pass. The attempt's own columns stay, so its commit evidence stays valid.
+        """
+        holder = _new_attempt()
+        holder.handle = _acquire_own_owner_lock(self.state_dir, holder.attempt_id)
+        try:
+            held = False
+            if holder.handle is not None:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if self._claim_row(conn, key) == row and row[1] == "executing" and self._owner_dead(row, self.clock()):
+                        conn.execute("UPDATE mutations SET owner = ? WHERE key = ?", (holder.attempt_id, key))
+                        held = True
+            yield holder if held else None
+        finally:
+            self._release_attempt(key, holder)
+            self._notify_waiters()
+
+    @staticmethod
+    def _claim_row(conn: sqlite3.Connection, key: str) -> tuple[Any, ...] | None:
+        return conn.execute(
+            "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, commit_secret "
+            "FROM mutations WHERE key = ?", (key,),
+        ).fetchone()
+
+    def settle_dead_claim(self, key: str, holder: _ExecutionAttempt, commit_evidence: Any) -> bool:
+        """Apply the retry path's transition to the `executing` claim that `dead_claim` holds; False for any other.
 
         Its terminal update clears the claim's input.
         """
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None and row[1] == "executing":
-                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            row = self._claim_row(conn, key)
+            if row is None or row[1] != "executing" or row[4] != holder.attempt_id:
+                return False
+            # Released under the write lock: the claim reads as dead here, and no retry can take it before the end.
+            self._release_attempt(key, holder)
+            self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            return True
 
     def _abandon_if_dead(
         self,
@@ -5639,7 +5681,7 @@ class IdempotencyStore:
                     raise self._reconciliation_error("cached completed mutation state") from None
                 return "committed_failure", failure
             if completed == _OUTCOME_UNKNOWN_TERMINAL:
-                return "outcome_unknown", None
+                return "outcome_unknown", row[5]
             return "completed", completed
         if state == "committed_failure":
             try:
@@ -5666,7 +5708,7 @@ class IdempotencyStore:
         if state == "graph_pending":
             # A migration race must never turn an unvalidated legacy row into
             # permission to deserialize and resume derived work.
-            return "outcome_unknown", None
+            return "outcome_unknown", row[5]
         if state == "canonically_committed":
             if row[2] is not None:
                 try:
@@ -5683,10 +5725,12 @@ class IdempotencyStore:
                 None, self._read_exact_evidence(commit_evidence, row[0], attempt)
             )
         if state in {"pending", "reserved", "executing"}:
-            return "pending", None
+            # A sweep that ends a dead claim owns it under its own id; the attempt's id stays.
+            return "pending", row[5] if row[4] is not None and row[4] != row[5] else None
         if state in {"abandoned", "outcome_unknown"}:
             # An older release reads the state alone; this one also reads a `_HeadUnreported` commit's record.
-            return "outcome_unknown", _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
+            owed = _HeadReportOwed.from_json(row[2]) if state == "outcome_unknown" else None
+            return "outcome_unknown", owed or row[5]
         raise self._reconciliation_error("cached mutation state")
 
     @staticmethod
@@ -6148,12 +6192,12 @@ class IdempotencyStore:
         self._notify_waiters()
         return True
 
-    def _delete_pending(self, key: str, digest: str) -> None:
+    def _delete_executing(self, key: str, digest: str, attempt: _ExecutionAttempt) -> None:
         with self._connect() as conn:
             conn.execute(
-                "DELETE FROM mutations WHERE key = ? AND digest = ? "
+                "DELETE FROM mutations WHERE key = ? AND digest = ? AND attempt_id = ? "
                 "AND state IN ('pending', 'reserved', 'executing')",
-                (key, digest),
+                (key, digest, attempt.attempt_id),
             )
         self._notify_waiters()
 
@@ -6164,7 +6208,7 @@ class IdempotencyStore:
         With the key left free, the next look would deny a save that the unknown attempt may have written.
         """
         if attempt.replaced is None or (receipted is not None and receipted()):
-            self._delete_pending(key, digest)
+            self._delete_executing(key, digest, attempt)
             return
         with self._connect() as conn:
             conn.execute(
@@ -6510,6 +6554,28 @@ def _claim_name(digest: str, key: str | None) -> str | None:
     return None if key is None else f"{digest}:{key}"
 
 
+def _intake_key(digest: str, key: str) -> str:
+    return hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest()
+
+
+def intake_key_of(claim: str) -> str:
+    """The identity under which the intake queues the call that takes this claim (`_claim_name`)."""
+    digest, _, key = claim.partition(":")
+    return _intake_key(digest, key)
+
+
+def takes_claim(claim: str, command: Any, arguments: Mapping[str, Any]) -> bool:
+    """Whether a queued call, stored as it came, has the payload of this claim (`_claim_name`)."""
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        try:
+            arguments = normalize_edit_surface_arguments(dict(arguments))
+        except ValueError:
+            return False  # an edit that the dispatcher refuses by name takes no claim
+    return _command_digest(command, _replay_route(command, dict(arguments)).kwargs) == claim.partition(":")[0]
+
+
 def replay_origin(
     command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
 ) -> ReplayOrigin | None:
@@ -6538,7 +6604,7 @@ def replay_origin(
     )
     if key is None or expires_after is None:
         return None
-    return ReplayOrigin(hashlib.sha256(f"{key}\0{digest}".encode()).hexdigest(), key, digest, float(expires_after))
+    return ReplayOrigin(_intake_key(digest, key), key, digest, float(expires_after))
 
 
 def _resend_claim(
@@ -9294,10 +9360,20 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
-                if prepare is not None:
+                if prepare is None:
+                    with admitted_operation():
+                        yield
+                    return
+                with request_side.binding() as bound:
                     # Replay uses the original request identity and skips binding a changed handle.
                     # A fresh execution resolves handles before either writer guard takes the boundary.
                     kwargs = prepare(*injected, **kwargs)
+                    bound()
+                    with admitted_operation():
+                        yield
+
+            @contextmanager
+            def admitted_operation() -> Iterator[None]:
                 # Wide guards outlive invoke_leaf; retain the session until
                 # their outer hold has handed off its committed receipts.
                 token = _ACTIVE_FAST_ACK_SESSION.set(fast_ack_session)
@@ -9464,6 +9540,12 @@ class LeaseManager:
                         )
                     except Exception:  # noqa: BLE001 - correlation recovery is advisory
                         pass
+        except request_side.HandedBack as owed:
+            # No outcome: the request thread runs one read, then attempts this write again.
+            owed.details.update(request_id=request_id, receipt_id=receipt)
+            if effective_public_idempotency_key is not None:
+                owed.details["idempotency_key"] = effective_public_idempotency_key
+            raise
         except BaseException as error:
             if isinstance(error, OpError):
                 if error.code == "MUTATION_BUSY":
@@ -10065,6 +10147,8 @@ class LeaseManager:
         received = False
         current: _StoreAttempt | None = None
         refusal_journal: list[Callable[[], None]] = []
+        # What the request thread read for this write, for every attempt of it.
+        read_results: dict[Any, Any] = {}
 
         def extend(completion_deadline: float) -> float | None:
             # The store has not taken the write, so it never ran: it keeps its place while its wait allows.
@@ -10108,13 +10192,18 @@ class LeaseManager:
             call = (server.call_record_request if needs_acquisition_request(command.name, kwargs)
                     else partial(server.call, read_only=False, client_write=True,
                                  collection=kwargs.get("collection")))
-            return call(
+            return request_side.serve(server.root, lambda: call(
                 run,
                 wake_maintenance=True,
                 extend=extension,
                 # The queue refuses a write it never took, or still holds, before `invoke` can
                 # journal it.
                 on_refusal=partial(_record_store_queue_refusal, command, call_kwargs, server.root),
+            ),
+                on_refusal=partial(_record_read_refusal, command, call_kwargs, server.root),
+                results=read_results,
+                # The read can take seconds, and the writes in line do not need it.
+                before_read=wait.release_turn,
             )
 
         if keep_store and not _writes_absorb_contention():
@@ -11165,6 +11254,40 @@ def read_commit_generation(vault_or_cell: os.PathLike[str] | str) -> int | None:
         return None
 
 
+#: How often this process advanced each commit-generation file. The lock pairs a count with its file.
+_GENERATION_ADVANCES: dict[Path, int] = {}
+_GENERATION_ADVANCES_LOCK = threading.Lock()
+
+
+class CommitMark(NamedTuple):
+    """The commit generation of a vault, and how much of it this process counted, at one moment."""
+
+    path: Path
+    generation: int
+    own: int
+
+
+def commit_mark(vault_or_cell: os.PathLike[str] | str) -> CommitMark | None:
+    """The mark that `only_this_process_committed_since` compares; None where the generation cannot be read."""
+    with _GENERATION_ADVANCES_LOCK:
+        generation = read_commit_generation(vault_or_cell)
+        if generation is None:
+            return None
+        path = _commit_generation_path(active_manager().config.state_dir, vault_or_cell)
+        return CommitMark(path, generation, _GENERATION_ADVANCES.get(path, 0))
+
+
+def only_this_process_committed_since(vault_or_cell: os.PathLike[str] | str, mark: CommitMark | None) -> bool:
+    """Whether no other process ended a governed write of this vault since `mark`.
+
+    Every process advances the same file under the vault boundary. False where either reading failed. A caller that
+    holds the boundary has the answer for its whole hold.
+    """
+    now = commit_mark(vault_or_cell)
+    return (mark is not None and now is not None and now.path == mark.path
+            and now.generation - mark.generation == now.own - mark.own)
+
+
 def _bump_commit_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str, *, operation: str | None = None
 ) -> None:
@@ -11176,21 +11299,23 @@ def _bump_commit_generation(
     try:
         path = _commit_generation_path(state_dir, vault_or_cell)
         path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            current = int(path.read_text(encoding="utf-8").strip() or "0")
-        except Exception:  # noqa: BLE001 - a fresh/corrupt counter restarts
-            current = 0
-        # Replaced atomically but not synced. A power loss may leave the counter older or empty
-        # (read as 0); that is safe because every validity stamp lives within one invocation, and
-        # the boundary serializes this bump with every in-boundary comparison.
-        try:
-            durable_write.replace_text(path, str(current + 1), sync=False)
-        except OSError:
-            # A reader that holds the file past the rename's retry window
-            # (Windows) must not stop the bump: a counter that stays put would
-            # admit a stale stamp. Write in place instead; a torn read of it
-            # differs from the stamp's generation, which disables reuse.
-            path.write_text(str(current + 1), encoding="utf-8")
+        with _GENERATION_ADVANCES_LOCK:
+            try:
+                current = int(path.read_text(encoding="utf-8").strip() or "0")
+            except Exception:  # noqa: BLE001 - a fresh/corrupt counter restarts
+                current = 0
+            # Replaced atomically but not synced. A power loss may leave the counter older or empty
+            # (read as 0); that is safe because every validity stamp lives within one invocation, and
+            # the boundary serializes this bump with every in-boundary comparison.
+            try:
+                durable_write.replace_text(path, str(current + 1), sync=False)
+            except OSError:
+                # A reader that holds the file past the rename's retry window
+                # (Windows) must not stop the bump: a counter that stays put would
+                # admit a stale stamp. Write in place instead; a torn read of it
+                # differs from the stamp's generation, which disables reuse.
+                path.write_text(str(current + 1), encoding="utf-8")
+            _GENERATION_ADVANCES[path] = _GENERATION_ADVANCES.get(path, 0) + 1
     except Exception:  # noqa: BLE001 - the counter must never break a commit
         pass
 
@@ -11458,6 +11583,18 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
+        look_up = _command_field(command, "look_up_first")
+        if look_up is None or not injected or not _is_receipt_vault_root(Path(injected[0])):
+            return _serve_found(command, injected, kwargs, proof)
+        # Listed as in flight from here: a row that names the collection this save creates must not find it unknown.
+        with request_side.before_sending(), _in_flight_listing(command, injected, kwargs):
+            # Before the budget, the queue and the store: the read grows with the vault.
+            _look_up_first(look_up, command, injected, kwargs, _leaf_arguments(kwargs))
+            return _serve_found(command, injected, kwargs, proof)
+
+    def _serve_found(
+        command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], proof: _ResendCommit
+    ) -> Any:
         from . import save_answer, supersession_candidates
 
         admission = _answer_admission(command, injected, kwargs)
@@ -11847,6 +11984,92 @@ def _record_store_queue_refusal(command, kwargs, root, error, waited_seconds):
     )
 
 
+def _look_up_first(look_up, command, injected, kwargs, arguments) -> None:
+    """Run the read that this write declares (`Command.look_up_first`) on the thread that sends it.
+
+    A refusal ends the write here, before it is timed, queued or sent, unless an earlier attempt of
+    the same write may have committed or been queued: the write then has a stored outcome or a
+    receipt to answer with, and its leaf gets the refusal only where it has none.
+    """
+    from . import write_intake
+    from .collection_store import runtime as store_runtime
+    from .commands import refusal_before_waiting
+    from .foreground_activity import foreground_scope
+    from .reserved_paths import reserved_preflight
+    from .vault_store import read
+
+    root = Path(injected[0])
+    if store_runtime.on_store_thread(root) or mutation_lock.current_thread_holds_boundary():
+        return
+    owed = look_up(root, arguments)
+    # The dispatcher answers what the arguments alone refuse.
+    if owed is None or reserved_preflight(command, arguments) or refusal_before_waiting(
+        command, root, arguments
+    ):
+        return
+    owed = request_side.LookUp(*owed)
+    key = owed.key
+    # A replay or a redeem of the intake keeps its claim under an identity of its own, which
+    # `replay_origin` refuses to a public caller.
+    again = (write_intake._REPLAY.get() is not None  # noqa: SLF001
+             or write_intake._REDEEM.get() is not None)  # noqa: SLF001
+    if not again and (origin := replay_origin(command, injected, kwargs)) is not None:
+        store = get_manager().idempotency
+        if store.completed_claim(origin) is not None:
+            return
+        # A queued save ran under the identity of its row, so only the intake knows its receipt.
+        drainer = write_intake.drainer_for(root)
+        again = store.earlier_attempt_committed(origin.key, origin.digest) is not False or (
+            drainer is not None and (
+                drainer.retained_origin(origin.intake_key) is not None
+                or drainer.retry_index_may_miss(time.time())
+            )
+        )
+    started = time.monotonic()
+    try:
+        # The snapshot that a list of the review queues reads.
+        with foreground_scope(root), read.request_snapshot(
+            root, catch_up=True, holder="review_decision"
+        ) if owed.snapshot else nullcontext():
+            request_side.keep_sent(key, owed.work())
+    except Exception as error:
+        if again:
+            request_side.keep_sent(key, _queued_again(error))
+            return
+        request_id = kwargs.get("mutation_request_id") or str(uuid.uuid4())
+        if isinstance(error, OpError):
+            error.details.setdefault("request_id", request_id)
+        _record_read_refusal(command, {**kwargs, "mutation_request_id": request_id}, root, error,
+                             time.monotonic() - started)
+        raise
+
+
+def _queued_again(error: Exception) -> Exception:
+    """`error`, or for a queued save that a retry can apply, a refusal that keeps it queued."""
+    from . import write_intake
+
+    details = error.details if isinstance(error, OpError) else {}
+    if write_intake._REPLAY.get() is None or not (  # noqa: SLF001
+        details.get("status") == "retryable" or details.get("retry_after_ms")
+    ):
+        return error
+    warming = OpError(
+        "MUTATION_WARMING", "The list of review items that this save needs is still being built.",
+        "Nothing to do: the queued save is tried again.",
+        details={"committed": False, "status": "retryable"},
+    )
+    warming.__cause__ = error
+    return warming
+
+
+def _record_read_refusal(command, kwargs, root, error, waited_seconds):
+    """Filter and journal the refusal of a read that a write handed back. No `invoke` sees it."""
+    from .governance.egress import postfilter_error
+
+    postfilter_error(command.name, error, root, request_kwargs=kwargs)
+    _record_store_queue_refusal(command, kwargs, root, error, waited_seconds)
+
+
 @dataclass(frozen=True)
 class _WorkerWriteRoute:
     server: StoreServer
@@ -12166,20 +12389,23 @@ def _collection_store_thread(func):
                         from .collection_store import connection as store_connection
 
                         store_connection.note_read_exit(queued_because)
+                    if not read_only:
+                        return request_side.serve(server.root, lambda: server.call(
+                            lambda: func(command, *injected, **kwargs),
+                            wake_maintenance=not import_status, client_write=not import_status,
+                            collection=kwargs.get("collection"),
+                            # The queue refuses before `invoke` runs, so a refused write records itself here.
+                            on_refusal=partial(_record_store_queue_refusal, command, kwargs, server.root),
+                        ), on_refusal=partial(_record_read_refusal, command, kwargs, server.root))
                     return server.call(
                         lambda: func(command, *injected, **kwargs),
                         # A read hands the proof that routed it to the store thread, which skips its own.
-                        initial=routing.proof if read_only else None,
+                        initial=routing.proof,
                         # A read cannot start a job, revise a declaration or leave views pending; waking
                         # every tick after it kept the store thread busy beside the next request.
-                        wake_maintenance=not (read_only or import_status),
-                        read_only=read_only,
-                        client_write=not (read_only or import_status),
+                        wake_maintenance=False,
+                        read_only=True,
                         collection=kwargs.get("collection"),
-                        # The queue refuses before `invoke` runs, so a refused write records itself here.
-                        on_refusal=None if read_only else partial(
-                            _record_store_queue_refusal, command, kwargs, server.root
-                        ),
                     )
         return func(command, *injected, **kwargs)
 
@@ -12626,8 +12852,13 @@ def invoke_command(
 
                 def run(_command, *_injected, **_kwargs):
                     leaf_started.append(True)
-                    with foreground_priority.request_foreground():
-                        return _invoke_leaf()
+                    try:
+                        with foreground_priority.request_foreground():
+                            return _invoke_leaf()
+                    except request_side.HandedBack:
+                        # The attempt ended before its leaf.
+                        leaf_started.clear()
+                        raise
 
                 return get_manager()._attempt_store_write(
                     run,
@@ -12729,6 +12960,9 @@ def invoke_command(
                         if converted is error:
                             raise
                         raise converted from error
+            except request_side.HandedBack:
+                # It carries no payload and never leaves this process's own dispatch.
+                raise
             except BaseException as error:
                 try:
                     with call_spans.span("command.terminal_filter"):

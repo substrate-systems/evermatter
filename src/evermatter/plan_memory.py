@@ -335,9 +335,10 @@ def _with_window_fields(
     takes it through its own writer. It carries no check of its own, at every capture setting: it runs only for a
     write whose item the plan would take once the fields are declared. The item is judged first, under the revised
     manifest parsed in memory (`planning.require_valid_item`), so a bad date, another undeclared field or any other
-    value the write refuses adds nothing. The fields commit before the row, as `new_fields` does for Records, so a
-    row refused later (a stale guard, or another item it names) leaves the optional pair declared, and the write ends
-    as that refusal: the fields are a preparatory step (`writer_lease.mutation_step`). A manifest that cannot be
+    value the write refuses adds nothing. The fields commit before the row, as `new_fields`
+    does for a Records file, so a row refused later (a stale guard, or another item it names) leaves
+    the optional pair declared, and the write ends as that refusal: the fields are a preparatory
+    step (`writer_lease.mutation_step`). A manifest that cannot be
     edited in place refuses the write, naming both fields.
     """
     supplied = values.get("item") if action == "add" else values.get("changes") if action == "update" else None

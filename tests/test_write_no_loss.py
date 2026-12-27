@@ -643,9 +643,9 @@ def test_a_kept_edit_whose_row_the_keep_could_not_read_offers_only_a_route_that_
     assert write_intake.read(vault, ref=ref)["queued_write"]["redeem"] == offered
     record = _command("record_memory")
     if stale:
-        # Another save changes the row after the keep, so the id that the kept edit or its fill names is stale.
+        # Another save sets the same fields after the keep, so the id that the kept edit or its fill names is stale.
         _send(record, vault, {"action": "update", "collection": collection, **guards,
-                              "changes": {"word_count": 99}, "why": "count the words again"})
+                              "changes": {"status": "draft", "word_count": 99}, "why": "count the words again"})
     call = offered["arguments"]["arguments"]
     overrides = {field: row_id if value == kept.ROW_ID_SLOT else value
                  for field, value in call.get("overrides", {}).items()}
@@ -787,6 +787,23 @@ def test_a_kept_save_is_named_on_the_owners_replies_once_its_grace_ends(vault: P
     }
     assert "set `record` to the row's current id" in save["fill"]
     assert after_grace["user_summary"].startswith("Recalled. Not saved earlier: ")
+    assert "If you sent it, tell the person. Otherwise leave it out of an answer about something else." in block["summary"]
+
+
+def test_a_recall_puts_no_refused_save_in_the_sentence_that_the_agent_repeats(vault: Path) -> None:
+    """Defect: every conversation of a registration recalls, and each one told the person "Not saved earlier" about a
+    save that another conversation had sent."""
+    _wire, ref = _key_alone_edit(vault)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = told_at - ?", (kept.GRACE_SECONDS + 1,))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        reply = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."}, recall=True)
+
+    assert reply["user_summary"] == "Recalled."
+    block = reply["unsettled_writes"]
+    assert [save["ref"] for save in block["saves"]] == [ref] and block["kept"] == 1
+    assert "Otherwise leave it out of an answer about something else." in block["summary"]
 
 
 def test_an_edit_kept_with_its_row_as_key_alone_json_text_leaves_the_row_id_to_fill(
