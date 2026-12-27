@@ -281,7 +281,7 @@ CLOUD_ONLY_CEILINGS: dict[str, int] = {
 
 
 #: A server without a key for the outside service does not list this one, so it is in no total above.
-KEYED_CEILINGS: dict[str, int] = {"read_public_page": 1400}
+KEYED_CEILINGS: dict[str, int] = {"read_public_page": 1150}
 
 
 def _cloud_total_budget() -> int:

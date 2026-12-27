@@ -122,6 +122,21 @@ def test_the_words_of_the_page_stand_between_marks_as_material():
     assert "Comment number" not in rest.split(f"[end {mark}]")[1]
 
 
+def test_a_text_that_shows_a_date_says_once_that_it_can_be_approximate_and_invents_none():
+    read = a_read(items=["videos"], fields=["title", "publishedTimeText", "publishDate"])
+    dated = {"title": "Lamps", "publishedTimeText": "3 weeks ago", "publishedTime": "2026-01-02T03:04:05.678Z"}
+    said = "dates are as the site gave them and can be approximate"
+
+    whole = parts(read, {"videos": [dated, {"title": "Chairs", "publishedTimeText": None, "publishedTime": None}]})[0]
+    alone = parts(read, {"videos": [dated]}, item=1)[0]
+
+    assert [whole.count(said), alone.count(said)] == [1, 1]
+    assert "1. Lamps | publishedTimeText: 3 weeks ago\n2. Chairs\n" in whole
+    assert "publishedTimeText: 3 weeks ago" in alone
+    assert "2026-01-02T03:04:05" not in whole + alone
+    assert said not in parts(read, {"videos": [{"title": "Chairs"}]})[0]
+
+
 def test_replies_stand_indented_under_their_comment():
     lines = body(parts(COMMENTS, REPLY)).splitlines()
     at = {number: next(line for line in lines if f"Comment number {number}." in line) for number in (1, 11, 12, 13)}

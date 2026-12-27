@@ -3,13 +3,15 @@
 # the layout or this comment. A read or an option is open only when this file says so.
 #
 # `sites`: the hosts that a site's links use. A link to one of them, or to a subdomain, belongs to the site.
-# `leave_out`: fields of the supplier's own envelope, at any depth, which are no part of a page.
+# `leave_out`: fields, at any depth, which are no part of a page: those of the supplier's own envelope, and a time that it
+#              computes from words of the site such as "3 weeks ago". The words are shown.
 # `supplier`: its names and hosts. Nothing that a person can see holds one, so every text below is free of them.
 # `refusal`: the fields of a reply without a page: whether it `worked`, its `status` and its `texts`, which are never passed on.
 #            `no_page`: what those texts say, in lower case, when the page is private, removed or missing.
 # `request`: how the supplier is asked: its address, the header of the key, the field of a reply that states its charge, and
 #            the free read of the balance with the field of its reply.
 # `media`: fields, at any depth, whose links lead to a picture, a sound or a player and to no page.
+# `dates`: the names of fields that show a date. A text that shows one says that it can be approximate.
 # An entry's key is the supplier's name for the read. Its attributes:
 #   state, reason  `open` or `closed`, and for a closed read why, in words that follow "This read is closed: ".
 #   price          the most credits that one read costs without its closed options.
@@ -29,7 +31,7 @@
 #   total          where the reply says how many items there are in all.
 schema_version: 1
 registry: public-page-reads
-leave_out: [success, credits_remaining, credits_charged, creditCount, credit_count, credits_used, cached, cached_at, api_key, apiKey]
+leave_out: [success, credits_remaining, credits_charged, creditCount, credit_count, credits_used, cached, cached_at, api_key, apiKey, publishedTime]
 supplier: [scrapecreators, scrape creators]
 refusal:
   worked: success
@@ -38,6 +40,7 @@ refusal:
   no_page: [is private, is restricted, not publicly available, profile is unavailable, video is unavailable, post not found, posts not found, video not found, account doesn't exist]
 request: {origin: 'https://api.scrapecreators.com', key_header: x-api-key, charge_field: credits_charged, balance_read: /v1/account/credit-balance, balance_field: creditCount}
 media: [avatar, avatarUrl, avatar_url, banner, caption_url, captions_url, contentUrl, coverImage, cover_image_url, cover_img, image, imageUrl, image_url, images, img_urls, logo, mediaUrl, organicVideo, profilePictureUrl, profile_banner_url, profile_pic_url, responsive, squareCoverImg, squareHeroImageUrl, thumb, thumbnail, thumbnailSources, thumbnailUrl, url_list, video_hd_handle, video_hd_url, waveform_url]
+dates: [createTime, create_time, create_time_utc, createdAt, created_at, created_at_iso, created_utc, creation_time, datePublished, date_posted, end_date, first_shown_date, isoString, last_shown_date, publishDate, publishDateText, publishTime, publishedAt, publishedTimeAgo, publishedTimeText, published_at, review_time, start_date]
 sites:
   tiktok:
     label: TikTok
@@ -1006,7 +1009,7 @@ entries:
         includeExtras: {text: 'This will get you the like + comment count and the description. To get the full details of the video, use the /v1/youtube/video read.'}
         continuationToken: {text: Continuation token to get more videos. Get 'continuationToken' from previous response.}
       items: [videos]
-      fields: [title, description, publishedTimeText, viewCountInt, lengthText, url]
+      fields: [title, description, publishedTimeText, publishDate, viewCountInt, lengthText, url]
       gives:
         url:
           option: url

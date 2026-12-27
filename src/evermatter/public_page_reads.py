@@ -130,6 +130,12 @@ def media() -> frozenset[str]:
     return frozenset(_document()["media"])
 
 
+@cache
+def dates() -> tuple[str, ...]:
+    """Names of reply fields that show a date."""
+    return tuple(_document()["dates"])
+
+
 def site_of(link: str) -> Site | None:
     """The site that a link belongs to, by the hosts of this file, then by those that `link-providers` keeps together."""
     host = (urlsplit(link if "://" in link else f"https://{link}").hostname or "").lower()
