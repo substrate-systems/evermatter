@@ -22,6 +22,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from markdown_it import MarkdownIt
+
 from . import (
     call_spans,
     homes,
@@ -701,46 +703,59 @@ def _prepend_recent_activity(
     text: str, *, date_iso: str, summary: str
 ) -> tuple[str, str | None]:
     """Insert `- <date> — <summary>` at the top of Recent activity. Trim to cap-50."""
-    header_idx = text.find(INDEX_RECENT_HEADER)
-    if header_idx == -1:
+    starts, ends = markdown_regions.line_bounds(text)
+    tokens = iter(MarkdownIt("commonmark").parse(text))
+    for token in tokens:
+        if token.type == "heading_open" and token.level == 0 and token.map is not None:
+            line = token.map[0]
+            if text[starts[line]:ends[line]].rstrip() == INDEX_RECENT_HEADER:
+                break
+    else:
         return text, None
-    # Find the comment block + blank line that precedes the list, then the list itself.
-    section_end = text.find("\n## ", header_idx + len(INDEX_RECENT_HEADER))
-    if section_end == -1:
-        section_end = len(text)
-    section = text[header_idx:section_end]
-    lines = section.splitlines()
-    # Locate where bullets start (first line beginning with "- ").
-    bullet_start = None
-    for i, line in enumerate(lines):
-        if line.startswith("- "):
-            bullet_start = i
-            break
-    if bullet_start is None:
-        # No bullets yet — append after the section.
-        new_section = section.rstrip("\n") + f"\n\n- {date_iso} — {summary}\n"
-        return text[:header_idx] + new_section + text[section_end:], None
 
-    bullets = [ln for ln in lines[bullet_start:] if ln.startswith("- ")]
-    preamble = lines[:bullet_start]
+    bullet_lines = []
+    section_end = len(text)
+    for token in tokens:
+        if token.map is None:
+            continue
+        line = token.map[0]
+        if token.type == "heading_open" and token.level == 0:
+            section_end = starts[line]
+            break
+        if token.type == "list_item_open" and token.level == 1 and text.startswith("- ", starts[line]):
+            bullet_lines.append(line)
 
     new_bullet = f"- {date_iso} — {summary}"
-    if new_bullet in bullets:
-        return text, None
-    bullets.insert(0, new_bullet)
+    newline = document_newline(text)
+    if not bullet_lines:
+        before, after = text[:section_end], text[section_end:]
+        padding = "" if before.endswith(newline) else newline
+        if not before.endswith(newline * 2):
+            padding += newline
+        return before + padding + new_bullet + newline + (newline if after else "") + after, None
 
+    if any(text[starts[line]:ends[line]] == new_bullet for line in bullet_lines):
+        return text, None
+
+    dropped = bullet_lines[RECENT_ACTIVITY_CAP - 1:]
     trim_note: str | None = None
-    bullets, dropped = _capped(bullets)
     if dropped:
-        bottom_excerpt = dropped[0]
+        line = dropped[0]
+        bottom_excerpt = text[starts[line]:ends[line]]
         # Pull just the date + first chunk of the dropped bullet for the note.
         trim_note = (
             f"(bottom entry drops off at cap-{RECENT_ACTIVITY_CAP}; "
             f"trimmed {len(dropped)} this write — bottom was: {bottom_excerpt[:120]}…)"
         )
 
-    new_section = "\n".join(preamble + bullets) + "\n"
-    return text[:header_idx] + new_section + text[section_end:], trim_note
+    offset = starts[bullet_lines[0]]
+    pieces = [text[:offset], new_bullet + newline]
+    # Splice just the old bullet lines so comments, prose and spacing stay in place.
+    for line in dropped:
+        pieces.append(text[offset:starts[line]])
+        offset = starts[line + 1] if line + 1 < len(starts) else len(text)
+    pieces.append(text[offset:])
+    return "".join(pieces), trim_note
 
 
 SOURCES_COUNT_PATTERN = re.compile(r"^- Sources: .+$", re.MULTILINE)

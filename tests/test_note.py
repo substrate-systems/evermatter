@@ -301,3 +301,27 @@ def test_note_no_cap50_warning(vault: Path) -> None:
         today=TODAY,
     )
     assert not any("trimmed at cap-50" in w for w in result.warnings)
+
+
+def test_note_keeps_prose_in_recent_activity_when_trimming(vault: Path) -> None:
+    from evermatter.indexes import RECENT_ACTIVITY_CAP
+
+    top = vault / "Knowledge Base" / "index.md"
+    entries = [f"- 2026-05-17 — Entry {number}\n" for number in range(RECENT_ACTIVITY_CAP)]
+    aside = "\nKeep this explanation between the entries.\n\n"
+    tail = "\n```markdown\n- A sample bullet\n```\n\n## Later\n\nKeep this section.\n"
+    top.write_text(
+        "# Index\n\n## Recent activity\n\n" + entries[0] + aside + "".join(entries[1:]) + tail,
+        encoding="utf-8",
+    )
+
+    note_module.note(
+        vault, content="# A field observation\n", note_type="insight",
+        title="A field observation", status="draft", today=TODAY,
+    )
+
+    updated = top.read_text(encoding="utf-8")
+    assert updated.index(f"- {TODAY} — ") < updated.index(entries[0])
+    assert entries[0] + aside + entries[1] in updated
+    assert entries[-1] not in updated
+    assert updated.endswith(tail)

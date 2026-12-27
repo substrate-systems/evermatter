@@ -90,6 +90,35 @@ def test_hash_prefixed_heading_arg_matches(vault, monkeypatch: pytest.MonkeyPatc
     assert "With markers." in _read(p)
 
 
+@pytest.mark.parametrize("heading", ["## Field work", "field_work"])
+def test_heading_collision_requires_an_exact_title(vault, heading) -> None:
+    p = _seed(vault)
+    p.write_text(
+        BODY + "\n## Field-work\n\nFirst section.\n\n## Field work\n\nSecond section.\n",
+        encoding="utf-8",
+    )
+    before = p.read_bytes()
+
+    def replace_section():
+        return edit_module.edit(
+            vault, path=NOTE_REL, why="revise the observation", heading=heading,
+            section_position="replace", new_string="Revised section.",
+        )
+
+    if heading == "field_work":
+        with pytest.raises(edit_module.EditError) as refused:
+            replace_section()
+        assert refused.value.code == "AMBIGUOUS_MATCH"
+        assert "'Field-work'" in refused.value.reason
+        assert "'Field work'" in refused.value.reason
+        assert p.read_bytes() == before
+    else:
+        replace_section()
+        before_exact, exact = _read(p).split("## Field work\n", 1)
+        assert "## Field-work\n\nFirst section." in before_exact
+        assert exact.strip() == "Revised section."
+
+
 def test_heading_not_found_raises(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     _seed(vault)
     with pytest.raises(edit_module.EditError) as ei:

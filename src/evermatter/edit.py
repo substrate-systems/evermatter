@@ -1265,6 +1265,7 @@ def apply_section_edit(
     EQUAL-OR-HIGHER level (or EOF). The heading line itself is preserved; only
     its body is rewritten. Returns `(new_body, warnings)`.
 
+    An exact title wins. A normalised title must name a single section.
     Raises EditError(code="HEADING_NOT_FOUND") if the heading is absent — UNLESS
     `create_missing` is set, in which case a new `## <heading>` section is
     appended at the end of the body with `content`. `create_missing` is off by
@@ -1290,14 +1291,25 @@ def apply_section_edit(
     titles = [title for _, _, title in headings]
     readable = titles if by_view is None else by_view(titles)
 
-    h_idx = -1
-    h_level = 0
+    match = None
+    normalised = []
     for (i, level, _), title in zip(headings, readable, strict=True):
-        if markdown_relations.heading_key(title) == want:
-            h_idx = i
-            h_level = level
+        if title == want_title:
+            match = (i, level)
             break
-    if h_idx == -1:
+        if markdown_relations.heading_key(title) == want:
+            normalised.append((i, level, title))
+    if match is None and normalised:
+        if len(normalised) > 1:
+            choices = ", ".join(repr(title) for _, _, title in normalised)
+            raise EditError(
+                code="AMBIGUOUS_MATCH",
+                missing=["heading"],
+                reason=f"heading {heading!r} matches multiple sections{where}. Use an exact title: {choices}.",
+            )
+        i, level, _ = normalised[0]
+        match = (i, level)
+    if match is None:
         if not create_missing:
             raise EditError(
                 code="HEADING_NOT_FOUND",
@@ -1326,6 +1338,7 @@ def apply_section_edit(
         new_body = f"{prefix}{joiner}## {want_title}\n\n{content_norm}\n"
         return new_body, warnings
 
+    h_idx, h_level = match
     end = next(
         (j for j, level, _ in headings if j > h_idx and level <= h_level), len(lines),
     )
