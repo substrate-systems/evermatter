@@ -630,7 +630,9 @@ def test_correction_chains_match_python_or_refuse_the_whole_read(vault_root, eng
                 args = {"page": chain[0][asked], **options}
                 oracle = await python_read(client, args)
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
-                if fault:
+                if fault is None and len(chain) > 1 and options.get("options", {}).get("include_raw"):
+                    assert (served.status, served.reason) == ("not_served", "replaced"), (draw, served)
+                elif fault:
                     if fault == "moved":
                         assert oracle["source_resolution"]["selected_path"] == chain[-1][0]
                     else:
@@ -663,7 +665,7 @@ def test_page_history_drawn_against_python(vault_root, engine):  # noqa: F811
         async with Client(server_module.build_server(require_auth=False)) as client:
             for index, path in enumerate(paths):
                 identity = f"exomem_id: 00000000-0000-4000-8000-{index:012d}\n" if index % 2 == 0 else ""
-                kind = "evidence" if index == 0 else "insight"
+                kind = {0: "evidence", 1: "source"}.get(index, "insight")  # a kept page with an id, and one without
                 await asyncio.to_thread(save, vault_root, path,
                                         f"---\ntype: {kind}\n{identity}---\n\n# Nacre dial {index}\n\nDampened.\n")
                 await derived(vault_root, path)
@@ -689,7 +691,9 @@ def test_page_history_drawn_against_python(vault_root, engine):  # noqa: F811
                     for key in ("history", "revision_history"):
                         assert json.dumps(reply.reply.get(key)) == json.dumps(oracle.get(key))
                     assert [record["path"] for record in reply.records] == [path, *([log] if oracle["history"] else [])]
-                    assert reply.intents[0]["include_history"] is True
+                    logged = [intent for intent in reply.intents if intent["kind"] == "query_log"]
+                    assert [intent["include_history"] for intent in logged] == [True, False], "Python reads the page twice"
+                    assert [intent["kind"] for intent in reply.intents] == ["query_log", "heat"] * 2
 
     asyncio.run(scenario())
 

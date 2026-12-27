@@ -1729,7 +1729,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
-    if correction.is_some() && (history || cut.is_some() || admitted.part == Part::Units) {
+    // Python releases the replaced file's own bytes before it follows the correction, so a secret in them refuses the read.
+    if correction.is_some() && (whole || history || cut.is_some() || admitted.part == Part::Units) {
         return Err(Reason::Replaced);
     }
     if history && cut.is_some() {
@@ -1858,6 +1859,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.extend(content);
     }
     let mut records = shown.records;
+    // Python binds a history to the page's id. It serves a page without one with no revisions, and then withdraws the
+    // version of the evidence with them (`egress.guard_tool_result`).
+    let bound = !history || memory_ref.is_some();
     let history = if history {
         let history = read_parts::history(&reader, &page.path, memory_ref.as_deref())?;
         fields.push(("history".to_owned(), history.entries));
@@ -1867,7 +1871,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         None
     };
     if cut.is_none() {
-        fields.extend(evidence_version(&page).filter(|_| raw));
+        fields.extend(evidence_version(&page).filter(|_| raw && bound));
     }
     fields.extend(history.map(|revisions| ("revision_history".to_owned(), revisions)));
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
@@ -2122,13 +2126,18 @@ fn served(
     }];
     records.extend(others);
     let include_history = fields.iter().any(|(name, _)| name == "history");
+    let mut intents = read_intents(&page.path, header_only, include_history);
+    if include_history {
+        // The revisions read the page once more (`compiled_history.read`).
+        intents.extend(read_intents(&page.path, false, false));
+    }
     Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: read_intents(&page.path, header_only, include_history),
+        intents,
         revision,
         timings: Timings::default(),
     }

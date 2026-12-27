@@ -1042,8 +1042,11 @@ def test_a_correction_checks_the_release_of_both_sources(service, blocked):
 
     def call():
         return service.mcp("read_page", {"page": old["path"], "options": {"frontmatter_only": True}}, service.owner)
-    reply, way = in_time(service, call)
-    assert way == "served" and reply["source_resolution"]["selected_path"] == current["path"], (way, reply)
+    # A file that a background pass still writes goes back to Python; the engine answers once it stands still.
+    answers = []
+    service.until(lambda: answers.append(in_time(service, call)) or answers[-1][1] == "served", 60)
+    reply, way = answers[-1]
+    assert reply["source_resolution"]["selected_path"] == current["path"], (way, reply)
 
     root = service.root / "vault"
     governance = kbdir.managed_root(root) / "_Governance"
