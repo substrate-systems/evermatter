@@ -23,6 +23,7 @@ from evermatter import (
     query_log,
     recall_summary,
     request_budget,
+    served_context,
     thread_dump,
     working_set_index,
     working_set_runtime,
@@ -84,7 +85,7 @@ async def _until_left_work_ends() -> None:
 
 
 def test_a_recall_whose_stage_never_looks_at_the_clock_answers_at_its_deadline(
-    mcp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_deadline: float,
+    mcp, vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, short_deadline: float,
 ) -> None:
     logs = tmp_path / "logs"
     monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(logs))
@@ -92,8 +93,6 @@ def test_a_recall_whose_stage_never_looks_at_the_clock_answers_at_its_deadline(
     monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
     monkeypatch.setattr(query_log, "_disabled", lambda: False)
     call_ledger.reset_chain_cache()
-    served: list[object] = []
-    monkeypatch.setattr(egress, "_record_served_activation", lambda *args, **kwargs: served.append(args))
     held = _Held(monkeypatch)
 
     async def invoke():
@@ -126,7 +125,7 @@ def test_a_recall_whose_stage_never_looks_at_the_clock_answers_at_its_deadline(
     # The caller was answered before the stage ended, so the row is there and nothing counts as served.
     (row,) = [json.loads(line) for line in rows]
     assert row["outcome"] == "abstained" and row["activation_result"]["budget_limited"] is True
-    assert served == []
+    assert not served_context.sidecar_path(vault).exists()
     assert len((logs / "ledger.jsonl").read_text().splitlines()) == 1
 
 

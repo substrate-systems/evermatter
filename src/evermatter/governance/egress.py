@@ -70,6 +70,7 @@ from .. import (
     obsidian_links,
     originals,
     read_door,
+    recall_delivery,
     request_budget,
     reserved_paths,
     state_paths,
@@ -152,6 +153,9 @@ def profile_fit_deliveries(vault_root: Path) -> list[Callable[[dict[str, Any]], 
 def defer_activation_observation(
     vault_root: Path, observe: Callable[[Any, BaseException | None], None],
 ) -> bool:
+    if (queue := recall_delivery.holding()) is not None:
+        queue.observe(observe)
+        return True
     release = _profile_fit_release(vault_root)
     if release is None:
         return False
@@ -8879,17 +8883,24 @@ def finish_profile_activation(
     release = invocation.pop((_PROFILE_FIT_SOURCE, vault_root), None) if invocation is not None else None
     if release is None:
         return packet
+    queue = recall_delivery.holding()
+    if queue is not None and failure is not None:
+        queue.drop(failure)
+        return packet
     try:
         if failure is not None or not isinstance(packet, dict) or packet.get("abstained"):
+            if queue is not None:
+                queue.withhold()
             return packet
         if not _current_unrestricted_source_access(vault_root, purpose=release.purpose):
             from .. import activation_result, working_set
 
+            if queue is not None:
+                queue.withhold()
             packet = working_set.abstained_packet(
                 reason=activation_result.WITHHELD, max_chars=packet["budget"]["limit_chars"], generation={},
             )
             return packet
-        request_budget.begin_release()
         for deliver in release.deliveries:
             deliver(packet)
         _record_served_activation(vault_root, packet, request_kwargs)
@@ -9080,7 +9091,6 @@ def _postfilter(
             # (4 of 4), with no "Yes" before it. Do not move it back to the end or the middle.
             cleaned = {"positions": cleaned.pop("positions"), **cleaned}
         if _profile_fit_release(vault_root) is None:
-            request_budget.begin_release()
             _record_served_activation(vault_root, cleaned, request_kwargs)
     if material_projection is not None and isinstance(cleaned, dict):
         from ..episode_recovery import EpisodeInputOwner

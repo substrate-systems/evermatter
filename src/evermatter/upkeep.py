@@ -33,7 +33,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, dreamer_families, dreamer_store, review_state, source_corrections
+from . import (
+    context_refs,
+    dreamer_families,
+    dreamer_store,
+    recall_delivery,
+    review_state,
+    source_corrections,
+)
 
 log = logging.getLogger(__name__)
 
@@ -1066,7 +1073,9 @@ def _attach(
     def finish(released: dict[str, Any]) -> None:
         _finish_packet(released, key, vault, opened_from, row, charge)
 
-    if after_release is None:
+    if (queue := recall_delivery.holding()) is not None:
+        queue.hold("upkeep", finish)
+    elif after_release is None:
         finish(packet)
     else:
         after_release.append(finish)

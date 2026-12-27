@@ -154,8 +154,8 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
     of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``).
 
     The connector fits its short reply to the caller's size after the release, and may cut the block. Then the claim
-    waits for that, as Python's own does (``vocabulary_delta.held``)."""
-    from . import vocabulary_delta
+    waits for that, as Python's own does (``recall_delivery``)."""
+    from . import recall_delivery, vocabulary_delta
 
     if attempt.shadow or attempt.rehearsal:
         # The worker of a shadow told its caller itself.
@@ -163,14 +163,20 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
     for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
         won = functools.partial(
             _won, attempt, claim, {"previous": claim["previous"], "vault_root": root, "session": session})
-        if claim["block"] is None:
-            won()
-            continue
-        deliver, seam = vocabulary_delta.delivery(won, claim["chars"]), vocabulary_delta.holding()
-        if seam is None:
+        deliver = _silently(won) if claim["block"] is None else vocabulary_delta.delivery(won, claim["chars"])
+        if (queue := recall_delivery.holding()) is None:
             deliver(answer.reply)
         else:
-            seam.append(deliver)
+            queue.hold(claim["scope"], deliver)
+
+
+def _silently(won: Callable[[], bool]) -> Callable[[dict[str, Any]], None]:
+    """The step of a claim without a block: it notes what the conversation knows, and the reply says nothing of it."""
+
+    def claim(_reply: dict[str, Any]) -> None:
+        won()
+
+    return claim
 
 
 def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, Any]) -> bool:
@@ -184,15 +190,28 @@ def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, An
 
 
 def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any]) -> None:
-    """Count this recall here, and leave the worker what it counts and logs of one of its own."""
-    from . import query_log, read_door_state, working_set_conversation
+    """Count this recall here, and leave the worker what it counts and logs of one of its own.
+
+    At the connector both wait until the reply is fixed, because the caller may have left, or the worker may answer."""
+    from . import recall_delivery
 
     if attempt.shadow:
         return
+    took = round(attempt.elapsed_ms(), 3)
+    if (queue := recall_delivery.holding()) is None:
+        _leave(attempt, root, arguments, packet, took)
+    else:
+        queue.hold("recalled", lambda _: _leave(attempt, root, arguments, packet, took))
+
+
+def _leave(
+    attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any], took: float,
+) -> None:
+    from . import query_log, read_door_state, working_set_conversation
+
     client, session = arguments.get("client"), arguments.get("session")
     if (copy := read_door_state.COPY) is not None:
         attempt.leave(**copy.recalled(root, str(arguments.get("turn") or ""), session))
-    took = round(attempt.elapsed_ms(), 3)
     attempt.leave(
         "query_log", tool=COMMAND,
         watch=query_log.activation_watch(packet, client=client, duration_ms=took),
