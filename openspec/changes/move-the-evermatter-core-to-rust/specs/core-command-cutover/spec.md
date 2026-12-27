@@ -181,17 +181,30 @@ A command SHALL switch to the core only after its results match Python's. The co
 
 A read command SHALL have three results with the core that will serve:
 - Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
-- The shadow and a replay on a copy of the store give at least 1,000 full comparisons of at least 100 different requests, 99.9% equal, with no blocking difference.
-- After at least one night and one restart in shadow, the service names no reason but too few comparisons or different requests. The command's bound fits.
+- A replay of recorded or realistic requests gives at least 1,000 full comparisons of at least 100 different requests, 99.9% equal, with no blocking difference. It goes through the real door and the core of the same release, on a copy away from the service that people use. The service and the core both restart during it.
+- In the replay the command's bound fits.
+
+The shadow on the service that people use SHALL NOT be a condition. It MAY bring the second and the third result instead of a replay. A blocking difference that it found SHALL forbid the switch.
 
 #### Scenario: The corpus alone is equal
 
-- **WHEN** every case of the corpus is equal and no shadow has run on the service
+- **WHEN** every case of the corpus is equal, and neither a replay nor a shadow has compared the command
 - **THEN** the command does not switch
+
+#### Scenario: A replay without a shadow
+
+- **GIVEN** a service that never ran the command in shadow
+- **WHEN** a replay on a copy of its data brings the second and the third result with the release that it serves, and the corpus is equal
+- **THEN** the service may switch the command on
+
+#### Scenario: A replay that proves too little
+
+- **WHEN** the replay ran another release than the service, or the service or the core did not restart during it
+- **THEN** the replay allows no switch
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
+A switch SHALL belong to one service and rest on that service's own evidence: a replay on a copy of its own data, or its own shadow. Every release SHALL ship it `off`.
 
 #### Scenario: The evidence comes from another service
 
@@ -619,7 +632,7 @@ Each read command SHALL have its own bound on the wait for the core. The shadow'
 - **WHEN** the shadow has measured a command with the running release
 - **THEN** its bound fits only when the 95th percentile at that bound is under one second and not above Python's own
 - **AND** the median at that bound is not above Python's own
-- **AND** a command whose bound does not fit stays in shadow
+- **AND** a command whose bound does not fit is not switched on
 
 #### Scenario: A search that only Python can answer
 

@@ -661,7 +661,23 @@ When reading the store directly, select the same release, command and judge in b
 `judged_tallies`. Count original rows (`retry_of IS NULL`) and the tally counts where `class = ''`.
 Exclude canaries, non-owner requests, non-reads and requests the worker never dispatched. Earlier rows and
 the old `tallies` table remain readable. They give a new judge no credit. Keep a rare command with Python
-until its own evidence meets the rule. A replay can supply missing cases only under D10's conditions.
+until its evidence meets the rule.
+
+*Evidence from a replay.* You need no shadow on the service that people use. A replay on a copy brings the evidence:
+
+1. Run the same release as a service of its own on a copy of the vault and its state, away from your service. Give it
+   the settings above, with the command in `shadow`.
+2. Send it recorded or realistic requests, and restart that service and its engine while they run. A restart does not
+   end the count.
+3. Save the answer of `evermatter.service_upgrade --status` for the copy. This is the result file. Its
+   `read_door.door.release` must be the release that your service serves.
+
+The rules above then apply to `read_door.door.shadow.<command>.this_release` in the result file: `blocks_a_switch` must
+be empty, and the limit must fit in `if_on_ms`. The file does not show the restarts, so note them beside it. If a
+shadow also ran on your service, a difference that forbids a switch there still forbids it.
+
+After such a switch, the status of your service still warns `not known yet`, because it counts only its own reads. The
+door serves the command all the same.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status
