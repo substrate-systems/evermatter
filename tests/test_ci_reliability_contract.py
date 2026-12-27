@@ -1534,15 +1534,25 @@ def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -
     assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
 
 
-@pytest.mark.parametrize("name", (
-    "cloud-deploy", "merge-queue", "release-evidence-automation", "release-please", "release-schedule",
-))
-def test_a_workflow_that_publishes_deploys_or_merges_pins_its_actions_to_commits(name: str) -> None:
-    """A tag can move to other code, and these jobs hold the rights to publish, to deploy or to pass a change."""
-    jobs = yaml.safe_load((ROOT / f".github/workflows/{name}.yml").read_text())["jobs"].values()
-    used = [entry["uses"] for job in jobs for entry in (job, *job.get("steps", ())) if "uses" in entry]
-    assert used
-    assert [action for action in used if not re.search(r"^\./|@[0-9a-f]{40}$", action)] == []
+def test_a_job_with_rights_pins_its_actions_to_commits() -> None:
+    """A tag can move to other code, and a job that may write, reads a secret or has an environment would run it."""
+    # The project's own action. The one job with rights that uses it can only write comments.
+    own = {("ci.yml", "quality-report", "Artexis10/engineering-practices@v1")}
+    with_rights, moving = 0, set()
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in workflow["jobs"].items():
+            granted = job.get("permissions", workflow.get("permissions")) or {}
+            writes = granted == "write-all" or isinstance(granted, dict) and "write" in granted.values()
+            if not (writes or "environment" in job or "secrets" in job or "secrets." in json.dumps([job, workflow.get("env")])):
+                continue
+            with_rights += 1
+            moving |= {
+                (path.name, name, entry["uses"]) for entry in (job, *job.get("steps", ()))
+                if "uses" in entry and not re.search(r"^\./|@[0-9a-f]{40}$|@sha256:[0-9a-f]{64}$", entry["uses"])
+            }
+    assert with_rights
+    assert moving == own
 
 
 def test_the_two_pypi_jobs_never_share_an_environment() -> None:
