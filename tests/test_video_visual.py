@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from evermatter import backfill, embeddings, extract, media_worker, preserve, scene_frames
+from evermatter import backfill, embeddings, extract, media_worker, mode, preserve, scene_frames
 from evermatter.embeddings import Scene
 from evermatter.vault import yaml_text
 
@@ -30,9 +30,29 @@ def _three_frames():
     ]
 
 
-def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("variable", "configured", "cloud", "expected"), [
+    (None, None, False, True),
+    ("", None, False, True),
+    (None, False, False, False),
+    ("", "off", False, False),
+    ("1", False, False, True),
+    ("0", True, False, False),
+    (None, None, True, False),
+    ("1", None, True, True),
+])
+def test_scene_pictures_are_on_at_home_and_need_the_setting_on_cloud(
+    monkeypatch: pytest.MonkeyPatch, variable, configured, cloud, expected,
+) -> None:
     monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
-    assert embeddings.scene_frames_enabled() is False
+    if variable is not None:
+        monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", variable)
+    monkeypatch.setattr(mode, "read_config", lambda: {} if configured is None else {"video_scene_frames": configured})
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1" if cloud else "0")
+
+    assert embeddings.scene_frames_enabled() is expected
+
+
+def test_scene_frame_gate_accepts_falsey_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     assert embeddings.scene_frames_enabled() is False
     monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "off")
@@ -126,7 +146,7 @@ def test_worker_gate_off_never_touches_scene_path(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     res = preserve.preserve_bytes(
         vault, scope="Rental", category="clips", filename="demo.mp4", data=b"\x00video", text="x",
     )
@@ -143,6 +163,20 @@ def test_worker_gate_off_never_touches_scene_path(
     ))
     assert not scene_frames.frames_dir_for(vault / res.path).exists()
     assert w._q.empty()
+
+
+def test_a_start_with_the_default_leaves_an_earlier_video_alone(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
+    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    saved = [
+        preserve.preserve_bytes(vault, scope="Rental", category="clips", filename=name, data=data, text="x")
+        for name, data in (("earlier.mp4", b"\x00earlier"), ("new.mp4", b"\x00new"))
+    ]
+    embeddings.ClipIndex(vault).upsert_frames(saved[0].path, _three_frames(), 0.0)
+    w = media_worker.MediaWorker(vault, execution_mode="inline")
+
+    assert w._scan_unindexed_images() == 1
+    assert w._q.get_nowait().binary_path == vault / saved[1].path
 
 
 def test_worker_frame_write_failure_still_upserts_vectors(
@@ -282,7 +316,7 @@ def test_backfill_upgrades_legacy_video_to_scene_frames(
 
 def test_backfill_gate_off_writes_no_frames(vault, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVERMATTER_DISABLE_CLIP", raising=False)
-    monkeypatch.delenv("EVERMATTER_VIDEO_SCENE_FRAMES", raising=False)
+    monkeypatch.setenv("EVERMATTER_VIDEO_SCENE_FRAMES", "0")
     p, rel = _legacy_video(vault)
     monkeypatch.setattr(
         embeddings, "embed_video_scenes",

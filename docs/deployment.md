@@ -2273,7 +2273,8 @@ running. Override with `EVERMATTER_CLIP_DEVICE=cuda`/`mps`/`cpu` if needed.
 New image extractions use OCR. Text from earlier captions and tags stays searchable.
 You can remove the retired caption and image tag settings from your deployment.
 
-**Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, default off) upgrade video
+**Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, on by default on a personal server,
+off on a Cloud cell unless it is set) upgrade video
 indexing from uniform-interval keyframes to visual-change scene detection, and
 persist one representative JPEG per scene in a `<video>.frames/` directory next to
 the video (each with a sidecar pointing back at the parent + timestamp). Frames
@@ -2288,9 +2289,10 @@ Tune boundaries with `EVERMATTER_VIDEO_SCENE_THRESHOLD` (hash bits, 1 to 64, def
 `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` (0 to 2, default 0.35) and
 `EVERMATTER_VIDEO_SCENE_MIN_SECS` (default 4). Each can instead be a key in the mode
 config file: `video_scene_threshold`, `video_scene_hist_threshold` and
-`video_scene_min_secs`. The environment wins, and a change applies to videos processed
+`video_scene_min_secs`. Turn the frames off with `EVERMATTER_VIDEO_SCENE_FRAMES=0` or the key
+`video_scene_frames: false`. The environment wins, and a change applies to videos processed
 after it. To upgrade already-indexed videos,
-run `evermatter backfill-media` with the flag set — idempotent, and it replaces the
+run `evermatter backfill-media` — idempotent, and it replaces the
 old uniform CLIP rows with scene-aware ones.
 
 **Semantic video segments** (`EVERMATTER_SEMANTIC_SEGMENTS`, default off) make the

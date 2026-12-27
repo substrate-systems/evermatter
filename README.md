@@ -663,7 +663,7 @@ Every other command takes its vault from the environment. See
 | `EVERMATTER_AUTO_QUIET` | `1` enables optional non-torch GPU-pressure auto-quiet switching (default off). |
 | `EVERMATTER_DEVICE` / `EVERMATTER_TORCH_DEVICE` | Force all torch models to `cuda`, `mps`, or `cpu`. Normally leave unset and use `evermatter mode`. |
 | `EVERMATTER_MPS_FP16` | Has no effect today, because Evermatter does not run on a Mac yet. On Apple Silicon, run bge/CLIP in fp16 on the Metal GPU — ~half the memory, faster encodes (default on; set `0` to keep fp32). |
-| `EVERMATTER_VIDEO_SCENE_FRAMES` | Set to enable video scene detection + persisted, OCR'd scene-frame JPEGs (default off). |
+| `EVERMATTER_VIDEO_SCENE_FRAMES` | Video scene detection + persisted, OCR'd scene-frame JPEGs. On by default on a personal server; `0` turns it off. A Cloud cell needs `1`. |
 | `EVERMATTER_VIDEO_SCENE_THRESHOLD` | Scene-boundary hash threshold in bits, 1 to 64 (default 10). Config file key: `video_scene_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_HIST_THRESHOLD` | Scene-boundary brightness-histogram threshold, 0 to 2 (default 0.35). Config file key: `video_scene_hist_threshold`. |
 | `EVERMATTER_VIDEO_SCENE_MIN_SECS` | Minimum scene duration in seconds; closer boundaries merge (default 4). Config file key: `video_scene_min_secs`. |

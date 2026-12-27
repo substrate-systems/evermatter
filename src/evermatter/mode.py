@@ -89,6 +89,10 @@ class WatcherPolicy:
         return asdict(self)
 
 
+#: What turns a setting of `flag_setting` off.
+_FLAG_OFF = ("0", "false", "no", "off")
+
+
 def _truthy(value: str | None) -> bool:
     """Shared truthiness convention (mirrors `freshness._truthy`)."""
     return bool(value) and value.strip().lower() not in {"", "0", "false", "no", "off"}
@@ -260,6 +264,14 @@ def int_setting(name: str, default: int) -> int:
     except (TypeError, ValueError, OverflowError):
         return default
     return value if value > 0 else default
+
+
+def flag_setting(name: str, default: bool) -> bool:
+    """An on/off setting: `EVERMATTER_<NAME>`, else this machine's config key, else `default`. An empty variable is not set."""
+    raw = os.environ.get(f"EVERMATTER_{name.upper()}", "").strip() or read_config().get(name)
+    if raw is None or str(raw).strip() == "":
+        return default
+    return str(raw).strip().lower() not in _FLAG_OFF
 
 
 def float_setting(name: str, default: float, *, low: float, high: float = math.inf) -> float:

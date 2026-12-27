@@ -1,0 +1,32 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: Default-Off and Byte-Identical When Unset`
+- TO: `### Requirement: On at Home, Off on Cloud Unless Set`
+
+## MODIFIED Requirements
+
+### Requirement: On at Home, Off on Cloud Unless Set
+
+Scene detection and frame persistence SHALL run on a personal server unless `EVERMATTER_VIDEO_SCENE_FRAMES`, or the config key `video_scene_frames`, turns them off. A Cloud cell SHALL run them only when the setting is on. The environment SHALL win over the config file, and an empty variable SHALL count as not set. When they are off, video CLIP indexing SHALL be the uniform sampling, no files SHALL be written, and `find` output SHALL be unchanged.
+
+#### Scenario: Flag unset leaves the video path unchanged
+
+- **WHEN** a Cloud cell processes a video with `EVERMATTER_VIDEO_SCENE_FRAMES` unset
+- **THEN** keyframe selection, ClipIndex rows, and find results are those of the uniform sampler, and no
+  `.frames/` directory is created
+
+#### Scenario: A person saves a video at home
+
+- **WHEN** a personal server with no setting processes a newly saved video
+- **THEN** it keeps one picture for each scene, and the text on it becomes findable
+
+#### Scenario: The owner turns it off
+
+- **WHEN** the variable or the config key says `0`, `false`, `no` or `off`
+- **THEN** no scene picture is made
+
+#### Scenario: A video that was saved earlier
+
+- **WHEN** a server starts with the new default and a saved video is already in the picture index
+- **THEN** the video is not processed again
+- **AND** its recovery from Trash finishes without pictures
