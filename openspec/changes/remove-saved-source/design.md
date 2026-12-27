@@ -32,6 +32,8 @@ Limit: an agent that controls the person's own signed-in browser can act as the 
 
 ### D2. What one Source is
 
+A Source needs a memory reference for removal. An imported text can lack one. Preview and apply `maintenance.backfill_ids`, then ask again.
+
 A Source is its whole correction chain and every copy of those pages, also in Trash, found by reference. Other pages belong to it or hold its content. The page-fields registry says how, through a closed attribute `erase` on each pointer field:
 
 - `with-parent`, on `part_of`, `parent_media` and `container_member`: the page goes with the page it names. This covers the further parts of a long text, each frame of a video with its own original, and each member of a container. A part is found by its path, as its readers find it.
@@ -65,6 +67,8 @@ The plan and the commit find the set by one read of every page of the vault, bec
 The number of statements grows with the pages of the set and not with their units or links, because one statement for each table and page clears the rows. An anchor that a relationship wrote into a page that stays is that page's own text, and it stays. The citing page's stored text does not change. Its projected file loses the relationship line, and the plan lists each such page.
 
 A removal of many pages can hold the store longer than an ordinary write. It is a rare act that the person confirmed, so the bar for governed write holds leaves it out by name.
+
+The cost of planning and confirming a removal in a vault of 100,000 pages is unmeasured, as is the longest wait for a save.
 
 While a governed deletion or recovery is open on one of the paths, the confirmation refuses with that reason and the link stays usable. The recovery's own guard answers that question.
 
@@ -118,13 +122,13 @@ This change does no deeper cleaning. Scratch runs showed that the other in-place
 Each step can repeat, and its result is written to the marker:
 
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
-2. Delete each staged copy in the folder of an import, when every file of that import was filed. An import that was not filed to the end still needs its files, so its copy stays and is on the list (D7). A folder that no import made is the person's.
+2. A staged copy in an open import stays until the import is done, then the service deletes it or keeps it on the list. A copy in a folder that no import made belongs to the person and stays on the list. In a finished import, delete a copy unless another Source keeps its original, then list it with that reason.
 3. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
 4. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
 5. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the three files of file mode and the files that no check asks for (D3), and the state files and databases. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
 
    Two places stay. The service's logs hold times, names, results and the person's own questions, so the reply lists them among the places that keep the name (D7). A file that a killed save or media job left in the system's temporary folder has no name that says whose it is, so it is a kept copy.
-6. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended.
+6. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended. The filing step refuses removed files from an import that began before the removal, whoever asks, and says that the owner removed them. A later import can file them as a new save.
 7. Clear the description of the Source in the activity log and the index pages, and delete its held exports.
 8. Clean each sidecar and each full-text index by the rule of D3, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
 9. Look again for a staged copy of an index, because a standby can write one while the work runs, and delete it. Look once more at what stays (D7). Then delete the names and paths from the list of work, which then holds only states, digests and what stays. This is last, because step 8 looks for the paths in the queue.
@@ -146,7 +150,7 @@ Content enters a store-mode vault through six doors, and each one asks the same 
 
 None of them looks anything up when the vault has no marker. The keys hold for a path in any letter case, as the store's paths do.
 
-- **A file that returns** matches by bytes, or by the Source's own reference inside, at any path. So a copy that was renamed and edited matches too. The person's new save of the same thing has a new reference, so it goes in. A page that the store already holds is the person's, also when it carries the old reference, and an edit of it goes in. The importer does not adopt a returned file. The marker records that a file returned, without its path. The service reads the path from the disk when it reports it, and the person chooses to delete it or to keep it as new. A file that is kept gets a new reference. Another file at the same path is an ordinary file.
+- **A file that returns** matches by bytes, or when it has the memory ID of a removed page as its own, at any path. A note that only cites the Source is adopted. A copy that was renamed and edited still matches. The person's new save of the same thing has a new reference, so it goes in. A page that the store already holds is the person's, also when it has the old memory ID, and an edit of it goes in. The importer does not adopt a returned file. The marker records that a file returned, without its path. The service reads the path from the disk when it reports it, and the person chooses to delete it or to keep it as new. A file that is kept gets a new reference. Another file at the same path is an ordinary file.
 - **A queued save that was accepted before the removal** is refused at replay, by the time when it was accepted.
 - **A fetch or comments job that started before the removal** is refused the same way, in the commit of what it files. The filing carries the address and the start of its job.
 - **A new save after the removal** succeeds and retires the keys that it matches. The person may change their mind, also about the same link.
@@ -178,14 +182,18 @@ The commit writes the list `stays` on the marker. The plan and the confirmation 
 
 | Kind | The entry is there while |
 |---|---|
-| `shared` | another Source files the same original, or the pool still holds its bytes |
-| `staged` | the folder of an import that is not filed to the end holds a file with a digest of the set |
+| `shared` | another Source files the same original, the pool still holds its bytes, or one of its listed replicas remains |
+| `staged` | a staged copy stays in an open import, the person's own folder, or a finished import whose original another Source keeps |
 | `records` | a Records row that cites the Source is in the store |
 | `copy` | a kept copy of D6 lies on this machine |
-| `replica` | a media store without a delete held a copy. Nothing here can read that store for this, so the entry stays |
+| `replica` | a copy is in a store that cannot delete it, the owner gave up the store, or the service has yet to confirm its deletion |
 | `backups` | always, once a backup was configured or the backup's record shows an earlier one |
 
 So no step decides that something stays without a word. A step that leaves an original alone does so because an entry already names it.
+
+When the last other Source goes, each shared replica without proof of deletion becomes a replica entry. A check that proves its absence clears it for every removal that tracked that version. A question about shared bytes looks up their digest in the store's indexes.
+
+A staged copy that still waits for an import stays on the list until a check finds it gone. A staged copy in the person's own folder says who owns the folder. A finished import's shared copy says that another Source keeps its original. A copy made after the cleaning ended is outside the list.
 
 **A backup never leaves the list by a date.** The keep rules give a day by which they would drop the last backup with the Source, and only if backups run. The reply gives that day and says that nobody checked it. The day counts from the end of the cleaning, because a backup made before that still holds the text. The reply gives no day before that end, while a kept copy of the store lies where backups read, and when the backup's settings are gone. This change does not ask the backup repository.
 
@@ -205,16 +213,16 @@ A caller who is not the owner gets the ordinary not-found answer for the old ref
 
 **Closed folders.** The release gate promises that a folder which `_access.yaml` excludes is absent from every reply, also to the owner. A removal promises that no copy stays. Both hold, because the two promises have different readers:
 
-- The replies of `sources.remove`, which an agent reads, are those of a vault without the closed folder. They name and count nothing in it, at the plan, while the work runs and at the end: no path, no old name, no number of files that wait, no Records collection and no row that cites a page there. A Source whose page lies there is not found, and its old name leads to no removal. The marker keeps digests of the folders that each removed file lay in, so the replies can still tell when the file is gone.
+- The replies of `sources.remove`, which an agent reads, are those of a vault without the closed folder. They name and count nothing in it, at the plan, while the work runs and at the end. This covers a path, an old name, a count of files that wait, a Records collection and a row or page that cites only pages in closed folders. A Source whose page lies there is not found, and its old name leads to no removal. The marker keeps digests of the folders that each removed file lay in, so the replies can still tell when the file is gone.
 - The set never gets smaller. The removal takes each page and file in a closed folder that goes with the Source.
 - The confirmation page lists all of the set, closed folders included. Only the owner sees it, after a fresh sign-in, and a person can only confirm what they see. This is the one place that shows it.
-- While the access file closes any folder, each reply says that it leaves closed folders out. The sentence depends on the access file alone, so it tells nothing of what a folder holds. The first sentence then speaks only for the other folders: "Outside the folders that the access file closes, the Source is removed." Otherwise it could be false, for example when a removed file came back in a closed folder. The state is then `removed_outside_closed_folders`.
+- While the access file closes any folder, each reply says that it leaves closed folders out. The first sentence always speaks only for the other folders, including when it names what stays or still needs a check. When nothing stays outside the closed folders and the work has ended, it says "Outside the folders that the access file closes, the Source is removed." The state is then `removed_outside_closed_folders`.
 
 Two other answers were rejected. To leave the copy in the closed folder breaks the promise of the removal, and nobody would learn of it. To refuse the removal tells the agent that the folder holds something.
 
 ### D8. Left out of the first version
 
-- File-mode vaults and Cloud cells. One function says whether an install offers removal, and what is missing. The operation, the confirmation page and each feature that depends on removal ask it. It says yes on a personal server in store mode that has an owner sign-in.
+- File-mode vaults and Cloud cells. One function says whether an install offers removal, and what is missing. The operation, the confirmation page and each feature that depends on removal ask it. It says yes on a personal server in store mode that has its own web address and an owner sign-in.
 - An install without an owner sign-in.
 - A delete right for B2.
 - Removing names from the change history.
@@ -232,7 +240,7 @@ The call adds four things to the removal:
 - **Proof of the target.** The custody record, the page's hash and its identity must be the ones that the caller names. A store-mode capture has a custody record like any other. It has no birth of generated copies, because the store makes none; the list of places takes the part of that census.
 - **Refusal of dependents.** A person sees what goes and decides (D1). A service does not, so a citing page, a stated relationship, a correction, comments, copied text or a shared original refuses the erasure. The commit asks all of it again.
 - **A resumable answer.** The marker is the cutoff. The custody record gets its own cutoff after the commit and its completion after the work, so a stop between them loses nothing.
-- **Completion without backups.** The reply for a person lists the backups (D7). A service repeats its call until the answer settles, so backups do not keep it pending. The documentation says that an earlier backup can hold the Source until it expires. The answer does not carry the list of D7 either: a shared original refuses the erasure, and the other entries are for the person, who can ask `sources.remove` with the same reference.
+- **Completion with kept copies.** A service repeats its call until the managed cleanup settles. A backup or another retained copy does not keep it pending. When entries stay, `copies_stay` gives their kinds and counts from D7's checks. It holds no paths, names or object locators, and works where `sources.remove` is unavailable.
 
 A page that went before the vault moved to the store has no marker. Its erasure answers `unknown`.
 

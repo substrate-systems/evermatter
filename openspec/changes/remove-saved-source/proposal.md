@@ -8,7 +8,7 @@ People need to remove what they saved: their own mistakes, and material that som
 
 ## What Changes
 
-- A new operation `sources.remove` removes one Source, whatever saved it. The agent prepares it. Only the person confirms it, on a page that shows what will go.
+- A new operation `sources.remove` removes one Source that has a memory reference. The agent prepares it. Only the person confirms it, on a page that shows what will go.
 - Removal takes the Source's whole correction chain, its copies in Trash, its original file, the further pages of a long text, the frames of a video, its previews, the comments pages that belong to it, and its search rows. A file that another page still uses stays.
 - A citation does not block removal. Citing pages and Records rows stay as written. The reply lists the pages and counts the rows.
 - The old reference answers "removed on this date". A returning file, a late queued save and a running fetch cannot bring the content back. A deliberate new save can.
@@ -32,6 +32,8 @@ Removal works in an install that meets all of these:
 - The owner sign-in is set up.
 
 An install that misses one of them answers with the reason and removes nothing. So does a Cloud cell. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
+
+An imported text can lack a memory reference. Run `maintenance.backfill_ids` to give it one before asking for removal.
 
 ## Reuse
 

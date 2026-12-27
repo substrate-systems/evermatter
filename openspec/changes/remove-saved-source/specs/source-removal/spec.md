@@ -2,7 +2,7 @@
 
 ### Requirement: The owner can remove any saved Source
 
-A personal server in store mode that has its own web address and an owner sign-in SHALL offer `sources.remove` for any Source, whatever saved it and whether or not another page cites it. A vault in file mode and a Cloud cell SHALL refuse it with a plain reason and change nothing. One rule SHALL decide whether an install offers removal, and each feature that depends on removal SHALL ask it. An ordinary delete SHALL keep moving a page to Trash.
+A personal server in store mode with its own web address and an owner sign-in SHALL offer `sources.remove` for any Source with a memory reference, including a cited Source. An imported text without one SHALL first get one through `maintenance.backfill_ids`. One rule SHALL decide availability for all callers. A file-mode vault and a Cloud cell SHALL refuse with a plain reason. An ordinary delete SHALL move the page to Trash.
 
 #### Scenario: A cited Source
 - **WHEN** the owner removes a Source that another page cites
@@ -51,37 +51,50 @@ The plan and the confirmation page SHALL list the pages and files that go, the p
 
 ### Requirement: One list says what stays
 
-The commit that removes a Source SHALL write one list of what stays on the marker, and the plan, the confirmation page and every reply SHALL read it. The list SHALL name:
-
-- each original that another Source also files;
-- each folder of an open import that holds a file of the set;
-- each Records collection with rows that cite the Source;
-- each kept copy on this machine or in a media store without a delete;
-- the vault's backups, when one is configured or was made earlier.
+The commit SHALL write one list of what stays on the marker. The plan, page and replies SHALL use this list. It SHALL cover shared originals and their replicas, all staged copies that stay, Records collections with citing rows, kept local and replica copies, and backups configured or made earlier. Links in Records fields SHALL count by Source reference. A field that links only by path or title, or only in an earlier row version, SHALL NOT count.
 
 #### Scenario: A shared original after the removal
 - **WHEN** the owner removes one of two Sources that keep the same original file
 - **THEN** the reply says that another Source keeps the file and names it, at the commit and after the work has ended
+
+#### Scenario: Another Source is the last filing of a replica
+- **WHEN** another Source kept the original and the service removes it too
+- **THEN** each version without proof of deletion becomes a replica entry
+- **AND** when the store is away or cannot delete it, both removals say that the copy can still be there
 
 #### Scenario: A file that waits for an import
 - **WHEN** the folder of an import that is not filed to the end holds a copy of the removed file
 - **THEN** the copy stays, and the plan and the reply name the folder until the copy is gone
 
 #### Scenario: A finished import
-- **WHEN** every file of an import was filed, and its folder still holds the file that the Source was made from
+- **WHEN** every file of an import was filed, a backfill gave its text Source a memory reference, and the folder still holds the input file
 - **THEN** the plan lists that copy among the files that go, and the removal deletes it and no other file of the folder
+
+#### Scenario: A copy in the person's own folder
+- **WHEN** a folder in the staging area that no import made holds a copy
+- **THEN** the file stays, and the reply says the folder belongs to the person
+
+#### Scenario: A finished import with a shared original
+- **WHEN** a finished import holds a copy of an original that another Source keeps
+- **THEN** the file stays, and the reply says the other Source uses the original
 
 #### Scenario: Records rows
 - **WHEN** two Records rows cite the Source
 - **THEN** the rows stay as written, and the plan and the reply name their collection and say that two rows cite the Source
 
+#### Scenario: How a Records row cites a Source
+- **WHEN** a row named the Source as its source in an earlier version, or a current link field holds the Source's reference
+- **THEN** the row counts once in its collection
+- **AND** a row whose only link uses a path, a title or a field in an earlier version does not count
+
 ### Requirement: An entry leaves the list only after a check
 
-An entry SHALL leave the list of what stays only when a check of the thing itself finds nothing there. No date and no changed setting SHALL take an entry off the list. A build in which a registry entry says that a place stays, and the list has no check for it, SHALL fail its tests.
+An entry SHALL leave the list only when a check finds nothing at any place that the entry covers. No date or changed setting SHALL take it off the list. The service SHALL leave a new copy made after cleaning off the list. Tests SHALL fail if a registry lists a place that stays without a check.
 
 #### Scenario: The other Source goes too
 - **WHEN** the owner removes the second of two Sources that keep the same original file
-- **THEN** the file is deleted, and the entry leaves the list of the first removal
+- **THEN** the file and its deletable replicas are checked and deleted
+- **AND** the first removal stops listing them only after the checks prove absence
 
 #### Scenario: Backups past their end
 - **WHEN** the day has passed by which the keep rules would have dropped the last backup with the Source, or the backup's settings are gone
@@ -112,6 +125,11 @@ A reply SHALL give no path, no old name and no count from a closed folder. This 
 - **WHEN** another Source keeps the original, or a Records collection cites the Source, and that Source or collection lies in a closed folder
 - **THEN** the plan and the reply say nothing of it, and the first sentence speaks only for the folders that are open
 - **AND** the confirmation page names it, and the reply names it when the folder is open again
+
+#### Scenario: An open page cites only a closed page
+- **WHEN** an open page cites only the Source's comments in a closed folder
+- **THEN** the plan and later replies leave the citing page out
+- **AND** the confirmation page shows it
 
 ### Requirement: A Source goes with everything that belongs to it
 
@@ -237,13 +255,18 @@ The store SHALL refuse a page or an original of a removed Source that comes from
 - **WHEN** a save that was accepted before the removal runs after it
 - **THEN** it is refused with the removal as its reason, and no page exists
 
+#### Scenario: An open import resumes after removal
+- **WHEN** a person, agent or background filer resumes an import that began before the owner removed a file
+- **THEN** the import refuses that file and says the owner removed it
+- **AND** an import begun after the removal can file the same bytes as a new save
+
 #### Scenario: A comments job that was running
 - **WHEN** a comments job of the Source ends after the removal
 - **THEN** no discussion page is filed
 
 ### Requirement: A file that returns is known by its bytes or its reference
 
-An outside file SHALL count as one of the removed Source when it has the bytes of a removed page or file. It SHALL also count when it carries the reference of a removed page, at any path and whatever its other bytes. An edit of a page that the store already holds SHALL NOT count. A returned file that the owner keeps SHALL get a new reference.
+An outside file SHALL count as one of the removed Source when it has the bytes of a removed page or file. It SHALL also count when it has the memory ID of a removed page as its own, at any path and whatever its other bytes. An edit of a page that the store already holds SHALL NOT count. A returned file that the owner keeps SHALL get a new reference.
 
 #### Scenario: A copy with a new name and other bytes
 - **WHEN** a sync tool puts an edited copy of the removed page into another folder under another name
@@ -256,6 +279,10 @@ An outside file SHALL count as one of the removed Source when it has the bytes o
 #### Scenario: Another file at the same path
 - **WHEN** a person puts a different file at the removed Source's path
 - **THEN** the service adds it as an ordinary page
+
+#### Scenario: An outside note only cites the Source
+- **WHEN** an outside note names the removed Source's reference in a citation but does not have its memory ID
+- **THEN** the service adopts the note and can find it in search
 
 ### Requirement: A removal is an exception to two rules of the vault store
 
@@ -308,7 +335,7 @@ The reply SHALL give each place one state from `removed`, `remaining` and `unkno
 
 ### Requirement: The first sentence names what is left
 
-The first sentence of a reply SHALL name every place that still holds something of the Source or could not be checked. It SHALL be "The Source is removed." only when the list of what stays is empty, every step is done and no folder is closed.
+The first sentence SHALL name every visible place that still holds something of the Source or could not be checked. While any folder is closed, the sentence SHALL speak only for the open folders, also when the list has entries. The sentence SHALL be "The Source is removed." only when the list is empty, every step is done and no folder is closed.
 
 #### Scenario: Nothing is left
 - **WHEN** every step is done, nothing is on the list of what stays and no folder is closed
@@ -317,6 +344,10 @@ The first sentence of a reply SHALL name every place that still holds something 
 #### Scenario: Everything done, and a backup configured
 - **WHEN** every step is done and the vault has a backup configured
 - **THEN** the reply begins by saying that the Source is removed from Evermatter and that backups can still hold a copy
+
+#### Scenario: A closed folder and a configured backup
+- **WHEN** the access file closes a folder and the vault has a backup configured
+- **THEN** each progress reply starts by speaking only for the open folders and names the backups
 
 ### Requirement: An index is written again after the last old write
 
