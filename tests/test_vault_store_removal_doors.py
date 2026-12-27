@@ -120,6 +120,37 @@ def test_an_import_from_before_the_removal_does_not_file_the_source_again(servic
     assert len(store_rows(stored, pages)) == 1
 
 
+def test_an_ordinary_folder_import_from_before_the_removal_does_not_file_the_source_again(service, stored):  # noqa: F811
+    """Defect: the check read only imports in the staging area, so a run on another folder saved the Source again."""
+    raw = b"An invented harbour log, kept in an ordinary folder.\n"
+    filer, first = import_filing.Filer(stored), _stage(stored, files={"log.txt": raw})
+    assert filer.register(first, principal=_owner(), surface=None)
+    drive(filer, first)
+    pages = "SELECT path FROM store_pages WHERE path LIKE 'Knowledge Base/Sources/Imported/%'"
+    [(page,)] = store_rows(stored, pages)
+    folder = stored / "Old Notes"
+    folder.mkdir()
+    (folder / "log.txt").write_bytes(raw)
+
+    def studio(action, **arguments):
+        return served_call(stored, "adoption_studio", action=action, **arguments)
+
+    def apply(run_id):
+        studio("select", run_id=run_id, include=["Old Notes"])
+        planned = studio("plan", run_id=run_id)
+        studio("apply", run_id=run_id, plan_id=planned["plan"]["plan_id"])
+
+    old = studio("start", path="Old Notes")["run_id"]
+    removal.remove(stored, removal.Confirmed(
+        reference="evermatter://memory/3f6f4e0a-3a39-4f5e-9f3e-5b2f3f0f9c14",
+        pages={page: sha(read.owned_bytes(stored, page))}))
+    apply(old)
+    assert store_rows(stored, pages) == []
+
+    apply(studio("start", path="Old Notes")["run_id"])
+    assert len(store_rows(stored, pages)) == 1
+
+
 def file_as_agent(root, import_id):
     for _ in range(40):
         reply = served_call(root, "adoption_studio", action="file", path=f"_Imports/{import_id}")

@@ -10,6 +10,7 @@ import time
 import pytest
 from test_capture_attempts import authored, reserve
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_source_removal_stays import close
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_served import call as served_call
 from test_vault_store_served import commit, store_thread
@@ -133,6 +134,11 @@ def test_complete_erasure_counts_kept_copies_without_naming_them(service):
     assert done["status"] == "complete" and done["copies_stay"] == {"staged": 1}
     assert erase(service, reference, source_hash, operation="erase-two") == done
     assert "_Imports" not in json.dumps(done) and staged.exists()
+
+    # Defect: with the Source's folder closed, the call answered complete and left out a copy that it knows about.
+    close(service, "Sources")
+    assert erase(service, reference, source_hash) == done
+    close(service)
 
     staged.unlink()
     again = erase(service, reference, source_hash)

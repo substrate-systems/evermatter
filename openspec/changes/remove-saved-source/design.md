@@ -32,7 +32,7 @@ Limit: an agent that controls the person's own signed-in browser can act as the 
 
 ### D2. What one Source is
 
-A Source needs a memory reference for removal. An imported text can lack one. Preview and apply `maintenance.backfill_ids`, then ask again.
+A Source needs a memory reference for removal. An imported text can lack one. Preview and apply `maintenance.backfill_ids`, then ask again. That step gives a reference to every page that lacks one.
 
 A Source is its whole correction chain and every copy of those pages, also in Trash, found by reference. Other pages belong to it or hold its content. The page-fields registry says how, through a closed attribute `erase` on each pointer field:
 
@@ -122,13 +122,13 @@ This change does no deeper cleaning. Scratch runs showed that the other in-place
 Each step can repeat, and its result is written to the marker:
 
 1. Delete the projected files and the previews. A file whose bytes are not those of the confirmed set is left alone and reported as a returned file.
-2. A staged copy in an open import stays until the import is done, then the service deletes it or keeps it on the list. A copy in a folder that no import made belongs to the person and stays on the list. In a finished import, delete a copy unless another Source keeps its original, then list it with that reason.
+2. A staged copy in an open import stays, also after that import ends, until the person deletes it. The reply says so. A copy in a folder that no import made belongs to the person and stays on the list. In a finished import, delete a copy unless another Source keeps its original, then list it with that reason.
 3. Delete each original from the pool after the second check of D3. This needs a new removal call there, because today only cache eviction deletes a pool file.
 4. Delete each replica version that no other live binding lists, in each store that can delete. Only filings of the same bytes share a stored version, so the digest check of D3 in the store's own table decides this too. The publication guard is held from that read until the version is gone, also when a store comes back later. A read that cannot answer keeps the version. First retire the Source's own replica rows and queued copies, and the damage record of the version that goes. A copy of the original that is still uploading at the commit is deleted when it ends, or listed as remaining. A check then does not take the missing version for damage and does not copy it back. The `filesystem` store gets a removal call for this. A B2 store has a key without a delete right on purpose, so its copy is a kept copy. While a store that can delete is away, the item stays on the work list and the reply says `remaining`.
 5. Clear each other place that the registries of D6 name, in the way that its entry says, then check it. These are the three files of file mode and the files that no check asks for (D3), and the state files and databases. A vector, a preview, an encrypted replica object and a packed export hold no readable word, so their check is by key and not by text.
 
    Two places stay. The service's logs hold times, names, results and the person's own questions, so the reply lists them among the places that keep the name (D7). A file that a killed save or media job left in the system's temporary folder has no name that says whose it is, so it is a kept copy.
-6. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended. The filing step refuses removed files from an import that began before the removal, whoever asks, and says that the owner removed them. A later import can file them as a new save.
+6. Close queued, failed and kept saves, upload holds, fetch jobs and comments jobs that carry the Source, and delete their arguments. They are found by reference, by address or by digest, never by words in their text. The record of a link job goes too, because a later job would reuse the page and the bytes that it names. The job's folder is cleared after its child process has ended. The filing step refuses removed files from an import that began before the removal, from any folder and whoever asks, and says that the owner removed them. An import from the staging area began with its first scan, any other import with its own. A later import can file them as a new save.
 7. Clear the description of the Source in the activity log and the index pages, and delete its held exports.
 8. Clean each sidecar and each full-text index by the rule of D3, then truncate each write-ahead log. Truncation waits for readers, so it has a deadline. When the deadline passes, the item stays on the work list.
 9. Look again for a staged copy of an index, because a standby can write one while the work runs, and delete it. Look once more at what stays (D7). Then delete the names and paths from the list of work, which then holds only states, digests and what stays. This is last, because step 8 looks for the paths in the queue.
@@ -172,7 +172,7 @@ The folder of the staged imports, `_Imports`, lies in the vault and not in the s
 
 The change is not finished while a place has no entry. A test walks a used vault and fails on a table or a state file that no registry names.
 
-The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the three files of file mode and the files that no check asks for (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. The documentation says so.
+The places include the less obvious ones: face rows, media-job results and speech text, claims, entity evidence, read and query logs, replay receipts, held exports, the folders of link jobs, the three files of file mode and the files that no check asks for (D3). The service cannot see a copy outside these places, such as the folder that a rollback exported to. It finds whole files by their digest, and staged files only in `_Imports`. So it does not find the original in an ordinary folder that an import copied from, or the text inside a larger export file. The documentation says so.
 
 `unknown` therefore has one meaning: a check that should have worked did not.
 
@@ -191,7 +191,9 @@ The commit writes the list `stays` on the marker. The plan and the confirmation 
 
 So no step decides that something stays without a word. A step that leaves an original alone does so because an entry already names it.
 
-When the last other Source goes, each shared replica without proof of deletion becomes a replica entry. A check that proves its absence clears it for every removal that tracked that version. A question about shared bytes looks up their digest in the store's indexes.
+When the last other Source goes, each shared replica without proof of deletion becomes a replica entry. A check that proves its absence clears it for every removal that tracked that version. A question about shared bytes looks up their digest in two indexes over the store's pages. A writer builds them when it opens the store, and every page write maintains them, also in a vault that removes nothing. Task 4.13 measures both.
+
+The other Source can also go without a removal, by an ordinary delete. Then no work deletes its replicas. The entry says so and names the object, so that the person can delete it.
 
 A staged copy that still waits for an import stays on the list until a check finds it gone. A staged copy in the person's own folder says who owns the folder. A finished import's shared copy says that another Source keeps its original. A copy made after the cleaning ended is outside the list.
 
@@ -240,7 +242,7 @@ The call adds four things to the removal:
 - **Proof of the target.** The custody record, the page's hash and its identity must be the ones that the caller names. A store-mode capture has a custody record like any other. It has no birth of generated copies, because the store makes none; the list of places takes the part of that census.
 - **Refusal of dependents.** A person sees what goes and decides (D1). A service does not, so a citing page, a stated relationship, a correction, comments, copied text or a shared original refuses the erasure. The commit asks all of it again.
 - **A resumable answer.** The marker is the cutoff. The custody record gets its own cutoff after the commit and its completion after the work, so a stop between them loses nothing.
-- **Completion with kept copies.** A service repeats its call until the managed cleanup settles. A backup or another retained copy does not keep it pending. When entries stay, `copies_stay` gives their kinds and counts from D7's checks. It holds no paths, names or object locators, and works where `sources.remove` is unavailable.
+- **Completion with kept copies.** A service repeats its call until the managed cleanup settles. A backup or another retained copy does not keep it pending. When entries stay, `copies_stay` gives their kinds and counts from D7's checks. They count closed folders too, because the erasure clears those and a count names nothing. The field holds no paths, names or object locators, and works where `sources.remove` is unavailable.
 
 A page that went before the vault moved to the store has no marker. Its erasure answers `unknown`.
 

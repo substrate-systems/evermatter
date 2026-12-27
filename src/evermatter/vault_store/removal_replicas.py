@@ -34,6 +34,7 @@ NO_DELETE = "Evermatter cannot delete in this store"
 COLLECTED = "the store deletes it once no backup names it"
 GIVEN_UP = "the owner gave this store up"
 WAITING = "Evermatter has yet to confirm that the store deleted it"
+UNFILED = "no page lists it now, and this removal does not delete it"
 _SHARED = "another filing lists the object"
 
 
@@ -300,9 +301,11 @@ def _forget_damage(ledger: MediaJobStore, store: str, name: str) -> None:
                          "(SELECT 1 FROM media_replicas WHERE ciphertext_sha256 = ?1)", digests)
 
 
-def stores_away(marker: Marker) -> list[str]:
-    """The media stores that still have to delete a copy. The owner can give one of them up."""
-    return sorted({store for store, _, _ in marker.work.get("versions", ())})
+def stores_away(marker: Marker, closed: frozenset[str] | None = frozenset()) -> list[str]:
+    """The media stores that still have to delete a copy. The owner can give one of them up. ``closed`` leaves out the
+    copies of files in closed folders."""
+    return sorted({store for store, _, digest in marker.work.get("versions", ())
+                   if removal_stays.seen(marker.work["where"], (digest,), closed)})
 
 
 def give_up(task: Task, store: str) -> None:

@@ -4026,19 +4026,17 @@ def _commit_chunk(
 
 
 def _removed_imports(root: Path, store: AdoptionRunStore, run: dict, chunk: list[dict], reads: _CallReads) -> set[str]:
-    """Check the staged payloads at the apply boundary used by foreground and background filing."""
+    """The chunk's payloads that the owner removed since this import began. Every filing passes here, for any folder."""
     from . import import_filing
     from .vault_store import removal
 
     source = run["source_root"]
-    if not source.startswith(f"{IMPORT_STAGE_DIR}/"):
-        return set()
     with removal.reader(root) as conn:
         if conn is None or not removal.present(conn):
             return set()
         if reads.import_began is None:
-            # A new call on an old stage keeps its original start, even across a rescan of the stage.
             started = [removal.accepted_at(time.time())]
+            pages = [_Tally.of(page) for page in (run, *_earlier_pages(store, run))]
             if (import_id := _stage_id_of(source)) is not None:
                 record = import_filing.read_record(root, import_id)
                 if record is not None and record.get("accepted_at") is not None:
@@ -4048,8 +4046,10 @@ def _removed_imports(root: Path, store: AdoptionRunStore, run: dict, chunk: list
                         started.append(import_stage.receipt_path(root, import_id).stat().st_mtime)
                     except FileNotFoundError:
                         pass
-            started.extend(dt.datetime.fromisoformat(tally.created).timestamp()
-                           for tally in store.tallies_at(source, current=run) if tally.created)
+            if source.startswith(f"{IMPORT_STAGE_DIR}/"):
+                # A stage is one import, so a new scan of it keeps the first start. A scan of an ordinary folder is new.
+                pages = store.tallies_at(source, current=run)
+            started.extend(dt.datetime.fromisoformat(page.created).timestamp() for page in pages if page.created)
             reads.import_began = min(started)
         return removal.refused_imports(
             conn, began=reads.import_began, digests=(item["original_sha256"] for item in chunk),

@@ -30,7 +30,7 @@ The system SHALL expose one erasure operation across the shared governed surface
 
 ### Requirement: A store-mode erasure uses the removal's commit and proof
 
-In store mode, erasure SHALL use the removal's commit and finish its managed cleanup before reporting completion. The commit SHALL recheck the target and refuse a dependent Source, including a set with a page of another identity. If entries stay, the reply SHALL give their kinds and counts in `copies_stay`. The answer and its records SHALL hold no title, path or text of the Source.
+In store mode, erasure SHALL use the removal's commit and finish its managed cleanup before reporting completion. The commit SHALL recheck the target and refuse a dependent Source, including a set with a page of another identity. If entries stay, the reply SHALL give their kinds and counts in `copies_stay`, closed folders included. The answer and its records SHALL hold no title, path or text of the Source.
 
 #### Scenario: The cleanup is still running
 - **WHEN** the page is gone and one managed place still waits for its cleanup

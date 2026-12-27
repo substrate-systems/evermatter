@@ -168,7 +168,7 @@ Where one of these is missing, the operation does not appear in the list of oper
 Only the owner can ask for the plan and confirm it. An agent cannot confirm: the operation takes no confirmation, and only the owner's sign-in opens the page.
 The link works once and ends after 24 hours. If the Source or the list changed after the page showed it, the page refuses, removes nothing and shows the new list.
 
-If an imported text has no memory reference, preview `maintenance.backfill_ids` with `inspect_memory`. Apply its plan with `manage_memory`, then ask for removal again.
+If an imported text has no memory reference, preview `maintenance.backfill_ids` with `inspect_memory`. Apply its plan with `manage_memory`, then ask for removal again. The plan covers every page that lacks a reference.
 
 ### What goes and what stays
 
@@ -180,7 +180,7 @@ The plan and the page count every entry and show the first ten of a long list.
 - **Stays:** a page that cites the Source. It can still quote the Source, so the reply lists it.
 - **Goes:** the staged copy in the folder of an import whose files were all filed.
 - **Stays:** the content and replicas of an original that another Source also keeps. The plan names that Source. After the last Source goes, each replica stays listed until the service confirms deletion.
-- **Stays:** the staged copy in the folder of an import that is not filed to the end. The plan names the folder.
+- **Stays:** the staged copy in the folder of an import that is not filed to the end, also after that import ends. The plan names the folder. Delete the copy there yourself.
 - **Stays:** a loose copy in the staging area and a finished import's copy whose original another Source keeps.
 - **Stays:** Records rows that cite the Source, as they are written. The plan names the collection and counts its rows. A link field that only names a path or title, or only links from an earlier row version, does not count. A row that named the Source as its source in an earlier version still counts.
 - **Stays:** the service's logs and temporary files, and the copies in "Copies that the service cannot remove".
@@ -212,6 +212,7 @@ Scraps of the Source's text can remain inside Evermatter's database files and in
 - **A replica store that is away.** The work waits for it. The owner can open a new link and stop waiting, and the copy there then stays on the list.
 - **A copy of the whole store in the state folder.** The reply names it. Each backup takes an exported copy along, so delete that copy first.
 - **A folder that a rollback exported to, and a portable export.** They lie outside the places that the service can see, so the reply does not name them. Delete the files there yourself.
+- **The original in an ordinary folder that an import copied from, and an export file that holds more than this Source.** The service looks for whole files by their content, and for staged files only in `_Imports`. The reply does not name these copies.
 
 ### When the file comes back
 
@@ -267,7 +268,7 @@ The codes are `custody_missing`, `coverage_incomplete`, `dependency_uncertain`, 
 `canonical_page_invalid` means the Source page's front matter no longer parses, so Evermatter cannot confirm which Source it holds. Nothing is erased.
 An `unknown` component names its `reason`. A reason that a repeat can clear, such as a store that could not be read this time (`page_unreadable`, `heat_unreadable`, `copy_unreadable`, `native_ledger_unreadable`, `generation_unwritable`, `journal_unwritable`, `identity_log_unwritable`), leaves the answer unsettled, so the caller repeats. Any other reason settles the answer until something outside the call changes.
 In a store-mode vault, one commit removes the page. The service then clears the other places by itself, and the call reports `pending` with a `retry_after_ms` of one second until it has finished. The answer covers the places that Evermatter manages on its host. A backup made earlier can still hold the Source until it expires.
-If copies stay, `copies_stay` gives the kinds and counts, for example `{"staged": 1, "replica": 1}`. This field gives no names, paths or object locators. A completed erasure can still report kept copies, including on Cloud.
+If copies stay, `copies_stay` gives the kinds and counts, for example `{"staged": 1, "replica": 1}`. The counts include closed folders. This field gives no names, paths or object locators. A completed erasure can still report kept copies, including on Cloud.
 There, `SOURCE_ERASURE_DEPENDENT` also covers a correction of the Source, its saved comments, a page that copied its text, and another Source that files the same original.
 Without content-private logging, `host_logs` stays `unknown` with reason `logs_not_content_private`, because process logs can name the page.
 With the graph index disabled (`EVERMATTER_DISABLE_GRAPH_INDEX`), `derived` and `caches` stay `unknown` with reason `graph_index_disabled`, because the disabled index keeps its stored rows. Re-enable the index and repeat the call to finish the erase.

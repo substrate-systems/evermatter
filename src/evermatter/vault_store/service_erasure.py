@@ -14,7 +14,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import Any
 
-from .. import access, context_refs, memory_refs, privacy_log, source_capture, source_custody, vault
+from .. import context_refs, memory_refs, privacy_log, source_capture, source_custody, vault
 from ..cli_ops import OpError
 from . import read as store_read
 from . import removal, removal_set, removal_stays, removal_work
@@ -42,13 +42,12 @@ def _marker(root: Path, reference: str) -> removal.Marker | None:
 
 
 def copies_stay(root: Path, reference: str) -> dict[str, int]:
-    """Report the kinds from the same checked list as owner replies, without names from its entries."""
+    """How many entries of each kind stay. It counts closed folders too, as the erasure clears them, and names nothing."""
     with removal.reader(root) as conn:
         marker = None if conn is None else removal.find(conn, reference)
         if marker is None:
             return {}
-        view = removal_stays.View(root, conn, marker.work["where"], marker.removed_at, marker.work.get("cleaned"),
-                                  access.indexable_filter(root)[1], removal_stays.closed_now(root))
+        view = removal_stays.View(root, conn, marker.work["where"], marker.removed_at, marker.work.get("cleaned"))
         return dict(Counter(kind for kind, _ in removal_stays.checked(view, marker.work["stays"])))
 
 

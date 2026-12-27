@@ -33,7 +33,7 @@ Removal works in an install that meets all of these:
 
 An install that misses one of them answers with the reason and removes nothing. So does a Cloud cell. Cloud needs a gateway that can confirm the person's decision, and that is a separate change. Saving text from video links on Cloud stays off until a cell can remove it.
 
-An imported text can lack a memory reference. Run `maintenance.backfill_ids` to give it one before asking for removal.
+An imported text can lack a memory reference. Run `maintenance.backfill_ids` before asking for removal. It gives a reference to every page that lacks one.
 
 ## Reuse
 
@@ -56,5 +56,5 @@ The vault store adopts each outside file and holds each outside edit. `source-re
 ## Impact
 
 - Code: the store's commit and schema, the importer, the projector, the original pool, the table and sidecar registries, the queued-save replay, link acquisition and the confirmation page.
-- Data: two small tables in the store's file for the markers and keys, created as needed. The store's schema version does not change.
+- Data: two small tables in the store's file for the markers and keys, and two indexes over the pages for the digest of an original. A writer creates them when it opens the store. The store's schema version does not change.
 - `erase-captured-source-in-store` is withdrawn unbuilt. This change replaces its store work, and `sources.erase` uses it in a store-mode vault (D9).

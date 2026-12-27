@@ -117,11 +117,11 @@ def checked(view: View, entries: Iterable[Entry]) -> Iterator[tuple[str, Place]]
         if (place := _CHECKS[kind](view, entry)) is not None:
             yield kind, place
         if kind == SHARED and entry.get("copies") and view.sees(entry["at"]) and not _keepers(view, entry["at"]):
-            # A filing can lose its binding outside removal. Until a worker checks the versions, they still count.
+            # The other filing can go without a removal. Then no work item exists for its replicas.
             from . import removal_replicas
 
             for copy in entry.get("copies", ()):
-                replica = removal_replicas.stay(copy, removal_replicas.WAITING)
+                replica = removal_replicas.stay(copy, removal_replicas.UNFILED)
                 if (place := _replica(view, replica)) is not None:
                     yield REPLICA, place
 
@@ -363,8 +363,8 @@ def _staged(view: View, entry: Entry) -> Place | None:
         reason = "it still holds a staged copy" if other is None else f"another Source, {other}, uses the same original"
         return Place(label, REMAINING, reason, "delete the staged copy there", kept=True)
     if registered:
-        return Place(label, REMAINING, "it holds a copy of the Source that waits for an import",
-                     "finish that import, or delete the copy there", kept=True)
+        return Place(label, REMAINING, "it holds a copy of the Source in an import that is still open",
+                     "delete the staged copy there", kept=True)
     return Place(label, REMAINING, "it holds a copy in a folder that belongs to you",
                  "delete the staged copy there", kept=True)
 

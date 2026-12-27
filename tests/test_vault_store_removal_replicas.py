@@ -122,6 +122,20 @@ def test_a_copy_stays_while_another_source_lists_it(copied):
     assert _objects(copied.first) == _objects(copied.mirror) == []
 
 
+def test_a_shared_replica_says_that_nobody_deletes_it_when_the_other_source_goes_without_a_removal(copied):
+    """Defect: the entry said that a deletion was still to be confirmed, and no work existed that would delete it."""
+    copied.file(TWIN)
+    _replicate_all(copied.root)
+    remove(copied.root, PICTURE)
+    marker = finish(copied.root)
+    with removal.reader(copied.root) as conn:
+        view = removal_stays.View(copied.root, conn, marker.work["where"], marker.removed_at, marker.work.get("cleaned"),
+                                  going=frozenset({TWIN, f"{TWIN}.md"}))
+        found = [place for kind, place in removal_stays.checked(view, marker.work["stays"]) if kind == removal_stays.REPLICA]
+    assert found and all(place.kept and place.reason == removal_replicas.UNFILED and "delete the object" in place.delete
+                         for place in found)
+
+
 @pytest.mark.parametrize("condition", ["away", "without_delete"])
 def test_the_first_removal_keeps_its_shared_replica_until_absence_is_proved(copied, tmp_path, monkeypatch, condition):
     """Defect: the first removal forgets its shared replica when the last filing goes but the replica remains."""

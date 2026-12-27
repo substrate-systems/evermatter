@@ -331,6 +331,8 @@ def _digest(found: removal_set.SourceSet, survey: removal_stays.Survey) -> str:
 
 def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
     """What is left of a removed Source, place by place (D7)."""
+    from .vault_store import removal_replicas
+
     opened = _open_places(root)
     notice = NOTICE if opened is None else f"{_CLOSED_PROGRESS} {NOTICE}"
     returned = [file for file in _returned(root, marker) if opened is None or opened(file.path)]
@@ -373,7 +375,7 @@ def _progress(root: Path, marker: removal.Marker) -> dict[str, Any]:
         },
     }
     # The link names the Source by its page, which a folder can have closed since.
-    if marker.reference is not None and _choices(root, marker, returned) and removal_stays.seen(
+    if marker.reference is not None and (returned or removal_replicas.stores_away(marker, closed)) and removal_stays.seen(
             marker.work["where"], removal.reference_digests(marker.reference), closed):
         link = _link(marker.reference)
         reply["confirm"] = link
