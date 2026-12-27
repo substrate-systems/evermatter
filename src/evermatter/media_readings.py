@@ -234,7 +234,7 @@ def _find(text: str, frontmatter: Mapping[str, object]) -> tuple[tuple[int, int]
     its place has lost one: the first such snippet after the heading is then the block a hand edit moved, found so
     that it is withheld.
     """
-    limit = text.find(preserve._EXTRACTED_HEADING)
+    limit = preserve.extracted_heading_at(text)
     # In its place, the fence closes before the extracted text: a fence in that text never closes the block.
     head = text if limit == -1 else text[:limit]
     start, displaced = _opening(head, 0), False

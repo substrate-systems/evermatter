@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import capabilities, context_refs, curation, promotion_proof, promotions
+from . import access, capabilities, context_refs, curation, promotion_proof, promotions
 
 
 def _error_code(error: BaseException) -> str:
@@ -209,11 +209,11 @@ def _inbound(vault_root: Path, path: str) -> list[dict[str, Any]]:
     from . import vault as vault_module
     from .governance import egress
 
-    keep = egress.restricted_release_filter(vault_root)
+    reader = egress.restricted_release_filter(vault_root)
     return [
         {"path": link.path, "line": link.line_number}
         for link in vault_module.find_inbound_wikilinks(
-            vault_root, path, visible=keep, lineage=False, governed=keep is not None,
+            vault_root, path, visible=access.outside_excluded(vault_root, reader), lineage=False, governed=reader is not None,
         )
     ]
 

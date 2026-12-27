@@ -13,6 +13,8 @@ A row never holds a position. When the last sidecar is read, the pass decides ev
 - `{"pair": path, "photo": photo path or None, "why": None | "no-photo" | "ambiguous"}`: the decision about it.
 - `{"sidecars_end": "done" | "partial", "code", "fault"}`: the pass ended; it is `partial` when a file could not be
   read, and `fault` names the first such file.
+- `{"planned_without": [photo path, ...]}`: photos that a caller planned while a sidecar that this caller may not see
+  could hold their caption. No row takes it back, so such a sidecar never counts as one that gave its caption.
 
 The record's state caches the pass as `{"format", "state", "code", "cursor", "fault"}`; a read replays the rows that
 came after the state. While the pass is `working`, the stage's images and videos, and the JSON files that it has not yet
@@ -20,6 +22,9 @@ examined, stay out of selection (`Hold`), so that no photo files before its side
 files as a Source, and neither does a file that could not be read. A stage with JSON files and no sidecar has no row of
 the pass and a state that says it ended, so no later call opens its files again; a stage with no JSON file has no state
 of the pass. A stage that grows after the pass ended is not read again.
+The rows belong to the stage: the pass reads every sidecar, whoever calls, so no caller's view decides what another one
+gets. What a caller reads of the pass (`read`) leaves out each file that is hidden from it and pairs the rest again, so
+it is the pass of a stage that never held those files.
 The sidecars are untrusted content: a value is kept as data, and nothing in a sidecar is followed, run or sent to a model.
 """
 
@@ -50,6 +55,8 @@ CODE_PHOTO_NOT_FILED = "IMPORT_SIDECAR_PHOTO_NOT_FILED"
 #: an album that lists a photo which Takeout stored once, in its year folder.
 CODE_ALBUM_ENTRY = "IMPORT_SIDECAR_ALBUM_ENTRY"
 CODE_UNPAIRED = "IMPORT_SIDECAR_UNPAIRED"
+#: A sidecar with a caption whose photo a caller planned who may not see the sidecar: the staged copy can be the only one.
+CODE_NOT_APPLIED = "IMPORT_SIDECAR_NOT_APPLIED"
 #: A file that could be a sidecar and could not be read: it stays staged, and nothing is known of what it holds.
 CODE_UNREADABLE = "IMPORT_SIDECAR_UNREADABLE"
 #: What became of a paired photo in the import: its Source was stored now, an earlier Source already held its bytes (it
@@ -65,11 +72,12 @@ STAYS: Mapping[str, tuple[bool, str]] = MappingProxyType({  # nosemgrep: ep-word
     CODE_PHOTO_NOT_FILED: (False, "{n} sidecar whose photo did not file"),
     CODE_ALBUM_ENTRY: (True, "{n} sidecar of an album entry, whose photo is in the vault from another folder"),
     CODE_UNPAIRED: (False, "{n} sidecar that no one photo fits"),
+    CODE_NOT_APPLIED: (False, "{n} sidecar whose photo can lack its caption, because the photo was planned without it"),
     CODE_UNREADABLE: (False, "{n} possible sidecar that could not be read"),
 })
 #: The rows are appended, fsynced and counted this many at a time, so a pass costs one fsync for each batch.
 _BATCH = 200
-_ROW_KEYS = ("sidecar", "unreadable", "pair", "sidecars_end")  # nosemgrep: ep-word-set -- the closed row keys of the pass: this module's own record format.
+_ROW_KEYS = ("sidecar", "unreadable", "pair", "sidecars_end", "planned_without")  # nosemgrep: ep-word-set -- the closed row keys of the pass: this module's own record format.
 
 
 def counts_as_filed(code: str) -> bool:
@@ -96,6 +104,7 @@ class Rows:
     pairs: dict[str, tuple[str | None, str | None]]  # sidecar path -> (photo path, None) or (None, why it is unpaired)
     unreadable: frozenset[str]  # the paths that could not be read
     end: dict | None  # the row that ended the pass, if it ended
+    planned_without: frozenset[str] = frozenset()  # photos planned by a caller who may not see each sidecar that could be theirs
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +147,7 @@ def read_rows(root: Path, import_id: str) -> Rows:
     sidecars: dict[str, dict] = {}
     pairs: dict[str, tuple[str | None, str | None]] = {}
     unreadable: set[str] = set()
+    planned_without: set[str] = set()
     end = None
     for start, row in import_stage.read_expansion_rows(root, import_id, starts=True):
         if isinstance(path := row.get("sidecar"), str) and _key_of(row) is not None:
@@ -151,11 +161,66 @@ def read_rows(root: Path, import_id: str) -> Rows:
             pairs[path] = (photo if isinstance(photo, str) else None, why if isinstance(why, str) else None)
         elif row.get("sidecars_end") in (DONE, PARTIAL):
             end = row
-    return Rows(sidecars, pairs, frozenset(unreadable - sidecars.keys()), end)  # a file that was read since counts as read
+        elif isinstance(photos := row.get("planned_without"), list):
+            planned_without.update(photo for photo in photos if isinstance(photo, str))
+    # A file that was read since counts as read.
+    return Rows(sidecars, pairs, frozenset(unreadable - sidecars.keys()), end, frozenset(planned_without))
 
 
-def read(root: Path, import_id: str) -> Reading:
-    """The stage's pass: its state and cursor from the record, and its rows; a stage with no pass reads as `state=None`."""
+def read(root: Path, import_id: str, *, whole: bool = False) -> Reading:
+    """The stage's pass as this caller may read it; `whole` gives the pass of the stage, for what the stage records.
+
+    A stage with no pass reads as `state=None`, and so does one whose pass has no file that this caller may see.
+    """
+    reading, format_key = _recorded(root, import_id)
+    hidden = None if whole else import_stage.hidden_members(root, import_id)
+    return reading if hidden is None or reading.state is None else _seen(root, import_id, reading, format_key, hidden)
+
+
+def _seen(root: Path, import_id: str, reading: Reading, format_key: str | None, hidden: Callable[[str], bool]) -> Reading:
+    """The pass without the files that `hidden` hides, decided again as if they had never been in the stage.
+
+    A hidden sidecar or photo can make a pair ambiguous, so the recorded pairs would show that it exists.
+    """
+    known = photo_formats(root)
+    staged = import_stage.staged_files(root, import_id)
+    rows = reading.rows
+    sidecars = {path: row for path, row in rows.sidecars.items() if not hidden(path)}
+    unreadable = frozenset(path for path in rows.unreadable if not hidden(path))
+    derived = import_stage.derived_files(root, import_id)
+    seen = [
+        (path, size) for path, size in staged
+        if path not in derived and not _hidden_name(path) and not hidden(path)
+    ]
+    readable = [path for path, size in seen if can_read(path, size, known)]
+    if reading.cursor and not hidden(reading.cursor):
+        readable.append(reading.cursor)  # the pass read this file, also when filing has consumed it since
+    if not sidecars and not unreadable and not readable:
+        return Reading(None, "", None, Rows({}, {}, frozenset(), None))
+    cursor = max((path for path in (*sidecars, *unreadable, *readable) if path <= reading.cursor), default="")
+    if reading.working:
+        return Reading(WORKING, cursor, None, Rows(sidecars, {}, unreadable, None))
+    pairs = {}
+    if rows.pairs and (fmt := next((fmt for fmt in known if fmt.key == format_key), None)) is not None:
+        stage = import_stage.read(root, import_id, derived=False)
+        # Filing consumes a photo, so the photos that the stage no longer holds come from the manifest and the recorded pairs.
+        photos = {path for path, _size in seen} | {
+            path for path in (*(stage.members if stage is not None else ()), *(photo for photo, _why in rows.pairs.values() if photo))
+            if not hidden(path)}
+        pairs = export_pairing.decide(
+            {path: key for path, row in sidecars.items() if (key := _key_of(row)) is not None}, sorted(photos), fmt)
+    fault = min(unreadable, default=None)
+    # A pass that ended in part with every file read met a format that the registry lost, whoever reads of it.
+    partial = fault is not None or (reading.state == PARTIAL and reading.fault is None and bool(sidecars))
+    return Reading(PARTIAL if partial else DONE, cursor, fault, Rows(sidecars, pairs, unreadable, rows.end))
+
+
+def _hidden_name(path: str) -> bool:
+    return any(part.startswith(".") for part in PurePosixPath(path).parts)
+
+
+def _recorded(root: Path, import_id: str) -> tuple[Reading, str | None]:
+    """The pass's state and cursor from the record, and its rows, with the key of the format that its sidecars have."""
     state = import_stage.read_expansion_state(root, import_id)
     held = state.get("sidecars") if isinstance(state, dict) else None
     rows = read_rows(root, import_id)
@@ -166,10 +231,11 @@ def read(root: Path, import_id: str) -> Reading:
         if rows.end is not None:
             apply(entry, rows.end)  # the rows outrank a state that a crash left behind them
     elif not isinstance(held, dict):
-        return Reading(None, "", None, rows)
+        return Reading(None, "", None, rows), None
     fault = entry.get("fault") if isinstance(entry.get("fault"), str) else None
     state_now = entry.get("state") if entry.get("state") in (WORKING, DONE, PARTIAL) else WORKING
-    return Reading(state_now, entry["cursor"] if isinstance(entry.get("cursor"), str) else "", fault, rows)
+    format_key = entry.get("format") if isinstance(entry.get("format"), str) else None
+    return Reading(state_now, entry["cursor"] if isinstance(entry.get("cursor"), str) else "", fault, rows), format_key
 
 
 def _key_of(row: dict) -> export_pairing.Key | None:
@@ -226,8 +292,37 @@ def photo_formats(root: Path | None) -> tuple[source_formats.SourceFormat, ...]:
     return tuple(fmt for fmt in source_formats.formats(root) if not export_parsers.derives(fmt))
 
 
+def captioned_unseen(root: Path, import_id: str, hidden: Callable[[str], bool] | None) -> frozenset[str]:
+    """The photos that the stage's pass paired with a sidecar that `hidden` hides, by path in the stage."""
+    if hidden is None:
+        return frozenset()
+    pairs = read_rows(root, import_id).pairs
+    return frozenset(photo for sidecar, (photo, _why) in pairs.items() if photo is not None and hidden(sidecar))
+
+
+def note_plan(root: Path, import_id: str, selected: set[str]) -> None:
+    """Record the photos of `selected` that this caller is about to plan without a sidecar that it may not see.
+
+    A pass that has not ended can yet find the sidecar of any photo, so each selected photo is named then.
+    """
+    hidden = import_stage.hidden_members(root, import_id)
+    photos = {path for path in selected if media_type_for(path) in KINDS} if hidden is not None else set()
+    if hidden is None or not photos:
+        return
+    reading, _format = _recorded(root, import_id)
+    if reading.state is None:
+        derived = import_stage.derived_files(root, import_id)
+        listing = import_stage.staged_files(root, import_id)
+        if not candidates(listing, "", derived.__contains__, photo_formats(root)):
+            return  # no file of the stage can be a sidecar
+    elif not reading.working:
+        photos &= captioned_unseen(root, import_id, hidden)
+    if photos := photos - reading.rows.planned_without:
+        import_stage.append_expansion_rows(root, import_id, [{"planned_without": sorted(photos)}])
+
+
 def photo_facts(root: Path, import_id: str, selected: set[str]) -> dict[str, dict]:
-    """Load captions only for the paired photos that this page of filing selected."""
+    """Load captions only for the paired photos that this page of filing selected, from the sidecars that this caller may see."""
     reading = read(root, import_id)
     facts = {}
     captions: dict[int, str] = {}
@@ -256,7 +351,8 @@ def settle(reading: Reading, photo_filing: Callable[[str], str]) -> tuple[dict[s
     was `STORED`, was `ALREADY_IMPORTED` or did not file): a file that could not be read is `UNREADABLE`; an unpaired
     sidecar is `UNPAIRED`; one whose photo did not file is `PHOTO_NOT_FILED`; one whose photo an earlier Source already holds is `PHOTO_ALREADY_IMPORTED`; any other is `APPLIED`
     when it carried a caption, else `EMPTY`. `APPLIED` says that the sidecar was paired with a photo that filed now and gave it
-    its caption.
+    its caption. A caption whose photo was once planned without it is `NOT_APPLIED` instead: nothing says which plan
+    filed the photo, and a look costs less than the only copy of a caption.
 
     A sidecar with no matching photo that agrees with a paired sidecar on its album key is an album entry. Takeout stores a photo
     once, in its year folder, and lists it in each album with a sidecar alone (GPTH Neo issue 133). It follows the photo of
@@ -290,6 +386,9 @@ def settle(reading: Reading, photo_filing: Callable[[str], str]) -> tuple[dict[s
         elif filing != STORED:
             codes[path] = CODE_PHOTO_NOT_FILED
         else:
+            if row["captioned"] and photo in reading.rows.planned_without:
+                codes[path] = CODE_NOT_APPLIED
+                continue
             has_caption = row["captioned"]
             codes[path] = CODE_APPLIED if has_caption else CODE_EMPTY
             captioned += has_caption
@@ -306,7 +405,7 @@ def open_pass(root: Path, record: Record, *, listing: list[tuple[str, int]], ski
     A scan that runs before the pass's first read then already holds the photos and every unexamined JSON file, so no
     sidecar files as a Source. A stage with no such file keeps no pass, as `advance` leaves it.
     """
-    if record.sidecars is not None or not _candidates(listing, "", skip, photo_formats(root)):
+    if record.sidecars is not None or not candidates(listing, "", skip, photo_formats(root)):
         return False
     record.sidecars = new_entry(None)
     record.save(root)
@@ -319,7 +418,12 @@ def can_read(path: str, size: int, known: tuple[source_formats.SourceFormat, ...
     return size <= export_photos.MAX_BYTES and any(fmt.names(name) for fmt in known)
 
 
-def _candidates(
+def may_wait(path: str, size: int, known: tuple[source_formats.SourceFormat, ...]) -> bool:
+    """Whether a staged file is of a kind that waits while the pass works: a photo, or a file that may be a sidecar."""
+    return media_type_for(path) in KINDS or can_read(path, size, known)
+
+
+def candidates(
     listing: list[tuple[str, int]], cursor: str, skip: Callable[[str], bool], known: tuple[source_formats.SourceFormat, ...],
 ) -> list[str]:
     """The staged paths after `cursor` that the pass reads: a name that a sidecar format may have, within the size bound."""
@@ -331,28 +435,35 @@ def _candidates(
 
 def advance(
     root: Path, record: Record, *, listing: list[tuple[str, int]], skip: Callable[[str], bool], keep_going: Callable[[], bool],
+    hidden: Callable[[str], bool] | None = None,
 ) -> bool:
     """Read the stage's sidecars from the pass's cursor until all are read or `keep_going` says the call is out of budget.
 
     `listing` is the stage's files by path in the stage, sorted. True when the pass no longer works. A call always
     reads one file, so a call that starts with no budget left still moves on. A file that cannot be read gets its own
     `unreadable` row and the pass reads on, so no JSON file after it files unexamined; the pass then ends as `partial`.
+
+    The files that `hidden` hides from this caller are read too, for the callers who see them. They never end the call,
+    so that it stops where it would stop without them.
     """
     known = photo_formats(root)
     entry = record.sidecars
     if entry is not None and entry["state"] != WORKING:
         return True
     cursor = entry["cursor"] if entry is not None else ""
-    candidates = _candidates(listing, cursor, skip, known)
-    if entry is None and not candidates:
+    to_read = candidates(listing, cursor, skip, known)
+    if entry is None and not to_read:
         return True  # a stage with no JSON file to read has no pass, and so no record
     base = root / import_stage.STAGE_DIR / record.import_id
     buffered: list[dict] = []
     examined, out_of_budget = cursor, False
-    for handled, path in enumerate(candidates):
-        if handled and not keep_going():
-            out_of_budget = True
-            break
+    handled = False
+    for path in to_read:
+        if hidden is None or not hidden(path):
+            if handled and not keep_going():
+                out_of_budget = True
+                break
+            handled = True
         try:
             hit = _examine(base / path, known)
         except OSError:  # a file that is gone or cannot be opened: listed alone, and never filed unexamined
@@ -427,7 +538,8 @@ def _end(root: Path, record: Record, photos: list[str], known: tuple[source_form
         code = CODE_PARTIAL  # the entry left the registry: nothing says how its sidecars pair, so each one stays unpaired
     elif rows.sidecars:
         keys = {path: key for path, row in rows.sidecars.items() if (key := _key_of(row)) is not None}
-        decided = export_pairing.decide(keys, photos, fmt)
+        # A photo that a caller filed before this pass read its sidecar left the stage, and the pair still says whose the caption is.
+        decided = export_pairing.decide(keys, sorted({*photos, *rows.planned_without}) if rows.planned_without else photos, fmt)
         pending = [
             {"pair": path, "photo": photo, "why": why} for path, (photo, why) in decided.items() if path not in rows.pairs]
         for start in range(0, len(pending), _BATCH):

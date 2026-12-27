@@ -228,7 +228,11 @@ def in_skill_folder(root: Path, rel_path: str) -> bool:
     if not rel_path.endswith(".md") or names_skill_file(rel_path) or vault.in_append_only_tree(rel_path) is not None:
         return False
     parts = rel_path.split("/")[:-1]
-    return any((root.joinpath(*parts[:depth]) / SKILL_FILE).is_file() for depth in range(len(parts), 0, -1))
+    from .vault_store import read as store_read
+
+    return any(
+        store_read.holds_file(root, "/".join((*parts[:depth], SKILL_FILE))) for depth in range(len(parts), 0, -1)
+    )
 
 
 def tracked_page(root: Path, rel_path: str, frontmatter: Mapping[str, Any] | None) -> bool:

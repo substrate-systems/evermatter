@@ -2600,7 +2600,8 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
     memory_blocked = int(status.get("memory_blocked_count", 0))
     over_budget = int(status.get("over_budget_count", 0))
     engine_waiting = int(status.get("engine_waiting_count", 0))
-    # Memory-blocked and engine-waiting rows count as pending, as their rows show.
+    decoder_waiting = int(status.get("decoder_waiting_count", 0))
+    # Memory-blocked, engine-waiting and decoder-waiting rows count as pending, as their rows show.
     blocked = int(counts.get("blocked", 0)) - over_budget
     failed = int(counts.get("failed", 0))
     if blocked or failed:
@@ -2638,6 +2639,7 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
         )
     queued = int(counts.get("pending", 0)) + int(counts.get("running", 0))
     waiting = f", {engine_waiting} waiting for a switched-off engine" if engine_waiting else ""
+    waiting += f", {decoder_waiting} waiting for a newer photo decoder" if decoder_waiting else ""
     return _check(
         "media.runtime",
         "pass",
@@ -2990,7 +2992,9 @@ _LOOPBACK_SERVICE_HINT = (
     "For a local-only shared service, no public hostname or GitHub OAuth app is "
     "needed (#482): leave EVERMATTER_BASE_URL unset, set EVERMATTER_REST_API_KEY, and run "
     "`evermatter --transport http --host 127.0.0.1 --port 8765`, then point each MCP "
-    "client at that URL instead of launching its own stdio server."
+    "client at http://127.0.0.1:8765/mcp instead of launching its own stdio server. Set the "
+    "key as the bearer token in the client's own configuration, because `evermatter setup` "
+    "stores none. Give it only to clients that you trust, because on /api/* it is the owner."
 )
 
 def _check_runtime_processes() -> DoctorCheck | None:

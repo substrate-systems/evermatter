@@ -17,7 +17,7 @@ param(
 
     [string]$ServiceName = "",
     [string]$Profile = "hybrid",
-    [string]$Extras = "embeddings,media",
+    [string]$Extras = "embeddings,media,link",
     [string]$HealthUrl = "http://127.0.0.1:8765/health",
     [string]$NssmPath = "",
     [string]$Vault = "",

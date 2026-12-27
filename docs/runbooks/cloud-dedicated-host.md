@@ -757,7 +757,15 @@ If the move fails:
 - `MOVE_BACKUP_FAILED`: the stopped backup failed, and the claim and its
   volume are untouched. The cell stays stopped on its volume until you remove
   the mark (step 6), then starts there as before. If you cordoned its node,
-  uncordon it first. cellctl's log names the backup Job's own reason.
+  uncordon it first. cellctl's log names the backup Job's own reason. For
+  `BACKUP_STORE_DAMAGED` or `BACKUP_STORE_INCOMPLETE`, repair the store before
+  you mark the cell again, as
+  [cloud operator restore](cloud-operator-restore.md) says.
+- `RESTORE_STORE_INCOMPLETE` in the restore Job: the copy lost a file or a page
+  on its way, because its backup had passed the same check. cellctl does not
+  restore that copy again. The claim is retired and its old volume is retained.
+  Follow "Repair a restore that reports `RESTORE_STORE_INCOMPLETE`" in
+  [cloud operator restore](cloud-operator-restore.md).
 - `RESTORE_FAILED` or `RELOCATION_REFUSED`: the move had already retired the
   claim, and its old volume is retained. Follow those codes in
   [cloud-node-loss.md](cloud-node-loss.md#relocate-the-cells-of-a-lost-agent).

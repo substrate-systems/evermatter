@@ -93,9 +93,9 @@ def _faces(found: face_models.FaceModels, picture: Any, frame_ts: float | None) 
 
 def image_faces(found: face_models.FaceModels, path: Path) -> list[PageFace]:
     """The faces of an image, with boxes in the upright picture that `read_media` shows."""
-    from PIL import ImageOps
-
     with image_codecs.open_image(path) as opened:
+        from PIL import ImageOps  # after the open, which names a missing decoder
+
         picture = ImageOps.exif_transpose(opened).convert("RGB")
     return _faces(found, picture, None)
 
@@ -191,6 +191,8 @@ def _scan_picture(vault_root: Path, clip_index: Any, page: str) -> bool:
 
     binary = vault_root / page
     is_video = extract.media_type_for(binary) == "video"
+    if not is_video and media_processing.picture_waits(vault_root, binary):
+        return False  # not recorded as scanned, so the backfill of a start with a newer decoder takes it
     times = clip_index.frame_timestamps(page) if is_video else None
     try:
         before = media_processing.held_path(vault_root, binary).stat()

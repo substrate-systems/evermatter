@@ -55,13 +55,19 @@ The Contributor License Agreement SHALL cover each version that includes a contr
 
 ### Requirement: Shipped product code carries no third-party strong copyleft
 
-A version made available after the licence change, and every image published for it, SHALL contain no third-party code under a licence that requires the combined work to carry that licence, such as GPL or AGPL. The requirement covers the code the product imports or links into its own process: its Python distributions, the shared libraries those load, and libraries bundled inside dependency wheels. LGPL libraries MAY ship as separate, replaceable shared libraries.
+A version made available after the licence change, and every image published for it, SHALL contain no third-party code under a licence that requires the combined work to carry that licence, such as GPL or AGPL. This covers its Python distributions, the shared libraries those load, and libraries inside dependency wheels. LGPL libraries MAY ship as separate, replaceable shared libraries. What a person's own installer fetches from a public index is not published.
 
 #### Scenario: Scanning a release image
 
 - **WHEN** the code that the product imports or links in a published release image is listed with its licences
 - **THEN** none is licensed only under GPL or AGPL without a linking exception
 - **AND** each LGPL library is a separate shared object
+
+#### Scenario: A person installs with pip
+
+- **WHEN** a person's installer fetches a dependency wheel that bundles a GPL encoder
+- **THEN** no published version and no published image contains that wheel
+- **AND** a published image that uses that library carries a build of it without the encoder
 
 #### Scenario: Contributed code licensed only under the old terms
 

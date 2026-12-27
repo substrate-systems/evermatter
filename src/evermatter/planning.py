@@ -854,22 +854,22 @@ def _with_default_scaffold(
             additions.append(f"  relationships: [{', '.join(relationships)}]")
     if "views" not in declared:
         # Kept explicit so the ordinary YAML remains obvious to a human editor.
+        from .collection_store import types
+
+        shipped = {view["name"]: view["filters"] for view in types.builtin_types()["planning"].views}
         additions.append("views:")
-        for value in PlanningValues(vault_root).values("horizon"):
-            horizon = _yaml_scalar(value)
-            additions.extend(
-                (
-                    f"  {horizon}:",
-                    "    query:",
-                    "      filters:",
-                    "        - column: lifecycle",
-                    "          op: eq",
-                    "          value: active",
-                    "        - column: horizon",
-                    "          op: eq",
-                    f"          value: {horizon}",
-                )
-            )
+        for horizon in PlanningValues(vault_root).values("horizon"):
+            # The vault's own horizon selects its active items, as most shipped views do.
+            filters = shipped.get(horizon) or [
+                {"column": column, "op": "eq", "value": value}
+                for column, value in (("lifecycle", "active"), ("horizon", horizon))
+            ]
+            additions.extend((f"  {_yaml_scalar(horizon)}:", "    query:", "      filters:"))
+            for each in filters:
+                value = each["value"]
+                written = _yaml_scalar(value) if isinstance(value, str) else f"[{', '.join(map(_yaml_scalar, value))}]"
+                additions.extend(
+                    (f"        - column: {each['column']}", f"          op: {each['op']}", f"          value: {written}"))
     if not additions:
         return manifest_text
     insertion = newline.join(additions) + newline
@@ -2153,18 +2153,18 @@ def _status_needs(
     A refused value meets no rule. A refused status names no rule, so this names those that a planned and a
     committed status set, which the caller would meet next.
     """
-    # The candidate, planned, active, blocked and completed rules name shipped
-    # statuses, which are fixed; a vault status takes only its class rule below.
+    # The candidate, planned, active and blocked rules name shipped statuses,
+    # which are fixed; a vault status takes only its class rule below.
     status = values.get("status")
     lifecycle = values.get("lifecycle")
     commitment = None if "commitment" in refused else values.get("commitment")
     horizon = None if "horizon" in refused else values.get("horizon")
 
-    def lacking(*commitments: str, live: bool, inbox: bool = False) -> list[str]:
+    def lacking(*commitments: str, live: bool) -> list[str]:
         found = ["lifecycle active"] if live and lifecycle != "active" else []
         if commitment not in commitments:
             found.append("commitment " + " or ".join(commitments))
-        if horizon is None or (horizon == "inbox" and not inbox):
+        if horizon in (None, "inbox"):
             found.append(outside_inbox())
         return found
 
@@ -2175,19 +2175,19 @@ def _status_needs(
 
     if "status" in refused:
         rules = [] if commitment in ("considering", "committed") else ["planned needs commitment considering or committed"]
-        rules += [] if commitment == "committed" else ["active, blocked, and completed need committed"]
-        return rules + ([f"each needs {outside_inbox()}"] if horizon in (None, "inbox") else [])
+        rules += [] if commitment == "committed" else ["active and blocked need committed"]
+        return rules + ([f"planned, active and blocked need {outside_inbox()}"] if horizon in (None, "inbox") else [])
     needs: list[str] = []
     if status == "candidate":
         needs = ["lifecycle active"] if lifecycle != "active" else []
-        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted"]
+        needs += [] if commitment in ("uncommitted", "committed") else ["commitment uncommitted or committed"]
         needs += ["horizon inbox"] if horizon != "inbox" else []
     elif status == "planned":
         needs = lacking("considering", "committed", live=True)
+    # A finished item takes any commitment and horizon, as a cancelled one does: what was done needs no plan first.
     # nosemgrep: ep-word-membership -- shipped statuses, whose rules are fixed; a vault status takes its class rule below (old debt, C4)
-    elif status in {"active", "blocked", "completed"}:
-        # A promise that was kept may stay in the inbox: nobody named a horizon for it.
-        needs = lacking("committed", live=status != "completed", inbox=status == "completed")
+    elif status in {"active", "blocked"}:
+        needs = lacking("committed", live=True)
     reasons = [f"status {status} needs " + " and ".join(needs)] if needs else []
     if lifecycle == "archived":
         unchanged = stored is not None and all(
