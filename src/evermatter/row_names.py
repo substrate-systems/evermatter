@@ -67,6 +67,7 @@ def _pieces(text: str):
     """Keep offsets in the original spelling, including marks inside a word."""
     start, run = None, False
     for at, c in enumerate(text):
+        # nosemgrep: ep-lexical-intent -- apostrophe signs, punctuation and no words
         if c in APOSTROPHES or unicodedata.category(c).startswith("M"):
             continue
         follows = text_scripts.is_scriptio_continua(c)
@@ -93,6 +94,7 @@ def stretches(texts: Sequence[str], stops: Collection[str]) -> tuple[dict[str, l
                     cut = True
                     break
                 left -= 1
+            # nosemgrep: ep-lexical-intent -- apostrophe signs, punctuation and no words
             while end > start and text[end - 1] in APOSTROPHES:
                 end -= 1
             pieces.append((start, end, run))

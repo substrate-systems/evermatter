@@ -287,6 +287,7 @@ def _scope(session, request, store_path, stack):
     if index:
         binding["schema"] = cursors._hash([binding["schema"], sorted(sources.items()), row_name_index.rules(index.stops)])
         unchecked = {cid: sources.get(cid, ("file",))[0] for cid, status in catalogue.items()
+                     # nosemgrep: ep-word-membership -- the closed states of the row name index, set by code
                      if isinstance(status, str) or sources[cid][0] in ("behind", "outside", "derived")}
         for cid in unchecked:
             if unchecked[cid] == "outside" and catalogue[cid] == "not_set_up":
