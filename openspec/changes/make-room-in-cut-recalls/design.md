@@ -34,6 +34,7 @@ A failure past its window has no title, no reference and no refusal in today's t
 - **The call** is spelled for the surface that serves the reply, as today's route is. Task 5.3 measures the whole field with two digits in both numbers, first of all, and also at the room that a signed login keeps free.
 - **The next step beside `other_logins_failed` is left out here only.** It is a command for the machine that holds the vault, and every reply with today's notices gives it.
 - **Where the last login check withholds the block**, the unknown block and its sentence in `user_summary` take its place, and both are longer than the numbers. The fit keeps that room free for a login that has such a check. This is the price of a true reply: the sentence frees less room there.
+- **More room is not always a better reply.** The cut puts parts back in a fixed order, so a little more room can keep the rows of a full day, and a lead then has no place. `fitted_recall` therefore compares two replies by decision 3: the one that was cut beside the whole notices and the one that is cut beside the sentence. The better one goes out, with the sentence in either case.
 
 ### 2. Every other state keeps its words
 
