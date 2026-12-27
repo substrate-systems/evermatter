@@ -7025,6 +7025,7 @@ def _batch_atomic_write_locked(
     _before_first_install: Callable[[], None] | None = None,
     _graph_epoch: bool = True,
     _before_commit_point: Callable[[], None] | None = None,
+    _committed_elsewhere: Callable[[], bool] | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
@@ -7681,6 +7682,10 @@ def _batch_atomic_write_locked(
             with call_spans.span("commit_tail.mutation_committed"):
                 mark_active_mutation_committed()
     except Exception as commit_error:
+        if _committed_elsewhere is not None and _committed_elsewhere():
+            # The store's rows name these files, and its owner marked the commit: the files stay.
+            _cleanup_batch_workspaces(workspace_by_parent.values())
+            raise
         if file_commit_sealed or (additive_guard is not None and additive_guard.committed):
             # A seal or a spent authority proves the canonical bytes already committed.
             # A later diagnostic failure must recover that outcome, never

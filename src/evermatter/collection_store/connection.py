@@ -18,6 +18,7 @@ timeout.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import sys
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
 
     from .derived_rows import ReleasePosition
     from .ownership import Proof
+
+log = logging.getLogger(__name__)
 
 STORE_FILENAME = "collections.sqlite"
 MINIMUM_SQLITE_VERSION = (3, 38, 0)
@@ -377,6 +380,15 @@ def staging_store(path: Path, *, check: Callable[[], None] | None = None) -> Ite
         engine.dispose()
 
 
+def _finish_committed(cache) -> None:
+    """Bring the release cache past a COMMIT, or empty it: the rows are durable whichever happens."""
+    try:
+        cache.finish(True)
+    except Exception:  # noqa: BLE001 - the caller must hear of its commit, and an empty cache is read again
+        log.warning("the release cache was emptied after a commit", exc_info=True)
+        cache.finish(False)
+
+
 def rollback(conn: Connection) -> None:
     """Clear both transaction states after an unsuccessful mutation."""
     conn.rollback()
@@ -512,9 +524,12 @@ class WriterConnection:
     @contextmanager
     def transaction(
         self, *, resolve_divergence: bool = False, before_commit: Callable[[], None] | None = None,
-        collection_free: bool = False,
+        collection_free: bool = False, committed: Callable[[], None] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """One ``BEGIN IMMEDIATE`` transaction: commit on success, else roll back.
+
+        ``committed`` runs directly after the COMMIT, before any other step. An error raises only
+        while the rows are not durable: one of the release cache after the COMMIT empties that cache.
 
         ``collection_free`` declares that the body writes only the vault store's own tables, never a row
         that a collection's release reads, so the release cache keeps what it holds across the commit
@@ -543,7 +558,9 @@ class WriterConnection:
                 before_commit()
             cache.committing()
             self.core.commit()
-            cache.finish(True)
+            if committed is not None:
+                committed()
+            _finish_committed(cache)
         except BaseException as error:
             rollback(self.core)
             cache.finish(False)

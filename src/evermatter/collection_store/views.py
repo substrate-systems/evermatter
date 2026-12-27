@@ -804,6 +804,10 @@ class PublicationBatch:
                         self._install(publication)
                     except (held_fs.HeldFsError, OSError):
                         self.pending = True
+        self.tell_pending()
+
+    def tell_pending(self):
+        """Name in each answer the view work that this commit leaves to a later pass."""
         if self.pending:
             for response in self.responses:
                 warnings = response.setdefault("warnings", [])

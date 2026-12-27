@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import uuid
@@ -83,6 +84,8 @@ from . import (
 )
 from .reader import row_source
 
+log = logging.getLogger(__name__)
+
 BULK_UPSERT_MAX_ROWS = 500
 #: Keys per lookup statement of a batch; far under SQLite's variable limit.
 _LOOKUP_KEYS = 500
@@ -99,6 +102,23 @@ def row_limit(view_mode: str) -> int | None:
 
 class _RecoveryOnly(Exception):
     """Unwind business work while allowing authorized foreign-input recovery to commit."""
+
+
+@contextmanager
+def _after_commit(batch, reconcile):
+    """Run a step after a mutation's COMMIT, whose error cannot take back the saved rows.
+
+    The save keeps its answer, which names the view work that waits for a later pass. A reconcile pass answers no
+    save, so its error reaches the loop that runs it, which waits before the next pass.
+    """
+    try:
+        yield
+    except (Exception, request_budget.ReadBudgetExhausted):
+        if reconcile or not batch.committed:
+            raise
+        log.warning("view work after a collection commit waits for a later pass", exc_info=True)
+        batch.pending = True
+        batch.tell_pending()
 
 
 def _json(value: Any) -> str:
@@ -376,7 +396,8 @@ class CollectionWriter:
                         "RECORD_PREPARE_INCOMPLETE", "preparation must stop before the transaction commits"
                     )
             batch.committed = True
-            batch.publish()
+            with _after_commit(batch, reconcile):
+                batch.publish()
             if recovery_only:
                 raise connection.CollectionStoreError(
                     "COLLECTION_STORE_DIVERGED", "foreign view input was preserved; business mutation was refused"
@@ -390,9 +411,10 @@ class CollectionWriter:
         finally:
             self._publication = None
             if batch is not None:
-                batch.close()
-                if batch.committed and batch.plans_moved:
-                    self._follow_plans()
+                with _after_commit(batch, reconcile):
+                    batch.close()
+                    if batch.committed and batch.plans_moved:
+                        self._follow_plans()
 
     def _follow_plans(self):
         """Have the request that made a Planning commit ask for the pass that brings recall's index to it.
