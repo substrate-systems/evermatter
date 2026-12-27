@@ -77,7 +77,7 @@ class Session:
             "EVERMATTER_EPISODE_ASK_TURNS": "0",
         }.items():
             monkeypatch.setenv(name, value)
-        for name in ("_LOOK_ENDS", "_FILE_CHECK_ENDS"):
+        for name in ("_LOOK_ENDS", "_OWN_LOOK_ENDS", "_FILE_CHECK_ENDS"):
             monkeypatch.setattr(capture, name, 60.0)  # a loaded test machine
         # The real one can hold the test's own folder.
         monkeypatch.setattr(capture, "_temporary_folders", lambda: [str(root / "tmp")], raising=False)
@@ -1291,6 +1291,35 @@ def test_a_slow_folder_delays_own_documents_and_no_reported_file(session: Sessio
         stops.append(session.stop())
         assert ahead[0] <= 5.4
     assert 1 < len(stops) < 12
+
+
+@pytest.mark.parametrize("silent", ["a folder", "a document"])
+def test_a_drive_that_does_not_answer_costs_no_reported_file(session: Session, silent: str) -> None:
+    """One step for an own document outlasts the check. The reports are settled, and the next Stop does not wait again."""
+    answers, looks = threading.Event(), []
+    _names(session, "Bash", command=f"cat > {session.work}/slow/own.md <<'EOF'\nMore is in {session.work}/slow/far.\nEOF")
+    session.file("slow/own.md")
+    session.file("slow/far/note.txt")
+    is_folder, read = os.path.isdir, Path.read_bytes
+
+    def waits(path: object) -> None:
+        if str(path).endswith("/slow/far" if silent == "a folder" else "/slow/own.md"):
+            looks.append(path)
+            answers.wait(20)
+
+    session.monkeypatch.setattr(capture.os.path, "isdir", lambda path: (waits(path), is_folder(path))[1])
+    session.monkeypatch.setattr(Path, "read_bytes", lambda path: (waits(path), read(path))[1])
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 1.0)
+    try:
+        for number in range(2):
+            session.file(f"study/REPORT{number}.md")
+            assert f'"REPORT{number}.md"' in session.stop(f"The result is in `{session.work}/study/REPORT{number}.md`.")
+            assert len(looks) == 1
+    finally:
+        answers.set()
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_ENDS", 60.0)
+    session.monkeypatch.setattr(capture, "_OWN_LOOK_RESTS", 0.0)
+    assert '"own.md"' in session.stop()
 
 
 def test_a_large_transcript_with_own_calls_ends_in_time_and_goes_on(session: Session) -> None:
