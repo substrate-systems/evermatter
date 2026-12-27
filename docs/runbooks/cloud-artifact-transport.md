@@ -253,7 +253,9 @@ row. `artifactBroker.providers` switches each provider, and every provider is of
 5. Deliver one invented list from the test cell. Expect `delivered` with an import link, and
    `evermatter_artifact_broker_provider_requests_total{provider="soundiiz",outcome="answered"}` to rise by one on the
    broker's metrics port.
-6. Set `artifactBroker.providers.soundiiz.allCells` to true and deploy. Expect only the broker to restart.
+6. Check that the public privacy page names the provider and what it receives. The page promises that content reaches
+   only the providers that it lists, so stop here until it does.
+7. Set `artifactBroker.providers.soundiiz.allCells` to true and deploy. Expect only the broker to restart.
 
 An empty `cellIds` list means no cell. The chart also gives the broker each cell's `column` from
 `cellctl.linkAcquisitionCellSettings` and `cellctl.linkAcquisitionFleetDefault`. The broker refuses a cell whose
@@ -263,6 +265,6 @@ a column restarts the broker while a provider is on, as well as the cells that i
 The provider row's `cloud_limits` holds the limits. When a provider asks for a pause, the broker sends nothing to it
 until that time has passed. A restart clears the counters.
 
-To undo step 6, set `allCells` to false. To undo step 4, set `cellIds` to `[]`. Deploy after each. Expect the broker to
+To undo step 7, set `allCells` to false. To undo step 4, set `cellIds` to `[]`. Deploy after each. Expect the broker to
 restart and a delivery to answer `CONNECTED_SOURCE_OFF` with nothing sent. A list that already reached the provider
 stays there until its import link expires.
