@@ -14,6 +14,7 @@ every state; `limits` or `user_summary` say what that means for the agent.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -160,6 +161,27 @@ TOP_LEVEL_KEEP = frozenset(
     }
 )
 
+#: The fields that lead a reply, in this order.
+_FIRST = ("user_summary", "limits", "next_action")
+
+#: A part of a reply longer than this is written over several lines, so no line holds much more than one entry.
+_LINE_CHARS = 200
+
+
+def in_lines(value: Any) -> str:
+    """`value` as JSON text with a line end after each entry of every part that is long.
+
+    A chat app can cut a long reply at a line end. Each goal of a profile then stands in a line of its own, so a cut
+    loses the lines after it and no more.
+    """
+    text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    if len(text) <= _LINE_CHARS or not isinstance(value, (dict, list, tuple)):
+        return text
+    if isinstance(value, dict):
+        return "{" + ",\n".join(f"{json.dumps(str(key), ensure_ascii=False)}:{in_lines(item)}" for key, item in value.items()) + "}"
+    return "[" + ",\n".join(map(in_lines, value)) + "]"
+
+
 #: Block-level keys kept per block; every other field a full reply carries
 #: under `diagnostics.blocks.<name>.fields`.
 BLOCK_KEEP: Mapping[str, frozenset[str]] = {
@@ -171,9 +193,11 @@ BLOCK_KEEP: Mapping[str, frozenset[str]] = {
     "map": frozenset({"description", "items"}),
     "skills": frozenset({"advice", "names_advice", "names", "items", "turn_items", "note"}),
     # A served line's `categories` stay on it, inside the kept `lines`; their meanings and the count left out stay too.
-    # `omitted` names each profile a cap or the budget cut, so a cut is never silent in the compact reply.
+    # `omitted` names the first profiles that a cap or the budget cut and `omitted_more` counts the others, so a cut is
+    # never silent in the compact reply.
     "domain_profiles": frozenset({
         "about", "profiles", "items", "category_definitions", "definitions_omitted", "omitted",
+        "omitted_more",
     }),
     "domain_registers": frozenset({"registers", "omitted"}),
 }
@@ -849,6 +873,8 @@ def project(packet: dict[str, Any], detail: str = "compact") -> dict[str, Any]:
         action["say"] = advice + (" " + say if say else "")
         compact["next_action"] = action
 
+    # A client that cuts a long reply keeps its start, so the outcome, its limits and the next step stand there.
+    compact = {key: compact[key] for key in _FIRST if key in compact} | compact
     if detail != "full":
         return compact
 
