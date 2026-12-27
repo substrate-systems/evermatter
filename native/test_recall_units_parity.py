@@ -21,6 +21,7 @@ for entry in (REPOSITORY, REPOSITORY / "native"):
 
 from test_recall_parity import (  # noqa: E402
     NOTES,
+    Unnamed,
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
     engine,  # noqa: F401
@@ -36,6 +37,7 @@ from test_search_parity import underived  # noqa: E402
 
 from evermatter import prominence_preferences  # noqa: E402
 from evermatter.governance.principal import request_scope  # noqa: E402
+from evermatter.repository_identity import repository_key  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -329,6 +331,26 @@ class _Session(list):
         with request_scope(self.seen[-1]["principal"]):
             prominence_preferences.set_preference(self.root, "light", "missing")
         yield {**sent, "turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
+        elsewhere = {**sent, "session": "ep-" + "6b" * 16}
+        # A folder whose repository is bound to one project, in a session that also worked in two others.
+        yield {**elsewhere, "workspace": "somewhere-else", "repository": REPOSITORIES["harbour-books"],
+               "repositories": [REPOSITORIES["night-kitchen"], "ab" * 12, REPOSITORIES["harbour-books"]]}
+        # The turn itself, as the hook's other mode sends it, then with what an agent may ask for beside it.
+        said = {"recent": [{"role": "user", "text": "Tell me about analogue warm albums."},
+                           {"role": "assistant", "text": "Here they are."}]}
+        yield Unnamed({**elsewhere, "turn": TOPICS[0], "conversation": said})
+        yield Unnamed(turn="", client="claude-code", max_chars=3000)
+        yield Unnamed({**elsewhere, "turn": TOPICS[0], "trigger": "task_refresh", "initiator": "studio-agent",
+                       "conversation": {**said, "focus": TOPICS[1]}})
+        yield Unnamed({**elsewhere, "turn": TOPICS[1], "response_detail": "full"})
+
+
+#: The keys that a hook sends of two working copies, each bound to a project with domains of its own.
+REPOSITORIES = {name: repository_key(f"example.test/crew/{name}") for name in ("harbour-books", "night-kitchen")}
+BOUND = {f"{SCHEMA}/project-keys.yaml": VOCABULARY[f"{SCHEMA}/project-keys.yaml"] + "".join(
+    f"  {name}:\n    folder: {name}\n    category: logistics\n    label: {label}\n    domain: [{domain}]\n"
+    f"    repositories: [https://example.test/crew/{name}]\n"
+    for name, label, domain in (("harbour-books", "Harbour books", "music"), ("night-kitchen", "Night kitchen", "cooking")))}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -338,8 +360,16 @@ def test_a_hook_fetches_what_python_gives_it(vault_root, engine, tmp_path, packe
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", "an-invented-key")
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
-    start, held, turned = same_parts(
-        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Session(vault_root, packets), hook=True)
+    start, held, turned, bound, spoken, unnamed, refreshed, full = same_parts(
+        vault_root, engine, tmp_path, packets, VOCABULARY | BOUND | DOMAINS | STANDING, _Session(vault_root, packets),
+        hook=True)
     assert start["hook_cadence"] == held["hook_cadence"] == {"source": "none"}
     assert turned["hook_cadence"] == {"level": "light", "source": "preference"}
     assert start["stance"]["state"] == "ready" and held["stance"]["state"] == "unchanged", held
+    served = {profile["domain"] for profile in bound["domain_profiles"]["profiles"]}
+    assert {"music", "cooking"} <= served, bound["domain_profiles"]
+    # Only the fetch that names itself is told the level, so none of these is one that the header would change.
+    assert not any("hook_cadence" in packet for packet in (spoken, unnamed, refreshed, full)), unnamed
+    assert "hook_cadence" in bound and unnamed["stance"]["state"] == "ready", unnamed
+    assert spoken["generation"]["conversation"] == refreshed["generation"]["conversation"] == "applied", spoken
+    assert refreshed["trigger"] == "task_refresh" and refreshed["initiator"] == "studio-agent", refreshed
