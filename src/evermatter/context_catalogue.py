@@ -2658,7 +2658,7 @@ def _settle_behind(vault_root: Path, rels: Iterable[str] | None, started: int, p
 def skill_rows_unconfirmed(vault_root: Path, seen: Callable[[str], bool] | None = None) -> bool:
     """Whether a skill page written in this process waits on a fold, so the stored rows may not show it yet.
 
-    For a restricted reader, only the pages that it has `seen` count. It is told of no others.
+    With `seen`, only the pages that it admits count, so a reader is told of no others.
 
     A marked vault also schedules the background whole fold in a managed runtime, which clears the mark: a recall
     that only serves stored rows would otherwise report the lag until the next write moved the vault.

@@ -31,6 +31,7 @@ from evermatter import (
     lexstore,
     memory_refs,
     query_log,
+    read_engine_recall_work,
     served_context,
     skills_context,
     state_migration,
@@ -250,6 +251,23 @@ def test_a_skill_that_waits_for_the_catalogue_is_told_only_to_a_caller_who_can_s
 
     assert _activate(skills_vault)["skills"]["state"] == "behind"
     assert _activate(skills_vault, caller=_external())["skills"] == settled
+
+
+def test_the_read_engines_work_tells_of_a_waiting_skill_by_the_same_page_rule(skills_vault):
+    """The read engine asks for this block on its own, so the recall's own tests do not reach it."""
+    _withhold(skills_vault, MID, ceiling=0)
+    _refresh(skills_vault)
+
+    def behind(caller) -> bool:
+        with principal.request_scope(caller):
+            return read_engine_recall_work._skills(skills_vault, {})["behind"]
+
+    owner = principal.owner_principal(surface="library")
+    assert (behind(owner), behind(_external())) == (False, False), "control"
+    context_catalogue._mark_behind(skills_vault, [MID])
+    assert (behind(owner), behind(_external())) == (True, False)
+    context_catalogue._mark_behind(skills_vault, [ZETA])
+    assert behind(_external())
 
 
 @pytest.mark.parametrize(("description", "listed"), [
