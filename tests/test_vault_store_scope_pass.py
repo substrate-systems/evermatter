@@ -10,7 +10,8 @@ import json
 import logging
 import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+from types import SimpleNamespace
 
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
@@ -29,10 +30,11 @@ from test_vault_store_scope_sets import (
 )
 
 import evermatter
-from evermatter import access, foreground_priority, runtime_resources, warmup, writer_lease
-from evermatter.collection_store import connection, runtime
+from evermatter import access, foreground_priority, runtime_resources, state_paths, warmup, writer_lease
+from evermatter.collection_store import connection, preview, runtime
 from evermatter.governance import (
     authorization_session_authority,
+    connector_boundary,
     lifecycle,
     membership,
     policy,
@@ -575,6 +577,56 @@ def test_idle_scope_ticks_leave_the_commit_generation_and_the_idle_clock_alone(s
     assert waits == [runtime.SCOPES_IDLE_SECONDS] * 3
     assert writer_lease.read_commit_generation(served_store.root) == generation
     assert manager._last_activity_monotonic == clock
+
+
+def test_a_scope_batch_reads_the_host_configuration_live_and_once_for_all_its_pages(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a batch that reads and checks the connector requirement again for each page and each registry, so the
+    store thread serves nobody for as long as that takes; or a batch that takes the reading of an earlier one."""
+    restrict_external(stored, 'tags: ["secret"]')
+
+    @contextmanager
+    def checkout(*_arguments):
+        yield writer
+
+    monkeypatch.setattr(preview, "preview_store", checkout)
+    thread = SimpleNamespace(
+        root=stored, _idle_released=lambda: False, _scope_retry=scope_pass.Retry(),
+        runtime=SimpleNamespace(path=connection.store_path(stored), reader_pool=lambda: writer.handle.readers),
+    )
+    reads, batches = [], []
+    read_requirement, settle = connector_boundary._read_requirement, scope_pass.settle
+
+    def counted(*args, **kwargs):
+        before = len(reads)
+        outcome = settle(*args, **kwargs)
+        batches.append(len(reads) - before)
+        return outcome
+
+    monkeypatch.setattr(connector_boundary, "_read_requirement", lambda root: (reads.append(root), read_requirement(root))[1])
+    monkeypatch.setattr(scope_pass, "settle", counted)
+
+    def drain():
+        batches.clear()
+        # The thread may run a tick inside a request's scope, whose reading is no reading of the batch.
+        with state_paths.resolution_scope():
+            connector_boundary.read_requirement(stored)
+            for _ in range(60):
+                if runtime.StoreServer._scopes_tick(thread) != 0.0:
+                    return list(batches)
+        raise AssertionError("the pass did not finish in 60 ticks")
+
+    drain()
+    notes = {f"Knowledge Base/Notes/Batch/{index}.md": page(f"title: Note {index}\ntags: [{'secret' if index % 2 else 'open'}]\n")
+             for index in range(40)}
+    commit(writer, notes)
+    writer.connection.execute("DELETE FROM page_scope_set WHERE path LIKE '%/Batch/%'")
+    writer.connection.executemany("INSERT OR IGNORE INTO scope_set_queue(path) VALUES (?)", [(path,) for path in notes])
+
+    counts = drain()
+
+    assert counts and set(counts) == {1}, "every batch reads it, and reads it once"
+    rows = stored_rows(writer.connection)
+    assert {path: rows[path][1] for path in notes} == {path: kernel_set(stored, path, raw) for path, raw in notes.items()}
 
 
 def test_the_warm_up_finishes_while_the_pass_still_owes_the_vault_its_rows(stored, writer, monkeypatch):  # noqa: F811

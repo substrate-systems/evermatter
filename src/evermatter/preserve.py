@@ -602,6 +602,8 @@ def _evidence_segments(vault_root: Path, scope: str, category: str) -> tuple[str
 
     A scope or category that differs from an existing sibling only by separators takes that sibling's spelling too.
     """
+    if not scope or not category:
+        return "Evidence", scope, category  # `preserve` refuses an empty segment and names the field
     relative = respell_new_path(
         vault_root,
         (kb_root(vault_root) / "Evidence" / scope / category).relative_to(vault_root).as_posix(),
