@@ -542,8 +542,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 ########################################################################
 # Build for the image's platform. The engine includes the release version
 # and the same vocabulary pack as the worker.
-# The compiler is the one that the crate declares (tests/test_container_distribution.py).
-FROM rust:1.90.0-bookworm@sha256:3914072ca0c3b8aad871db9169a651ccfce30cf58303e5d6f2db16d1d8a7e58f AS cell-read-engine-compiler
+# The compiler is not older than the crate declares (tests/test_container_distribution.py). rustup brings it, because
+# the official image of this version is not published yet.
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS cell-read-engine-compiler
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 WORKDIR /build
 COPY native/read-engine/Cargo.toml native/read-engine/Cargo.lock native/read-engine/
 
