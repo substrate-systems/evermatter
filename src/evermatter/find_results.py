@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -163,7 +164,7 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str, *, whole_links: boo
     if body.isascii() and query_norm.isascii():
         query_stems = {bm25_module.stem_word(t) for t in query_norm.split() if t}
         if not query_stems:
-            return leading_excerpt(body, whole_links=whole_links)
+            return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
         for m in re.finditer(r"[A-Za-z0-9]+", body):
             word = m.group(0)
             if bm25_module.stem_word(word.lower()) in query_stems:
@@ -175,17 +176,17 @@ def stem_anchored_excerpt(page: ParsedPage, query_norm: str, *, whole_links: boo
         # in any indexed form (an accent-folded variant, a bigram of a run).
         query_stems = _query_stems_for_anchor(query_norm)
         if not query_stems:
-            return leading_excerpt(body, whole_links=whole_links)
+            return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
         span = bm25_module.first_stem_span(body, query_stems)
         if span is not None:
             anchor_idx, anchor_len = span
     if anchor_idx == -1:
-        return leading_excerpt(body, whole_links=whole_links)
+        return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
     start = max(0, anchor_idx - EXCERPT_RADIUS)
     end = min(len(body), anchor_idx + anchor_len + EXCERPT_RADIUS)
     return _preview(
         body, start, end, lambda: (anchor_idx, anchor_idx + anchor_len),
-        whole_links=whole_links, left=start > 0, right=end < len(body),
+        whole_links=whole_links, query_norm=query_norm, left=start > 0, right=end < len(body),
     )
 
 
@@ -282,11 +283,11 @@ def make_excerpt(page: ParsedPage, query_norm: str, *, whole_links: bool = False
     """
     body = page.body_stripped
     if not query_norm:
-        return leading_excerpt(body, whole_links=whole_links)
+        return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
     body_norm = page.body_norm
     needles = literal_needles(query_norm)
     if not needles:
-        return leading_excerpt(body, whole_links=whole_links)
+        return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
     if not literal_tokens_present(page, query_norm):
         return None
     anchor_idx = -1
@@ -298,12 +299,12 @@ def make_excerpt(page: ParsedPage, query_norm: str, *, whole_links: bool = False
             anchor_len = len(needle)
             break
     if anchor_idx == -1:
-        return leading_excerpt(body, whole_links=whole_links)
+        return leading_excerpt(body, whole_links=whole_links, query_norm=query_norm)
     start = max(0, anchor_idx - EXCERPT_RADIUS)
     end = min(len(body), anchor_idx + anchor_len + EXCERPT_RADIUS)
     return _preview(
         body, start, end, lambda: (anchor_idx, anchor_idx + anchor_len),
-        whole_links=whole_links, left=start > 0, right=end < len(body),
+        whole_links=whole_links, query_norm=query_norm, left=start > 0, right=end < len(body),
     )
 
 
@@ -330,16 +331,17 @@ def _preview(
     match: Callable[[], tuple[int, int] | None] | None = None,
     *,
     whole_links: bool,
+    query_norm: str = "",
     left: bool = False,
     right: bool = False,
 ) -> str:
     """The cut `body[start:end]`, with an ellipsis on the sides that `left` and `right` name.
 
-    `whole_links` leaves half a link out at the cuts, and keeps the `match`. It is off unless the
+    `whole_links` offers a trim that keeps the matching words. It is off unless the
     caller of a search asks for it: `whole_links_for_caller` says for whom that is safe.
     """
     snippet = body[start:end]
-    trimmed = preview_links.trim(body, start, end, match) if whole_links else None
+    trimmed = _offer_trim(body, start, end, query_norm, match) if whole_links else None
     if trimmed is not None:
         snippet, cut_left, cut_right = trimmed
         left, right = left or cut_left, right or cut_right
@@ -348,6 +350,32 @@ def _preview(
     if right:
         snippet = snippet.rstrip() + "…"
     return collapse(snippet)
+
+
+def _offer_trim(
+    body: str, start: int, end: int, query_norm: str,
+    match: Callable[[], tuple[int, int] | None] | None = None,
+) -> tuple[str, bool, bool] | None:
+    """Accept only a readable proposal with all the plain window's literal and stem evidence."""
+    from . import bm25
+
+    proposed = preview_links.trim(body, start, end, match)
+    if proposed is None or not query_norm:
+        return proposed
+
+    plain, kept = collapse(body[start:end]), collapse(proposed[0])
+    before, after = plain.lower(), kept.lower()
+    needles = literal_needles(query_norm)
+    for needle in needles:
+        if any(after.count(word) < before.count(word) for word in (needle, *needle.split())):
+            return None
+
+    wanted = _query_stems_for_anchor(query_norm) | set(bm25.tokenize(query_norm, query=True))
+    if wanted:
+        before_stems, after_stems = Counter(bm25.tokenize(plain)), Counter(bm25.tokenize(kept))
+        if any(after_stems[stem] < before_stems[stem] for stem in wanted):
+            return None
+    return proposed
 
 
 def whole_links_for_caller(vault_root: Path) -> bool:
@@ -373,8 +401,8 @@ def _match_in(body: str, start: int, end: int, query_norm: str) -> tuple[int, in
     return None if found is None else (start + found[0], start + found[0] + found[1])
 
 
-def leading_excerpt(body: str, *, whole_links: bool = False) -> str:
-    return _preview(body, 0, min(len(body), EXCERPT_MAX_LEN), whole_links=whole_links)
+def leading_excerpt(body: str, *, whole_links: bool = False, query_norm: str = "") -> str:
+    return _preview(body, 0, min(len(body), EXCERPT_MAX_LEN), whole_links=whole_links, query_norm=query_norm)
 
 
 def collapsed_excerpt(text: str, query_norm: str, *, whole_links: bool = False) -> str:
@@ -386,9 +414,11 @@ def collapsed_excerpt(text: str, query_norm: str, *, whole_links: bool = False) 
     shown = body[:EXCERPT_MAX_LEN]
     if not whole_links or not preview_links.near(body, len(shown)):
         return shown
-    start = len(text) - len(text.lstrip())
-    end = _spread(text, start, shown.split())
-    trimmed = preview_links.trim(text, start, end, lambda: _match_in(text, start, end, query_norm))
+    span = _collapsed_span(text, shown)
+    if span is None:
+        return shown
+    start, end = span
+    trimmed = _offer_trim(text, start, end, query_norm, lambda: _match_in(text, start, end, query_norm))
     return shown if trimmed is None else collapse(trimmed[0].rstrip() + "…")
 
 
@@ -401,11 +431,12 @@ def compact_excerpt(excerpt: str, limit: int, query_norm: str | None) -> str:
     if len(text) <= limit:
         return text
     shown = text[:limit].rsplit(" ", 1)[0]
-    if query_norm is not None:
-        end = len(shown)
-        trimmed = preview_links.trim(text, 0, end, lambda: _match_in(text, 0, end, query_norm))
-        if trimmed is not None:
-            shown = trimmed[0].rstrip()
+    if query_norm is not None and preview_links.near(text, len(shown)):
+        if span := _collapsed_span(excerpt, shown):
+            start, end = span
+            trimmed = _offer_trim(excerpt, start, end, query_norm, lambda: _match_in(excerpt, start, end, query_norm))
+            if trimmed is not None:
+                shown = collapse(trimmed[0])
     return shown + " …"
 
 
@@ -426,12 +457,12 @@ def _chunk_preview(body: str, page: ParsedPage, query_norm: str, *, whole_links:
         if place := _place(source, body[titled:end]):
             shown = _preview(
                 source, *place, lambda: _match_in(source, *place, query_norm),
-                whole_links=True, right=more,
+                whole_links=True, query_norm=query_norm, right=more,
             )
             return collapse(body[:titled] + shown)
     return _preview(
         body, 0, end, lambda: _match_in(body, 0, end, query_norm),
-        whole_links=whole_links, right=more,
+        whole_links=whole_links, query_norm=query_norm, right=more,
     )
 
 
@@ -442,8 +473,8 @@ def _place(source: str, shown: str) -> tuple[int, int] | None:
         return None
     if (at := source.find(shown)) >= 0:
         return at, at + len(shown)
-    for space in " \n":
-        head, at = space.join(words[:2]), -1
+    for head in dict.fromkeys((" ".join(words[:2]), "\n".join(words[:2]), words[0])):
+        at = -1
         for _ in range(_PLACES):
             if (at := source.find(head, at + 1)) < 0:
                 break
@@ -452,13 +483,28 @@ def _place(source: str, shown: str) -> tuple[int, int] | None:
     return None
 
 
+def _collapsed_span(source: str, shown: str) -> tuple[int, int] | None:
+    """Map a whitespace-collapsed prefix back to its bounds in the source."""
+    start = _SPACE.match(source).end()
+    end = _spread(source, start, shown.split())
+    if end >= 0:
+        return start, end + shown.endswith(" ")
+
+
+_SPACE = re.compile(r"\s*")
+
+
 def _spread(source: str, at: int, words: list[str]) -> int:
     """Where `words` end when they stand in `source` at `at`, else -1."""
-    rest = source[at:at + 2 * preview_links.REACH]
-    found = rest.split(None, len(words) - 1)
-    if found[:-1] != words[:-1] or not found[-1].startswith(words[-1]):
-        return -1
-    return at + len(rest) - len(found[-1]) + len(words[-1])
+    end = at
+    for word in words:
+        if not source.startswith(word, at):
+            return -1
+        end = at + len(word)
+        at = _SPACE.match(source, end).end()
+        if at == end:
+            at = len(source)
+    return end
 
 
 def collapse(s: str) -> str:

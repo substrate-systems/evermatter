@@ -47,5 +47,10 @@
   {"text": "Velnora\n    ~~~\n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora\n    ~~~\n[[Velnora]] now"},
   {"text": "Velnora\n\t~~~\n[[nelvori]] now", "links": [["[[nelvori]]", ""]], "rendered": "Velnora\n\t~~~\n[[Velnora]] now"},
   {"text": "``` [[nelvori]]", "links": [], "rendered": "``` [[nelvori]]"},
-  {"text": "Vélnora `[[nelvori]]` and [[nelvori|Sovren `r[0]`]] now", "links": [["[[nelvori|Sovren `r[0]`]]", "Sovren `r[0]`"]], "rendered": "Vélnora `[[nelvori]]` and [[Velnora|Sovren `r[0]`]] now"}
+  {"text": "Vélnora `[[nelvori]]` and [[nelvori|Sovren `r[0]`]] now", "links": [["[[nelvori|Sovren `r[0]`]]", "Sovren `r[0]`"]], "rendered": "Vélnora `[[nelvori]]` and [[Velnora|Sovren `r[0]`]] now"},
+  {"text": "alven [[pevran|working end]]   zovrel", "links": [["[[pevran|working end]]", "working end"]]},
+  {"text": "alven `[pevran](z)` after", "links": []},
+  {"text": "alven [pevran\n\n zovrel](m) after", "links": []},
+  {"text": "alven [pevran](a(b(c)d)e) after", "links": []},
+  {"text": "\u0345 https://a.example/pevran", "links": [["https://a.example/pevran", ""]]}
 ]

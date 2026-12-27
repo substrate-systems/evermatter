@@ -1097,7 +1097,7 @@ impl Run<'_> {
             None if !vouched => Some(by_stem()?),
             None if bare => {
                 let lent = lent.as_ref().and_then(|lent| excerpt::literal(&lent.stored.text, query));
-                Some(lent.unwrap_or_else(|| excerpt::leading(&stored.text.body)))
+                Some(lent.unwrap_or_else(|| excerpt::leading(&stored.text.body, Some(query))))
             }
             None => None,
         };

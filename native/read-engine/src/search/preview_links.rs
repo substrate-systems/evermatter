@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::bytes::Regex;
 
 use super::query::space;
+use super::words::{letter_or_number, mark};
 use crate::shown::{blank_inline_code, links_in};
 
 /// How far from a cut a link is looked for, in characters. A cut in a longer link stays as it is.
@@ -55,7 +56,7 @@ pub fn trim(text: &[char], start: usize, end: usize) -> Option<Trimmed<'_>> {
     for (first, last) in left.into_iter().chain(right) {
         trimmed.mark(first, last, false);
     }
-    let kept = text[start..end].iter().zip(&trimmed.shown).any(|(c, shown)| *shown && c.is_alphanumeric());
+    let kept = text[start..end].iter().zip(&trimmed.shown).any(|(c, shown)| *shown && letter_or_number(*c));
     kept.then_some(trimmed)
 }
 
@@ -69,9 +70,17 @@ impl Trimmed<'_> {
     }
 
     /// What stays, with the match at `focus`: an ellipsis stands wherever text went.
-    pub fn text(mut self, focus: Option<(usize, usize)>) -> String {
+    pub fn text(mut self, focus: Option<(usize, usize)>) -> Option<String> {
         if let Some((first, last)) = focus {
-            self.mark(first, last, true);
+            let first = first.max(self.start);
+            let last = last.min(self.start + self.shown.len());
+            if first < last && self.shown[first - self.start..last - self.start].contains(&false) {
+                // A match can stand on its own as words. Restoring syntax could put half a link back.
+                if !self.text[first..last].iter().all(|c| letter_or_number(*c) || space(*c) || mark(*c)) {
+                    return None;
+                }
+                self.mark(first, last, true);
+            }
         }
         let mut pieces: Vec<String> = Vec::new();
         let mut at = 0;
@@ -82,7 +91,7 @@ impl Trimmed<'_> {
                 pieces.push(piece.iter().collect());
             }
         }
-        pieces.join("\u{2026}")
+        Some(pieces.join("\u{2026}"))
     }
 }
 

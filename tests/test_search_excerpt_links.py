@@ -369,3 +369,37 @@ def test_a_restricted_reader_sees_no_piece_of_a_hidden_link(vault, monkeypatch):
             patched.setenv("EVERMATTER_FIND_CACHE_SIZE", "0")
             assert asked(vault, reader, **given) == seen, given
     readiness.reset()
+
+
+@pytest.mark.parametrize(("body", "query", "title"), [
+    ("zovrel " + "x" * 60 + " [label](https://a.example/pevran/" + "q" * 80 + ")", "zovrel pevran", ""),
+    ("\u0345 https://a.example/" + "q" * 300, "zovrel", "Zovrel"),
+    ("start [label](Notes/" + "İ" * 18 + "pevran/" + "q" * 300 + ")", "pevran", ""),
+])
+def test_a_trim_keeps_the_matches_and_readability_of_the_plain_window(body, query, title):
+    source = page(body, title)
+    plain = excerpts.make_excerpt(source, query)
+    shown = excerpts.make_excerpt(source, query, whole_links=True)
+    assert all(word not in plain.lower() or word in shown.lower() for word in query.split())
+    assert any(char.isalnum() for char in shown)
+
+
+def test_rows_map_the_cut_across_a_long_gap():
+    body = "zovrel" + " " * 5000 + " [pevran](a" + "q" * 300 + ")"
+    assert excerpts.collapsed_excerpt(body, "zovrel", whole_links=True) == "zovrel …pevran…"
+
+
+def test_rows_keep_a_space_at_the_plain_boundary():
+    body = "x" * (LIMIT - 1) + " [a](b)"
+    assert excerpts.collapsed_excerpt(body, "zovrel", whole_links=True) == "x" * (LIMIT - 1) + " "
+
+
+def test_a_chunk_starts_in_its_link_even_when_the_first_gap_was_folded():
+    rest = "end]] zovrel near the quay and beyond"
+    source = page("opening [[pevran|working end]]   " + rest.split("]] ")[1])
+    assert excerpts.semantic_excerpt(source, "zovrel", rest, None, whole_links=True) == "…end… zovrel near the quay and beyond"
+
+
+def test_compact_reads_links_before_folding_lines():
+    body = "zovrel " + "x" * (COMPACT - 24) + " [alven orvaz\n\n pevran](" + "q" * 300 + ")"
+    assert excerpts.compact_excerpt(body, COMPACT, "zovrel") == excerpts.compact_excerpt(body, COMPACT, None)

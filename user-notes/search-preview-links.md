@@ -1,4 +1,4 @@
 ---
 title: Whole links in search previews
 ---
-Search previews show an ellipsis where a cut would leave part of a link.
+Search previews leave out broken links when the matching words can still be shown.

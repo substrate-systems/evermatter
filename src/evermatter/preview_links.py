@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from typing import NamedTuple
+from unicodedata import category
 
 from . import vault
 
@@ -76,7 +77,13 @@ def trim(
     if not any(char.isalnum() for piece in pieces() for char in piece):
         return None
     if match is not None and (found := match()) is not None:
-        mark(*found, b"x")
+        first, last = max(start, found[0]), min(end, found[1])
+        if first < last and b"-" in shown[first - start:last - start]:
+            # A match can stand on its own as words. Restoring syntax could put half a link back.
+            if not all(char.isalnum() or char.isspace() or category(char).startswith("M")
+                       for char in text[first:last]):
+                return None
+            mark(first, last, b"x")
     kept = [piece for piece in pieces() if not piece.isspace()]
     return "…".join(kept), bool(left), bool(right)
 

@@ -2,9 +2,9 @@
 //!
 //! Positions and lengths count characters, as Python counts them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use super::preview_links::{self, Trimmed, REACH};
+use super::preview_links::{self, REACH};
 use super::query::{space, Query};
 use super::words::{self, Unported};
 
@@ -48,18 +48,16 @@ pub struct Holder<'p> {
     pub body: &'p [char],
 }
 
-/// `_preview`: the cut `body[start..end]`, or what the links at its ends leave of it with the match at `focus`. An
-/// ellipsis stands on the sides that `left` and `right` name.
+/// `_preview`: the plain cut or a safer proposal, with ellipses at the omitted ends.
 fn preview(
     body: &[char],
     (start, end): (usize, usize),
-    trimmed: Option<Trimmed>,
-    focus: Option<(usize, usize)>,
     (left, right): (bool, bool),
+    proposed: Option<(String, bool, bool)>,
 ) -> String {
-    let (left, right, text) = match trimmed {
+    let (left, right, text) = match proposed {
         None => (left, right, body[start..end].to_vec()),
-        Some(cut) => (left || cut.left, right || cut.right, cut.text(focus).chars().collect()),
+        Some((text, cut_left, cut_right)) => (left || cut_left, right || cut_right, text.chars().collect()),
     };
     let first = text.iter().position(|c| !space(*c)).unwrap_or(text.len());
     let last = text.iter().rposition(|c| !space(*c)).map_or(first, |at| at + 1);
@@ -67,11 +65,53 @@ fn preview(
     collapse(mark(left).into_iter().chain(text[first..last].iter().copied()).chain(mark(right)))
 }
 
-/// The same for a cut whose match is not known: it is sought only when a link is cut.
+type Proposal = (String, bool, bool);
+
+/// `_offer_trim`: compare literal and stem evidence only when there is a readable, whole proposal.
+fn offer_trim(
+    body: &[char],
+    span: (usize, usize),
+    query: Option<&Query>,
+    focus: impl FnOnce() -> Result<Option<(usize, usize)>, Unported>,
+) -> Result<Option<Proposal>, Unported> {
+    let Some(trim) = preview_links::trim(body, span.0, span.1) else { return Ok(None) };
+    let (left, right) = (trim.left, trim.right);
+    let Some(shown) = trim.text(focus()?) else { return Ok(None) };
+    if let Some(query) = query {
+        let plain = collapse(body[span.0..span.1].iter().copied());
+        let kept = collapse(shown.chars());
+        let (before, after) = (plain.to_lowercase(), kept.to_lowercase());
+        for needle in &query.needles {
+            if std::iter::once(needle.as_str()).chain(needle.split(space).filter(|word| !word.is_empty()))
+                .any(|word| after.matches(word).count() < before.matches(word).count())
+            {
+                return Ok(None);
+            }
+        }
+        let mut wanted = stems(query)?;
+        wanted.extend(query.stems.iter().cloned());
+        let counts = |text: &str| -> Result<HashMap<String, usize>, Unported> {
+            let mut counts = HashMap::new();
+            for stem in words::units(text, false)?.into_iter().flat_map(|unit| unit.stems) {
+                if wanted.contains(&stem) {
+                    *counts.entry(stem).or_default() += 1;
+                }
+            }
+            Ok(counts)
+        };
+        if !wanted.is_empty() {
+            let after = counts(&kept)?;
+            if counts(&plain)?.iter().any(|(stem, count)| after.get(stem).unwrap_or(&0) < count) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some((shown, left, right)))
+}
+
 fn searched(body: &[char], span: (usize, usize), query: &Query, right: bool) -> Result<String, Unported> {
-    let trimmed = preview_links::trim(body, span.0, span.1);
-    let focus = if trimmed.is_some() { match_in(body, span, query)? } else { None };
-    Ok(preview(body, span, trimmed, focus, (false, right)))
+    let proposed = offer_trim(body, span, Some(query), || match_in(body, span, query))?;
+    Ok(preview(body, span, (false, right), proposed))
 }
 
 /// `_match_in`: where the query first matches the cut, as a start and an end in `body`.
@@ -83,16 +123,18 @@ fn match_in(
     Ok(anchor(&body[start..end], query)?.map(|(at, length)| (start + at, start + at + length)))
 }
 
-pub fn leading(body: &[char]) -> String {
-    let end = body.len().min(MAX);
-    preview(body, (0, end), preview_links::trim(body, 0, end), None, (false, false))
+pub fn leading(body: &[char], query: Option<&Query>) -> String {
+    let span = (0, body.len().min(MAX));
+    let proposed = offer_trim(body, span, query, || Ok(None)).ok().flatten();
+    preview(body, span, (false, false), proposed)
 }
 
-fn around(body: &[char], at: usize, length: usize) -> String {
+fn around(body: &[char], at: usize, length: usize, query: &Query) -> String {
     let end = body.len().min(at + length + RADIUS);
     let start = at.saturating_sub(RADIUS).min(end);
-    let trimmed = preview_links::trim(body, start, end);
-    preview(body, (start, end), trimmed, Some((at, at + length)), (start > 0, end < body.len()))
+    let span = (start, end);
+    let proposed = offer_trim(body, span, Some(query), || Ok(Some((at, at + length)))).ok().flatten();
+    preview(body, span, (start > 0, end < body.len()), proposed)
 }
 
 /// `collapsed_excerpt`: the start of a dataset's rows or of a transcript passage, without extra white space.
@@ -101,10 +143,10 @@ pub fn collapsed(text: &str, query: &Query) -> Result<String, Unported> {
     let shown = &body[..body.len().min(MAX)];
     if preview_links::near(&body, shown.len()) {
         // The links are read in the text itself, which still has its lines.
-        let text: Vec<char> = text.trim_start_matches(space).chars().collect();
-        if let Some(end) = spread(&text, 0, &words_of(shown)) {
-            if preview_links::trim(&text, 0, end).is_some() {
-                return searched(&text, (0, end), query, true);
+        let text: Vec<char> = text.chars().collect();
+        if let Some(span) = collapsed_span(&text, shown) {
+            if let Some((trimmed, _, _)) = offer_trim(&text, span, Some(query), || match_in(&text, span, query))? {
+                return Ok(collapse(trimmed.trim_end_matches(space).chars().chain(['\u{2026}'])));
             }
         }
     }
@@ -146,11 +188,17 @@ fn place(source: &[char], shown: &[char]) -> Option<(usize, usize)> {
     if let Some(at) = shown.first().and_then(|first| places(shown.to_vec(), *first).next()) {
         return Some((at, at + shown.len()));
     }
-    [' ', '\n'].into_iter().find_map(|gap| {
-        places(words[..words.len().min(2)].join(&gap), first)
-            .take(PLACES)
-            .find_map(|at| spread(source, at, &words).map(|end| (at, end)))
+    let heads = [words[..words.len().min(2)].join(&' '), words[..words.len().min(2)].join(&'\n'), words[0].to_vec()];
+    heads.into_iter().find_map(|head| {
+        places(head, first).take(PLACES).find_map(|at| spread(source, at, &words).map(|end| (at, end)))
     })
+}
+
+/// Map the bounds of a whitespace-collapsed prefix back into its source.
+fn collapsed_span(source: &[char], shown: &[char]) -> Option<(usize, usize)> {
+    let start = source.iter().take_while(|c| space(**c)).count();
+    let end = spread(source, start, &words_of(shown))?;
+    Some((start, end + usize::from(shown.last() == Some(&' '))))
 }
 
 /// `_spread`: where `words` end when they stand in `source` at `at`.
@@ -177,8 +225,8 @@ pub fn literal(text: &Text, query: &Query) -> Option<String> {
         Some((text.body_norm[..at].chars().count(), needle.chars().count()))
     });
     Some(match anchor {
-        Some((at, length)) => around(&text.body, at, length),
-        None => leading(&text.body),
+        Some((at, length)) => around(&text.body, at, length, query),
+        None => leading(&text.body, Some(query)),
     })
 }
 
@@ -192,8 +240,8 @@ pub fn by_stem(text: &Text, query: &Query) -> Result<String, Unported> {
     let stems = stems(query)?;
     let span = if ascii { ascii_span(body, &stems) } else { words::first_span(body, &stems)? };
     Ok(match span {
-        Some((at, length)) => around(body, at, length),
-        None => leading(body),
+        Some((at, length)) => around(body, at, length, query),
+        None => leading(body, Some(query)),
     })
 }
 
@@ -243,11 +291,15 @@ pub fn compact(excerpt: &str, query: &Query) -> Result<String, Unported> {
         return Ok(text);
     }
     let end = body[..COMPACT_MAX].iter().rposition(|c| *c == ' ').unwrap_or(COMPACT_MAX);
-    let shown = match preview_links::trim(&body, 0, end) {
-        Some(trimmed) => trimmed.text(match_in(&body, (0, end), query)?),
-        None => body[..end].iter().collect(),
-    };
-    Ok(format!("{} \u{2026}", shown.trim_end_matches(space)))
+    if preview_links::near(&body, end) {
+        let original: Vec<char> = excerpt.chars().collect();
+        if let Some(span) = collapsed_span(&original, &body[..end]) {
+            if let Some((trimmed, _, _)) = offer_trim(&original, span, Some(query), || match_in(&original, span, query))? {
+                return Ok(format!("{} \u{2026}", collapse(trimmed.chars())));
+            }
+        }
+    }
+    Ok(format!("{} \u{2026}", body[..end].iter().collect::<String>()))
 }
 
 #[cfg(test)]
@@ -300,7 +352,7 @@ mod tests {
         assert_eq!(by_stem(&text("Workshop", &page), &query("stonewares")).unwrap(), kept);
         assert_eq!(of_chunk(&page, "Workshop", &page), kept);
         assert_eq!(collapsed(&page, &query("stoneware")).unwrap(), kept);
-        assert_eq!(leading(&page.chars().collect::<Vec<_>>()), kept);
+        assert_eq!(leading(&page.chars().collect::<Vec<_>>(), None), kept);
         // This lane ends at a space, here the one in the label.
         assert_eq!(compact(&page, &query("stoneware")).unwrap(), kept.replace("notes\u{2026}", "\u{2026}"));
     }
@@ -320,6 +372,68 @@ mod tests {
         let chunk = format!("{title}\n\nnotes]] Stoneware is fired after drying.");
         let kept = format!("{title} \u{2026}notes\u{2026} Stoneware is fired after drying.");
         assert_eq!(of_chunk(&chunk, title, source), kept);
+    }
+
+
+    #[test]
+    fn a_trim_keeps_secondary_matches() {
+        let body = format!("zovrel {} [label](https://a.example/pevran/{})", "x".repeat(60), "q".repeat(80));
+        let shown = literal(&text("", &body), &query("zovrel pevran")).unwrap();
+        assert_eq!(shown, format!("{}…", &body[..106]));
+    }
+
+    #[test]
+    fn a_combining_mark_alone_is_unreadable() {
+        let body = format!("\u{0345} https://a.example/{}", "q".repeat(300));
+        let shown = literal(&text("Zovrel", &body), &query("zovrel")).unwrap();
+        assert_eq!(shown, body.chars().take(MAX).collect::<String>());
+    }
+
+    #[test]
+    fn rows_keep_a_space_at_the_plain_boundary() {
+        let body = format!("{} [a](b)", "x".repeat(MAX - 1));
+        assert_eq!(collapsed(&body, &query("zovrel")).unwrap(), "x".repeat(MAX - 1) + " ");
+    }
+
+    #[test]
+    fn a_chunk_can_start_inside_a_link_before_a_space_run() {
+        let shown = of_chunk("end]] zovrel near the quay", "", "opening [[pevran|working end]]   zovrel near the quay");
+        assert_eq!(shown, "…end… zovrel near the quay");
+    }
+
+    #[test]
+    fn compact_reads_links_before_folding_lines() {
+        let body = format!("zovrel {} [alven orvaz\n\n pevran]({})", "x".repeat(COMPACT_MAX - 24), "q".repeat(300));
+        assert_eq!(compact(&body, &query("zovrel")).unwrap(), format!("zovrel {} [alven orvaz …", "x".repeat(COMPACT_MAX - 24)));
+    }
+
+
+    /// The generator supplies the same input to the real Python and Rust lane functions.
+    #[test]
+    fn write_generated_preview_lanes() {
+        use std::fs::File;
+        use std::io::{BufRead, BufReader, BufWriter, Write};
+
+        let Ok(input) = std::env::var("EVERMATTER_PREVIEW_INPUT") else { return };
+        let output = std::env::var("EVERMATTER_PREVIEW_OUTPUT").unwrap();
+        let mut output = BufWriter::new(File::create(output).unwrap());
+        for line in BufReader::new(File::open(input).unwrap()).lines() {
+            let line = line.unwrap();
+            let [body, norm, title, stored]: [String; 4] = serde_json::from_str(&line).unwrap();
+            let query = query(&norm);
+            let page = text(&title, &body);
+            let holder = Holder { title: &title, body: &page.body };
+            let served = [
+                literal(&page, &query),
+                Some(by_stem(&page, &query).unwrap_or_else(|_| panic!("stem: {line}"))),
+                Some(leading(&page.body, None)),
+                Some(chunk(&stored, &holder, &query).unwrap_or_else(|_| panic!("chunk: {line}"))),
+                Some(collapsed(&body, &query).unwrap_or_else(|_| panic!("rows: {line}"))),
+                Some(compact(&body, &query).unwrap_or_else(|_| panic!("compact: {line}"))),
+            ];
+            writeln!(output, "{}", serde_json::to_string(&served).unwrap()).unwrap();
+        }
+        output.flush().unwrap();
     }
 
     /// The worker reads words that this build cannot, so it must not be answered without them.

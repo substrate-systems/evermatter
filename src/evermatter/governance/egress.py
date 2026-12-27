@@ -1878,7 +1878,7 @@ def project(
     if decision is not None and decision.release_strip:
         out = bridges.strip_provenance(out, decision.release_strip)
     if compact and resolved_kind == "hit" and "excerpt" in out:
-        # Cut AFTER every strip above, so a compact excerpt is a prefix of the one full mode releases.
+        # Make the compact cut from the excerpt full mode releases, after every strip above.
         # Cutting first could end inside an identity the strip removes whole, and leave half of it.
         from ..find_results import compact_excerpt
 

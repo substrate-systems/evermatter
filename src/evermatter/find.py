@@ -8835,7 +8835,9 @@ def _find_semantic(
                     if fpage is not None:
                         keyword_excerpt = _make_excerpt(fpage, query_norm, whole_links=whole_links)
                 if keyword_excerpt is None:
-                    keyword_excerpt = find_results.leading_excerpt(page.body_stripped, whole_links=whole_links)
+                    keyword_excerpt = find_results.leading_excerpt(
+                        page.body_stripped, whole_links=whole_links, query_norm=query_norm,
+                    )
             return rel_path, page, keyword_excerpt
 
         built_rows: dict[str, tuple[str, ParsedPage, str | None] | None] = {}
