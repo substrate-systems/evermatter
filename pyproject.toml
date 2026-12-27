@@ -349,6 +349,7 @@ timeout = 60
 timeout_method = "thread"
 markers = [
     "frame_codecs: mandatory native frame proof; run with --extra frame-codecs -m frame_codecs",
+    "page_text: needs the page-text extractor; skipped without it, run by name in the CI step that installs it",
     # Heavy tests that load the real bge/reranker models (needs `--extra embeddings`
     # and the HF model cache). Excluded from the lean matrix; run in the dedicated
     # `retrieval-eval` CI job via `pytest -m embeddings`.
