@@ -306,14 +306,14 @@ _IN_USE_LOCK = threading.Lock()
 def categories_in_use(vault_root: Path, snapshot: Snapshot, *, scope: str = "kb") -> Usage:
     """The categories that the statements of `scope` carry, with their units, from the lexical store's units.
 
-    It reads the same unit rows that a search counts, within the caller's released parents, so it needs no graph
-    and answers on a process's first search. A unit counts once under each key that its categories resolve to.
-    Only keys that the category parser accepts count: a stored label such as a dated log heading is never a
-    category a search can name. A rich unit whose primary is only its heading, with no category written, counts
-    under its later categories alone, unless the registry registers that heading as a category. The answer is
-    kept per vault on the store snapshot's revision, the scope, the released parents and the registry digest; a
-    kept answer is the answer a fresh read gives. Unavailable for a caller who may not see whole-vault counts and
-    while the store cannot serve the read.
+    It reads the same unit rows that a search counts, within the caller's released parents and outside the closed
+    folders, so it needs no graph and answers on a process's first search. A unit counts once under each key that
+    its categories resolve to. Only keys that the category parser accepts count: a stored label such as a dated log
+    heading is never a category a search can name. A rich unit whose primary is only its heading, with no category
+    written, counts under its later categories alone, unless the registry registers that heading as a category. The
+    answer is kept per vault on the store snapshot's revision, the scope, the released parents, the access rules and
+    the registry digest; a kept answer is the answer a fresh read gives. Unavailable for a caller who may not see
+    whole-vault counts and while the store cannot serve the read.
     """
     from .. import lexstore
     from ..semantic_units import canonicalize_category

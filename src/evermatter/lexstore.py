@@ -15649,6 +15649,20 @@ class LexicalStore:
         kept = access.open_rows(conn, self.vault_root, column)
         return f" AND {kept}" if kept else ""
 
+    def _countable_units(
+        self, conn: sqlite3.Connection, parents: Set[str] | None, released: Set[str] | None,
+    ) -> tuple[list[str], list[Any]]:
+        """The SQL that keeps a count or a list of units to the pages that the caller may know of.
+
+        Those are the released parents, and no page of an `excluded` folder, for the owner too: a stored row can be
+        older than the closing of its folder. Hits need no such bound, because each one is checked before it is told.
+        """
+        from . import access
+
+        bounds, params = _released_bound(parents, released)
+        kept = access.open_rows(conn, self.vault_root, "u.parent_path")
+        return ([*bounds, kept] if kept else bounds), params
+
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
         """Each managed page's stored `page.tags` members, by path.
 
@@ -15738,14 +15752,17 @@ class LexicalStore:
     def unit_category_labels(
         self, scope: str, *, held: tuple | None = None,
     ) -> CatalogQueryResult[tuple[tuple, list[tuple[str, bool, str | None, int]] | None]]:
-        """The category labels that the stored units of `scope` carry, within the caller's released parents.
+        """The category labels that the stored units of `scope` carry, within the caller's released parents and
+        outside the closed folders.
 
         Each row is `(primary label, titled, labels of categories 2 and later as a JSON array or None, units)`.
         `titled` marks a rich unit whose primary equals its kind: with no category written, a rich unit's primary
         falls back to its heading, which is then its kind (`semantic_units._selected_category`). The value is
-        `(identity, rows)`, where the identity is the snapshot's revision with the scope and the released parents;
-        rows are None when the identity equals `held`, so a caller that holds that identity's rows reads no unit.
+        `(identity, rows)`, where the identity is the snapshot's revision with the scope, the released parents and the
+        access rules; rows are None when the identity equals `held`, so a caller that holds that identity's rows reads no unit.
         """
+        from . import access
+
         if not _catalog_usable():
             return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
 
@@ -15753,11 +15770,12 @@ class LexicalStore:
             if not conn.in_transaction:
                 conn.execute("BEGIN")
             _admitted, released = self._caller_parents(conn, scope, None, None)
-            identity = (self._snapshot_generation(conn), scope, released)
+            # Closing a folder moves no store revision, so the access rules are part of the identity.
+            identity = (self._snapshot_generation(conn), scope, released, access.policy_fingerprint(self.vault_root))
             if held is not None and identity == held:
                 return identity, None
             col = "in_vault" if scope == "vault" else "in_kb"
-            bounds, params = _released_bound(None, released)
+            bounds, params = self._countable_units(conn, None, released)
             extra = (
                 f"SELECT parent_path, occurrence_key, json_group_array(category_key) AS labels "
                 f"FROM {lexical_source(conn, UNIT_CATEGORIES)} GROUP BY parent_path, occurrence_key"
@@ -16699,7 +16717,7 @@ class LexicalStore:
         if parents is not None:
             bounds.append("u.parent_path IN (SELECT value FROM json_each(?))")
             bound_params.append(json.dumps(sorted(parents), ensure_ascii=False))
-        released_bound, released_params = _released_bound(parents, released)
+        released_bound, released_params = self._countable_units(conn, parents, released)
         bounds.extend(released_bound)
         bound_params.extend(released_params)
         for key, clauses, filter_plan in clause_counts:
@@ -16926,7 +16944,7 @@ class LexicalStore:
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
         if tier_seek is not None:
-            released_bound, released_params = _released_bound(parents, released_parent_paths)
+            released_bound, released_params = self._countable_units(conn, parents, released_parent_paths)
             bounds, bound_params = [*clauses, *released_bound], [*params, *released_params]
             seekable = (
                 tier_seek.seek and plans is not None and filter_plan is None and not ranked and registry_scope is None
@@ -16957,7 +16975,7 @@ class LexicalStore:
         if count_out is not None:
             # The candidates of the whole list on this snapshot, released parents only, before any seek.
             counted, counted_params = list(clauses), list(params)
-            released_bound, released_params = _released_bound(parents, released_parent_paths)
+            released_bound, released_params = self._countable_units(conn, parents, released_parent_paths)
             counted.extend(released_bound)
             counted_params.extend(released_params)
             count_out.append(int(conn.execute(

@@ -913,7 +913,9 @@ def open_rows(conn: sqlite3.Connection, vault_root: Path, *columns: str) -> str:
     indexable = indexable_filter(vault_root)[1]
     if indexable is None:
         return ""
-    conn.create_function("exomem_is_open", len(columns), lambda *paths: all(not path or indexable(path) for path in paths))
+    # A page has many rows, and this one read of the rules gives each path one answer.
+    is_open = functools.cache(indexable)
+    conn.create_function("exomem_is_open", len(columns), lambda *paths: all(not path or is_open(path) for path in paths))
     return f"exomem_is_open({', '.join(columns)})"
 
 
