@@ -3730,6 +3730,7 @@ def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) ->
         summary = "The observation already says this"
     return {
         "user_summary": f"{summary}; nothing changed.",
+        "input_already_present": True,
         **{key: result[key] for key in _NOTHING_CHANGED_FIELDS if key in result},
         "diagnostics": {
             key: value for key, value in result.items() if key not in _NOTHING_CHANGED_FIELDS

@@ -153,6 +153,7 @@ class ReplaceResult:
     #: On a replay of a committed draft, the hash of the page that the draft wrote. A service reply reports it;
     #: `as_dict` leaves it out, so the typed tool's reply does not change.
     committed_content_hash: str | None = None
+    input_omitted: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         value = {
@@ -162,6 +163,8 @@ class ReplaceResult:
             "old_ref": self.old_ref,
             "new_ref": self.new_ref,
         }
+        if self.input_omitted:
+            value["input_omitted"] = list(self.input_omitted)
         if self.creation is not None:
             value["creation"] = self.creation
             resolution = self.creation.get("vocabulary_resolution")
@@ -327,6 +330,7 @@ def _legacy_replace(
         warnings=warnings,
         old_ref=memory_refs.ReferenceIndex(vault_root).ref_for_path(rel_old_with_ext),
         new_ref=new_result.ref,
+        input_omitted=new_result.input_omitted,
     )
 
 
@@ -861,4 +865,5 @@ def replace(
         memory_refs.ReferenceIndex(root).ref_for_path(rel_old_with_ext),
         memory_refs.memory_ref(prepared.identity),
         committed.as_dict(),
+        input_omitted=prepared.input_omitted,
     )

@@ -267,6 +267,9 @@ def _person(name: str, **extra: Any) -> dict[str, Any]:
     ("observation", "another", {"until": "2020-01-31"}, False),
     ("entity", "same", {}, False),
     ("entity", "queued", {}, False),
+    ("note", "same", {}, False),
+    ("recap", "another", {"subject": "Tool racks"}, False),
+    ("unchanged", "same", {}, True),
     ("entity", "lost-sweep", {}, False),
     ("entity", "lost-redeem", {}, False),
     ("entity", "lost-send", {}, False),
@@ -281,6 +284,7 @@ def _person(name: str, **extra: Any) -> dict[str, Any]:
 ], ids=[
     "same-observation", "queued-observation", "sweep-observation", "redeem-after-lost-observation",
     "send-after-lost-observation", "explicit-override", "expiry-added", "same-entity", "queued-entity",
+    "ignored-note-project", "recap-subject-case", "already-satisfied-observation",
     "sweep-entity", "redeem-after-lost-entity", "send-after-lost-entity", "redeem-entity", "reply-lost-during-redeem",
     "currency", "names", "hyphen", "date-range", "plain-word", "extra-row-field",
 ])
@@ -312,18 +316,43 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
         assert saved.values == corrected
         carried = original["word_count"].isalpha()
     else:
+        injected = ()
         if kind == "entity":
             command = _command("connect_memory")
             _send(command, vault, _person("River Pilot", slug="river-pilot"))
             (target,) = vault.glob("Knowledge Base/Entities/**/river-pilot.md")
             link = target.relative_to(vault).with_suffix("").as_posix()
             sent = _person("Harbour Guide", slug="harbour-guide", connections=[f"[[{link}]]"])
+        elif kind == "note":
+            command = _command("remember")
+            sent = {"title": "Tool racks", "content": "# Tool racks\n\n## Observations\n\n- [fact] The rack is oak.\n",
+                    "project": "orchard", "projects": ["harbor"], "relation_disposition": "reviewed-none",
+                    "relation_review_reason": "It stands alone."}
+        elif kind == "recap":
+            from evermatter.schema import load_source_schema
+
+            command = _command("episode_memory")
+            injected = (load_source_schema(vault),)
+            sent = {"action": "record", "subject": "Tool Racks", "summary": "Workshop storage.",
+                    "said": ["The racks are oak."]}
         else:
             name, sent = SAVES["observation"]
             command = _command(name)
-        with _Hold(holder, vault), pytest.raises(OpError) as refused:
-            _send(command, vault, sent)
-        ref = refused.value.kept["ref"]
+            if kind == "unchanged":
+                added = _send(command, vault, sent)
+                sent = {**sent, "operation": "update", "unit": added["unit_id"]}
+        if kind == "unchanged":
+            # The leaf checks for a no-op before it asks for the writer lease. Seed the prior refusal
+            # at the custody boundary, then send the unchanged edit through the real command.
+            with request_scope(local_owner_principal(surface="mcp")):
+                capture = kept.capture(vault, command, sent)
+            assert capture is not None
+            kept.keep(vault, capture.attempted({"code": "MUTATION_BUSY", "message": "The writer was busy."}))
+            ref = write_intake.ref_for(_row(vault)["id"])
+        else:
+            with _Hold(holder, vault), pytest.raises(OpError) as refused:
+                _send(command, vault, sent, injected=injected)
+            ref = refused.value.kept["ref"]
         before = _row(vault)["arguments"]
 
         def lost(*args, **kwargs):
@@ -335,8 +364,13 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
             monkeypatch.setenv("EVERMATTER_BUSY_INTAKE", "1")
             with _Hold(holder, vault):
                 reply = _send(command, vault, sent)
-            _wait_for_state(vault, reply["queued_write"]["ref"], write_intake.APPLIED)
-            replies.append(_send(command, vault, sent))
+            receipt = reply["queued_write"]["ref"]
+            state = write_intake.FAILED if kind == "entity" else write_intake.APPLIED
+            settled = _wait_for_state(vault, receipt, state)
+            if kind == "entity":
+                assert settled["arguments"]["connections"] == sent["connections"]
+            else:
+                replies.append(_send(command, vault, sent))
         elif route.startswith("lost-"):
             with pytest.raises(OpError) as error:
                 _send(replace(command, leaf=lost), vault, sent)
@@ -353,6 +387,8 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
                     replies.append(_send(command, vault, sent))
                 except OpError as blocked:
                     assert blocked.details["committed"] is True
+                # The second send wrote nothing and its reply is lost too, so the sweep settles the row.
+                write_intake_sweep.sweep(vault, writer)
         elif route == "redeem-loses-reply":
             _lose_the_next_reply(monkeypatch)
             try:
@@ -362,7 +398,7 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
         elif route == "redeem":
             replies.append(_redeem(vault, ref, change))
         else:
-            replies.append(_send(command, vault, {**sent, **change}))
+            replies.append(_send(command, vault, {**sent, **change}, injected=injected))
 
         if kind == "entity":
             (saved,) = vault.glob("Knowledge Base/Entities/**/harbour-guide*.md")
@@ -370,10 +406,20 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
             assert sent["name"] in words
             assert sent["summary"] in words
             carried = all(connection in words for connection in sent["connections"])
+        elif kind == "note":
+            words = (vault / replies[-1]["path"]).read_text(encoding="utf-8")
+            assert "harbor" in words and "ignored" in " ".join(replies[-1]["warnings"])
+            carried = "orchard" in words
+        elif kind == "recap":
+            assert replies[-1]["source"]["title"] == change["subject"]
+            carried = replies[-1]["source"]["title"] == sent["subject"]
         else:
             words = (vault / PAGE).read_text(encoding="utf-8")
             expected = change.get("content", LINE)
             assert words.count(expected) == 1
+            if kind == "unchanged":
+                assert replies[-1]["input_already_present"] is True
+                assert replies[-1]["mutated"] is False
             carried = "2020-01-31" not in words
 
     row = _row(vault)
@@ -382,6 +428,51 @@ def test_a_kept_save_closes_only_when_its_input_is_accounted_for(
     assert closed is closes
     if not closed:
         assert row["arguments"] == before
+
+
+@pytest.mark.parametrize(("route", "command", "sent", "answer"), [
+    ("queue", "connect_memory", _person("Harbour Guide", connections=["[[River Pilot]]"]),
+     {"relations_left_out": [{"target": "[[River Pilot]]", "title": "River Pilot"}]}),
+    ("dead-claim", "connect_memory", _person("Harbour Guide", connections=["[[River Pilot]]"]), None),
+    ("queue", "record_memory", {"action": "append", "collection": "Stock", "effective_at": "2025-03-02"},
+     {"input_omitted": ["effective_at"]}),
+    ("queue", "replace_memory", {"old_path": "Workshop", "project": "orchard", "projects": ["harbor"]},
+     {"input_omitted": ["project"]}),
+], ids=["queue-entity", "dead-claim-entity", "queue-record-date", "queue-note-replacement"])
+def test_an_attempt_ending_with_incomplete_input_keeps_its_arguments(tmp_path, monkeypatch, route, command, sent, answer):
+    recorded = []
+    if route == "queue":
+        claim = write_intake._Claim("test", command, sent, {}, None, 1, 0, None, None)
+        monkeypatch.setattr(write_intake, "_replay",
+                            lambda *args, **kwargs: (write_intake.APPLIED, {"committed": True, **answer}))
+        monkeypatch.setattr(write_intake, "_finish_applied", lambda *args: recorded.append(None))
+        monkeypatch.setattr(write_intake, "_prune_applied", lambda *args: None)
+        monkeypatch.setattr(write_intake, "_finish_failed",
+                            lambda root, row, *args, **kwargs: recorded.append(row.arguments))
+        write_intake._apply_in_context(tmp_path, claim)
+    else:
+        from types import SimpleNamespace
+
+        capture = kept.Capture(command, sent, "leaf", None, {}, None, "", "Harbour Guide", "test")
+        monkeypatch.setattr(kept, "keep", lambda root, attempt: (
+            recorded.append(attempt.arguments if attempt.keeps_input else None) or SimpleNamespace(intake_id="test")))
+        assert write_intake_sweep._keep_claim(tmp_path, "key", capture.encode(), True, within_window=lambda: True)
+    assert recorded == [sent]
+
+
+def test_a_recap_subject_is_compared_as_authored():
+    from evermatter import commands, write_intake_carried
+
+    original = {"action": "record", "subject": "Tool Racks", "summary": "Workshop storage."}
+    custody = commands.save_custody(_command("episode_memory"), original)
+    assert not write_intake_carried.carries(custody, {**original, "subject": "Tool racks"}, original)
+
+
+def test_a_satisfied_observation_reply_confirms_the_input_is_present():
+    from evermatter.observe_memory import _nothing_changed_reply
+
+    answer = _nothing_changed_reply({"mutated": False}, links=0, kept=False)
+    assert answer.get("input_already_present") is True
 
 
 @pytest.mark.parametrize("again", [True, False], ids=["sent-again", "redeemed"])
@@ -545,9 +636,11 @@ def test_a_redeem_of_a_replaced_save_whose_own_call_landed_since_writes_nothing(
     _writer, holder = managers
     ref = _refused(vault, holder)
     command, sent = SAVES["observation"]
-    # The same fact with more beside it saves the whole refused change under another call.
     _send(_command(command), vault, {**sent, "context": "Counted at noon."})
-    assert _row(vault)["superseded_at"] is not None
+    assert _row(vault)["superseded_at"] is None
+    # An earlier release counted the fact with more beside it as the same save, and its rows stand.
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET superseded_at = updated_at + 1 WHERE kept_custody = 1")
     _send(_command(command), vault, sent)
     assert (_row(vault)["state"], _times_written(vault)) == (kept.KEPT, 2)
 

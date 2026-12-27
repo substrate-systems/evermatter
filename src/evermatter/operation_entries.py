@@ -107,6 +107,12 @@ class Custody:
     finds_copies: bool = False
     #: Whether a new commit can leave out part of the input, with the omission named only in the full reply.
     omits_parts: bool = False
+    omits_parts_with: tuple[tuple[str, ...], ...] = ()
+
+    def for_call(self, arguments: Mapping[str, object]) -> Custody:
+        if not self.omits_parts and any(_value_at(arguments, path) is not None for path in self.omits_parts_with):
+            return replace(self, omits_parts=True)
+        return self
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -201,9 +207,10 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
              values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
              deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False,
-             omits_parts: bool = False) -> Custody:
+             omits_parts: bool = False, omits_parts_with: tuple[str, ...] = ()) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies, omits_parts)
+                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies, omits_parts,
+                   tuple(_path(field) for field in omits_parts_with))
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -554,7 +561,7 @@ class CommandOperations:
         """The custody of the write that `action` and `arguments` select; None when none matches."""
         for entry in self.entries:
             if entry.effect == "write" and (self.selector is None or entry.matches(action, arguments)):
-                return entry.custody
+                return entry.custody.for_call(arguments) if entry.custody is not None else None
         return None
 
     def every_field(self) -> frozenset[str]:
@@ -1209,12 +1216,13 @@ _SAVES_NOW = _literal("validate_only", False, True)
 #: Within a command the first matching row wins. A preview (`validate_only`) saves nothing to keep.
 #: `edit_memory` rows hold the operation form, so its guard is a path into `operation`.
 SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its closed custody data.
-    "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title")),),
+    "remember": (CustodyRow((_SAVES_NOW,), _custody("create", "title", omits_parts_with=("project", "projects"))),),
     "edit_memory": (CustodyRow((_SAVES_NOW,), _custody(
         "update", "path", binding="page", guard=(_guard("operation.expected_hash", "content_hash"),),
     )),),
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
         "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
+        omits_parts_with=("project", "projects"),
     )),),
     # A correction replaces the Source it names, under the hash its caller read; any other capture adds one. An owner-only
     # capture finds an earlier copy only by a key that it carries (`client_artifacts._earlier_source`).
@@ -1254,7 +1262,7 @@ def singleton_custody(command: str, arguments: Mapping[str, object]) -> Custody 
     """The custody of a call to a command without operation entries; None when no row matches."""
     for row in SINGLETON_CUSTODY.get(command, ()):
         if row.matches(arguments):
-            return row.custody
+            return row.custody.for_call(arguments)
     return None
 
 
