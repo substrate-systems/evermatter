@@ -1,0 +1,92 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Barrier
+
+import pytest
+
+from evermatter.supplier_credit_ledger import CreditLedgerUnavailable, SupplierCreditLedger
+
+DAY = 86_400
+DECEMBER = datetime(2030, 12, 31, 23, 59, tzinfo=UTC).timestamp()
+JANUARY = datetime(2031, 1, 1, tzinfo=UTC).timestamp()
+READ = "/v1/example/post"
+
+
+def reserve(ledger, account="account-a", credits=1, *, month_cap=100, day_cap=None, balance_floor=None, now=DECEMBER):
+    return ledger.reserve(
+        account, READ, credits, month_cap=month_cap, day_cap=day_cap, balance_floor=balance_floor, now=now)
+
+
+@pytest.mark.parametrize(
+    ("accounts", "limits", "stop"),
+    [
+        (("account-a", "account-a"), {"month_cap": 1}, "allowance"),
+        (("account-a", "account-b"), {"day_cap": 1}, "day"),
+        (("account-a", "account-b"), {"balance_floor": 1}, "paused"),
+    ],
+)
+def test_two_processes_cannot_both_hold_the_last_credit(tmp_path: Path, accounts, limits, stop):
+    path = tmp_path / "credits.sqlite"
+    SupplierCreditLedger(path).take_balance(2, now=DECEMBER)
+    start = Barrier(2, timeout=20)
+
+    def request(account: str) -> str | None:
+        start.wait()
+        return reserve(SupplierCreditLedger(path), account, **limits).refused
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert set(pool.map(request, accounts)) == {None, stop}
+
+
+def test_a_read_settles_in_the_month_and_the_day_of_its_reservation(tmp_path: Path):
+    ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
+    held = reserve(ledger, credits=5, month_cap=5, day_cap=5)
+    assert (reserve(ledger, month_cap=5).refused, reserve(ledger, day_cap=5).refused) == ("allowance", "day")
+
+    new = reserve(ledger, credits=5, month_cap=5, day_cap=5, now=JANUARY)
+    assert (new.refused, new.used) == (None, 5)
+
+    assert ledger.settle(held, READ, 1, now=JANUARY) == 5
+    december = reserve(ledger, credits=4, month_cap=5, day_cap=5)
+    assert (december.refused, december.used) == (None, 5)
+
+
+def test_the_first_report_opens_a_ledger_with_a_floor(tmp_path: Path):
+    ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
+    assert reserve(ledger, balance_floor=0).refused == "paused"
+    ledger.take_balance(1, now=DECEMBER)
+    assert reserve(ledger, balance_floor=0).refused is None
+    assert reserve(ledger, balance_floor=0).refused == "paused"
+
+
+def test_a_lost_read_lowers_the_balance_for_one_day_and_the_account_for_the_month(tmp_path: Path):
+    """Defect: a reply lost weeks ago is subtracted from each later report, which already holds its charge."""
+    ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
+    start = JANUARY + 3600
+    reserve(ledger, credits=4, now=start)
+
+    ledger.take_balance(20, now=start + 60)
+    assert ledger.view(days=7, now=start + 60).available == 16
+    ledger.take_balance(16, now=start + DAY + 60)
+    assert ledger.view(days=7, now=start + DAY + 60).available == 16
+    assert reserve(ledger, month_cap=4, now=start + DAY + 60).refused == "allowance"
+
+
+def test_the_rate_is_the_average_of_the_full_days_that_the_ledger_knows(tmp_path: Path):
+    ledger = SupplierCreditLedger(tmp_path / "credits.sqlite")
+    assert ledger.view(days=7, now=JANUARY).credits_a_day is None
+
+    reserve(ledger, credits=6, now=JANUARY)
+    assert ledger.view(days=7, now=JANUARY).credits_a_day == 6
+    # A day without a read is a day of 0, and today is not over.
+    reserve(ledger, credits=50, now=JANUARY + 3 * DAY)
+    assert ledger.view(days=7, now=JANUARY + 3 * DAY).credits_a_day == 2
+    assert ledger.view(days=7, now=JANUARY + 10 * DAY).credits_a_day == pytest.approx(50 / 7)
+
+
+def test_a_ledger_that_is_no_ledger_stops_paid_reads(tmp_path: Path):
+    path = tmp_path / "credits.sqlite"
+    path.write_bytes(b"not a database, and long enough to be read as one" * 100)
+    with pytest.raises(CreditLedgerUnavailable):
+        reserve(SupplierCreditLedger(path))
