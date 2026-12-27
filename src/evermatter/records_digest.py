@@ -970,9 +970,12 @@ def _call(item: _Item) -> str:
     call = capabilities.active_call_text("record_memory", args)
     matched = item.read.matched if item.read else None
     if matched and matched.counts:
-        more = (capabilities.active_call_text("record_memory", {**args, "title": title})
-                for title, _ in matched.counts if title != matched.title)
-        return " and ".join((call, *more))
+        # Titles that differ only in their signs share a key, and one call lists the rows of them all.
+        titles: dict[tuple[str, ...], str] = {}
+        for title in (matched.title, *dict(matched.counts)):
+            titles.setdefault(row_names.keys(title, ()), title)
+        return " and ".join(capabilities.active_call_text("record_memory", {**args, "title": title})
+                            for title in titles.values())
     return call
 
 

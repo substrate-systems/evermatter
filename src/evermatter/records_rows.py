@@ -252,8 +252,6 @@ def _key_parts(session, lookup) -> tuple[str, ...] | None:
 
 
 def _matched_names(names: Sequence[row_names.Group], served: Counter[str], total: int) -> Matched:
-    # A title without its article covers the one with it, so its count alone is told.
-    names = [name for name in names if not any(len(other.key) < len(name.key) and other.covers(name) for other in names)]
     first = next((name for name in names if name.count > served[name.text]), names[0])
     counts = {name.text: name.count for name in names}
     return Matched(total, tuple(counts), (), True, title=first.text,

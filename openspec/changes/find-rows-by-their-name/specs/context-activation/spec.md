@@ -46,7 +46,7 @@ For the unrestricted owner, recall SHALL serve the current rows whose whole name
 
 ### Requirement: A weak name counts only as it is written
 
-A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals.
+A name is strong when it has three words that are no stopwords, or two of which one is uncommon in the vault. Every other name is weak, and SHALL find its row only when the turn writes it exactly as the row does, with a capital letter, and not at the start of a sentence. A turn or focus that is only the name SHALL pass at its start. Neither is tested in a script without capitals. A strong name SHALL also bring the rows of its other spellings, after those of the written one.
 
 #### Scenario: A title that is also a verb
 
@@ -62,6 +62,16 @@ A name is strong when it has three words that are no stopwords, or two of which 
 
 - **WHEN** the turn is "Quillmere?", or the caller's focus is "Quillmere", and a row has that title
 - **THEN** recall serves the row
+
+#### Scenario: A strong name in two spellings
+
+- **WHEN** rows are titled "Night Tram: North Line" and "Night Tram North Line", and the turn asks "when does Night Tram: North Line run?"
+- **THEN** recall serves the row with the written title first and the other row after it, each counted under its own title
+
+#### Scenario: The sentence ends with a sign that a title has too
+
+- **WHEN** rows are titled "Who Moved Seven Lamps?" and "Who Moved Seven Lamps", and the turn is "have we seen Who Moved Seven Lamps?"
+- **THEN** recall serves both rows
 
 #### Scenario: A title of common words
 
@@ -95,6 +105,11 @@ A row found by its name SHALL come before rows that are only new, and after thos
 
 - **WHEN** four rows hold the name in one field, four others in a second field, and one row in both
 - **THEN** the entry serves five rows and counts nine
+
+#### Scenario: Two spellings share the five rows
+
+- **WHEN** one row holds a strong name as the turn writes it, and eight rows hold another spelling of it
+- **THEN** the entry serves the row with the written spelling and four others, and counts both spellings
 
 #### Scenario: Many rows share a name
 
