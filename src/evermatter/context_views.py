@@ -2357,6 +2357,9 @@ def _activation_packet(
             )
         if not says_nothing:
             serve_profiles()
+        elif "domain_profiles" in packet:
+            # Read first, but served in its usual place: the read engine gives the same reply in the same order.
+            packet["domain_profiles"] = packet.pop("domain_profiles")
         # Recurrence pointers use only the space remaining after the map and leads.
         with request_budget.optional_read("working_set.recurrence") as run:
             if run and not working_set.budget_exhausted("working_set.recurrence"):
