@@ -1774,3 +1774,14 @@ def test_every_checkout_step_has_its_own_limit():
         if str(step.get("uses", "")).startswith("actions/checkout@") and not step.get("timeout-minutes")
     ]
     assert unlimited == []
+
+
+def test_a_stalled_fetch_leaves_the_checkout_time_for_its_other_tries():
+    # Git waits for a silent server without end. The checkout action tries a failed fetch up to three times, with at most 20 s between.
+    workflow = _workflow()
+    assert int(workflow["env"]["GIT_HTTP_LOW_SPEED_LIMIT"]) > 0
+    limits = [
+        step["timeout-minutes"] * 60 for job in workflow["jobs"].values() for step in job.get("steps", ())
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    assert 3 * int(workflow["env"]["GIT_HTTP_LOW_SPEED_TIME"]) + 2 * 20 < min(limits)
