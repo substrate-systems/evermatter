@@ -225,6 +225,7 @@ def saves(*titles: str | None, form: int = write_intake_recall.WHOLE, named: boo
             wording={"names": own, "own": len(own), "kept_names": held, "kept": len(held),
                      "later_names": names[:later], "later": later, "cloud": cloud}, current=len(refs), past=past,
             cloud=cloud, offers=not unsure and not cloud, retired=False, landed=frozenset(),
+            read_first=frozenset(refs if unsure else ()),
             refusals={ref: write_intake_notice.refusal_text("No date.", reason) for ref in refs[:len(titles)]
                       if not unsure and ref != lost}),
         "saves": [*entries, *waiting], "queued": queued, "failed": 0 if kept else len(titles) + past, "truncated": False,
@@ -303,6 +304,73 @@ def test_another_title_reason_or_save_among_as_many_is_a_difference(wrong, worke
 def test_less_room_explains_no_other_title_reason_save_or_count(worker, door, wrong):
     """Catches a judge that excuses all of a recall as soon as one of the two says less."""
     assert compare(mcp(two_saves(**worker)), mcp(two_saves(**door, **wrong)), recall=True).notice == "notice_differed"
+
+
+def old_saves(past: int = 3, form: int = write_intake_recall.SHORT, **said) -> dict:
+    """The recall beside so many failures past their naming window alone, as a cut reply tells of them unless told otherwise."""
+    return saves(past=past, form=form, **said)
+
+
+@pytest.mark.parametrize("asked", [True, False], ids=["notice", "no-notice"])
+def test_a_short_sentence_on_old_failures_differs_from_another_count_alone(asked):
+    """Catches a judge that takes the short words of a cut recall for a fault of the engine, and one that excuses another
+    count because one of the two replies was cut."""
+    short = old_saves(asked=asked)
+    assert old_saves(asked=asked)["user_summary"] == RECALL["user_summary"]
+    whole = [old_saves(form=form, asked=asked) for form in write_intake_recall.LEVELS]
+    unread = [old_saves(form=0, asked=asked, unread=True), *([old_saves(form=0, uncounted=True)] if asked else [])]
+    more = saves("Harbor tide", past=2, asked=asked)  # as many, and one of them is news
+    for other, notice in ((old_saves(asked=asked), None), *((one, "notice_unknown") for one in (*whole, *unread)),
+                          (old_saves(2, asked=asked), "notice_differed"), (old_saves(2, form=0, asked=asked), "notice_differed"),
+                          (more, "notice_differed"), (RECALL, "notice_differed")):
+        for worker, door in ((short, other), (other, short)):
+            assert compare(mcp(worker), mcp(door), recall=True) == Compared("same", notice=notice), (worker, door)
+
+
+@pytest.mark.parametrize("change", [
+    lambda reply: reply["unsettled_writes"].update(failed=2),
+    lambda reply: reply["unsettled_writes"].update(kept=1),
+    lambda reply: reply["unsettled_writes"].update(diagnostics={"other_logins_failed": 1}),
+    lambda reply: reply["unsettled_writes"].update(coverage="partial"),
+    lambda reply: reply["unsettled_writes"].update(saves=[{"ref": write_intake.ref_for("1")}]),
+    lambda reply: reply["unsettled_writes"].update(summary="All is saved."),
+    lambda reply: reply.update(save_notice=reply["save_notice"].replace("maybe in", "in")),
+    lambda reply: reply.update(save_notice=reply["save_notice"] + " Send them again."),
+    lambda reply: reply.update(save_notice=reply["save_notice"] + "\n" + write_intake_notice.FULL_LINE),
+    lambda reply: reply.pop("save_notice"),
+], ids=["block-count", "kept", "other-logins", "coverage", "a-save", "block-words", "words", "words-more", "full", "no-notice"])
+@pytest.mark.parametrize("form", [write_intake_recall.SHORT, write_intake_recall.WHOLE], ids=["short", "whole"])
+def test_a_short_sentence_excuses_nothing_else(change, form):
+    """Catches a judge that looks past both notices as soon as one of the two stands in its short words."""
+    door = json.loads(json.dumps(old_saves()))
+    change(door)
+    assert compare(mcp(old_saves(form=form)), mcp(door), recall=True).notice == "notice_differed"
+
+
+@pytest.mark.parametrize("change", [
+    lambda step: step.replace("For each save here with `committed: null`, one by one: ", ""),
+    lambda step: step.replace("one by one", "at once"),
+    lambda step: write_intake_recall._each_step(False),
+], ids=["not-said-for-which", "other-words", "another-step"])
+def test_a_settle_step_that_a_block_gives_once_is_that_of_each_of_its_saves(change):
+    """Catches a judge that cannot read a step which stands once, and one that no longer looks at its words."""
+    kind = {"kind": write_intake_notice.NOT_CONFIRMED}
+    door = two_saves(**kind, named=False)
+    block = door["unsettled_writes"]
+    assert block["next_step"] == ("For each save here with `committed: null`, one by one: "
+                                  + write_intake_settle.unknown_step(None, read_first=True))
+    assert not any("next_step" in save for save in block["saves"])
+    # An earlier build repeats the step in each entry.
+    each = {**door, "unsettled_writes": {**{key: value for key, value in block.items() if key != "next_step"}, "saves": [
+        {**save, "next_step": write_intake_settle.unknown_step(save["title"], read_first=True)} for save in block["saves"]]}}
+    for worker in (two_saves(**kind), door, each):
+        assert compare(mcp(worker), mcp(door), recall=True).notice == (None if worker == door else "notice_unknown")
+        wrong = {**door, "unsettled_writes": {**block, "next_step": change(block["next_step"])}}
+        assert compare(mcp(worker), mcp(wrong), recall=True).notice == "notice_differed"
+    # One save keeps its own step.
+    alone = saves("Harbor tide", **kind, named=False)["unsettled_writes"]
+    assert "next_step" not in alone and alone["saves"][0]["next_step"] == write_intake_settle.unknown_step(
+        "Harbor tide", read_first=True)
 
 
 TELLING = "If you sent it, tell the person what failed. Otherwise leave it out of an answer about something else."

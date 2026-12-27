@@ -28,7 +28,7 @@ from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
     ask,
     replaces_a_source,
 )
-from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is used by name
+from test_read_door_shadow import mcp, saves, shadow  # noqa: F401 - the fixture is used by name
 from test_recall_reply_fits import _packet as large_packet
 from test_recall_summary import _packet as summary_packet
 from test_service_ingress import _scope
@@ -69,6 +69,7 @@ from evermatter import (
     vocabulary_delta,
     working_set_runtime,
     write_intake_notice,
+    write_intake_recall,
     writer_lease,
 )
 from evermatter import vault as vault_module
@@ -746,6 +747,21 @@ def test_a_cut_explains_only_the_blocks_that_it_names(engine, named, again):
     assert asks_again(right)
     found = settled(compare(mcp(cut), mcp(engine), ([], []), recall=True), moved=False, marked=True, again=again)
     assert found.verdict == "differs" and named in forbidding(found.verdict, found.classes)
+
+
+def test_a_reply_that_was_cut_beside_the_short_words_on_old_failures_still_tells_their_number():
+    """Catches a right engine that counts as wrong because only the worker's reply was cut and tells of old failures in one
+    sentence, and one that may give any number there. Beside the same sentence both had the same room."""
+    old = lambda count, form: saves(past=count, form=form)  # noqa: E731
+    told = lambda reply: {name: reply[name] for name in ("save_notice", "unsettled_writes")}  # noqa: E731
+    cut = {name: value for name, value in packet(omitted=["map"], **told(old(3, write_intake_recall.SHORT))).items() if name != "map"}
+    judged = lambda engine: compare(mcp(cut), mcp(engine), ([], []), recall=True)  # noqa: E731
+
+    for count, form, notice in ((3, write_intake_recall.WHOLE, "notice_unknown"), (2, write_intake_recall.WHOLE, "notice_differed"),
+                                (2, write_intake_recall.SHORT, "notice_differed"), (3, write_intake_recall.SHORT, None)):
+        found = judged(packet(**told(old(count, form))))
+        assert found.notice == notice
+        assert bool(forbidding(found.verdict, found.classes)) == (notice is None), found
 
 
 def test_a_page_that_the_cut_took_out_of_the_workers_own_reply_is_none_too_many():
