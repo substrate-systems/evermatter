@@ -173,7 +173,7 @@ In store mode, every vault with a valid allowance SHALL keep the binding project
 
 ### Requirement: A count that keeps failing reaches the operator
 
-`cellctl` SHALL raise one alert, with the cell's name and no content, when a served cell with an allowance has reported a failed media count for more than 24 hours, in at least two backups in a row. A cell that has never counted, or still counts, has not failed. A restart of `cellctl` SHALL NOT reset the start time. A known count SHALL resolve the alert, and so SHALL a cell that is no longer served.
+`cellctl` SHALL raise one alert, with the cell's name and no content, when a served cell with an allowance has reported a failed media count for more than 24 hours, in at least two backups with no known count between them. A cell that has never counted, or still counts, has not failed. A restart of `cellctl` SHALL NOT reset the start time. A known count SHALL resolve the alert, and so SHALL a cell that is no longer served.
 
 #### Scenario: A count that keeps failing raises one alert
 

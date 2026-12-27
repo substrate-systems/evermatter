@@ -890,6 +890,8 @@ class Recorded:
         self.rows: dict[str, str] = {}
         #: The broken pages that the reader of this object left out, with the reason of each.
         self.left_out: list[tuple[str, str]] = []
+        #: The broken pages that only the file name of a recorded original keeps unknown, with the reason of each.
+        self.by_name: list[tuple[str, str]] = []
 
     def _read(self) -> frozenset[str]:
         ledger = _ledger(self._vault, create=False)
@@ -905,23 +907,31 @@ class Recorded:
                 for table in ("media_cache", _CACHE_WITNESSES, "media_bindings", "media_reference_rows") if table in known
                 for row in conn.execute(f"SELECT binary_rel FROM {table} WHERE binary_rel IS NOT NULL"))  # noqa: S608
 
-    def names_original(self, page: str) -> bool:
-        """Whether a side row names an original for this page, or one is recorded whose companion has its file name.
+    @staticmethod
+    def originals_named(page: str) -> frozenset[str]:
+        """The file names, in lower case, of the originals whose companion can have this page's file name.
 
-        A name that Trash numbered is also compared without its number.
+        A name that Trash numbered is also read without its number.
         """
         from .preserve import markdown_originals
 
-        if self._names is None:
-            self._names = self._read()
         name = PurePosixPath(page).name
         names = (name, *(name[:found.start()] + name[found.end():] for found in _TRASH_NUMBER.finditer(name)))
-        return page in self.rows or any(
-            original.casefold() in self._names for one in names for original in (one[:-3], *markdown_originals(one)))
+        return frozenset(original.casefold() for one in names for original in (one[:-3], *markdown_originals(one)))
+
+    def names_original(self, page: str) -> bool:
+        """Whether a side row names an original for this page, or one is recorded whose companion has its file name."""
+        if self._names is None:
+            self._names = self._read()
+        return page in self.rows or not self._names.isdisjoint(self.originals_named(page))
 
     def leaves_out(self, rel: str, data: bytes, error: BaseException) -> bool:
         """Whether a page that the custody parser refused can be left out: neither its text nor the ledger names an original."""
-        if not _names_no_original(data) or self.names_original(rel):
+        if not _names_no_original(data):
+            return False
+        if self.names_original(rel):
+            if rel not in self.rows:
+                self.by_name.append((rel, _reason(error)))
             return False
         self.left_out.append((rel, _reason(error)))
         return True
@@ -1367,7 +1377,7 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
     paths = tuple(dict.fromkeys(paths))
     resolved_root = vault.resolve()
     read_pages: dict[str, PageFacts] = {}
-    gone: set[str] = set()
+    gone: dict[str, str | None] = {}  # each page that is no longer there, with the original that its row named
     placements = trash_metadata.PlacementCensus(vault)
     recorded = Recorded(vault)
     pending = {rel for rel in paths if rel.lower().endswith(".md")} | _rows_naming(conn, paths)
@@ -1384,16 +1394,23 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
                 raise _Displaced(rel)
             read_pages[rel] = facts
             if data is None:
-                gone.add(rel)
+                gone[rel] = prior.get(rel)
         reading.clear()
         named = {facts.binding.binary_rel for rel in pending if (facts := read_pages[rel]).binding is not None}
         named.update(prior.values())
         pending = _rows_naming(conn, named) - read_pages.keys()
     placements.require_current()
-    # A broken page that is gone in the round in which another appears was renamed: the new name keeps its original.
-    if recorded.left_out and (lost := sorted(recorded.rows[rel] for rel in gone & recorded.rows.keys())):
-        for rel, reason in recorded.left_out:
-            read_pages[rel] = PageFacts(side=_unknown(rel, ValueError(reason), flagged=True, binary_rel=lost[0]))
+    # A page that is gone in the round in which a broken one appears was moved: the broken one keeps its original, so
+    # that a later rebuild still knows it. Under another file name, only a page that was broken before and
+    # that no file name accounts for proves the move.
+    moved = {rel: next((binary for binary in sorted(filter(None, gone.values()))
+                        if PurePosixPath(binary).name.casefold() in recorded.originals_named(rel)), None)
+             for rel, _why in recorded.by_name}
+    if lost := sorted({recorded.rows[rel] for rel in gone.keys() & recorded.rows.keys()} - set(moved.values())):
+        moved.update((rel, lost[0]) for rel, _why in recorded.left_out)
+    for rel, reason in (*recorded.by_name, *recorded.left_out):
+        if binary := moved.get(rel):
+            read_pages[rel] = PageFacts(side=_unknown(rel, ValueError(reason), flagged=True, binary_rel=binary))
     filings: dict[str, list[str]] = defaultdict(list)
     for rel, facts in read_pages.items():
         if facts.binding is not None:

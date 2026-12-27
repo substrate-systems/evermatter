@@ -2098,11 +2098,13 @@ def _unknown_after(stored, page):
         assert page in [blocked for blocked, _reason in head.blockers]
 
 
-def test_a_broken_companion_that_is_renamed_keeps_the_total_unknown(stored, selected_store, store_thread):
-    """Catches an owner who renames the page that blocks the total: the new name says nothing of the original."""
+@pytest.mark.parametrize("renamed", [f"{NOTES}/renamed.md", f"{NOTES}/moved/counted-1.bin.md",
+                                     "Knowledge Base/_trash/2026-01-01/counted-1.bin.md"], ids=["name", "folder", "trash"])
+def test_a_broken_companion_that_is_moved_keeps_the_total_unknown(stored, selected_store, store_thread, renamed):
+    """Catches an owner who moves the page that blocks the total: a rebuild then knows nothing of the original."""
     assert media_bindings.recover(stored)
     bind(store_thread, [1], size=30)
-    companion, renamed = f"{NOTES}/counted-1.bin.md", f"{NOTES}/renamed.md"
+    companion = f"{NOTES}/counted-1.bin.md"
     media_bindings.follow_until(stored)
     assert media_bindings.head_total(stored).used_bytes == 30
     put_page(store_thread, companion, RUN_ON.format("").encode())
@@ -2111,6 +2113,46 @@ def test_a_broken_companion_that_is_renamed_keeps_the_total_unknown(stored, sele
         write.Origin.GOVERNED, "test", moves=(write.PageMove(companion, renamed),))))
     media_bindings.follow_until(stored)
     _unknown_after(stored, renamed)
+    assert side_row(stored, renamed)["binary_rel"] == f"{NOTES}/counted-1.bin"
+
+
+def test_a_harmless_broken_note_that_moves_with_a_broken_companion_stays_out_of_the_total(
+        stored, selected_store, store_thread):
+    """Catches a deleted folder in which one broken companion makes every other broken note block the total."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    media_bindings.follow_until(stored)
+    broken, trash = RUN_ON.format("").encode(), "Knowledge Base/_trash/2026-01-01"
+    put_page(store_thread, f"{NOTES}/plain.md", broken)
+    put_page(store_thread, f"{NOTES}/counted-1.bin.md", broken)
+    media_bindings.follow_until(stored)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", moves=tuple(
+        write.PageMove(f"{NOTES}/{name}", f"{trash}/{name}") for name in ("counted-1.bin.md", "plain.md")))))
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, f"{trash}/counted-1.bin.md")
+    assert side_row(stored, f"{trash}/plain.md") is None
+
+
+def test_a_note_that_took_over_an_original_by_mistake_is_cleared_by_a_move(stored, selected_store, store_thread):
+    """Catches the takeover's known limit becoming permanent: the owner must have a way to clear the note."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    companion, note, moved = f"{NOTES}/counted-1.bin.md", f"{NOTES}/plain.md", f"{NOTES}/plain moved.md"
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).used_bytes == 30
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    media_bindings.follow_until(stored)
+    put_page(store_thread, note, RUN_ON.format("").encode())
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", deletes=(write.PageDelete(companion),))))
+    media_bindings.follow_until(stored)
+    put_page(store_thread, note, b"---\ntype: task\n---\nRepaired.\n")
+    media_bindings.follow_until(stored)
+    _unknown_after(stored, note)
+    store_thread.run(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", moves=(write.PageMove(note, moved),))))
+    media_bindings.follow_until(stored)
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
 
 
 @pytest.mark.parametrize("refresh", [media_bindings.check_outside, media_bindings.rebuild], ids=["sweep", "rebuild"])
