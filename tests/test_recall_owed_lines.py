@@ -10,6 +10,7 @@ import copy
 import json
 from collections.abc import Callable, Iterable, Iterator
 from functools import reduce
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -384,15 +385,19 @@ def _amounts(reply: dict[str, Any], half: int) -> dict[str, int]:
                                                                         "positions", "anchors", "ambiguity")}
 
 
+def _cutting(packet: dict[str, Any], half: int) -> recall_fit._Cutting:
+    """The cut of `packet`, with `half` lines in the first half of its stance."""
+    line = len(stance.item_line(packet["stance"]["items"][0])) + 1
+    return recall_fit._Cutting(
+        packet, recall_summary.project(packet), {}, 0, turn=TURN, own_chars=500, stance_half=line * half,
+        opens=_refs_open(packet)(), grows=True, policy_in_full=True)
+
+
 @pytest.mark.parametrize("rules", (2, 0))
 def test_the_parts_go_in_the_order_of_the_design(monkeypatch: pytest.MonkeyPatch, rules: int) -> None:
     """One packet that holds every block, cut one step at a time."""
     monkeypatch.setattr(recall_summary, "TOP_LEVEL_KEEP", recall_summary.TOP_LEVEL_KEEP | {"weather"})
-    packet = _whole_packet(rules=rules)
-    line = len(stance.item_line(packet["stance"]["items"][0])) + 1
-    work = recall_fit._Cutting(
-        packet, recall_summary.project(packet), {}, 0, turn=TURN, own_chars=500, stance_half=line * 2, opens=_refs_open(packet)(),
-        grows=True, policy_in_full=True)
+    work = _cutting(_whole_packet(rules=rules), half=2)
 
     for form, order in ((recall_fit._WHOLE, ORDER), (recall_fit._SHORT, tuple(p for p in ORDER if p != "first lead") + ("first lead",))):
         steps = work.last if form == recall_fit._SHORT else work.steps
@@ -413,6 +418,36 @@ def test_the_parts_go_in_the_order_of_the_design(monkeypatch: pytest.MonkeyPatch
         # The rows leave with the form of the status, or in one step after the count that would stand without them.
         absent = absent | ({"other agenda rows", "the day's dates"} if form == recall_fit._SHORT else {"follow-ups' count alone"})
         assert list(dict.fromkeys(gone)) == [name for name in order if name not in absent]
+
+
+def _lacks(work: recall_fit._Cutting, part: str, level: int) -> tuple[int, ...]:
+    """What a reply lacks that holds all but `part`, cut to `level`."""
+    levels = {**work.full, part: level}
+    return work._lacks(levels, work._compose(levels, recall_fit._WHOLE).packet)
+
+
+#: What decides between two replies of one packet, the first to decide first, each as a part that is cut and what is left of
+#: it. The leads of the packet are read by one approach, so the level 1 is the first lead and 2 the approach beside it.
+DECIDES = {
+    "first lead": ("task_context", 0), "the page that the turn names": ("turn_slice", 0), "ambiguity": ("ambiguity", 0),
+    "anchors": ("anchors", 0), "rules": ("standing_rules", 0), "approaches": ("task_context", 1),
+    "a block that holds no rule": ("standing_rules", 0), "second lead": ("task_context", 2),
+    "first half of the stance": ("stance", 0), "an owed profile": ("domain_profiles", 0), "third lead": ("task_context", 3),
+    "rest of the stance": ("stance", 2), "a block that the turn reached": ("positions", 0), "a later lead": ("task_context", 4),
+    "nothing of these": ("map", 0),
+}
+
+
+@pytest.mark.parametrize("rules", (2, 0))
+def test_of_two_replies_the_better_one_lacks_less_of_what_the_cut_keeps_longest(rules: int) -> None:
+    """The order here is written by hand, so a part that the comparison forgets, or a new order of the cut, shows."""
+    work = _cutting(_whole_packet(rules=rules), half=2)
+    absent = "a block that holds no rule" if rules else "rules"
+    lacks = {name: _lacks(work, *cut) for name, cut in DECIDES.items() if name != absent}
+
+    for worse, better in pairwise(lacks):
+        assert lacks[worse] > lacks[better], (worse, better)
+    assert lacks["nothing of these"] == ()
 
 
 #: One wish in plain words, and one that needs escapes and takes more bytes than characters.
