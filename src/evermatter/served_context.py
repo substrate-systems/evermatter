@@ -227,10 +227,65 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         return None
     if (attempt := read_door.ATTEMPT.get()) is not None:
+        if attempt.shadow or attempt.sampled:
+            attempt.context_receipt = row
         attempt.leave("served_context", **row)
     elif not read_door.asked_again():
-        return record(root, **row)
+        if (identifier := record(root, **row)) is None:
+            return None
+        if read_door.marking():
+            read_door.context_receipt(_receipt_mark(identifier, values, persisted=True))
+    elif read_door.marking():
+        read_door.context_receipt(_receipt_mark(row["identifier"], values, persisted=False))
     return row["identifier"]
+
+
+#: What a packet says when its row was not written, and the fields that name and describe the row.
+_UNRECORDED = "served_context_unrecorded"
+_RECEIPT = ("served_context_id", "served_context_evidence")  # nosemgrep: ep-word-set -- the packet's own field names
+
+
+def _receipt_mark(identifier: str, values: dict[str, Any], *, persisted: bool) -> str:
+    digest = read_door.mark({"kind": "served_context", "values": values})
+    return f"{read_door.CONTEXT_RECEIPT}{identifier}:{int(persisted)}:{digest}"
+
+
+_JSON_COLUMNS = ("stance_refs", "slice_refs", "upkeep", "task_context", "positions", "skills_turn_refs", "standing_rules")
+_VALUE_COLUMNS = ("map_generation", "map_unchanged", "stance_state", "slice_state", "next_action_state", "skills_generation")
+
+
+def comparison_receipt(root: Path, identifier: Any, evidence: list[str], *,
+                       attempt: read_door.Attempt | None = None) -> bool:
+    """Verify that this id belongs to this reply's receipt, and read the row back when it was written."""
+    if not isinstance(identifier, str) or not identifier:
+        return False
+    if attempt is not None:
+        expected = attempt.context_receipt
+        if expected is None or expected["identifier"] != identifier:
+            return False
+        witness = _receipt_mark(identifier, expected["values"], persisted=not attempt.shadow)
+    else:
+        prefix = read_door.CONTEXT_RECEIPT + identifier + ":"
+        found = [mark for mark in evidence if mark.startswith(prefix)]
+        if len(found) != 1:
+            return False
+        witness = found[0]
+    if witness.startswith(f"{read_door.CONTEXT_RECEIPT}{identifier}:0:"):
+        return True
+    try:
+        with closing(sqlite3.connect(sidecar_path(root).as_uri() + "?mode=ro", uri=True,
+                                     timeout=INSERT_TIMEOUT_SECONDS)) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute("SELECT * FROM served_context WHERE id = ?", (identifier,)).fetchone()
+        if row is None:
+            return False
+        if attempt is not None and (row["principal"], row["view"]) != (expected["audience"], expected["view"]):
+            return False
+        values = {**{key: row[key] for key in _VALUE_COLUMNS}, **{key: json.loads(row[key]) for key in _JSON_COLUMNS}}
+        values["map_unchanged"] = bool(values["map_unchanged"])
+        return witness == _receipt_mark(identifier, values, persisted=True)
+    except (OSError, sqlite3.Error, ValueError):
+        return False
 
 
 def record(
@@ -287,17 +342,23 @@ def restate(root: Path, identifier: object, packet: dict[str, Any] | None) -> No
         # and leaves no row to take back.
         if values is not None:
             attempt.leave("restated", identifier=identifier, values=values)
+        if attempt.context_receipt is not None and attempt.context_receipt["identifier"] == identifier:
+            attempt.context_receipt = None if values is None else {**attempt.context_receipt, "values": values}
         return
-    amend(root, identifier=identifier, values=values)
+    replay = read_door.asked_again()
+    if not replay and not amend(root, identifier=identifier, values=values):
+        read_door.context_receipt(read_door.RECEIPT_UNWRITTEN)
+    elif read_door.marking() and values is not None:
+        read_door.context_receipt(_receipt_mark(identifier, values, persisted=not replay))
 
 
-def amend(root: Path, *, identifier: str, values: dict[str, Any] | None) -> None:
-    """Give a row the `values` of what the reply delivered, or take the row out when that was nothing."""
+def amend(root: Path, *, identifier: str, values: dict[str, Any] | None) -> bool:
+    """Give a row the `values` of what the reply delivered, or take the row out when that was nothing. Whether it could."""
     try:
         with closing(_connect(root)) as connection, connection:
             if values is None:
                 connection.execute("DELETE FROM served_context WHERE id = ?", (identifier,))
-                return
+                return True
             connection.execute(
                 "UPDATE served_context SET map_generation = ?, map_unchanged = ?, stance_state = ?, stance_refs = ?,"
                 " slice_state = ?, slice_refs = ?, next_action_state = ?, upkeep = ?, task_context = ?, positions = ?,"
@@ -310,6 +371,8 @@ def amend(root: Path, *, identifier: str, values: dict[str, Any] | None) -> None
             )
     except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
         log.debug("served context not restated", exc_info=True)
+        return False
+    return True
 
 
 def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> None:
@@ -327,14 +390,29 @@ def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> N
 def finalize(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> None:
     """Record only after terminal egress; a repeated postfilter preserves its single row."""
     if ("map" not in packet or packet.get("abstained") or "served_context_id" in packet
-            or "served_context_unrecorded" in packet.get("diagnostics", ())):
+            or _UNRECORDED in packet.get("diagnostics", ())):
         return
     identifier = append(root, packet, session=session, purpose=purpose)
     if identifier is not None:
         packet["served_context_id"] = identifier
         packet["served_context_evidence"] = _composition_evidence()
     else:
-        packet.setdefault("diagnostics", []).append("served_context_unrecorded")
+        packet.setdefault("diagnostics", []).append(_UNRECORDED)
+        read_door.context_receipt(read_door.RECEIPT_UNWRITTEN)
+
+
+def without_receipt(reply: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a packet or a reply less all that ``finalize`` put into it."""
+    bare = {name: value for name, value in reply.items() if name not in _RECEIPT}
+    for name in ("diagnostics", "notes"):
+        held = bare.get(name)
+        if isinstance(held, dict):
+            bare[name] = without_receipt(held)
+        elif isinstance(held, list) and _UNRECORDED in held:
+            bare[name] = [note for note in held if note != _UNRECORDED]
+        if name in bare and not bare[name]:
+            del bare[name]
+    return bare
 
 
 def _composition_evidence() -> dict[str, str]:
