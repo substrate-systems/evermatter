@@ -21,9 +21,10 @@ import test_derived_identifier_egress as calls
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import mode as store_mode
 from _vault_backend import vault_backend as vault_backend
-from access_door_calls import PIXEL, PLACES, pages
+from access_door_calls import PIXEL, PLACES, page_id, pages
 from test_access_doors import (
     _COMMANDS,
+    LOG,
     _ask,
     _from_the_difference,
     _owner,
@@ -46,6 +47,7 @@ from evermatter import (
     layout,
     lexstore,
     media_jobs,
+    saves_of_days,
     schema,
     semantic_contract,
     unit_corrections,
@@ -71,6 +73,40 @@ RULES = "excluded:\n" + "".join(f"  - {place}\n" for place in (
 
 def _id(number: int) -> str:
     return f"6f1f3a52-3c55-4d0b-9a53-{number:012d}"
+
+
+def _log(closed: bool) -> str:
+    """The log of the saves. Each of the two days has a save of an open page; `closed` adds all that a log can say of the closed ones."""
+    text = "# Activity\n\n---\n"
+
+    def entry(at: str, op: str, path: str, body: str = "Saved.", **more: Any) -> None:
+        nonlocal text
+        text = vault_module.prepend_log_entry(text, date_iso=at, op=op, rel_path_no_ext=path.removesuffix(".md"), body=body, **more)
+
+    def moved(at: str, op: str, verb: str, old: str, new: str) -> None:
+        entry(at, op, old if verb == "Trashed" else new, f"{verb} {old!r} → {new!r} via the file tool.")
+
+    thrown, day = f"{NOTES}/Shut/thrown.md", "2025-12-30"
+    entry(f"{day}T08:00:00Z", "note", OPEN)
+    if closed:
+        ledger = page_id(PLACES["records"].format("quay"))
+        entry(f"{day}T08:10:00Z", "note", SHUT)
+        entry(f"{day}T08:20:00Z", "observe", SHUT, saves_of_days.fact_entry_body("add", None))
+        entry(f"{day}T08:30:00Z", "add", SOURCE)
+        entry(f"{day}T08:40:00Z", "preserve", f"{PICTURE}.md")
+        entry(f"{day}T08:50:00Z", "note", thrown)
+        entry(f"{day}T08:55:00Z", "note", f"{NOTES}/Shut/lost.md")
+        entry(f"{day}T09:00:00Z", "note", f"{NOTES}/before.md")
+        entry(f"{day}T09:10:00Z", "adopt-copy", "Loose/Shut", provenance={
+            "version": 1, "import_chunk": "one", "paths": ["Loose/Shut/draft.md", "Loose/Shut/other.txt"]})
+        entry(f"{day}T09:20:00Z", "record_memory", LEDGER, "Records " + json.dumps({
+            "collection_id": ledger, "item_key": _id(30), "manifest_path": LEDGER, "before_item_hash": None, "after_item_hash": "a" * 64}),
+            machine_generated=True)
+        text = text.replace("---\n", f"---\n\n## [{day}T09:30:00Z] polish | ./{NOTES}/before\n\n> Saved.\n", 1)  # No operation of today.
+        moved(f"{day}T10:00:00Z", "delete_file (trash)", "Trashed", thrown, THROWN)
+        moved(f"{day}T10:10:00Z", "move_file", "Moved", f"{NOTES}/before.md", f"{NOTES}/Shut/next.md")
+    entry("2025-12-31T08:00:00Z", "edit", OPEN)
+    return text
 
 
 def _shut(backend: str) -> dict[str, str]:
@@ -105,6 +141,7 @@ def _shut(backend: str) -> dict[str, str]:
         THROWN: _page("Thrown", f"{SECRET} thrown.", type="insight"),
         f"{THROWN}.meta.json": json.dumps({"original_path": f"{NOTES}/Shut/thrown.md", "trashed_at": "2026-01-01T00:00:00+00:00",
                                            "deleted_by": "exomem", "inbound_link_count_at_trash": 0}),
+        LOG: _log(closed=True),
         **collections,
     }
 
@@ -134,6 +171,7 @@ def _beside() -> dict[str, str]:
         f"{KB}/_Schema/project-keys.yaml": f"projects:\n  pier:\n    path: Projects/Pier\n    domain: health\n    repositories:\n      - {REPOSITORY}\n",
         f"{KB}/Planning/open.md": _page("Open Planning", "Open planning words.", type="insight"),
         f"{KB}/_trash/2026-01-01/aside.md": _page("Aside", "Open thrown words.", type="insight"),
+        LOG: _log(closed=False),
     }
 
 
@@ -217,6 +255,7 @@ QUESTIONS |= {
     "find": [{"query": SECRET}], "search": [{"query": SECRET}], "fetch": _each("id", (SHUT, OPEN)), "get": _each("path", NAMES),
     "suggest_links": [DRAFT], "suggest_relations": [DRAFT], "graph_context": _each("path", (SHUT, OPEN)),
     "list_inbound_links": _each("target", (OPEN, SHUT)), "evolution": [{"query": "harbour"}, {"query": "old"}], "provenance_report": _each("path", (SHUT, OPEN)),
+    "inspect_saved_days": [{"from_day": "2025-12-30"}, {"from_day": "2025-12-30", "to_day": "2025-12-31"}],
     "propose_compilation": _each("sources", ([SOURCE],)), "query_data": _each("path", (TABLE,)),
     "list_directory": [{"path": NOTES, "recursive": True}], "get_video_frames": _each("path", (PICTURE,)),
 }

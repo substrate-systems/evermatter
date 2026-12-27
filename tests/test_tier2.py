@@ -226,7 +226,7 @@ def test_create_file_logs_to_log_md(vault: Path) -> None:
         today=TODAY,
     )
     log = _read(vault / "Knowledge Base" / "log.md")
-    assert "## [2026-05-24] create_file | Identity/index" in log
+    assert "## [2026-05-24] create_file | ./Knowledge Base/Identity/index" in log
 
 
 # ---------------- list_directory ----------------

@@ -204,7 +204,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-TOTAL_BUDGET = 43_460
+# The read door names `saves.on_day` for "what did you keep today?" and "did you save X last week?" on 2026-12-25
+# (show-what-was-kept), because no opening rule of the connector does, 136 B. Round the total and the inspect_memory
+# ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_600
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -226,7 +229,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
     # `pack.list` and `pack.preview` share the read door (add-domain-packs).
-    "inspect_memory": 2520,
+    "inspect_memory": 2660,
     "list_review_items": 800,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).

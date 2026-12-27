@@ -1,0 +1,4 @@
+set -o pipefail
+cd "$W"
+git fetch -q --unshallow origin 2>/dev/null || true
+env -u T -u W python -m pytest -q --tb=short -p no:cacheprovider --timeout=1200 -n 4 --dist worksteal tests/test_add.py tests/test_collection_store_migration.py tests/test_episode_memory_command.py tests/test_operation_log_entries.py tests/test_preferred_command_names.py tests/test_records_bulk_upsert.py tests/test_saves_of_days*.py tests/test_relayout*.py tests/test_every_reading_mode_and_a_closed_folder.py tests/test_access_doors.py tests/test_tier2.py tests/test_tool_schema_budget.py tests/test_vault_store_read_surface.py tests/test_vault_store_structure_readers.py tests/test_vault_store_visibility_parity.py tests/test_vault_store_served.py tests/test_mcp_schema_fidelity.py $(grep -v '^#' tests/pr_guard_modules.txt | grep '^tests/') 2>&1 | grep -aE "^(FAILED|ERROR) |passed|failed|^E  " | cut -c1-300

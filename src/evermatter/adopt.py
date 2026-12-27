@@ -1086,7 +1086,7 @@ def _import_bookkeeping(
             root,
             [LogEntry(
                 date_iso, "adopt-copy", managed_join("Sources"), "\n".join(body_lines), token,
-                None if provenance is None else {**provenance, "files": len(rows)},
+                {**(provenance or {}), "files": len(rows), "paths": [row["source_path"] for row in rows]},
             )],
             operation_token=token,
         )

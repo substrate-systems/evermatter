@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,16 @@ from record_fixtures import (
     setup_ledger_collection,
 )
 
-from evermatter import record_formats, records, vault
+from evermatter import record_formats, records, time_zone_setting, vault
 from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
-from evermatter.governance.principal import library_scope
+from evermatter.collection_store import import_time
+from evermatter.governance.principal import (
+    OWNER_AUDIENCE,
+    RequestPrincipal,
+    library_scope,
+    request_scope,
+)
 from evermatter.record_memory import record_memory
 
 EVIDENCE = "Knowledge Base/Evidence/import-a.md"
@@ -158,6 +165,24 @@ def test_twenty_four_rows_commit_under_one_guard_as_one_verified_chain(vault_roo
     log = (vault_root / "Knowledge Base/log.md").read_text(encoding="utf-8")
     for row in result["rows"]:
         assert row["transition_id"] in log
+
+
+def test_the_log_dates_a_row_by_the_owners_day_and_not_by_that_of_the_machine(vault_root: Path) -> None:
+    """The list of the saves of a day reads this date, so a row saved near midnight would stand under the wrong day."""
+    def day(zone: str) -> str:
+        return dt.datetime.now(import_time.zone(zone)).date().isoformat()
+
+    # These two zones are 26 hours apart, so the machine's day is not the day in at least one of them.
+    zone = next(zone for zone in ("Pacific/Kiritimati", "Etc/GMT+12") if day(zone) != dt.date.today().isoformat())
+    with request_scope(RequestPrincipal(OWNER_AUDIENCE, surface="mcp")):
+        time_zone_setting.set_zone(vault_root, zone)
+    before = day(zone)
+    records.append_record(vault_root, LEDGER_COLLECTION_PATH, item=ledger_item(slug="entry-one"), why="record one entry")
+    _bulk(vault_root, _rows(2, start=10))
+
+    entries = [entry for file in vault.operation_log_files(vault_root) for entry in file if entry["op"] == "record_memory"]
+    assert len(entries) >= 2
+    assert {entry["date"] for entry in entries} <= {before, day(zone)}
 
 
 def test_a_files_only_vault_says_it_looked_up_no_related_pages(vault_root: Path) -> None:
