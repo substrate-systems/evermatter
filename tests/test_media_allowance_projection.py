@@ -1953,7 +1953,7 @@ def test_an_existing_pooled_projection_rebuilds_once_when_it_has_no_audit_identi
 
 # Tasks 3.8 and 3.13: the page classifier.
 
-UNPARSED = b"---\ntitle: [unclosed\n---\n"
+UNPARSED = b"---\nevidence_file: [unclosed\n---\n"
 
 
 def _bound(fields: str, rel: str) -> bytes:
@@ -2008,6 +2008,85 @@ def test_a_page_without_a_stored_copy_reference_keeps_the_owner_total_known_and_
         assert [path for path, _reason in media_bindings.flagged_pages(ledger)] == [rel]
 
 
+# A lost line break runs one field into the next, as a hand edit can leave it.
+RUN_ON = "---\ntype: task\nlinks:\n  - kind: x\n    label: some text readytags: [a, b]\n# comment\n{}---\nBody.\n"
+
+
+def _names_nothing(_header):
+    return False
+
+
+@pytest.mark.parametrize("rel", [f"{NOTES}/a-note.md", "Knowledge Base/_trash/a-note.md"], ids=["live", "trash"])
+def test_a_broken_page_that_can_name_no_original_stops_neither_the_total_nor_eviction_and_needs_no_rebuild(
+        stored, selected_store, store_thread, monkeypatch, rel):
+    """Catches one damaged note without a stored original that refuses every upload and keeps every local copy."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    monkeypatch.setattr(media_bindings, "rebuild", lambda _root: pytest.fail("a damaged page started a rebuild"))
+    for body in (RUN_ON.format(""), "---\ntype: task\n---\nRepaired.\n", RUN_ON.format("")):
+        put_page(store_thread, rel, body.encode())
+        assert media_bindings.follow_until(stored).state == media_bindings.HEAD
+        total = media_bindings.head_total(stored)
+        assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+        assert side_row(stored, rel) is None
+        with closing(media_jobs.MediaJobStore(stored)._connect(readonly=True)) as conn:
+            assert media_bindings.current(stored, conn, kind=media_bindings.EVICTION)
+
+
+@pytest.mark.parametrize("rel", [f"{NOTES}/a-note.md", "Knowledge Base/_trash/a-note.md"], ids=["live", "trash"])
+@pytest.mark.parametrize("named", ["stored_object:\n  schema: 1\n", '"stored\\x5fobject":\n  schema: 1\n', "evidence_file: a.bin\n"],
+                         ids=["reference", "escaped", "original-without-reference"])
+def test_a_broken_page_that_may_name_an_original_stays_unknown_until_it_is_repaired_without_a_rebuild(
+        stored, selected_store, store_thread, monkeypatch, rel, named):
+    """Catches a damaged companion that the projection reads as an ordinary note, which undercounts the store."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    monkeypatch.setattr(media_bindings, "rebuild", lambda _root: pytest.fail("a damaged page started a rebuild"))
+    put_page(store_thread, rel, RUN_ON.format(named).encode())
+    media_bindings.follow_until(stored)
+    total = media_bindings.head_total(stored)
+    assert total.state == media_bindings.UNKNOWN and [path for path, _reason in total.blockers] == [rel]
+    assert side_row(stored, rel)["flagged"] == 1
+
+    put_page(store_thread, rel, b"---\ntype: task\n---\nRepaired.\n")
+    media_bindings.follow_until(stored)
+    total = media_bindings.head_total(stored)
+    assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+
+
+def test_a_bound_page_whose_broken_header_lost_its_fields_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches damage that removes a page's original from the total: the text names none, but the page was bound."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    put_page(store_thread, companion, RUN_ON.format("").encode())
+    for refresh in (media_bindings.follow_store, media_bindings.rebuild):
+        assert refresh(stored)
+        head = media_bindings.head_total(stored)
+        assert head.state == media_bindings.UNKNOWN
+        assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
+def test_a_projection_from_the_release_before_drops_the_row_of_a_broken_page_that_names_no_original(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches an upgrade that changes the rule but keeps the old row, so uploads stay refused until someone edits
+    the damaged note."""
+    rel = f"{NOTES}/a-note.md"
+    put_page(store_thread, rel, RUN_ON.format("").encode())
+    with monkeypatch.context() as before:
+        before.setattr(originals, "refused_header_names_none", _names_nothing)
+        before.setattr(media_bindings, "_RULE", "names-reference-v1")
+        assert media_bindings.rebuild(stored)
+        assert media_bindings.head_total(stored).state == media_bindings.UNKNOWN
+
+    assert media_bindings.recover(stored)
+
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    assert side_row(stored, rel) is None
+
+
 def test_the_doctor_names_the_companion_notes_that_block_eviction_by_path(stored, selected_store, store_thread):
     """Catches an owner who learns only that eviction stopped, with no note to repair."""
     from evermatter import doctor
@@ -2055,7 +2134,7 @@ def test_the_doctor_counts_the_incomplete_texts_and_names_the_first_of_them(stor
         )
         assert "tesseract+incomplete" in prior
         put_page(store_thread, f"{NOTES}/whole.png.prior-{number}.md", prior.encode())
-    put_page(store_thread, f"{NOTES}/quoted.md", "---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n".encode())
+    put_page(store_thread, f"{NOTES}/quoted.md", b"---\ntype: note\nextracted_by: a+incomplete\n---\n\n# Note\n")
     assert doctor._check_incomplete_readings(stored).message.startswith("No picture or document")
 
     names = [f"{NOTES}/cut-{number}.png.md" for number in range(3)]

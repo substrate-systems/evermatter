@@ -162,9 +162,9 @@ def test_allowance_counts_large_transcripts_once_with_bounded_body_prefetch(cust
     "invalid",
     [
         b"---\nbinary_size: 1\nbinary_size: 2\n---\n",
-        b"---\n- a scalar sequence\n---\n",
-        b"---\nvalue: [\n---\n",
-        b"---\nunterminated: header\n",
+        b"---\n- a sequence that says evidence_file\n---\n",
+        b"---\nstored_object: [\n---\n",
+        b"---\ndata_file: header\n",
         b"---\nvalue: \xff\n---\n",
         b"---\n" + b"x" * runtime_resources.SEMANTIC_SOURCE_MAX_BYTES,
     ],
@@ -174,12 +174,60 @@ def test_invalid_header_makes_the_whole_allowance_unknown_and_is_named(custody, 
     """Catches a damaged header that the census cannot name, or that stops the walk before a later damaged note."""
     vault, page, header = custody
     (page.parent / "invalid.md").write_bytes(invalid)
-    (page.parent / "later.md").write_bytes(b"---\nvalue: [\n---\n")
+    (page.parent / "later.md").write_bytes(b"---\nstored_object: [\n---\n")
     usage = media_allowance.reference_usage(vault)
     assert usage.used_bytes is None
     assert [blocker.path for blocker in usage.blockers] == ["Knowledge Base/Evidence/invalid.md", "Knowledge Base/Evidence/later.md"]
     assert all(blocker.reason for blocker in usage.blockers)
     assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+# A lost line break runs one field into the next, as a hand edit can leave it.
+RUN_ON = b"---\ntype: task\nlinks:\n  - kind: x\n    label: some text readytags: [a, b]\n# comment\n%s---\nBody.\n"
+NESTED = b"---\ndeep: " + b"[" * 3000 + b"]" * 3000 + b"\n---\n"
+
+
+@pytest.mark.parametrize("folder", ["Evidence", "_trash"])
+@pytest.mark.parametrize("broken", [
+    RUN_ON % b"", b"---\nvalue: 1\nvalue: 2\n---\n", b"---\n- a scalar sequence\n---\n", b"---\nA rule, then prose.\n", NESTED,
+    RUN_ON % b"" + b"The body may say stored_object.\n",
+], ids=["run-on", "duplicate-key", "sequence-root", "unterminated", "too-deep", "word-in-the-body"])
+def test_a_broken_header_that_can_name_no_original_leaves_the_total_known(custody, broken, folder):
+    """Catches one damaged note without a stored original, live or in Trash, that refuses every upload."""
+    vault, page, header = custody
+    note = vault / "Knowledge Base" / folder / "a-note.md"
+    note.parent.mkdir(exist_ok=True)
+    note.write_bytes(broken)
+    usage = media_allowance.reference_usage(vault)
+    assert usage.used_bytes == 23 and not usage.blockers
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
+@pytest.mark.parametrize("folder", ["Evidence", "_trash"])
+@pytest.mark.parametrize("broken", [
+    RUN_ON % b"stored_object:\n  schema: 1\n", RUN_ON % b'"stored\\x5fobject":\n  schema: 1\n',
+    RUN_ON % b'"stored_\\\n  object":\n  schema: 1\n', RUN_ON % b"evidence_file: a.bin\n",
+    b"---\nstored_object:\n  schema: 1\n", b"\xef\xbb\xbf\xef\xbb\xbf---\nvalue: 1\n---\n", b"---\rvalue: 1\r---\r",
+], ids=["reference", "escaped", "joined-lines", "original-without-reference", "unterminated", "repeated-marks", "lone-returns"])
+def test_a_broken_header_that_may_name_an_original_keeps_the_total_unknown_and_is_named(custody, broken, folder):
+    """Catches a rule that reads a damaged companion as an ordinary note and undercounts what the store holds."""
+    vault, page, header = custody
+    note = vault / "Knowledge Base" / folder / "a-note.md"
+    note.parent.mkdir(exist_ok=True)
+    note.write_bytes(broken)
+    usage = media_allowance.reference_usage(vault)
+    assert usage.used_bytes is None
+    assert [blocker.path for blocker in usage.blockers] == [f"Knowledge Base/{folder}/a-note.md"]
+
+
+def test_a_page_left_out_of_the_count_is_still_reported_as_unreadable(custody):
+    """Catches an export that takes a damaged companion for a page it read, and so omits the original behind it."""
+    vault, page, header = custody
+    page.write_bytes(RUN_ON % b"")
+    told = []
+    store = originals.binding_for(vault)
+    assert not list(media_allowance.bound_references(vault, store, unreadable=lambda path, error: told.append((path, type(error)))))
+    assert told == [("Knowledge Base/Evidence/clip.bin.md", media_allowance.NamesNoOriginal)]
 
 
 def test_replaced_header_cannot_publish_an_earlier_total(custody, monkeypatch):

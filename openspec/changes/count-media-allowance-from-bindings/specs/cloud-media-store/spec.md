@@ -74,9 +74,29 @@ In store mode, when the binding projection is not current, offload SHALL return 
 
 #### Scenario: An unrelated save does not clear a named note
 
-- **WHEN** a companion that does not parse makes the total unknown, and the owner then saves a note that holds no stored reference
+- **WHEN** a companion that binds an original and does not parse makes the total unknown, and the owner then saves a note that holds no stored reference
 - **THEN** the total stays unknown and names that companion, and no rebuild starts
 - **AND** after the owner fixes the companion, the follow makes the total known without a rebuild
+
+### Requirement: A broken note that can name no original is not counted
+
+A note whose front matter does not parse SHALL count as holding no stored original, in the census and in the projection alike, when its text holds no field that names a stored copy or binds an original, and no escape that could spell one. It SHALL NOT make the total unknown or stop eviction. Every other note that cannot be read or does not parse SHALL make the total unknown and be named, and so SHALL a note that the projection bound to an original before it broke.
+
+#### Scenario: A broken note that can name no original leaves the total known
+
+- **WHEN** a note, live or in Trash, has front matter that does not parse, and its text holds no field that names a stored copy or binds an original
+- **THEN** the total stays known, an upload within the allowance is admitted, and eviction goes on
+- **AND** neither breaking nor repairing the note starts a rebuild
+
+#### Scenario: A broken note that may name an original keeps the total unknown
+
+- **WHEN** the front matter of a note does not parse and its text holds such a field, plain or behind an escape
+- **THEN** offload refuses with `MEDIA_ALLOWANCE_UNKNOWN` and names that note
+
+#### Scenario: An export still treats a broken note as unread
+
+- **WHEN** a companion's broken front matter names no original, and the original behind it is evicted
+- **THEN** the archive still includes that original, from the version that the media ledger records
 
 ### Requirement: A follow stuck on one audit row names what stops it
 

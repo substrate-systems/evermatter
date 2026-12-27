@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import held_fs, originals, reserved_paths, runtime_resources, trash_metadata
 from .kbdir import managed_join, managed_root_rel
-from .vault import parse_frontmatter
+from .vault import UnterminatedFrontmatter, parse_frontmatter
 
 # These refusal codes belong to the closed media protocol, not a content vocabulary.
 MEDIA_ALLOWANCE_UNKNOWN = "MEDIA_ALLOWANCE_UNKNOWN"
@@ -253,6 +253,13 @@ class ReferenceUnknown(ValueError):
     """A page whose stored reference the census cannot count: malformed, or naming a version it binds no original to."""
 
 
+class NamesNoOriginal(ValueError):
+    """A page whose header does not parse and whose text can name no original (`originals.refused_header_names_none`).
+
+    The census counts nothing for it, as for any page without those fields. It is still an unreadable page: a caller
+    that looks for the companion of one original must not take it for a page that was read."""
+
+
 def page_reference(
     path: str, fields: dict[str, object], store: str, placements: trash_metadata.PlacementCensus,
 ) -> tuple[originals.BinaryBinding, originals.StoredObject] | None:
@@ -287,7 +294,8 @@ def bound_references(
     Any read failure makes the census unknown. A caller that passes
     `unreadable` is told of each note that fails on its own: a header that the tree cannot read, decode or
     prepare within the note's own budget, or one that does not parse or bind. The walk then goes on to the next note, and that caller must treat
-    the census as unknown once told. Without it, the first such note raises.
+    the census as unknown once told, except for a `NamesNoOriginal`, which adds nothing to a count. Without it, the first
+    such note raises.
 
     A page that binds a reference away from its original's companion path, as a confined move leaves
     one, counts only when the media ledger records that exact version at the original's path; those pages
@@ -306,7 +314,15 @@ def bound_references(
 
     def header_failed(relative: str, error: Exception) -> None:
         assert unreadable is not None
+        if isinstance(error, UnterminatedFrontmatter):
+            try:
+                error = refused(error.header.decode("utf-8"), error)
+            except UnicodeDecodeError:
+                pass  # Text that cannot be read proves nothing about what it names.
         unreadable(managed_join(relative), error)
+
+    def refused(text: str, error: Exception) -> Exception:
+        return NamesNoOriginal(str(error)) if originals.refused_header_names_none(text) else error
 
     with reserved_paths.open_generic_tree(
         vault, managed_root_rel(), select=select, require_complete=True,
@@ -318,7 +334,13 @@ def bound_references(
             try:
                 if entry.markdown is None:
                     raise ValueError("companion header was not read")
-                fields = parse_frontmatter(entry.markdown.decode("utf-8"), custody=True)[0]
+                text = entry.markdown.decode("utf-8")
+                try:
+                    fields = parse_frontmatter(text, custody=True)[0]
+                except (ValueError, RecursionError) as error:
+                    if (reported := refused(text, error)) is error:
+                        raise
+                    raise reported from error
                 bound = page_reference(path, fields, store.store, placements)
             except originals.DisplacedReference as error:
                 displaced.append((path, error))
@@ -329,6 +351,7 @@ def bound_references(
                 unreadable(path, error)
                 continue
             finally:
+                text = None
                 del entry
             if bound is not None:
                 yield path, bound[0], bound[1], False
@@ -380,6 +403,8 @@ def _reference_usage(vault_root: Path, *, hold_boundary: bool) -> ReferenceUsage
     blockers: list[Blocker] = []
 
     def blocked_by(path: str, error: Exception) -> None:
+        if isinstance(error, NamesNoOriginal):
+            return  # It holds no stored bytes, so the total is known without it.
         blockers.append(Blocker(path, str(error)[:REASON_MAX_CHARS] or type(error).__name__))
         blockers.sort(key=lambda item: item.path)
         del blockers[BLOCKERS_SHOWN:]

@@ -111,7 +111,7 @@ Under a hold, offload walks no notes for the allowance, and it corrects the tota
 
 - **counted:** every confirmed displaced reference, also when `_fill_displaced` keeps a binding row for its original; and a reference that the rule counts on a page whose binding `from_page` does not derive.
 - **unknown:** every failure that the rule can tie to one page:
-  - a page that does not parse;
+  - a page that does not parse, unless its text shows that it can name no original (below);
   - a stored reference that is malformed (`media_allowance.py:240-241`);
   - a reference in the selected store with no valid binding (`media_allowance.py:246-247`);
   - a displaced reference that the ledger does not confirm;
@@ -119,11 +119,15 @@ Under a hold, offload walks no notes for the allowance, and it corrects the tota
 
 A page whose canonical binding row holds the counted reference gets no side row. Every confirmed displaced page gets a counted side row, so D1's reuse slice excludes the displaced binding row by its companion. `from_page` today returns None for a page with `stored_object` but no binding (`media_bindings.py:289-294`), and `_fill_displaced` (`media_bindings.py:871`) keeps one row per original, so either kind would be missed without the side table.
 
+**A broken page that can name no original gets no row.** Without fields to read, the rule reads the text of the front matter that the parser refused. The page counts as one without a reference when that text holds none of the closed field names that name a stored copy or describe or bind an original, and no escape (`\x`, `\u`, `\U`, or a joined line) with which a quoted key could spell one. Only an absence proves anything, so a field name anywhere in the text keeps the page unknown. Front matter that never closes is the whole text. A page that cannot be read or decoded, or whose opening fence leaves no certain extent, stays unknown. So does a page that the projection bound before, because the damage may have removed its fields. Before this rule, one damaged note with no original, even a deleted one in Trash, refused every upload and stopped eviction. The census walk still reports such a page to its caller, as a class of its own: an export looks behind an unread companion in the media ledger, and must not take this page for one that was read.
+
+**Known limit.** Without the projection there is no earlier binding to compare with. A companion whose damage removed every such field then leaves its original out of the total until it is repaired. That can admit an upload above the allowance by the size of that original; it loses no stored copy.
+
 **An unknown row does not stop publication.** The rebuild goes on past the page, records the row and publishes. The allowance then reads the total as unknown and names up to five such pages (D5). A governed fix of the page replaces its row through the delta, with no rebuild.
 
 **The eviction flag.** An unknown row carries a flag that is set exactly when today's rebuild raises on its page:
 
-- `from_page` raises (`media_bindings.py:289-316`): a page that does not parse, an incomplete identity, an unsafe path, a placement that cannot be resolved (`trash_metadata.py:446-480`), or an incomplete recovery reference on a bound page;
+- `from_page` raises (`media_bindings.py:289-316`): a page that does not parse and may name an original, an incomplete identity, an unsafe path, a placement that cannot be resolved (`trash_metadata.py:446-480`), or an incomplete recovery reference on a bound page;
 - `_confirm_displaced` raises on a displaced reference that the media ledger does not record (`media_bindings.py:864-865`);
 - `_retire_census` raises on a Trash retirement whose witness no longer holds (`media_bindings.py:879-916`);
 - the rebuild raises on an extant companion that lost its binding (`media_bindings.py:811-824`), or on two companions that bind one original (`media_bindings.py:834-835`).
@@ -135,7 +139,7 @@ The flag covers only these deterministic faults, which raise `ValueError` or `Un
 - in store mode, a disagreement between the snapshot's record of a placement and its bytes on disk (below);
 - a Trash placement that changed during the read. `PlacementCensus.require_current` raises it as a `ValueError` today (`trash_metadata.py:482-487`, called from `media_bindings.py:306-307`). The code raises it as a distinct type, `PlacementChanged`, a subclass of `ValueError` so that today's handlers still catch it, and the classifier tests that type before the `ValueError` class. No rule matches message text.
 
-A `RecursionError` from the page's own front matter is the exception: the same bytes fail on every read, so the classifier gives the page a flagged unknown row, as it does a page that does not parse. The save path accepts mappings nested deeper than the custody parser can read, so this case is reachable.
+A `RecursionError` from the page's own front matter is the exception: the same bytes fail on every read, so the classifier gives the page the same answer as a page that does not parse. The save path accepts mappings nested deeper than the custody parser can read, so this case is reachable.
 
 The code raises the store-mode disagreement as `PlacementChanged` too, with the placement's path. These classes live in one tuple that the classifier, the rebuild, `_policy_ready` and upload admission (D5) import. `_policy_ready` catches that tuple plus `ValueError`, for a malformed configuration, as it does today (`media_bindings.py:994`). `reserved_paths.ReservedPathLeafError` and `held_fs.HeldFsError` derive from `Exception` (`reserved_paths.py:318`, `held_fs.py:37`), so a caller that catches only `OSError` and `ValueError` would miss them.
 

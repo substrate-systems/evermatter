@@ -1755,6 +1755,23 @@ def test_a_copy_of_a_companion_page_lists_its_evicted_original_once(vault: Path,
     assert listed == [path.relative_to(vault).as_posix()]
 
 
+def test_an_export_keeps_an_evicted_original_whose_broken_companion_no_longer_names_it(vault: Path, selected_store):
+    """Catches a damaged companion that the count leaves out and the export then takes for a page it has read: the
+    archive would lack the original, although the media ledger still names its stored version."""
+    from evermatter import media_store
+
+    path = _preserved(vault)
+    _offload(vault, path)
+    assert media_store.evict(vault, path)
+    path.with_name(f"{path.name}.md").write_bytes(b"---\nlabel: some text readytags: [a, b]\n---\nBody.\n")
+    binding = originals.binding_for(vault)
+    assert binding is not None
+
+    members = [member for member, *_rest in media_store.evicted_members(vault, binding)]
+
+    assert members == [path.relative_to(vault).as_posix()]
+
+
 @pytest.mark.parametrize(
     ("name", "listed"), [("_access.yaml", False), ("Notes/spare.yaml", True)]
 )
@@ -5411,7 +5428,7 @@ def _malformed_notes(vault: Path, count: int) -> list[str]:
     folder.mkdir(parents=True, exist_ok=True)
     paths = []
     for number in range(count):
-        (folder / f"note-{number}.md").write_bytes(b"---\nvalue: [\n---\n")
+        (folder / f"note-{number}.md").write_bytes(b"---\nevidence_file: [\n---\n")
         paths.append(f"{kb_dirname()}/Damaged/note-{number}.md")
     return paths
 
@@ -5466,7 +5483,7 @@ def test_a_restricted_caller_learns_no_path_of_a_restricted_note_that_stops_the_
     visible = _preserved(vault, category="visible").relative_to(vault).as_posix()
     damaged = vault / "Knowledge Base/Evidence/Test/restricted/damaged.md"
     damaged.parent.mkdir(parents=True)
-    damaged.write_bytes(b"---\nvalue: [\n---\n")
+    damaged.write_bytes(b"---\nevidence_file: [\n---\n")
     hidden = damaged.relative_to(vault).as_posix()
     write_scope(vault, paths="Evidence/Test/restricted/**")
     write_rule(vault, ceiling=0)

@@ -44,6 +44,9 @@ _STATE = "physical-bindings-v1"
 # Separate keys keep the checkpoint's format, which older code parses strictly and resets on an unknown field.
 _SIDE = "physical-bindings-side-v1"
 _IDENTITY = "physical-bindings-identity-v1"
+# The rule that built the rows, part of the policy key: a new value makes an existing projection rebuild once. v1 let a
+# page that names no stored copy leave the total known, v2 leaves out a broken page that can name no original.
+_RULE = "names-reference-v2"
 _FAILED = "physical-bindings-failed-v1"
 # The running owner total with the exact checkpoint and side generation that produced it (design D1).
 _TOTAL = "physical-bindings-total-v1"
@@ -166,7 +169,8 @@ class SideRow:
     reason: str | None = None
     #: Whether the page carries a stored copy reference (`stored_object`). An unknown row of a page that
     #: names none leaves the owner total known: it counts no stored version, as before the projection. It
-    #: still stops eviction and the inventory while flagged. A page whose front matter cannot be read counts as naming one.
+    #: still stops eviction and the inventory while flagged. A page whose front matter does not parse counts as naming
+    #: one, unless its text shows that it can name none (`originals.refused_header_names_none`): that page gets no row.
     names_reference: bool = True
 
 
@@ -726,9 +730,7 @@ def policy_key(vault: Path) -> str:
                 "policy-filings-v1", original_pool.enabled(vault),
                 {name: value for name, value in placement.items() if name != POLICY_FIELD},
             )
-    # The salt makes a binding database that was built before `names_reference` rebuild once, so the
-    # flagged rows of pages that name no stored copy stop holding the owner total unknown.
-    keyed = ("names-reference-v1", placement)
+    keyed = (_RULE, placement)
     return hashlib.sha256(json.dumps(keyed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -860,6 +862,13 @@ def _parse(data: bytes) -> tuple[dict[str, object], str, object]:
     from .vault import parse_frontmatter
 
     return parse_frontmatter(data.decode("utf-8"), custody=True)
+
+
+def _names_no_original(data: bytes) -> bool:
+    try:
+        return originals.refused_header_names_none(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        return False  # Text that cannot be read proves nothing about what it names.
 
 
 def _derive(vault: Path, rel: str, data: bytes, fields: dict[str, object], marker: object, *,
@@ -1154,15 +1163,17 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
 
     try:
         fields, _body, marker = _parse(data)
-    except RecursionError:
+    except (ValueError, UnicodeError, RecursionError) as error:
+        # The page binds nothing, as a page without those fields does. One that was bound before may have lost its
+        # fields with the damage, so it stays unknown.
+        if prior_binary is None and _names_no_original(data):
+            return PageFacts()
+        if not isinstance(error, RecursionError):
+            return PageFacts(side=_unknown(rel, error, flagged=True, owned=owned, binary_rel=prior_binary))
         # Front matter nested too deep fails on every read of these bytes, so it is the page's fault, as a page
         # that does not parse is; a race it is not, and a follow would otherwise lag on it forever.
         return PageFacts(side=_unknown(rel, ValueError(_TOO_DEEP), flagged=True, owned=owned,
                                        binary_rel=prior_binary))
-    except RACES:
-        raise
-    except (ValueError, UnicodeError) as error:
-        return PageFacts(side=_unknown(rel, error, flagged=True, owned=owned, binary_rel=prior_binary))
     binding = None
     # A page that had a binding and no longer names a reference may have lost it by an edit, so its bytes stay in
     # the total as unknown instead of leaving it as a page that never named an original.
