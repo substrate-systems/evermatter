@@ -237,14 +237,12 @@ def test_a_recall_that_is_cut_to_size_is_recorded_as_what_its_caller_holds(ask, 
     door that writes the record itself."""
     _, reply, _ = connector(large_packet())
     assert ask.attempts[-1].served and "map" in reply["omitted"]
-    left = [intent for intent in ask.attempts[-1].intents if intent["kind"] in ("served_context", "restated")]
-    assert [intent["kind"] for intent in left] == ["served_context", "restated"]
+    [left] = [intent for intent in ask.attempts[-1].intents if intent["kind"] == "served_context"]
     assert not served_context.sidecar_path(vault).exists()
-    for intent, generation in zip(left, ("map-g", None), strict=True):
-        read_door_control._record(vault, json.loads(json.dumps(intent)))
-        with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
-            rows = kept.execute("SELECT id, map_generation FROM served_context").fetchall()
-        assert rows == [(reply["served_context_id"], generation)]
+    read_door_control._record(vault, json.loads(json.dumps(left)))
+    with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
+        rows = kept.execute("SELECT id, map_generation FROM served_context").fetchall()
+    assert rows == [(reply["served_context_id"], None)]
 
 
 def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connector, monkeypatch):  # noqa: F811
@@ -1177,8 +1175,9 @@ def whole(over_rest, vault, monkeypatch, tmp_path):
     ("on", {"anchor": PAGE}, "args_unported", "fallback"),
     ("shadow", {}, None, "python"),
 ], ids=["served", "passed", "in the shadow"])
-def test_one_request_of_the_hook_leaves_one_row_of_each_kind(whole, monkeypatch, tmp_path, mode, more, way, implementation):
-    """Catches a request that the ledger, the log or the watch counts twice, because the door notes a pass, a copy or a
+def test_one_request_of_the_hook_leaves_one_row_of_each_kind(
+        whole, monkeypatch, tmp_path, caplog, mode, more, way, implementation):
+    """Catches a request that the ledger, the log, the watch or the count of the owner's key counts twice, because the door notes a pass, a copy or a
     comparison too, one that a served reply loses, and one that counts as an MCP call."""
     from evermatter import command_surface, metrics, runtime_readiness
 
@@ -1194,9 +1193,12 @@ def test_one_request_of_the_hook_leaves_one_row_of_each_kind(whole, monkeypatch,
 
     async def scenario():
         async with whole:
-            return await whole.ask({"turn": TURN, "client": "claude-code", **more}, **HOOK)
+            return await whole.ask({"turn": TURN, "client": "claude-code", **more}, **HOOK, **{"cf-ray": "a-ray"})
 
-    reply = asyncio.run(scenario())
+    with caplog.at_level("INFO", logger="evermatter.local_ingress"):
+        reply = asyncio.run(scenario())
+    assert [line for line in caplog.messages if "owner_credential_transit" in line] == [
+        "event=owner_credential_transit credential=rest_api_key transit=cloudflare"]
     status = whole.door.status()
     assert reply["success"] is True and reply["data"]
     assert (status["served"], status["passes"]) == (int(way == "served"), {} if way in (None, "served") else {way: 1})
