@@ -772,6 +772,28 @@ def test_after_a_rest_one_read_tries_the_door_and_decides_for_all_others(on, eng
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("status", read_door.NOT_LET_IN)
+def test_a_late_read_of_a_caller_who_is_not_let_in_begins_no_rest(on, status):
+    """Catches a caller without a login who sends every reader's requests to Python, by requests whose login takes long."""
+    async def scenario():
+        async with on:
+            on.engine, let_in = passes_for("deadline"), on.worker
+            for _ in range(2):
+                await on.read()
+            on.worker = lambda: status
+            for _ in range(3):
+                assert await on.read(gets=b"") == "deadline"
+            rest = on.door._rests["read_memory"]
+            on.worker = let_in
+            assert await on.read() == "deadline" and await on.read() == "resting", "the reads of a reader still count"
+            rest.until, on.worker = 0.0, lambda: status
+            assert await on.read(gets=b"") == "deadline"
+            on.engine, on.worker = lambda attempt: mcp(REPLY), let_in
+            assert await on.read() == "served", "nor does it lengthen a rest that is over"
+
+    asyncio.run(scenario())
+
+
 def test_the_try_goes_on_when_its_caller_leaves(on):
     """Catches a command that no door ever serves again, because the caller of the one read that tried it went away."""
     async def scenario():
@@ -1067,8 +1089,9 @@ def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_d
 ):
     """Catches a command that goes back to the worker for nothing, and a wrong reply that a right one takes out of the
     count. ``engine`` has its replies in order, ``silent`` the worker's read without an answer, and ``moves`` how many
-    of its reads come after a commit."""
+    of its reads come after a commit. After a warm-up the worker alone reads again, for the reply that the door kept."""
     store = {"commits": 0}
+    asked_worker = asked + (COUNTED in engine)
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, store["commits"]),))
     monkeypatch.setattr(reply_judge, "EXPLAINED", {"$.reply.*:value": "an invented field"})
     if silent:
@@ -1081,7 +1104,7 @@ def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_d
         return None if reply is None else mcp(reply)
 
     async def in_worker():
-        while len(on.in_door) < len(on.in_worker):  # the commit comes after the engine's read, also when both read again
+        while len(on.in_door) < min(len(on.in_worker), asked):  # the commit comes after the engine's read, also when both read again
             await asyncio.sleep(0)
         if len(on.in_worker) == silent:
             await out_of_time()
@@ -1096,7 +1119,7 @@ def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_d
             on.engine, on.worker = in_door, in_worker
             assert await on.read(gets=engine[0]) == "served"
             found = await on.compared()
-            assert len(on.in_worker) == len(on.in_door) == asked
+            assert (len(on.in_worker), len(on.in_door)) == (asked_worker, asked)
             on.engine, on.worker = (lambda attempt: mcp(REPLY)), (lambda: mcp(REPLY))
             assert await on.read() == "served"
             return found
