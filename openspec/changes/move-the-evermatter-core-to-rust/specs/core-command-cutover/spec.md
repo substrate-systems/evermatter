@@ -645,14 +645,25 @@ The core SHALL record each page a search shows, both in and beside a hit. The do
 - **WHEN** a search finds a value in a file of which the caller may see an excerpt only
 - **THEN** the value does not leave
 
-### Requirement: A search that Python cut short is no measure of the core
+### Requirement: A reply that Python cut short is no measure of the core
 
-The shadow SHALL count a partial search or recall as incomplete until a complete worker read verifies the original core reply at the same store. Only a gap the worker proves SHALL explain additional entries in a lane the core completed. The judge SHALL compare retained entries in order and keep independent warnings and log facts.
+A search or a recall that Python marks as cut short SHALL count as not compared when the two replies differ, and SHALL NOT count as equal when they do not. The pair SHALL wait for one complete read of Python's at the same store, which judges the core's original reply whole. What a caller may not see SHALL count in every case. When that read is cut short too, the pair SHALL stay not compared, by that reason.
 
 #### Scenario: The service has just started
 
-- **WHEN** Python reports a retrieval gap and the core adds a hit while retaining the other hits in order
-- **THEN** the search stays incomplete until a complete worker read verifies the core's original reply
+- **WHEN** Python answers a search before its index is ready, and the core finds more or orders the hits in another way
+- **THEN** the search counts as not compared until a complete read of Python's has judged the core's original reply
+
+#### Scenario: Python ran out of time during a recall
+
+- **WHEN** Python's time was over, a part of its search failed or its text encoder was not ready, and the core names one lead more and says so in its summary
+- **THEN** the recall counts as not compared until a complete read of Python's has judged the core's original reply
+- **AND** a wrong reply of the core then counts as different
+
+#### Scenario: Python cuts the second read short as well
+
+- **WHEN** the second read of Python's is cut short too
+- **THEN** the pair counts as not compared, by that reason, and against the limit for such pairs
 
 #### Scenario: Python cannot answer one part of a search yet
 
@@ -660,14 +671,14 @@ The shadow SHALL count a partial search or recall as incomplete until a complete
 - **THEN** only those citations or names stay unproven until a complete worker read verifies the core's original reply
 - **AND** any other difference counts
 
-#### Scenario: A retained lead changes
+#### Scenario: Only the core names a page beside a cut reply
 
-- **WHEN** a recall was cut short and the core changes a field of a lead that both replies hold
-- **THEN** the judge counts a difference even when both replies declare the same gap
+- **WHEN** Python cut its reply short, and only the core names a page that the release step let go
+- **THEN** the status counts that read as undecided until a complete read of Python's has judged it
 
 #### Scenario: A cut beside a page or line that is closed
 
-- **WHEN** the worker cut short a search or recall and the core shows a page or line that its release took out
+- **WHEN** Python cut a search or recall short, and the core's reply shows a page or a line that Python's release or the release step kept back
 - **THEN** the judge counts a difference in what a caller may see
 
 ### Requirement: A recall compares once-only decisions from the same state

@@ -81,7 +81,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.4 Compare once-only recall decisions from the same conversation state. Check the proposal, claim, and fitted reply without recording a replay.
   - Proof: `tests/test_read_door_judge_parts.py`, `tests/test_read_door_recall.py`, and the session sequence in `native/test_read_door_recall.py`.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The recalls are done: the door has a route and a switch of their own for them (`activate_context_rest`, off by default), and the judge reads their replies. The searches stay with Python until the engine answers one over REST and the door has a route for them; the shadow counts them as `surface`.
-- [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Turn recalls on when the command has the three results.
+- [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Read the counts by reason of one day of shadow first: they show whether the limit of one in ten without a full comparison can be reached, and which reason stands in the way. Turn recalls on when the command has the three results.
 - [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
 - [ ] 5.8 After the first release with recalls: have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame. The engine repeats Python's lists there, so a changed list has two places.
 - [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets.
@@ -109,8 +109,9 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
 
 - [ ] 5.19 Check the release records for each search and recall page before filtering. Keep withholding evidence even when Python cannot answer.
-- [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Verify shared gaps and a complete worker read of the original packet.
+- [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Let a complete worker read judge the original packet whole when the worker's first reply was cut short.
   - Proof for both tasks: `tests/test_read_door_judge_parts.py`, and for 5.19 `tests/test_read_door_release_store.py` with a store that the product wrote. For 5.20 also `tests/test_find_referents_envelope.py`.
+- [ ] 5.21 When the counts of 5.6 show that missing lists of titles take too many recalls out of the comparison: bring the worker's list of titles up to date with each commit, as the list of the recall's own pages is already. Measure a save and a recall on a large vault before and after.
 
 ## 6. Closure
 
