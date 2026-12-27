@@ -17,7 +17,8 @@ this build. A is the canary. The cells keep the P3 storage domain, so each hold 
 
 Every cell also holds what a used cell holds. Two pages have front matter that does not parse, one of them in the trash.
 Each move and the way back must keep their bytes. The first move of A and of C and the fourth attempt of B also find a
-word index that lacks a page and holds one row in the shape of an earlier release. A running server repairs both, so the
+word index that lacks a page, is older than the last change of another, and holds one row in the shape of an earlier
+release. A running server repairs both, so the
 harness writes them into the cell's volume after the hold stopped the server and before the attempt starts.
 
 The proofs name one cell at a time, as an operator does: a named cell that failed or is not settled yet holds back the
@@ -222,10 +223,15 @@ late.write_bytes(asked["late_text"].encode())
 owner = vault.stat()
 os.chown(late, owner.st_uid, owner.st_gid)
 with closing(sqlite3.connect(index)) as db:
+    ((changed,),) = db.execute("SELECT path FROM pages WHERE title = ?", (asked["changed_title"],))
+with (vault / changed).open("a") as page:
+    page.write(asked["changed_text"])
+with closing(sqlite3.connect(index)) as db:
     (rows,) = db.execute("SELECT count(*) FROM pages WHERE path = ?", (str(late.relative_to(vault)),)).fetchone()
     (shape,) = db.execute("SELECT structure_json FROM pages WHERE path = ?", (old,)).fetchone()
 print(json.dumps({
     "missed_page_on_disk": late.is_file(), "missed_page_index_rows": rows,
+    "changed_page_on_disk": asked["changed_text"] in (vault / changed).read_text(),
     "old_row_body_offset": json.loads(shape)["source_body_start"], "repair_marks_removed": marks,
     "broken_headers": {name: (vault / name).read_bytes().hex() for name in asked["broken"]},
 }))
@@ -257,8 +263,8 @@ def left_behind(state: dict[str, Any]) -> dict[str, Any]:
     seen = {key: value for key, value in state.items() if key != "broken_headers"}
     unchanged = [name for name in BROKEN_PAGES if state["broken_headers"].get(name) == BROKEN_HEADER.encode().hex()]
     seen["broken_headers_as_written"] = len(unchanged)
-    wanted = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None,
-              "broken_headers_as_written": len(BROKEN_PAGES)}
+    wanted = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "changed_page_on_disk": True,
+              "old_row_body_offset": None, "broken_headers_as_written": len(BROKEN_PAGES)}
     wrong = [key for key, value in wanted.items() if seen[key] != value]
     if wrong:
         raise StepFailure(f"the stopped cell does not hold the prepared state: {', '.join(wrong)}")
@@ -517,8 +523,8 @@ class StoreMove:
         return {"volume": await asyncio.to_thread(volume), "index": index.removeprefix("/data/")}
 
     async def leave_the_index_behind(self, record: StepRecord, tenant: Tenant, place: dict[str, str]) -> None:
-        """In a hold, once the server is gone: a page that the word index missed, as a save right before the stop
-        leaves it, and a row without its body offset, as earlier releases wrote it."""
+        """In a hold, once the server is gone: a page that the word index missed and a change that it missed, as a
+        save right before the stop leaves them, and a row without its body offset, as earlier releases wrote it."""
 
         async def stopped() -> bool:
             # `runtime_pod` leaves out a pod that is still ending, and its server could still repair the index.
@@ -526,9 +532,11 @@ class StoreMove:
                                            namespace_name(tenant.cell_id), "--selector=!exomem.io/cell-job")
             return not pods["items"]
 
-        title, marker = f"Rehearsal late page {tenant.label}", secrets.token_hex(12)
+        title, marker, later = f"Rehearsal late page {tenant.label}", secrets.token_hex(12), secrets.token_hex(12)
+        changed = f"Store move {tenant.label} before 2"
         asked = {**place, "old_title": f"Store move {tenant.label} before 1", "late_name": f"{title}.md",
-                 "late_text": f"---\ntype: note\ntitle: {title}\n---\n# {title}\n\n{marker}\n", "broken": BROKEN_PAGES}
+                 "late_text": f"---\ntype: note\ntitle: {title}\n---\n# {title}\n\n{marker}\n", "broken": BROKEN_PAGES,
+                 "changed_title": changed, "changed_text": f"\n{later}\n"}
         await wait_until(f"cell {tenant.label}'s server to stop", HOLD_TIMEOUT, stopped, interval=0.5)
         ran = await asyncio.to_thread(run, ["sudo", "python3", "-I", "-c", LEAVE_THE_INDEX_BEHIND, json.dumps(asked)], check=False)
         if ran.returncode:
@@ -537,7 +545,7 @@ class StoreMove:
         # The attempt runs in the cell's next pod. With none yet, it starts from the state that was just read.
         if not await stopped():
             raise StepFailure(f"cell {tenant.label} started again before its volume was prepared")
-        self.pages[tenant.label][title] = marker
+        self.pages[tenant.label].update({title: marker, changed: later})
 
     async def broken_headers_whole(self, record: StepRecord, tenant: Tenant, kept_in: str) -> None:
         found = json.loads(await self.run_in(tenant, READ_PAGES, *BROKEN_PAGES))

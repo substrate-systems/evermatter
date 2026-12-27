@@ -126,7 +126,7 @@ def stopped_cell(tmp_path) -> dict:
     db.commit()
     db.close()
     return {"volume": str(tmp_path), "index": "index.sqlite", "old_title": "Old", "late_name": "Late.md",
-            "late_text": "late", "broken": store_move.BROKEN_PAGES}
+            "late_text": "late", "changed_title": "Old", "changed_text": "later", "broken": store_move.BROKEN_PAGES}
 
 
 def leave_behind(asked: dict) -> subprocess.CompletedProcess:
@@ -138,10 +138,11 @@ def test_a_stopped_cell_is_left_with_a_missed_page_and_an_old_row(stopped_cell, 
     ran = leave_behind(stopped_cell)
     assert ran.returncode == 0, ran.stderr
     assert store_move.left_behind(json.loads(ran.stdout)) == {
-        "missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None,
+        "missed_page_on_disk": True, "missed_page_index_rows": 0, "changed_page_on_disk": True, "old_row_body_offset": None,
         "repair_marks_removed": 1, "broken_headers_as_written": 2}
     late = tmp_path / "vault/Knowledge Base/Notes/Late.md"
     assert late.read_text() == "late" and late.stat().st_uid == os.getuid()
+    assert (tmp_path / "vault/Knowledge Base/Notes/old.md").read_text() == store_move.BROKEN_HEADER + "later"
     db = sqlite3.connect(tmp_path / "index.sqlite")
     assert [json.loads(shape) for (shape,) in db.execute("SELECT structure_json FROM pages")] == [
         {"source_body_start": None, "kept": 1}]
@@ -154,11 +155,12 @@ def test_a_cell_without_the_page_to_age_is_not_prepared(stopped_cell) -> None:
 
 
 @pytest.mark.parametrize("change", [
-    {"missed_page_on_disk": False}, {"missed_page_index_rows": 1}, {"old_row_body_offset": 7},
+    {"missed_page_on_disk": False}, {"missed_page_index_rows": 1}, {"changed_page_on_disk": False}, {"old_row_body_offset": 7},
     {"broken_headers": {store_move.BROKEN_PAGES[0]: store_move.BROKEN_HEADER.encode().hex(), store_move.BROKEN_PAGES[1]: "00"}},
 ])
 def test_a_state_that_was_repaired_before_the_attempt_fails(change) -> None:
-    state = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "old_row_body_offset": None, "repair_marks_removed": 0,
+    state = {"missed_page_on_disk": True, "missed_page_index_rows": 0, "changed_page_on_disk": True,
+             "old_row_body_offset": None, "repair_marks_removed": 0,
              "broken_headers": dict.fromkeys(store_move.BROKEN_PAGES, store_move.BROKEN_HEADER.encode().hex())}
     store_move.left_behind(state)
     with pytest.raises(StepFailure):
@@ -173,7 +175,7 @@ def prepare(monkeypatch, stopped_cell: dict, pods: list[list[str]]) -> tuple[sto
 
     def run(command, **_kwargs) -> subprocess.CompletedProcess:
         assert not pods[0] or len(pods) == 1  # never while the server's own pod is still listed
-        return leave_behind({**json.loads(command[-1]), "old_title": "Old"})
+        return leave_behind({**json.loads(command[-1]), "old_title": "Old", "changed_title": "Old"})
 
     monkeypatch.setattr(store_move, "run", run)
     moves = store_move.StoreMove(SimpleNamespace(kube_json=kube_json), store_move.HoldWatch(SimpleNamespace()))
@@ -187,7 +189,7 @@ def prepare(monkeypatch, stopped_cell: dict, pods: list[list[str]]) -> tuple[sto
 def test_the_cell_is_prepared_after_its_ending_pod_is_gone(monkeypatch, stopped_cell) -> None:
     moves, record = prepare(monkeypatch, stopped_cell, [["ending"], []])
     assert record.evidence["B_before_the_attempt"]["missed_page_index_rows"] == 0
-    assert list(moves.pages["B"]) == ["Rehearsal late page B"]
+    assert list(moves.pages["B"]) == ["Rehearsal late page B", "Store move B before 2"]
 
 
 def test_a_cell_that_started_meanwhile_was_not_prepared(monkeypatch, stopped_cell) -> None:
