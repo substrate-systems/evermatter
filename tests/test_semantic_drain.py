@@ -1,6 +1,7 @@
 """Service recovery must leave a small-save caller beside one bulk parent."""
 from __future__ import annotations
 
+import hashlib
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -360,6 +361,34 @@ def _queue_refused(vault: Path, count: int, *, policy: str = "policy") -> None:
             vault, receipt, failure_code="resource_budget_exceeded",
             input_signature=semantic_drain._input_signature(vault / rel), policy=policy,
         )
+
+
+def test_a_page_refused_before_the_upgrade_is_tried_once_across_starts(vault: Path, monkeypatch) -> None:
+    from evermatter import semantic_drain
+
+    def legacy_hash(payload: bytes):
+        # A previous release used the same policy inputs with a different version.
+        _, rest = payload.split(b",", 1)
+        return hashlib.sha256(b"('service-semantic-preparation-v1'," + rest)
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(semantic_drain, "hashlib", SimpleNamespace(sha256=legacy_hash))
+        _queue_refused(vault, 1, policy=semantic_drain.preparation_policy(vault))
+
+    attempted = []
+
+    def refuse(_root, paths, **_kwargs):
+        attempted.extend(paths)
+        return SimpleNamespace(publication=None, code="embedding_preparation_budget_exceeded", status="degraded")
+
+    monkeypatch.setattr(embeddings, "upsert_after_write_status", refuse)
+    _loop_sleeps(semantic_drain.SemanticDrain(vault), turns=2)
+    assert attempted == [vault / "Knowledge Base/refused-000.md"]
+
+    _loop_sleeps(semantic_drain.SemanticDrain(vault), turns=2)
+    assert len(attempted) == 1
+    [receipt] = deferred_index.snapshot(vault)
+    assert receipt.refused_policy == semantic_drain.preparation_policy(vault)
 
 
 def test_input_gated_refusal_does_not_drive_the_one_second_cadence(vault: Path, monkeypatch) -> None:
