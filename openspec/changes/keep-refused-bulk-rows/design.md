@@ -2,72 +2,75 @@
 
 `bulk_upsert` returns a normal result with one outcome per row. `record_memory._name_unapplied_rows` adds `unapplied`: the positions of the rows that were not saved. These are the refused rows, and under `abort` every row that was not already there.
 
-| Path | Refused rows today |
+| Path | Unsaved rows today |
 |---|---|
-| Queued, then replayed | `write_intake._incomplete_save` ends the row `SAVE_INCOMPLETE`; the input stays and can be redeemed |
-| Redeem of a kept save | the same function; the row stays open |
-| Direct | nothing is kept, because `keep_exit` runs only for an exception and this call returns |
+| Direct | nothing is kept: `keep_exit` runs only for an exception, and this call returns |
+| Queued, then replayed | the receipt ends `SAVE_INCOMPLETE` with the whole input; `_take` refuses to redeem it, because the queue insert sets no `kept_custody` |
+| Redeem of a kept save | the row stays open with its whole input, so a second redeem would insert again each saved row that has no complete natural key |
+| Result lost after a commit | `_PartialResultLost` says `committed: true`, and nothing is kept |
 
-The smallest fix is to give the direct path the ending that the other two have. Doing nothing leaves the reply as the only trace. A held copy per row was ruled out earlier, since one call can refuse hundreds of rows.
+Doing nothing leaves the reply as the only trace. A held copy per row was ruled out earlier (decision 11 of the change that added bulk upsert), since one call can refuse hundreds of rows.
 
 ## Goals / Non-Goals
 
-- Goal: no refused row of a direct bulk save disappears when the agent drops the reply.
+- Goal: no unsaved row of a bulk save disappears when the agent drops the reply.
+- Goal: finishing the entry never inserts a row twice and never overwrites a newer value.
 - Not a goal: rows refused by a file import. Its job keeps its own report, and its source file stays.
-- Not a goal: a new table, state or error code.
+- Not a goal: a new table or state.
 
 ## Decisions
 
-**1. One entry, written where a direct save settles.** `_settle_committed` sees each returned result. When `unapplied` is present, it keeps one row with the failure that `_incomplete_save` builds. No new kind of entry.
+**1. One ending for the three paths.** When a direct, replayed or redeemed bulk call ends with `unapplied`, one function writes a fresh entry with the unsaved rows of the call that ran. When that call came from an entry or a receipt, the same transaction closes the old one. Nothing is renumbered in place. Decision 7 covers the calls that never reach this ending.
 
-**2. What the entry holds.**
+**2. Content.** The entry holds the rows that `unapplied` names, taken from the call that ran, after overrides. The row outcomes are listed for those rows only, in the same order. The other arguments stay as sent. When the call stated no `effective_at`, the entry states the time of the first attempt, so that a later finish does not move the date.
 
-| Mode | Rows kept | Collection guard |
-|---|---|---|
-| `skip`, some rows saved | only the rows that `unapplied` names | the reply's `after_container_hash` |
-| `abort`, or nothing saved | every row that `unapplied` names, which is all but the unchanged ones | the hash that the call sent |
+**3. Guard.** The entry's `expected_container_hash` is the collection's hash after the call: `after_container_hash` under `skip`, else the hash that was sent. It comes from the stored result, because the reply that `_settle_committed` receives does not carry it.
 
-The other arguments stay as sent. Positions and row outcomes are renumbered to the kept rows, so that a position in the entry always names a row in the entry. Keeping the whole call after a `skip` would insert each saved row without a complete natural key a second time.
+**4. Redeem.** The existing rule stands: a redeem runs only while the collection is unchanged, and no override may move the guard (`write_intake_guard`). After any other write to the collection, the entry shows its rows, and the agent sends them as a new save.
 
-**3. Redeem.** A redeem sends the kept rows with the caller's overrides. When it is partly refused again, the same entry keeps only the rows still unsaved, renumbered, with the new guard. This differs from today's partial redeem, which keeps the full input: for rows without a natural key, that input would insert the saved ones again. The narrowing and the end of the redeem are one transaction. If the process dies between the commit and that transaction, the sweep reads the call's terminal and narrows by its `unapplied`. When no terminal says which rows were saved, the entry becomes read-first and is never sent again by itself.
+- An override of `rows` replaces the whole list. It must hold as many rows as the entry, in the same order, else it is refused before dispatch. A shorter list would otherwise end the entry and lose the rest.
+- The merged rows are stored with the claim before dispatch. The sweep after a crash reads them together with the call's terminal. Without a terminal the entry becomes read-first.
+- A row refused as `DUPLICATE_ROW_KEY` or `RECORD_NATURAL_KEY_CONFLICT` cannot be redeemed unchanged: alone, it would overwrite the row that was saved. The redeem is refused until its key fields change.
 
-**4. Closing.** Only by the rule of `whole_landing` and `carries`.
+**5. Closing by a later save.** `carries` accepts no corrected bulk row, so this needs a rule per row. A later save of the same scope and collection answers a kept row when both hold:
 
-- A later bulk save closes the entry when it saved every row that the entry holds.
-- A corrected row is recognised by its complete natural key. Its other values may differ, because the correction is the point.
-- A row without a complete natural key closes only through the redeem. A row refused because a key field is missing or wrong is such a row. It is never guessed.
-- A later save that holds some of the rows changes nothing.
-- A single append of one of the rows changes nothing either. The entry then stays open until the redeem or a dismissal.
+- the complete natural key is the same;
+- every value is equal, except in the fields that the row's outcome refused.
 
-**5. Changed collection.** The guard is the whole collection's hash, so any later save to it makes the redeem refuse as changed and write nothing. The refusal shows the current hash, and the agent sends the redeem again with it. This is the existing rule for a kept bulk save.
+A row without a complete natural key is never answered this way. The entry is superseded, with its input kept, only when each of its rows is answered. A save that answers some of them changes nothing.
 
-**6. Reply.** The reply keeps its row outcomes and gains the one kept reference and one sentence: how many rows are kept and that a redeem finishes them. When the entry could not be kept, because a limit is reached or the input is too large, it says so in the existing `not_kept` words.
+**6. Reply.** The reply gains the one reference and one sentence with the number of rows kept. When the entry could not be kept, it says so in the existing `not_kept` words. The ending skips a reply that carries `queued_write`, and a replay whose entry is already closed.
 
-**7. What keeps nothing.** A preview, a validation, an authority refusal and a delegated session, as today. A call that refuses as a whole raises, and `keep_exit` keeps it already.
+**7. Lost results.** `_PartialResultLost` of a `skip` call keeps the whole call as a read-first entry, because the saved rows are unknown. A process that dies between the commit and the ending is covered where a claim holds the arguments. For a save without a claim it stays a gap, and the spec names it.
 
-**8. Privacy.** The entry holds only what this caller sent, in this caller's scope, and the outcomes that its own reply showed.
+**8. Limits.** A preview, a validation, an authority refusal and a delegated session keep nothing, as today. The entry holds only what this caller sent, in this caller's scope, with the outcomes that its own reply showed.
 
 ## Risks / Trade-offs
 
-- More open entries: at most one per bulk call. Identical calls share one row, as for other refusals.
-- An agent that corrects rows by single appends leaves the entry open. The notice then names a save that is in fact done, until someone dismisses it.
-- The write adds one intake transaction to a bulk save that refused rows, and none to one that saved them all.
+- In a collection without a natural key, the usual correction is a new save, which never closes the entry. Only a redeem or a dismissal does. A Cloud cell has no dismissal yet, so there such an entry can only be redeemed.
+- Each open entry uses one of the caller's 64 kept places. It is one per bulk call, and identical calls share it.
+- The save notice drops an entry after 7 days. The list and the daily review must still show it, so the count of failed saves belongs in the standing check.
+- A busy collection changes often, so a redeem will often be refused. The entry then serves as the record of what is missing, not as a button.
 
 ## Proof
 
-Each test fails before the change:
+Tests 1 to 11 must fail before the change:
 
-1. `skip` with one good row and three refused ones: one entry with three rows; the good row is not in it.
-2. `abort` with the same rows: nothing saved; the entry holds all four.
-3. A redeem that is partly refused again: one entry with the remaining rows; the saved ones appear once in the collection.
-4. Two rows without a natural key, one of them refused: after the redeem, neither is there twice. The same with a process that dies before the entry narrows.
-5. A later bulk save with corrected values and the same keys closes the entry; one with some of the rows leaves it open.
-6. A caller with limited fields sees no name or value that its own reply did not show.
-7. At the limit: the reply says that the rows were not kept.
-8. An ordinary bulk save that saves every row writes no entry.
+1. `skip` with one good and three refused rows: one entry with the three rows.
+2. `abort` with the same rows: one entry with all four.
+3. The guard of the entry through the default compact reply: a redeem straight after the call runs.
+4. A redeem after another write to the collection writes nothing and shows the rows.
+5. A redeem that is partly refused again: the saved rows are in the collection once; a new entry holds the rest; the old one is closed.
+6. An override with fewer rows is refused, and the entry keeps all of them.
+7. A crash after a redeem whose rows were replaced: the sweep keeps the right rows.
+8. A duplicate key under `skip`: an unchanged redeem is refused, and the saved row keeps its values.
+9. A lost result: a read-first entry.
+10. A corrected save with the same keys supersedes the entry; the same key with another changed value does not; some of the rows do not.
+11. A replayed save: the entry can be redeemed.
+12. Guards that pass before and after: a bulk save without a refused row writes no entry; a restricted caller sees nothing that its own reply did not show; at the limit the reply says that nothing was kept.
 
-Then one real agent per case, three times: it receives a partly refused bulk save, and the next daily review must lead to the missing rows.
+First, before the build: put one such entry in a sandbox by hand and run an ordinary daily review three times. If the review does not lead to the missing rows, the entry alone does not reach the goal, and the review needs an item for it.
 
 ## Undo
 
-Revert the patch. Entries written by it are ordinary `SAVE_INCOMPLETE` rows that the earlier release reads.
+Revert the patch. The entries are ordinary kept rows that the earlier release reads.
