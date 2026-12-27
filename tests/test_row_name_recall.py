@@ -104,32 +104,28 @@ def test_a_walk_cut_by_the_time_serves_what_it_found(library, monkeypatch):
     assert recall_summary._LIMIT_NAMES_UNCHECKED in " ".join(packet["limits"])
 
 
-def test_a_weak_name_changes_the_step_only_where_it_is_likely(library, monkeypatch):
-    """One everyday word in small letters leaves the reply as it is for a message without a name."""
-    monkeypatch.setattr(record_word_recall, "_uncommon", lambda *_: frozenset())
-    plain = recall(library, "is it there?")
-    for turn in ("have we watched quillmere?", "Quillmere was busy.", "is the lamp there?", "Is it there? Sailing was fun"):
-        packet = recall(library, turn)
-        assert packet["next_action"] == plain["next_action"] and step(packet) == "slice_empty", turn
-        assert packet["user_summary"] == plain["user_summary"], turn
-    for turn, title in (("quillmere", "quillmere"), ("QUILLMERE?", "QUILLMERE"), ("what about QUILLMERE?", "QUILLMERE"),
-                        ("back in two weeks", "two weeks")):
-        packet = recall(library, turn)
-        assert not entries(packet) and step(packet) == title, turn
-        assert "nothing" not in packet["user_summary"].lower() and "title" in packet["user_summary"], turn
-        assert "search_memory" in packet["next_action"]["say"], turn
-        assert packet["budget"]["used_chars"] == len(packet["next_action"]["say"]) <= read_next_action.MAX_CHARS, turn
-
-
 @pytest.mark.parametrize("state,more", [
+    ("slice_empty", {}),
     ("skill_check", {"skills": {"state": "ready", "items": [{"name": "Shelf"}]}}),
     ("method_reset", {"task_context": {"methods": {"reset": True}}}),
     ("method_selected", {"task_context": {"methods": {"items": [{"selection": "method_fit"}]}}}),
     ("review_due", {"stance": {"items": [{"review_due": True}]}}),
 ])
-def test_a_weak_name_replaces_no_other_step(library, state, more):
-    packet = recall(library, "quillmere?", **more)
-    assert packet["generation"]["weak_row_name"] == "quillmere" and step(packet) == state
+def test_a_weak_name_changes_only_the_first_sentence_and_only_where_it_is_likely(library, monkeypatch, state, more):
+    """One everyday word in small letters leaves the reply as it is for a message without a name."""
+    monkeypatch.setattr(record_word_recall, "_uncommon", lambda *_: frozenset())
+    plain = recall(library, "is it there?", **more)
+    assert step(plain) == state
+    for turn, likely in (("have we watched quillmere?", False), ("Quillmere was busy.", False),
+                         ("is the lamp there?", False), ("Is it there? Sailing was fun", False), ("quillmere", True),
+                         ("QUILLMERE?", True), ("what about QUILLMERE?", True), ("back in two weeks", True)):
+        packet = recall(library, turn, **more)
+        assert not entries(packet) and packet["next_action"] == plain["next_action"], turn
+        if likely:
+            assert packet["user_summary"].startswith(recall_summary._SUMMARY_WEAK_NAME), turn
+            assert "nothing" not in packet["user_summary"].lower(), turn
+        else:
+            assert packet["user_summary"] == plain["user_summary"], turn
 
 
 @pytest.mark.parametrize("turn", ["quillmere?", "what is there?"])

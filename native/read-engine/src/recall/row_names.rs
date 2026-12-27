@@ -9,7 +9,6 @@ use unicode_normalization::{char::canonical_combining_class, UnicodeNormalizatio
 use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::fold;
-use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::search::words::{letter_or_number, mark, run_unit, unspaced};
@@ -38,7 +37,6 @@ pub(super) struct Rules {
     stops: HashSet<String>,
     profile: String,
     instance: String,
-    pub title_move: Option<J>,
 }
 
 pub(super) struct Checked {
@@ -410,7 +408,6 @@ mod tests {
             stops: HashSet::new(),
             profile: "test".into(),
             instance: "instance".into(),
-            title_move: None,
         };
         store
             .execute_batch(

@@ -60,7 +60,7 @@ A name is strong when it has three words that are no stopwords, or two of which 
 
 ### Requirement: A likely weak name points at the title lookup
 
-When only the tests of a weak name fail and recall found nothing else, the reply SHALL name the title lookup in place of a plain search step, with the search as the second try. It SHALL replace no other step. A weak name of one word SHALL do so only when the turn writes it with a capital inside a sentence, or holds nothing but that name.
+When only the tests of a weak name fail and a finished recall found nothing else, the reply SHALL open by saying that a title may match in Records, and name the tool that checks it. Its next step SHALL stay as it is without the name. A weak name of one word SHALL open the reply only when the turn writes it with a capital inside a sentence, or holds nothing but that name.
 
 #### Scenario: An everyday word in small letters
 
@@ -69,12 +69,12 @@ When only the tests of a weak name fail and recall found nothing else, the reply
 
 #### Scenario: The message is only the name in small letters
 
-- **WHEN** the turn is "quillmere?", a row is titled "Quillmere", recall finds nothing else, and its next step would be the search
-- **THEN** the next step names the title lookup and then the search, and the reply does not say that nothing matches
+- **WHEN** the turn is "quillmere?", a row is titled "Quillmere", and recall finds nothing else
+- **THEN** the reply opens by saying that a title may match in Records, and does not say that nothing matches
 
-#### Scenario: Recall offers the owner's skills
+#### Scenario: The next step stays
 
-- **WHEN** the turn is "quillmere?" and the next step is the check of the owner's skills
+- **WHEN** the turn is "quillmere?", and the next step without that row is a search or the check of the owner's skills
 - **THEN** that step stays
 
 ### Requirement: A row found by name comes first and stays bounded
