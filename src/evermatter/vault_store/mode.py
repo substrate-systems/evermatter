@@ -174,6 +174,15 @@ def _stored_mode(vault_root: Path) -> str | None:
     return None if row is None else row[0]
 
 
+def file_store_has_free_pages(vault_root: Path) -> bool:
+    """Whether a store that a rollback set back to ``file`` has free pages, which can hold text that left it."""
+    row = _stored_row(
+        vault_root,
+        "SELECT freelist_count FROM store_mode, pragma_freelist_count WHERE id = 1 AND mode = 'file'",
+    )
+    return row is not None and row[0] > 0
+
+
 def rolled_back(vault_root: Path) -> bool:
     """Whether the vault's last mode change was a rollback, so no default step moves it again.
 

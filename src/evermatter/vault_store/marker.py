@@ -440,6 +440,26 @@ def hand_back_owed(vault_root: Path) -> bool:
     return found.order.known and here.n > found.order.n
 
 
+#: What an earlier rollback can still owe a vault that is in file mode.
+HAND_BACK_OWED = "hand_back_owed"
+CLEAN_UP_OWED = "clean_up_owed"
+
+
+def rollback_owes(vault_root: Path) -> str | None:
+    """``HAND_BACK_OWED`` or ``CLEAN_UP_OWED`` for a vault in file mode, or None. An unreadable store raises.
+
+    A rollback compacts the store, so free pages show that the compaction failed. They are the only memory of it:
+    nothing else has to be written on a disk that may be full. Later changes to the collections free pages too, and
+    compacting those takes the text that left them out of the file as well. While the replica does not say file,
+    another state root may hold the pages, so no clean-up is owed here.
+    """
+    if hand_back_owed(vault_root):
+        return HAND_BACK_OWED
+    if read_replica(vault_root).state == CLEAR and mode.file_store_has_free_pages(vault_root):
+        return CLEAN_UP_OWED
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class View:
     """A read-only look at this root's store and the replica, merged as a takeover would."""

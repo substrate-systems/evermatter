@@ -38,7 +38,7 @@ from test_vault_store_migration import (
 from evermatter import __main__ as cli
 from evermatter import records, writer_lease
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import capability, connection, replica
+from evermatter.collection_store import capability, connection, replica, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
 from evermatter.held_fs import HeldFsError, is_probe_entry
@@ -47,6 +47,25 @@ from evermatter.vault_store import availability, importer, marker, mode, rollbac
 PERSON = b"# Alpha\n\nThe person's own words.\n"
 VACATED = b"# Beta\n\nThe person's last words on a page that the store then removed.\n"
 QUEUED = b"# Gamma\n\nA page that waited for its file.\n"
+
+#: An invented sentence of one page of the test vault.
+SENTENCE = b"The tide table that the lighthouse keeper reads."
+
+
+def without_overwriting(pragmas=connection._apply_writer_pragmas):
+    """The writer's pragmas for a SQLite build that leaves freed pages as they are. Some builds overwrite them,
+    and a test on such a build would pass whether or not the store is compacted."""
+    def apply(conn):
+        pragmas(conn)
+        conn.execute("PRAGMA secure_delete=OFF")
+
+    return apply
+
+
+def in_the_store_files(root):
+    """Whether the store file or its write-ahead log still has the sentence of a page."""
+    store = connection.store_path(root)
+    return any(SENTENCE in path.read_bytes() for path in (store, store.with_name(f"{store.name}-wal")) if path.exists())
 
 
 def _as_the_owners_process(environment, released):
@@ -118,6 +137,53 @@ def test_the_same_command_finishes_a_rollback_that_died_in_its_hand_back(vault, 
     assert "VAULT_STORE_NOT_ACTIVE" in refusal and "Start the service" in refusal
 
 
+def test_a_rollback_that_could_not_compact_the_store_says_so_and_finishes_later(vault, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """A full disk after which the command says nothing of the clean-up, and no command finishes it."""
+    assert migrate_apply(vault) == 0
+
+    class Full(connection._CONNECTION_FACTORY):
+        def execute(self, statement, *arguments):
+            if statement == "VACUUM":
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(statement, *arguments)
+
+    export = tmp_path / "export"
+    capsys.readouterr()
+    with monkeypatch.context() as full:
+        full.setattr(connection, "_CONNECTION_FACTORY", Full)
+        assert rollback_apply(vault, export) == 0, capsys.readouterr().err
+    left = printed(capsys)
+    assert (left["status"], left["vacuum"]) == ("rolled-back", "failed: OperationalError")
+    assert (mode.state(vault), marker.read_replica(vault).state) == (mode.FILE_MODE, marker.CLEAR)
+    availability.require_servable(vault)
+    assert _left_in_the_store(vault)[0]
+
+    assert store_mode(vault, "rollback", "--dry-run", operator=False) == 0, capsys.readouterr().err
+    assert printed(capsys)["clean_up_owed"] is True
+    assert "run this command again" in left["clean_up"]
+    assert rollback_apply(vault, export) == 0, capsys.readouterr().err
+    assert "clean_up" not in printed(capsys)
+    assert not _left_in_the_store(vault)[0]
+    assert rollback_apply(vault, export) == 1
+    assert "VAULT_STORE_NOT_ACTIVE" in capsys.readouterr().err
+
+
+def test_a_reader_that_holds_the_log_back_is_named_and_the_next_opening_empties_it(vault, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """A rollback that calls its clean-up done before the store file has the compacted pages."""
+    monkeypatch.setattr(connection, "_apply_writer_pragmas", without_overwriting())
+    assert migrate_apply(vault) == 0
+    capsys.readouterr()
+    store = f"{connection.store_path(vault).as_uri()}?mode=ro"
+    with closing(sqlite3.connect(store, uri=True, isolation_level=None)) as reader:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM store_pages").fetchone()[0]
+        assert rollback_apply(vault, tmp_path / "export") == 0, capsys.readouterr().err
+        assert "Stop every other program that reads the store" in printed(capsys)["clean_up"]
+        assert mode.state(vault) == mode.FILE_MODE and in_the_store_files(vault)
+    admit_once(vault)
+    assert not in_the_store_files(vault)
+
+
 def test_a_service_start_finishes_the_hand_back_too(vault, tmp_path):  # noqa: F811
     """An owner who starts the service after the kill, and whose vault then keeps no replica."""
     assert migrate_apply(vault) == 0
@@ -164,6 +230,42 @@ def test_a_store_that_cannot_be_read_is_not_called_finished(vault, capsys, tmp_p
         assert "nothing to roll back" not in refusal
 
 
+def test_a_store_that_the_system_refuses_is_named_without_its_place(vault, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """A refusal that prints the absolute path of a private folder, which the owner then pastes into a report."""
+    def refused(root):
+        raise PermissionError(13, "Permission denied", str(connection.store_path(root)))
+
+    monkeypatch.setattr(marker, "hand_back_owed", refused)
+    for refusal in _refusals(vault, capsys, tmp_path / "export"):
+        assert "the store of this state root cannot be read (PermissionError)" in refusal
+        assert str(tmp_path) not in refusal
+
+
+def test_a_replica_that_cannot_be_read_leaves_the_other_state_roots_unknown(vault, capsys, tmp_path):  # noqa: F811
+    """A half-synced replica after which the command calls the files the pages, while another state root holds them."""
+    replica.replica_path(vault).write_bytes(b"half a file")
+    for refusal in _refusals(vault, capsys, tmp_path / "export"):
+        assert refusal.startswith("VAULT_STORE_NOT_ACTIVE")
+        assert "cannot tell whether another state root holds the pages" in refusal
+        assert "files are its pages" not in refusal and "Start the service" not in refusal
+
+
+def test_a_store_that_a_newer_release_wrote_is_not_to_be_restored(vault, capsys, tmp_path):  # noqa: F811
+    """An owner who runs the rollback with an older release, reads "restore from your backup", and loses the rows
+    that only the newer store holds."""
+    assert migrate_apply(vault) == 0
+    copy = replica.replica_path(vault)
+    published = copy.read_bytes()
+    assert rollback_apply(vault, tmp_path / "export") == 0
+    copy.write_bytes(published)
+    with closing(sqlite3.connect(connection.store_path(vault))) as store, store:
+        store.execute("UPDATE store_meta SET value = '999' WHERE key = ?", (schema.META_SCHEMA_VERSION,))
+    for refusal in _refusals(vault, capsys, tmp_path / "again"):
+        assert refusal.startswith("COLLECTION_STORE_SCHEMA_NEWER")
+        assert "with the Evermatter release that wrote the store" in refusal
+        assert "restore" not in refusal
+
+
 # --- the way on that a refusal names ------------------------------------------------------------
 
 
@@ -195,6 +297,17 @@ def test_a_rollback_onto_an_earlier_export_names_the_way_on(vault, capsys, tmp_p
     assert not (tmp_path / "second/held" / ALPHA).exists()
 
 
+def test_an_edit_alone_is_not_called_a_rename(vault, capsys, tmp_path):  # noqa: F811
+    """A person who only edited a page, and who looks for a rename that the refusal speaks of."""
+    assert migrate_apply(vault) == 0
+    (vault / ALPHA).write_bytes(PERSON)
+    capsys.readouterr()
+    assert rollback_apply(vault, tmp_path / "export") == 1
+    refusal = capsys.readouterr().err
+    assert "VAULT_STORE_HELD_ITEMS" in refusal and ALPHA in refusal and "--export-held" in refusal
+    assert "rename" not in refusal and "old name" not in refusal
+
+
 @pytest.mark.parametrize("way", ["name put back", "taken in by the store", "both kept"])
 def test_a_page_renamed_before_the_rollback_can_keep_one_name(vault, capsys, tmp_path, way):  # noqa: F811
     """A refusal whose one remedy brings the old name back beside the new one and does not say so."""
@@ -207,7 +320,7 @@ def test_a_page_renamed_before_the_rollback_can_keep_one_name(vault, capsys, tmp
     assert rollback_apply(vault, tmp_path / "refused") == 1
     refusal = capsys.readouterr().err
     assert "VAULT_STORE_HELD_ITEMS" in refusal and BETA in refusal
-    assert "renamed comes back under its old name" in refusal
+    assert "If you renamed a page, it comes back under its old name" in refusal
 
     if way == "name put back":
         renamed.rename(vault / BETA)
@@ -234,6 +347,9 @@ def test_a_page_renamed_before_the_rollback_can_keep_one_name(vault, capsys, tmp
 _FILE_STEPS = frozenset({"os.rename", "os.link", "os.symlink", "os.remove", "os.mkdir", "os.rmdir", "os.truncate"})
 #: The tests that share the sweep. Each takes every n-th step.
 PARTS = 4
+#: The fewest stops of one test, somewhat below what a rollback of this vault takes. A sweep that no longer sees its
+#: steps, because Python or the rollback takes them in another way, would else pass after a few stops.
+FEWEST_STOPS = 25
 
 
 def _stop_before_step(number):
@@ -305,9 +421,9 @@ def _files(root):
 def _left_in_the_store(root):
     """Whether the store file keeps the room of dropped pages, and whether it still records an unfinished swap."""
     with closing(connection._open_read_only(connection.store_path(root), 5000)[0]) as store:
-        pages, free = (store.execute(f"PRAGMA {name}").fetchone()[0] for name in ("page_count", "freelist_count"))
+        free = store.execute("PRAGMA freelist_count").fetchone()[0]
         pending = store.execute("SELECT 1 FROM store_meta WHERE key = ?", (replica._PENDING,)).fetchone()
-    return free * 10 > pages, pending is not None
+    return free > 0, pending is not None
 
 
 def _again(root, exports, expected, found):
@@ -433,4 +549,7 @@ def test_a_rollback_stopped_before_any_durable_step_is_finished_by_its_own_comma
     assert child.exitcode == 0
     stops = json.loads(answer.read_text())
     assert [stop for stop in stops if stop["problems"] or stop["code"] != KILLED] == []
-    assert {stop["state"] for stop in stops} >= {mode.STORE_MODE, mode.FILE_MODE}, "the sweep must meet both sides"
+    assert len(stops) >= FEWEST_STOPS, "the sweep must stop the rollback at most of its steps"
+    assert stops[0]["state"] == mode.STORE_MODE, "the sweep must begin before the vault leaves store mode"
+    assert (stops[-1]["state"], stops[-1]["replica"]) == (mode.FILE_MODE, marker.CLEAR), (
+        "the sweep must reach the steps after the replica's publication")

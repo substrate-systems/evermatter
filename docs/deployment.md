@@ -1345,9 +1345,13 @@ that you made after the export can be in that file only. Before you run the roll
 
 Then run the rollback with a new export directory and `--export-held`, and keep the first export.
 
-When the killed rollback had already left store mode, the same command finishes the steps that remained. A start
-of the service finishes them too, but leaves the store file at its old size. When the vault's replica already says
-file mode, the command refuses with `VAULT_STORE_NOT_ACTIVE`: start the service.
+When the killed rollback had already left store mode, the same command finishes the steps that remained. Run it
+before you start the service or an earlier release: until then the text of the dropped pages can still be in the
+store file, and an earlier release refuses the vault. When nothing remains, the command refuses with
+`VAULT_STORE_NOT_ACTIVE`: start the service.
+
+When the result has a `clean_up` line, the vault is in file mode, but the text of the dropped pages can still be in
+the store file. Do what the line says. A full disk is the usual cause: make room, then run the same command again.
 
 A page that you renamed while the service was stopped comes back under its old name with `--export-held`, and your
 file stays under the new one. `held_deletes` in `export.json` names the old one. To keep one name, remove the file

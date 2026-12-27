@@ -13,7 +13,8 @@ import pytest
 from hard_kill import KILLED, kill_self
 from test_cell_store import CELL_RELEASED, FIRST, SECOND, cell, step  # noqa: F401
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_migration import BETA, vault  # noqa: F401
+from test_vault_store_rollback_stops import SENTENCE, in_the_store_files, without_overwriting
 
 from evermatter import cell_backup_store, cell_lease, cell_store, state_migration
 from evermatter.collection_store import authority, capability, connection, replica
@@ -209,6 +210,99 @@ def test_a_cell_whose_rollback_died_inside_the_replica_swap_finishes_at_its_next
     _keeps_collections(root)
     retried = step(root, host, f"migrate:{report['retry_after']}:89ab2345", monkeypatch)
     assert retried["mode"] == mode.STORE_MODE
+
+
+def _is_clean(root):
+    """The dropped pages' text and room are out of the store file and out of its log."""
+    assert not in_the_store_files(root), "the text of a dropped page is still in the store's files"
+    with closing(sqlite3.connect(f"{_store(root).as_uri()}?mode=ro", uri=True)) as reader:
+        return reader.execute("PRAGMA freelist_count").fetchone() == (0,)
+
+
+def _moved(root, host, monkeypatch):
+    monkeypatch.setattr(connection, "_apply_writer_pragmas", without_overwriting())
+    assert step(root, host, f"migrate:{FIRST}", monkeypatch)["mode"] == mode.STORE_MODE
+    assert in_the_store_files(root)
+
+
+def _serves_its_files(root):
+    assert mode.state(root) in (mode.FILE_MODE, mode.INTERRUPTED_ROLLBACK)
+    availability.require_servable(root)
+    assert SENTENCE in (root / BETA).read_bytes()
+    _keeps_collections(root)
+    cell_backup_store.check_restore(root.parent, root)
+
+
+def _die_in_the_clean_up(environment, last, root, host, key):
+    """A cell-init whose rollback the system kills right after it dropped the id, or while SQLite compacts the store."""
+    _as_cell_init(environment)
+    connection._apply_writer_pragmas = without_overwriting()
+    if last == "dropped the id":
+        return _die_in(environment, (rollback.__name__, "_drop_id"), root, host, key)
+
+    class Dying(connection._CONNECTION_FACTORY):
+        def execute(self, statement, *arguments):
+            if statement == "VACUUM":
+                self.set_progress_handler(kill_self, 1000)
+            return super().execute(statement, *arguments)
+
+    connection._CONNECTION_FACTORY = Dying
+    cell_store.run_in_cell(Path(root), host_root=Path(host), key=key)
+
+
+#: The last thing that the killed rollback did, and the mode that the next start then finds.
+CLEAN_UP = {"began to compact the store": mode.INTERRUPTED_ROLLBACK, "dropped the id": mode.FILE_MODE}
+
+
+@pytest.mark.parametrize("last", CLEAN_UP)
+def test_a_cell_whose_rollback_died_in_its_clean_up_finishes_it_at_its_next_start(placed, monkeypatch, last):
+    """A clean-up that no later start of the cell finishes, so the store file keeps the pages that it dropped."""
+    root, host = placed
+    _moved(root, host, monkeypatch)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_die_in_the_clean_up, args=(dict(os.environ), last, str(root), str(host), f"rollback:{SECOND}"))
+    child.start()
+    child.join(90)
+    assert child.exitcode == KILLED
+    found = mode.state(root)
+    _serves_its_files(root)  # between the kill and the next start, the cell backs up and a clone of it restores
+
+    report = step(root, host, f"rollback:{SECOND}", monkeypatch)
+
+    assert (report["mode"], mode.state(root)) == (mode.FILE_MODE, mode.FILE_MODE)
+    assert marker.read_replica(root).state == marker.CLEAR
+    assert _is_clean(root)
+    _serves_its_files(root)
+    assert found == CLEAN_UP[last]
+
+
+def test_a_cell_whose_store_cannot_be_compacted_serves_and_compacts_it_at_a_later_start(placed, monkeypatch, caplog):
+    """A full disk that keeps a cell from its files, or a clean-up that nothing remembers once there is room."""
+    root, host = placed
+    _moved(root, host, monkeypatch)
+
+    class Full(connection._CONNECTION_FACTORY):
+        def execute(self, statement, *arguments):
+            if statement == "VACUUM":
+                raise sqlite3.OperationalError("database or disk is full")
+            return super().execute(statement, *arguments)
+
+    with monkeypatch.context() as full:
+        full.setattr(connection, "_CONNECTION_FACTORY", Full)
+        for key in (f"rollback:{SECOND}", None):  # the rollback itself, and a later start while the disk is still full
+            assert step(root, host, key, monkeypatch) == {
+                "mode": mode.FILE_MODE, "last_outcome": cell_store.ROLLED_BACK}
+            assert mode.state(root) == mode.FILE_MODE, "an earlier release refuses the vault"
+            assert marker.read_replica(root).state == marker.CLEAR
+            _serves_its_files(root)
+            assert in_the_store_files(root)
+
+    assert step(root, host, None, monkeypatch)["mode"] == mode.FILE_MODE
+    assert _is_clean(root)
+    _serves_its_files(root)
+    failed = [record.fields for record in caplog.records
+              if getattr(record, "event", None) == "vault_store_compaction_failed"]
+    assert failed == [{"code": "OperationalError"}] * 2
 
 
 def test_a_rolled_back_cell_still_backs_up(placed, monkeypatch):
