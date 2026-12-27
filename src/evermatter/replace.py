@@ -60,6 +60,7 @@ from .kbdir import (
 )
 from .vault import _FM_PATTERN as _VAULT_FM_PATTERN
 from .vault import (
+    FrontmatterError,
     PATH_GUARD_CHANGED,
     PATH_GUARD_CONTENT,
     ContentHashMismatchError,
@@ -439,6 +440,14 @@ def _set_line(fm_text: str, key: str, value: str, page: str) -> str:
         return changed
     cleared = _FM_PATTERN.match(set_frontmatter_entries(f"---\n{fm_text}\n---\n", (key,), {}) or "")
     if cleared is None and before:
+        try:
+            parse_frontmatter(f"---\n{fm_text}\n---\n", strict=True)
+        except FrontmatterError as error:  # such as a field that the page holds twice
+            raise ReplaceError(
+                "INVALID_FRONTMATTER", [],
+                f"the `{key}` field of {page} cannot change: {error.reason}. Correct that line, then repeat the call; "
+                "nothing was written",
+            ) from None
         raise ReplaceError(
             "INVALID_FRONTMATTER", [],
             f"the `{key}` field of {page} cannot change without another field: its frontmatter shares a value between "
