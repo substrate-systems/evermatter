@@ -1395,6 +1395,10 @@ def _failed_lookup() -> SSRFError:
     return error
 
 
+def _private_address() -> SSRFError:
+    return SSRFError("URL resolves to blocked IP address(es): ['192.168.1.1'].")
+
+
 def _shift_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
     real = time.time
     monkeypatch.setattr("time.time", lambda: real() + seconds)
@@ -1477,6 +1481,7 @@ _OUT_OF_REACH = [
     pytest.param(lambda: SSRFFetchError(f"HTTP 429 fetching {_APP}"), id="host-busy"),
     pytest.param(lambda: SSRFFetchError(f"HTTP 403 fetching {_APP}"), id="turned-away"),
     pytest.param(_failed_lookup, id="name-lookup"),
+    pytest.param(_private_address, id="private-address"),
 ]
 
 
@@ -1684,6 +1689,34 @@ async def test_a_kept_document_never_overrules_a_newer_one_that_was_read(
     assert (await _renew(proxy, authority)).status_code == 503
     host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
     assert (await _renew(proxy, authority)).status_code == 503
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("named_by", ["document-address", "document-keys"])
+async def test_an_answer_never_tells_whether_an_internal_name_exists(
+    monkeypatch: pytest.MonkeyPatch, named_by: str
+) -> None:
+    async def answers(failure: SSRFError) -> list[tuple[int, str]]:
+        host = _DocumentHost(monkeypatch)
+        if named_by == "document-address":
+            host.failure = failure
+        else:
+            host.fields = _SIGNED
+            host.key_host_failure = failure
+        authority = FakeAuthority()
+        proxy = _proxy(authority=authority)
+        app = Starlette(routes=proxy.get_routes("/mcp"), middleware=proxy.get_middleware())
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://memory.example"
+        ) as client:
+            start = await client.get("/authorize", params={"client_id": _APP, "response_type": "code"})
+        renewal = await _renew(proxy, authority)
+        return [(answer.status_code, answer.text) for answer in (start, renewal)]
+
+    unknown = await answers(_failed_lookup())
+
+    assert [status for status, _ in unknown] == [503, 503]
+    assert await answers(_private_address()) == unknown
 
 
 @pytest.mark.anyio

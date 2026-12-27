@@ -56,7 +56,7 @@ A consumed refresh token presented more than 300 seconds after its first redempt
 - **AND** no access token remains usable after revocation is authoritative
 
 ### Requirement: An app document that cannot be read never makes the app unknown
-When an app's public metadata document or its signing keys cannot be read because of a timeout, a lost connection, a failed name lookup, or a host that is busy or turns the service away, Evermatter SHALL NOT answer `invalid_client`, because clients then delete their tokens and registration. It SHALL use the last valid copy, and without one it SHALL answer HTTP 503 `temporarily_unavailable` with `Retry-After`.
+When an app's public metadata document or its signing keys cannot be read because of a timeout, a lost connection, a name that leads to no public address, or a host that is busy or turns the service away, Evermatter SHALL NOT answer `invalid_client`, because clients then delete their tokens and registration. It SHALL use the last valid copy, and without one it SHALL answer HTTP 503 `temporarily_unavailable` with `Retry-After`.
 
 #### Scenario: The document's host is out of reach during a renewal
 - **WHEN** a client renews its sign-in, the document's cache period is over, and the host does not answer
@@ -76,6 +76,11 @@ When an app's public metadata document or its signing keys cannot be read becaus
 #### Scenario: An earlier release stored the app
 - **WHEN** the document cannot be read, no copy is kept, and an earlier release stored the app with its document
 - **THEN** Evermatter uses the stored record, as it does until the first successful read
+
+#### Scenario: A stranger names an internal host
+- **WHEN** a request names an app address, or an app document names a key address, whose host has only a private address
+- **THEN** the answer is the same as for a host name that does not exist
+- **AND** Evermatter sends nothing to that host
 
 ### Requirement: A kept app document is bounded
 Evermatter SHALL use a kept document or key for at most 24 hours after its cache period, and each read SHALL wait at most 3 seconds while a copy can stand in. After a failed read the copy answers at once for 30 seconds. It MUST NOT use a document or key this way whose host sent `no-store`, `no-cache`, `must-revalidate` or `proxy-revalidate`. A document that is gone, moved, too large or invalid SHALL end the app's access as before, and SHALL remove the kept copy.

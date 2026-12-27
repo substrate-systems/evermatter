@@ -64,8 +64,9 @@ def _out_of_reach(error: Exception) -> bool:
     if isinstance(cause, SSRFFetchError):
         message = str(cause)
         return _LASTING_FAILURE.match(message) is None or _PASSING_STATUS.match(message) is not None
-    # A failed name lookup arrives as a refused address whose own cause is the socket error.
-    return isinstance(cause, SSRFError) and isinstance(cause.__cause__, OSError)
+    # A name that does not resolve and a name that leads to a private address must answer alike, or a
+    # stranger could learn which internal names exist. Neither address is read.
+    return isinstance(cause, SSRFError)
 
 
 def _cache_directives(headers: Mapping[str, str]) -> frozenset[str]:
@@ -207,7 +208,7 @@ class LastKnownKeysVerifier(JWTVerifier):
             failure: Exception = error
         except ValueError as error:
             if not _out_of_reach(error):
-                if isinstance(error.__cause__, (SSRFError, SSRFFetchError)):
+                if isinstance(error.__cause__, SSRFFetchError):
                     self._jwks_cache = {}
                 raise
             failure = error
