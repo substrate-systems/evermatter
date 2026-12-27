@@ -2549,16 +2549,6 @@ def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal
     return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
 
 
-def _pack_state_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
-    """Whether `who` may read the files a domain pack operation keeps; only whole-corpus access may (design D11)."""
-    from ..domain_packs import record as pack_record
-
-    if not pack_record.is_pack_state_path(path):
-        return True
-    state_paths.note_live_read()  # the whole-corpus check reads the live authorization session, which expires and is revoked
-    return unrestricted_content_access(vault_root, who)
-
-
 @dataclass(slots=True)
 class _GuardPass:
     """The pages whose content floors one terminal guard call has passed, for the callers it passed them for."""
@@ -2708,8 +2698,6 @@ def _content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
     if _access_withholds(vault_root, path, who):
         return False
     if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
-        return False
-    if not _pack_state_permitted(vault_root, path, who):
         return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
         if snapshot is None and artifact_copy is None and not derived:
@@ -3604,7 +3592,7 @@ def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> me
                 vault_root, basis, paths=wanted,
             )
             assert batch_index is not None
-            ordinary = [path for path in wanted if path not in batch_index.by_path]
+            ordinary = [path for path in wanted if path not in batch_index.by_path and not raw_protection.floored(path)]
             scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
             visible = []
             exceptional = []
