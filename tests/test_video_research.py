@@ -1090,9 +1090,10 @@ def test_a_returned_video_names_the_source_that_holds_it_and_claims_nothing_abou
     # One lookup answers for every video of a reply.
     lookups, paths_where = [], lexstore.LexicalStore.paths_where
     monkeypatch.setattr(lexstore.LexicalStore, "paths_where", lambda *asked: lookups.append(asked) or paths_where(*asked))
-    for reply in (video_research.find(vault, topic="pegs")["passages"], _find(vault, topic="pegs")["videos"]):
-        assert len(reply) == 2 and len(lookups) == 1 and [row.get("saved") for row in reply].count(kept) == 1
+    for ask, rows in ((video_research.find, "passages"), (_find, "videos")):
         lookups.clear()
+        reply = ask(vault, topic="pegs")[rows]
+        assert len(reply) == 2 and len(lookups) == 1 and [row.get("saved") for row in reply].count(kept) == 1
 
     # An index that cannot answer, and a Source that the caller may not read, both name nothing.
     with monkeypatch.context() as unread:
