@@ -65,7 +65,7 @@ _ACQUIRE_CLAIMS = {"v", "aud", "jti", "op", "sub", "url_sha256", "max_bytes", "i
 _SEND_SECONDS = 60.0
 _POOLS = ("small", "large")
 #: The HTTP status of each closed cause the broker names; a fetch failure that names none is a bad gateway.
-_STATUS_OF_CAUSE = {"busy": 503, "restarted": 409}
+STATUS_OF_CAUSE = {"busy": 503, "restarted": 409}
 
 
 def refusal() -> artifacts.SafeFetchError:
@@ -263,10 +263,7 @@ class AcquisitionBroker:
         fetch: _Fetch | None = None
         try:
             body = await self.broker._body(scope, receive)
-            authorization = [value for key, value in scope.get("headers", []) if key.lower() == b"authorization"]
-            if len(authorization) != 1 or not authorization[0].startswith(b"Bearer "):
-                raise refusal()
-            admission = self.admit(authorization[0][7:].decode("ascii"), body)
+            admission = self.admit(self.broker._bearer(scope), body)
             admitted = True
             disconnected = asyncio.create_task(self.broker._disconnected(receive))
             taking = asyncio.create_task(self.pools.take(
@@ -377,7 +374,7 @@ class AcquisitionBroker:
             *_origin_headers(status, signals),
         ]
         async with asyncio.timeout(_SEND_SECONDS):
-            await send({"type": "http.response.start", "status": _STATUS_OF_CAUSE.get(error.cause, 502), "headers": headers})
+            await send({"type": "http.response.start", "status": STATUS_OF_CAUSE.get(error.cause, 502), "headers": headers})
             await send({"type": "http.response.body", "body": payload})
 
     # ----- metrics

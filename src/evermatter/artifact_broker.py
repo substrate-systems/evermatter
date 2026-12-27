@@ -26,10 +26,12 @@ from .cloud_artifact_transport import (
     GRANT_AUDIENCE,
     GRANT_OPERATIONS,
     MAX_GRANT_CHARS,
+    READ_PAGE_PATH,
     artifact_head_headers,
     descriptor_digest,
 )
 from .cloud_origin import load_public_key
+from .page_read_broker import READS_AT_ONCE, PageReadBroker
 
 PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_PUBLIC_KEY"
 NEXT_PUBLIC_KEY_ENV = "EVERMATTER_ARTIFACT_BROKER_NEXT_PUBLIC_KEY"
@@ -66,6 +68,7 @@ class ArtifactBroker:
         self.active_cells: set[str] = set()
         self.max_records = _MAX_RECORDS
         self.acquisition = AcquisitionBroker(self)
+        self.page_reads = PageReadBroker(self)
 
     def _verify_grant(self, grant: str, required: set[str] = _CLAIMS) -> dict:
         for key in self.public_keys:
@@ -194,6 +197,13 @@ class ArtifactBroker:
             raise _refusal()
         return parsed
 
+    def _bearer(self, scope) -> str:
+        """The one grant that the request carries."""
+        authorization = [value for key, value in scope.get("headers", []) if key.lower() == b"authorization"]
+        if len(authorization) != 1 or not authorization[0].startswith(b"Bearer "):
+            raise _refusal()
+        return authorization[0][7:].decode("ascii")
+
     async def _disconnected(self, receive) -> None:
         while True:
             if (await receive())["type"] == "http.disconnect":
@@ -254,13 +264,7 @@ class ArtifactBroker:
 
         try:
             body = await self._body(scope, receive)
-            authorization = [
-                value for key, value in scope.get("headers", []) if key.lower() == b"authorization"
-            ]
-            if len(authorization) != 1 or not authorization[0].startswith(b"Bearer "):
-                raise _refusal()
-            grant = authorization[0][7:].decode("ascii")
-            record = self.claim(grant, body)
+            record = self.claim(self._bearer(scope), body)
             cell = body["cell"]
             worker = asyncio.create_task(asyncio.to_thread(retrieve, body["file"], record.budget))
             disconnected = asyncio.create_task(self._disconnected(receive))
@@ -315,11 +319,16 @@ class ArtifactBroker:
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
+            fresh = None
             while True:
                 event = await receive()
                 if event["type"] == "lifespan.startup":
+                    if self.page_reads.offered:
+                        fresh = asyncio.create_task(self.page_reads.keep_fresh())
                     await send({"type": "lifespan.startup.complete"})
                 elif event["type"] == "lifespan.shutdown":
+                    if fresh is not None:
+                        fresh.cancel()
                     await send({"type": "lifespan.shutdown.complete"})
                     return
         if scope["type"] != "http":
@@ -331,6 +340,8 @@ class ArtifactBroker:
             await self._fetch(scope, receive, send)
         elif scope["path"] == ACQUIRE_PATH and scope["method"] == "POST":
             await self.acquisition.serve(scope, receive, send)
+        elif scope["path"] == READ_PAGE_PATH and scope["method"] == "POST" and self.page_reads.offered:
+            await self.page_reads.serve(scope, receive, send)
         else:
             await self._error(send, status=404)
 
@@ -345,7 +356,7 @@ class MetricsApp:
         if scope["type"] != "http":
             return
         if scope["path"] == "/metrics" and scope["method"] == "GET":
-            payload = self.broker.acquisition.metrics()
+            payload = self.broker.acquisition.metrics() + self.broker.page_reads.metrics()
             status, body = 200, payload
             headers = [(b"content-type", b"text/plain; version=0.0.4"), (b"content-length", str(len(payload)).encode())]
         else:
@@ -363,8 +374,9 @@ def main() -> None:
         host="0.0.0.0",
         port=BROKER_PORT,
         workers=1,
-        # Room for the file fetches and for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool).
-        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12,
+        # Room for the file fetches, for every acquisition that may wait for a slot (`DEFAULT_BACKLOG` for each pool) and
+        # for the reads of public pages.
+        limit_concurrency=16 + 2 * DEFAULT_BACKLOG + 12 + READS_AT_ONCE,
         timeout_keep_alive=5,
         access_log=False,
     )
