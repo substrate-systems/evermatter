@@ -242,6 +242,9 @@ class Attempt:
     #: How to give back what this reply claimed, when it does not leave after all (``read_door_recall.told_once``).
     taken: list[Callable[[], Any]] = field(default_factory=list)
     timings: dict[str, float] = field(default_factory=dict)
+    #: The owner's fixed credential that came through the tunnel with this request, for the worker to log once the reply
+    #: left. No part of what a comparison reads.
+    transit: str | None = None
 
     def elapsed_ms(self) -> float:
         return (time.monotonic() - self.started) * 1000
