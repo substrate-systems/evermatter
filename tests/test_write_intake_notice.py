@@ -1192,6 +1192,18 @@ def test_a_long_remediation_is_named_whole() -> None:
     assert remediation in said[1]
 
 
+def test_the_notice_of_a_partial_batch_only_asks_for_missing_rows() -> None:
+    missing = "Send only the missing rows."
+    refused = write_intake_notice.Named(
+        ref="evermatter://queued-write/example", seq=1, outcome=write_intake_notice.NOT_SAVED,
+        command="record_memory", label="Workshop stock", code=write_intake.INCOMPLETE_SAVE,
+        message="One row was not saved.", remediation=missing, held=None, told_at=None, queued=True,
+    )
+    line = write_intake_notice._named_line(refused, offer=False)
+    assert missing in line
+    assert "Correct it and send it again" not in line
+
+
 def test_a_remediation_past_the_notice_bound_is_not_quoted_at_all() -> None:
     """Defect: a remediation that embeds registry values grows with the vault, and the notice that rides on every
     reply quoted it whole; cutting it instead would hand the agent half an instruction."""

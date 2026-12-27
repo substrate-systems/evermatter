@@ -1213,8 +1213,11 @@ def observe_memory(
             relationship_plan is None
             or (relationship_plan.change is None and not relationship_plan.writes)
         )
+        omitted = list(preflight.ignored_review_fields)
         if nothing_changed and not previewing:
             link_warnings.extend(_unrecorded_review_warnings(preflight))
+            if preflight.requested_decision is not None and preflight.after_review != preflight.before_review:
+                omitted.append("relation_review_reason")
         if previewing or nothing_changed:
             unchanged = _result(
                 operation=op,
@@ -1240,7 +1243,7 @@ def observe_memory(
                 return {**unchanged, "nothing_to_change": True} if nothing_changed else unchanged
             # No commit wraps a write that changed nothing, so the reply states that itself and
             # keeps the write's own record apart.
-            return _nothing_changed_reply(unchanged, links=requested_links, kept=bool(kept_links))
+            return _nothing_changed_reply(unchanged, links=requested_links, kept=bool(kept_links), omitted=omitted)
 
         if stored_page is not None:
             from .vault_store.write import Expect
@@ -3717,7 +3720,8 @@ def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) ->
     return warnings
 
 
-def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) -> dict[str, Any]:
+def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool,
+                           omitted: list[str] | None = None) -> dict[str, Any]:
     """The reply to a call that changed nothing, naming the `links` it asked for: outcome first.
 
     With `kept`, a stored link is no part of what the call asked for; the reply's warnings name it.
@@ -3730,6 +3734,7 @@ def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) ->
         summary = "The observation already says this"
     return {
         "user_summary": f"{summary}; nothing changed.",
+        **({"input_omitted": omitted} if omitted else {"input_already_present": True}),
         **{key: result[key] for key in _NOTHING_CHANGED_FIELDS if key in result},
         "diagnostics": {
             key: value for key, value in result.items() if key not in _NOTHING_CHANGED_FIELDS

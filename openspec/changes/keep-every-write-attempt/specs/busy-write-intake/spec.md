@@ -1221,13 +1221,18 @@ A later save SHALL count as holding a kept file only by its bytes, never by its 
 
 ### Requirement: A kept save closes only with its whole input
 
-A kept row SHALL close automatically only after a proven landing with a full answer that names no omitted input, or a landing of an operation that cannot omit any. A commit, claim or shortened receipt alone SHALL NOT prove a save whole when the operation can omit input. The reply SHALL name known omissions and how to keep them. A redeem MAY replace or remove the values its caller names in overrides. It SHALL still account for every other value and send every kept file.
+Every automatic closure SHALL use one check of the answer's omission marker and the operation's declaration. A full answer can prove the whole input, including input already present. A commit with no full answer can prove it only when the operation cannot omit input. Known omissions SHALL keep the row open. A redeem MAY replace caller-named values and unfetched attachments. It SHALL account for the rest and send every file whose bytes the row holds.
 
 #### Scenario: A lost or shortened answer cannot prove that a save landed whole
 
 - **WHEN** a kept save's operation can omit part of its input
 - **AND** a later commit is known but its full reply is unavailable
-- **THEN** a resend, a sweep or a redeem keeps the row and its input
+- **THEN** a resend, a queued settlement, a sweep or a redeem keeps the row and its input
+
+#### Scenario: An observation edit is already satisfied
+
+- **WHEN** an identical resend of a kept edit confirms that all its input is already present
+- **THEN** the row closes without a second write
 
 #### Scenario: A redeem names a replacement for a kept value
 
