@@ -49,6 +49,7 @@ from evermatter import (
 from evermatter.collection_store import capability, connection, custody
 from evermatter.governance.principal import library_scope
 from evermatter.init import init_vault
+from evermatter.query_engine import sql_policy
 from evermatter.read_door import BODY_BYTES, SOCKET_NAME, STATUS_PATH
 from evermatter.recall_canary import CANARY_CLIENT_NAME
 from evermatter.vault_store import mode, rederive
@@ -439,6 +440,12 @@ def query(service):
     return query
 
 
+def stated(service: Service) -> httpx.Response:
+    """A query that brings its own SELECT."""
+    return service.post_mcp("query_records", {"options": {"query": {"version": 1, "sql": (
+        "SELECT slug, word_count FROM \"Publications ledger\" WHERE slug LIKE 'note-%' ORDER BY slug")}}}, service.owner)
+
+
 def test_a_records_query_gets_the_workers_reply(service, query):
     """Catches a records query that the door answers wrongly or loses."""
     service.running(**ON)
@@ -464,6 +471,15 @@ def test_a_records_query_gets_the_workers_reply(service, query):
     })
     assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
     assert "Publications ledger" in replies["list"][2]
+    service.running(**ON)
+    way = lambda: in_time(service, lambda: stated(service))[1]  # noqa: E731
+    if sql_policy.STRICT_NAMES:
+        # The worker keeps a copy of the rows with its first answer. From then on the door's answer is the worker's.
+        service.until(lambda: way() == "served", 60)
+        _, _, told = same_from_both(service, {"statement": ("served", lambda: stated(service))})["statement"]
+        assert '"note-5"' in told and '"cached":true' in told.replace(" ", "")
+    else:
+        assert way() == "args_unported_query", "Python answers no statement before 3.12"
     assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
 
 
@@ -581,6 +597,10 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
     # A worker that has just started may still show the stored text of a link.
     linked = lambda: service.post_mcp("read_page", {"page": linking}, service.owner)  # noqa: E731
     pages = compared(service, "read_memory", linked, "same", "python_cold_titles")
+    if sql_policy.STRICT_NAMES:
+        # The worker keeps the copy of the rows that it made for the first of these, and its second reply says so.
+        for _ in range(2):
+            compared(service, "record_memory", lambda: stated(service), "same")
     records = compared(service, "record_memory", calls["records"], "same")
     # Both processes take the credential out of their replies, so nothing differs and nobody kept more back.
     assert "Deploy token" in str(page_of(service, masked)) and SECRET not in str(page_of(service, masked))
@@ -746,10 +766,12 @@ def test_a_page_of_a_collection_gets_the_workers_reply(service, beside_a_collect
     assert len(said) == 1 and '"ref"' in str(said), f"the receipts of the two processes differ: {said}"
 
 
-def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection):
+@pytest.mark.parametrize("option", ["frontmatter_only", "links"])
+def test_an_option_of_a_collections_page_leaves_the_workers_receipt(service, beside_a_collection, option):
     """Catches a door that serves the header alone of a page of the record store and leaves no receipt, for the header names
-    its page by title and id only: the read of the whole page left one, and the worker leaves one for both."""
-    ask = {"page": beside_a_collection["asked for"], "options": {"frontmatter_only": True}}
+    its page by title and id only: the read of the whole page left one, and the worker leaves one for both. And a door that
+    leaves one more for each page that links the page."""
+    ask = {"page": beside_a_collection["asked for"], "options": {option: True}}
     header = lambda: service.post_mcp("read_page", ask, service.owner)  # noqa: E731
 
     service.running(**ON)
@@ -761,6 +783,7 @@ def test_the_header_of_a_collections_page_leaves_the_workers_receipt(service, be
     alone = answered(header)
     by_the_worker = released(service)[receipts:]
     assert way == "served" and through_the_door == alone
+    assert (beside_a_collection["linked"] in alone[2]) == (option == "links"), "control"
     assert by_the_door and by_the_door[-1] == by_the_worker[-1] and '"ref"' in json.dumps(by_the_door)
     service.running(**SHADOW)
     # The counts hold the reads of earlier tests too.
@@ -839,6 +862,14 @@ def test_a_page_of_a_collection_that_is_withheld_does_not_leave(service, beside_
         assert meanwhile(call, others)[1] == "governance_moved", f"control, {read}: a rule for others withholds nothing"
         reply, way = in_time(service, call)
         assert (way, LEDGER in str(reply)) == ("served", True), read
+
+    # The engine names the pages that link the page. The door decides each of them too.
+    ask, linking = {"page": beside_a_collection["asked for"], "options": {"links": True}}, beside_a_collection["linked"]
+    links = lambda: service.mcp("read_page", ask, service.owner)["links"]["inbound"]  # noqa: E731
+    found, way = in_time(service, links)
+    assert way == "served" and linking in [link["path"] for link in found], (way, found)
+    compared(service, "read_memory", links, "same", "python_cold_titles")
+    assert meanwhile(links, rule("linking", linking.removeprefix("Knowledge Base/"), "owner"))[1] == "withheld"
 
 
 #: When the plays of the next test were played, and how the source of a connected collection can stand: what its last
