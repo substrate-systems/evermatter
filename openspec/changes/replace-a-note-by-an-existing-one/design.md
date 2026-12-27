@@ -80,6 +80,8 @@ The lookup uses the caller's own access. A name that is missing, ambiguous or wi
 
 When the lookup gives no certain answer on arrival, no later one may take its place. If the name means a note when the call runs, the call is refused, and the refusal gives the reference to send. For the same reason such a call does not wait in the queue: its replay could only fail. This also meets a note whose own save still waits in the queue. The caller sends the replacement again after that save.
 
+A name can also mean one note now and a second one soon, when a save that still waits writes a note with the same title. The caller has no reference of that second note yet, so it can mean either. While the queue may hold such a save, a call that names the note by its title or file name is refused. The refusal gives the reference of the note that is there now. A path or a reference is exact, so it is not refused.
+
 Before a call is queued, `by` gets the checks that `note` gets: the reserved-path role, the check of the name, and the check for a missing or append-only page. The checks of a new note's fields do not run. At the replay both notes are judged again, as they then stand. A newer note that was replaced or archived while the call waited refuses it.
 
 An override at a redeem names its note at that moment, so it is looked up then.

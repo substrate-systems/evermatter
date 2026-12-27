@@ -19,6 +19,7 @@ Read the affected claims and their evidence before you choose the writer.
 
 Of two notes that say the same, keep one and replace the other by it. First add to the kept note what
 only the other holds: `supersede_note` moves no text, so that would drop out of the current answer.
+If the other has `sensitivity` classes that the kept note lacks, add them to the kept note before its text moves.
 When the call says that this pair cannot replace one another, as for two entity pages or a kept note
 that is a draft, point the links at the kept page, link the other to it, and
 [archive the other](#archive-a-page). After any other refusal, do what it says and repeat the call.

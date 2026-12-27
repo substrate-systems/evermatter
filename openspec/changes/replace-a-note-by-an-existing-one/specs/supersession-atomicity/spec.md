@@ -2,7 +2,7 @@
 
 ### Requirement: Single-Winner Concurrent Supersession
 
-Concurrent supersessions of the same active page SHALL NOT both succeed. The system MUST detect that the old page changed between the eligibility read and the write (a compare-and-swap on its content version) and refuse the losing call with nothing written, so exactly one successor chain results. A repeat of a landed `supersede_note` call with the same `by` SHALL succeed and write nothing; every other replacement of a superseded page SHALL be refused.
+Concurrent supersessions of the same active page SHALL NOT both succeed. The system MUST detect that the old page changed between the eligibility read and the write (a compare-and-swap on its content version) and refuse the losing call with nothing written, so exactly one successor chain results. A repeat of a landed `supersede_note` call with a `by` that still names the same note SHALL succeed and write nothing; every other replacement of a superseded page SHALL be refused.
 
 #### Scenario: Two concurrent replaces produce exactly one successor
 

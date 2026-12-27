@@ -5612,7 +5612,7 @@ def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool 
 
 
 def page_created_since(
-    vault_root: Path, marker: int, *, seconds: float, name: str | None = None,
+    vault_root: Path, marker: int, *, seconds: float, name: str | None = None, by_its_title: bool = False,
 ) -> bool | None:
     """Whether a save at or after `marker`, in whatever state it is now, may have made a page appear; None where unknown.
 
@@ -5624,7 +5624,9 @@ def page_created_since(
     A caller that looks for one page by a bare `name`, a title or a file name with no folder, passes it. A save
     whose command titles its page by its own argument (`operation_entries.titles_the_page_it_creates`) no longer
     counts when neither that title nor the file name it gives the page can be `name` (`page_names.may_answer_to`).
-    A save that has ended keeps no arguments, so it counts.
+    A save that has ended keeps no arguments, so it counts. `by_its_title` is for a caller that already has a page
+    of that name and asks only for a second one: a save that sends no title, such as an edit, then counts only
+    where its command titles the page it adds.
     """
     from . import operation_entries, page_names
 
@@ -5649,9 +5651,11 @@ def page_created_since(
             return True
         if command.creates_no_page:
             return False
-        if name is None or not operation_entries.titles_the_page_it_creates(saved_by):
+        titles, given = operation_entries.titles_the_page_it_creates(saved_by), page_names.given_names(title, slug)
+        if by_its_title and not titles and given is None:
+            return False
+        if name is None or not (titles or by_its_title):
             return True
-        given = page_names.given_names(title, slug)
         return given is None or page_names.may_answer_to(given, name)
 
     return any(may_create(*save) for _seq, *save in saves)

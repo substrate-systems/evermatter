@@ -148,13 +148,13 @@ def _command(name: str):
     return next(c for c in commands.product_commands_for("mcp") if c.name == name)
 
 
-def _remember_kwargs(vault: Path, number: int) -> dict:
+def _remember_kwargs(vault: Path, number: int, title: str | None = None) -> dict:
     kwargs = {
         "content": (
             f"# Queued save {number}\n\n## Observations\n\n"
             "- [operating constraint] A busy vault must not lose a save #reliability\n"
         ),
-        "title": f"Queued save {number}",
+        "title": title or f"Queued save {number}",
         "slug": f"queued-save-{number}",
         "suggestions": False,
     }

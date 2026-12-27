@@ -10,7 +10,7 @@ When a page names several pages under `supersedes`, its timeline SHALL hold each
 - **AND** A and B each show their own reason, and each names C as the note that replaced it
 
 #### Scenario: A replacement that was undone lends no reason
-- **WHEN** note C replaced note A, then note B by mistake, and the replacement of B was undone
+- **WHEN** note C replaced note A for a recorded reason, then note B by mistake, and the replacement of B was undone
 - **THEN** A shows its own reason, and never the reason recorded for B, also after B was moved or deleted
 
 #### Scenario: The only replaced note was moved by hand

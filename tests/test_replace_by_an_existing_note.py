@@ -740,6 +740,23 @@ def test_a_note_whose_own_save_still_waits_is_refused_before_the_call_is_queued(
     assert "queued-save-7" in _front(notes, OLD)["superseded_by"][0]
 
 
+def test_a_name_that_a_waiting_save_may_give_another_note_is_refused_before_the_call_is_queued(
+    notes: Path, managers, drainer,  # noqa: F811
+) -> None:
+    """Defect: the older note of that title was linked, while the caller meant the one it had just saved."""
+    _writer, holder = managers
+    note = _remember_kwargs(notes, 7, title="Retry budget")
+    with _Hold(holder, notes):
+        first = _send(_command("remember"), notes, note)["queued_write"]["ref"]
+        refusal = _refused_before_queueing(notes, "replace_memory", BY_NAME, first=first)
+        reference = re.search(r"evermatter://memory/[0-9a-f-]+", refusal.remediation).group()
+        again = _send(_command("replace_memory"), notes, {**BY_NAME, "by": reference})["queued_write"]["ref"]
+
+    assert "may write another note with that name" in str(refusal)
+    _wait_for_state(notes, again, "applied")
+    _linked(notes, NEW)
+
+
 def test_a_newer_note_that_is_gone_after_the_wait_is_named_as_the_caller_named_it(
     notes: Path, managers, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
 ) -> None:

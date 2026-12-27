@@ -19915,7 +19915,9 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
     """The commit's refusal of a missing or append-only page, the older or the existing newer one, when its lookup is certain.
 
     A `by` that meant no page for certain on arrival is refused here too, because no replay links it (`_newer_page`).
+    So is a bare name that a page of a save still waiting may get: the caller can mean either page.
     """
+    from . import save_answer, write_intake
     from .cli_ops import OpError
 
     by, arguments = arguments.get("by"), _with_by_as_sent(arguments)
@@ -19932,10 +19934,26 @@ def _unknown_predecessor_refusal(vault_root: Path, arguments: Mapping[str, Any],
         refusal_of("old_path", replace_module.require_predecessor_page)
         or refusal_of("by", replace_module.require_successor_page)
     )
-    if refusal is not None or not public_tools_module.sent(by) or (
-        memory_refs_module.names_reference(by) or page_names_module.names_file(vault_root, by)
-    ):
+    if refusal is not None or not public_tools_module.sent(by):
         return refusal
+    named = str(arguments["by"]).strip()
+    if memory_refs_module.names_reference(named) or page_names_module.names_file(vault_root, named):
+        return None
+    if by != arguments["by"]:
+        marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+        if marker is not None and write_intake.page_created_since(
+            vault_root, marker, seconds=budget.remaining(), name=_bare_name(named), by_its_title=True,
+        ) is False and not any(
+            entry.named is not None and page_names_module.may_answer_to(entry.named, named)
+            for entry in save_answer.others_in_flight()
+        ):
+            return None
+        return OpError(
+            "AMBIGUOUS_REFERENCE", f"\u201c{named}\u201d names a note, and a save that still waits may write another note "
+            "with that name. Nothing was written.",
+            remediation=f"For the note that is there now, send this call again with `by` set to {by}. "
+            "For the one that still waits, send it after that save, with that note's reference.",
+        )
     return OpError(
         "NOT_FOUND", f"\u201c{by}\u201d names no note for certain now, and a save that waits does not look a name up later.",
         remediation="If the save that writes that note still waits, send this call again after it. "
