@@ -35,6 +35,7 @@ from . import (
     lifecycle_statuses,
     memory_refs,
     page_ids,
+    read_door,
     request_budget,
     reserved_paths,
     semantic_contract,
@@ -762,6 +763,8 @@ def resolve_hints(root: Path, values: Iterable[str]) -> tuple[str, ...]:
         try:
             resolved.append(resolve_page(root, raw, resolver_for=resolver_for))
         except (PageTitlesWarming, PageLookupDeadline, request_budget.ReadBudgetExhausted):
+            # The read door's engine finds the page in its rows, and then ranks by it.
+            read_door.left_to_record(read_door.COLD_LEADS)
             resolver_for = borrow_resolver
             resolved.append(value)
         except (AmbiguousTitle, ValueError):

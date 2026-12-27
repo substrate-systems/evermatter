@@ -10856,7 +10856,8 @@ def await_query_resolver_build(vault_root: Path, seconds: float):
     return None
 
 
-#: How long a page read that only compares the two readers waits for a current table of titles. Nobody waits for its reply.
+#: How long a page read or a recall that only compares the two readers waits for a current table of titles. Nobody waits for its
+#: reply.
 COMPARED_TITLES_SECONDS = 5.0
 
 
@@ -10876,6 +10877,18 @@ def borrow_page_titles(vault_root: Path, visible: Callable[[str], bool] | None =
     if find_corpus.store_serves(root) and semantic_contract.corpus_context_cache_enabled():
         return await_store_title_resolver(root, COMPARED_TITLES_SECONDS)
     return await_query_resolver_build(root, COMPARED_TITLES_SECONDS)
+
+
+def await_compared_titles(vault_root: Path) -> None:
+    """Before a recall that only compares the two readers (`read_door.asked_again`), wait once for the table of titles.
+
+    `COMPARED_TITLES_SECONDS` bounds the wait, which comes before the recall's own time begins, so it cuts nothing. A
+    caller's own recall never waits. Each part of the recall then borrows the table as ever (`borrow_query_resolver`).
+    """
+    from . import read_door
+
+    if read_door.asked_again() and borrow_query_resolver(vault_root, schedule_rebuild=False) is None:
+        await_query_resolver_build(vault_root, COMPARED_TITLES_SECONDS)
 
 
 def await_store_title_resolver(vault_root: Path, seconds: float):

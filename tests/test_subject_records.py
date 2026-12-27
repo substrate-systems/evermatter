@@ -11,6 +11,7 @@ import importlib.util
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_activate_context_maps import _activate
@@ -24,9 +25,11 @@ from test_working_set_index import _seed_structure
 
 from evermatter import (
     commands,
+    find,
     lexstore,
     memory_refs,
     page_citations,
+    read_door,
     read_next_action,
     record_currency,
     record_governance,
@@ -182,6 +185,24 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
     assert lead(packet, MARA_REF)["cited_by_count"] == 4 and "cited_by" not in lead(packet, MARA_REF)
     assert "subject_records" not in packet.get("task_context", {})
     assert packet["budget"]["used_chars"] <= packet["budget"]["limit_chars"]
+
+
+@pytest.mark.parametrize(("reference", "looked_up"), [("Keeping the tab", True), ("Knowledge Base/Notes/Keeping the tab.md", False)])
+def test_a_method_that_only_the_missing_list_of_titles_would_find_leaves_a_mark(vault, monkeypatch, reference, looked_up):
+    """Without the mark the read door's shadow blames the engine for a method that only it could look up."""
+    page = vault / "Knowledge Base/Notes/Keeping the tab.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntitle: Keeping the tab\n---\n# Keeping the tab\n\nOne row per IOU.\n")
+    monkeypatch.setattr(find, "borrow_query_resolver", lambda *_args, **_kwargs: None)
+    ledger = SimpleNamespace(collection_id=LEDGER, manifest=SimpleNamespace(capture_method=reference))
+    marks = []
+    token = read_door._LEFT.set(marks)
+    try:
+        with request_scope(owner_principal()):
+            method = subject_records._Reader._method(SimpleNamespace(root=vault, _methods={}), ledger)
+    finally:
+        read_door._LEFT.reset(token)
+    assert (method is None, marks) == (looked_up, [read_door.mark({"kind": read_door.COLD_LEADS})] if looked_up else [])
 
 
 def newest_of_one_passed_date(store, monkeypatch, who, fields=FIELDS):
