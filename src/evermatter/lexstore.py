@@ -2151,6 +2151,8 @@ class _SelectedUnits:
         self.page_views: dict[str, dict[str, Any]] = {}
         #: Units that a statistics build interpreted and this query reads next, by parent and occurrence.
         self.kept_units: dict[tuple[str, str], Any] = {}
+        # The headings that form a statement, once a count asks for them (`counted_predicate`).
+        self._headings: dict[str, frozenset[tuple[str, str]]] | None = None
         self.interpretations = semantic_index.Interpretations(vault_root)
         self.parents = semantic_index.AdmittedParents(
             self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
@@ -2232,24 +2234,35 @@ class _SelectedUnits:
             return [plan(clause.category_seeds, clause.kind_seeds) for clause in clauses]
         return [plan(categories or None, kinds or None)]
 
-    def predicate(
-        self, plans: list[Any] | None, *, parents_first: bool = False, counted: bool = False,
-    ) -> tuple[str, list[str]]:
-        """Conservative candidate SQL over `semantic_units u` for any of `plans`.
-
-        `counted` leaves out the units whose kind is not their category: only a rich unit with no category
-        written has its heading as both.
-        """
+    def predicate(self, plans: list[Any] | None, *, parents_first: bool = False) -> tuple[str, list[str]]:
+        """Conservative candidate SQL over `semantic_units u` for any of `plans`."""
         if plans is None:
             return "1", []
         extra = _extra_category_arm(self.conn, parents_first=parents_first)
-        when = "u.form = 'rich' AND u.category = u.kind" if counted else None
-        parts = [plan.predicate("u.category", "u.kind", extra, fallback_when=when) for plan in plans]
+        parts = [plan.predicate("u.category", "u.kind", extra) for plan in plans]
         if not parts:
             return "0", []
         return "(" + " OR ".join(sql for sql, _ in parts) + ")", [
             label for _sql, labels in parts for label in labels
         ]
+
+    def counted_predicate(self, plans: list[Any] | None, registry_scope: str | None) -> tuple[str, list[str]]:
+        """SQL over `semantic_units u` for the units that any of `plans` matches, for a count that checks no unit."""
+        from . import semantic_language_registry as language
+
+        if plans is None:
+            return "1", []
+        if self._headings is None:
+            selected = self.interpretations.snapshots(registry_scope)
+            self._headings = language.statement_headings([
+                *([selected["snapshots"]["categories"].typed] if selected is not None else []),
+                *(snapshots["categories"].typed for _name, snapshots in self.interpretations.admitted_instances()),
+            ])
+        extra = _extra_category_arm(self.conn)
+        parts = [language.counted_predicate(plan, self._headings, extra) for plan in plans]
+        if not parts:
+            return "0", []
+        return "(" + " OR ".join(sql for sql, _ in parts) + ")", [label for _sql, labels in parts for label in labels]
 
     def matches(self, plans: list[Any] | None, path: str, unit: Any) -> bool:
         return plans is None or any(plan.matches_unit(unit, self.instance(path)) for plan in plans)
@@ -16736,8 +16749,8 @@ class LexicalStore:
         for key, clauses, filter_plan in clause_counts:
             if keep_counting is not None and not keep_counting():
                 return
-            predicate, params = view.predicate(
-                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope), counted=True,
+            predicate, params = view.counted_predicate(
+                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope), registry_scope,
             )
             where, page_join = [f"u.{col} = 1", predicate], ""
             if filter_plan is not None:

@@ -38,6 +38,14 @@ def _listed(made: Path, **arguments: Any) -> dict[str, int]:
     return {entry["category"]: entry["count"] for entry in reply["categories_in_use"]}
 
 
+def _agrees(made: Path, *keys: str) -> dict[str, int]:
+    """The counts of `keys`, each checked against the hits of the same search with that category."""
+    listed = _listed(made, categories=list(keys))
+    found = {key: len(near._search(made, query="", categories=[key], limit=50)["hits"]) for key in keys}
+    assert listed == {key: hits for key, hits in found.items() if hits}
+    return listed
+
+
 @needs_fts5
 def test_the_kind_of_a_statement_is_not_counted_as_its_category(tmp_path: Path) -> None:
     """Catches a count of `observation`, the kind of every plain statement, that takes in all of them."""
@@ -52,30 +60,43 @@ def test_a_titled_block_counts_under_its_kind_only_without_a_category_of_its_own
     """Catches a repair that drops the titled blocks whose heading is their category."""
     made = _vault(
         tmp_path,
-        "## Decision: Paint the pier ^aa\n\nBlue.",
-        "## Decision: Mend the rope ^bb\ncategory: harbour_work\n\nSoon.",
+        "## Decision\n- id: pier\n\nPaint the pier blue.",
+        "## Decision\n- id: rope\n- category: harbour_work\n\nMend the rope.",
     )
-    searched = {
-        key: near._search(made, query="", categories=[key]).get("total") for key in ("decision", "harbour_work")
-    }
 
-    assert _listed(made, categories=["decision", "harbour_work"]) == {
-        key: total for key, total in searched.items() if total
-    }
+    assert _agrees(made, "decision", "harbour_work") == {"decision": 1, "harbour_work": 1}
+
+
+@needs_fts5
+def test_a_plain_heading_is_not_counted_as_a_statement(tmp_path: Path) -> None:
+    """Catches a count that takes in a heading that forms no statement, and one that drops a heading that does."""
+    made = _vault(
+        tmp_path,
+        *("## Goal\n\nWords.\n\n## Context\n\nMore words." for _ in range(3)),
+        "## Goal\n- category: harbour_work\n\nWords.",
+        "- [goal] Light the lamp. ^aa",
+        "## Open questions\n- id: tide\n\nWhich tide?",
+        "- [rule] Close the gate. ^bb",
+    )
+
+    assert _agrees(made, "goal", "context", "question", "rule", "harbour_work")["goal"] == 1
+    assert _listed(made, categories=["open_questions"]) == {"question": 1}  # An alias counts under its own key.
+    assert "goal (1)" in near._search(made, query="", categories=["lantern"])["user_summary"]
 
 
 @needs_fts5
 @pytest.mark.parametrize("filters", [
     {"unit.category": {"$eq": "alpha"}}, {"unit.category": {"$in": ["alpha"]}},
-], ids=["equal", "one of"])
-def test_a_count_keeps_the_category_filter_of_its_request(tmp_path: Path, filters: dict) -> None:
-    """Catches a count that drops the request's own category filter when it asks for another category."""
+    {"unit.category": {"$ne": "alpha"}}, {"unit.kind": {"$eq": "observation"}},
+], ids=["equal", "one of", "not", "kind"])
+def test_a_filter_on_the_category_or_the_kind_gets_no_count(tmp_path: Path, filters: dict) -> None:
+    """Catches a number from columns that only propose what such a filter matches."""
     made = _vault(tmp_path, "- [alpha] First. ^aa", "- [zulu] Second. ^bb")
 
     counted = near._search(made, query="", filters=filters, list_categories=True, categories=["alpha", "zulu"])
 
-    assert "zulu" not in {entry["category"] for entry in counted["categories_in_use"]}
-    assert {entry["category"]: entry["count"] for entry in counted["categories_in_use"]}.get("alpha", 1) == 1
+    assert not counted.get("categories_in_use")
+    assert "alpha (" not in counted["user_summary"] and "zulu (" not in counted["user_summary"]
 
 
 def _store(stored: Path, *lines: str) -> None:  # noqa: F811

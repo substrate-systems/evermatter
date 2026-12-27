@@ -5208,8 +5208,8 @@ def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> froze
     For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
     policy answers first: while it compiles, no rule of it withholds a page from an unrestricted owner whom no rule
     names. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
-    caller, or an owner whom a rule names, gets a decision for each page, within the request's time. A page withheld
-    for its own state, such as a bridge note without an approved release, is not seen here.
+    caller, or an owner whom a rule names, gets a decision for each page; the loop stops early only where the read
+    has a checkpoint of its own (`request_budget.checking`). A page withheld for its own state, such as a bridge note without an approved release, is not seen here.
     """
     root = Path(vault_root)
     who = effective_principal()

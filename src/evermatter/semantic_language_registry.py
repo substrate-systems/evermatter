@@ -234,14 +234,11 @@ class UnitQueryPlan:
         """`matches` over every category of `unit`: a unit matches when any one category does."""
         return any(self.matches(category, unit.kind, instance_id) for category in unit.resolved_categories)
 
-    def predicate(
-        self, category: str, kind: str, extra: str | None = None, *, fallback_when: str | None = None,
-    ) -> tuple[str, list[str]]:
+    def predicate(self, category: str, kind: str, extra: str | None = None) -> tuple[str, list[str]]:
         """SQL proposing candidates over stored raw-label columns `category` and `kind`.
 
         `extra` is the SQL of a unit's categories 2 and later, with `{labels}` where a list of bound
-        labels goes; without it only the primary proposes a unit. `fallback_when` is SQL that a row must meet for
-        its kind to stand in for its category, for a reader that counts candidates and never checks each unit.
+        labels goes; without it only the primary proposes a unit.
         """
         parts: list[str] = []
         params: list[str] = []
@@ -251,7 +248,7 @@ class UnitQueryPlan:
             # A rich block without a recognized category falls back to its kind; only the primary does.
             parts.append(
                 f"({category} IN ({marks}) "
-                f"OR {f'{fallback_when} AND ' if fallback_when else ''}{kind} IN ({','.join('?' for _ in fallback)})"
+                f"OR {kind} IN ({','.join('?' for _ in fallback)})"
                 + (f" OR {extra.format(labels=marks)}" if extra is not None else "")
                 + ")"
             )
@@ -324,6 +321,59 @@ def unit_query_plan(
         resolved_categories, resolved_kinds, instance_id, core_categories, core_kinds,
         frozenset(category_labels), frozenset(category_kind_labels), frozenset(kind_labels),
     )
+
+
+def statement_headings(adapters: Iterable[SemanticLanguageRegistry]) -> dict[str, frozenset[tuple[str, str]]]:
+    """Each heading label that makes a rich block a statement for one of `adapters`, with the `(category, kind)`
+    pairs of a block that has this heading and no category written.
+
+    A heading outside these labels stays plain text, although the store keeps a row for it.
+    """
+    found: dict[str, set[tuple[str, str]]] = {}
+    for adapter in adapters:
+        for label in _heading_labels(adapter, frozenset(adapter.core_kinds) | frozenset(adapter.kinds)):
+            kind = adapter.resolve_heading(label).resolved
+            if kind is None:
+                continue
+            category = adapter.resolve_category(label)
+            unnamed = category.status in {"unregistered", "registry_invalid"}
+            found.setdefault(label, set()).add((kind if unnamed else category.resolved or category.key, kind))
+    return {label: frozenset(pairs) for label, pairs in found.items()}
+
+
+def counted_predicate(
+    plan: UnitQueryPlan, headings: Mapping[str, frozenset[tuple[str, str]]], extra: str | None,
+) -> tuple[str, list[str]]:
+    """SQL over `semantic_units u` that holds for the units `plan` matches, for a count that checks no unit.
+
+    `UnitQueryPlan.predicate` proposes more rows, which its readers check one by one: plain headings, and every
+    unit whose kind has the name of a category. `headings` are the `statement_headings` of the adapters.
+    """
+    def among(column: str, labels: Iterable[str]) -> str:
+        bound = sorted(labels)
+        params.extend(bound)
+        return f"{column} IN ({','.join('?' for _ in bound)})"
+
+    params: list[str] = []
+    parts = [f"(u.form <> 'rich' OR {among('u.kind', headings)})"]
+    if plan.categories is not None:
+        titled = [
+            label for label, pairs in headings.items()
+            if any(plan.matches(category, kind, plan.instance_id) for category, kind in pairs)
+        ]
+        # A rich unit with no category written has its heading as both.
+        arms = [
+            f"({among('u.category', plan.category_labels)} AND NOT (u.form = 'rich' AND u.category = u.kind))",
+            f"(u.form = 'rich' AND u.category = u.kind AND {among('u.kind', titled)})",
+        ]
+        if extra is not None:
+            labels = sorted(plan.category_labels)
+            params.extend(labels)
+            arms.append(extra.format(labels=",".join("?" for _ in labels)))
+        parts.append(f"({' OR '.join(arms)})")
+    if plan.kinds is not None:
+        parts.append(among("u.kind", plan.kind_labels))
+    return f"({' AND '.join(parts)})", params
 
 
 @dataclass(frozen=True, slots=True)

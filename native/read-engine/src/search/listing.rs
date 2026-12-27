@@ -626,7 +626,7 @@ mod tests {
     /// Catches a decoder without its size bound.
     #[test]
     fn a_list_token_past_the_payload_bound_is_refused() {
-        let path = format!("Notes/{}.md", "a".repeat(9000));
+        let path = format!("Notes/{}.md", "a".repeat(18000));
         let token = encode(&cursor(1, "0123456789abcdef", key(None, 0, "2026-03-01", &path, 0), false), LIST_DIGEST);
         assert_eq!(decode(&token, LIST_DIGEST), Err(Refusal::TooLong));
     }

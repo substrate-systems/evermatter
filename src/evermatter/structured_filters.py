@@ -554,6 +554,20 @@ def reads_project_membership(plan: FilterPlan) -> bool:
     return visit(plan.root)
 
 
+def names_category_or_kind(plan: FilterPlan) -> bool:
+    """Whether a predicate asks for a unit's category or kind, which the store's columns only propose."""
+    def visit(node: FilterNode | None) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, Predicate):
+            return node.field.name in {"unit.category", "unit.kind"}
+        if isinstance(node, Not):
+            return visit(node.child)
+        return any(visit(child) for child in node.children)
+
+    return visit(plan.root)
+
+
 def named_dimensions(plan: FilterPlan) -> frozenset[str]:
     """The dimension keys a plan's `unit.dimension` predicates name."""
     found: set[str] = set()

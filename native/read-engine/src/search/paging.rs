@@ -594,7 +594,7 @@ pub(super) mod tests {
     #[test]
     fn a_ranked_token_past_the_payload_bound_is_refused_before_it_is_decoded() {
         let seen = |count: usize| (0..count).map(|index| format!("{index:012x}")).collect();
-        let long = Cursor { seen: seen(700), ..Cursor::default() };
+        let long = Cursor { seen: seen(1400), ..Cursor::default() };
         let request = "a".repeat(16);
         let token = encode(&long, &request);
         assert!(token.len() - 4 > MAX_BODY_CHARS);
