@@ -4624,7 +4624,7 @@ def op_audit(
         }[progress["status"]]
         latest = progress["latest_attempt"]
         if latest is not None and latest["unreadable_inputs"]:
-            outcome += (f" It could not read {latest['unreadable_inputs']} pages, folders or schema files, "
+            outcome += (f" The last attempt could not read {latest['unreadable_inputs']} pages, folders or schema files, "
                         "so its counts leave them out.")
         result = {"outcome": outcome, "detail": detail, "audit_counts": progress}
         if vault is not None and progress["latest_attempt"] is not None:

@@ -940,6 +940,59 @@ def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkey
     assert "could not read 1" in result["outcome"]
 
 
+def test_a_page_that_goes_away_during_the_walk_is_no_unreadable_input(vault, monkeypatch):
+    folder = vault / "Knowledge Base" / "Notes" / "Insights" / "Gauges"
+    folder.mkdir(parents=True)
+    for name in "abc":
+        (folder / f"{name}.md").write_text("---\ntype: insight\n---\n")
+    read = Path.read_text
+
+    def read_and_remove(path, *args, **kwargs):
+        text = read(path, *args, **kwargs)
+        if path.parent == folder:
+            for other in folder.glob("*.md"):
+                if other != path:
+                    other.unlink()
+        return text
+
+    monkeypatch.setattr(Path, "read_text", read_and_remove)
+    assert audit._unreadable_inputs(vault) == []
+    assert len(list(folder.glob("*.md"))) == 1
+
+
+def test_a_page_whose_folder_refuses_a_look_is_an_unreadable_input(vault, monkeypatch):
+    page = vault / "Knowledge Base" / "Notes" / "Insights" / "gauge.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text("---\ntype: insight\n---\n")
+    look = Path.lstat
+
+    def refuse(path):
+        if path == page:
+            raise PermissionError(13, "closed", str(path))
+        return look(path)
+
+    monkeypatch.setattr(Path, "lstat", refuse)
+    monkeypatch.setattr(audit.vault_module, "walk_vault_md",
+                        lambda _root, *, skip, on_unreadable: iter(on_unreadable(page) or ()))
+    assert audit._unreadable_inputs(vault) == [page.relative_to(vault).as_posix()]
+
+
+def test_a_closed_folder_that_cannot_be_listed_keeps_the_link_count(vault, monkeypatch):
+    closed = vault / "Knowledge Base" / "Notes" / "Hidden"
+    closed.mkdir(parents=True)
+    (vault / "Knowledge Base" / "_access.yaml").write_text("excluded:\n  - Notes/Hidden\n")
+    scan = os.scandir
+
+    def refuse(path="."):
+        if Path(os.fsdecode(path)) == closed:
+            raise PermissionError(13, "closed", str(path))
+        return scan(path)
+
+    monkeypatch.setattr(os, "scandir", refuse)
+    checks = commands.op_audit(vault, categories=["broken_wikilink"])["meta"]["coverage"]["checks"]
+    assert checks["broken_wikilink"]["status"] == "complete"
+
+
 def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(vault, monkeypatch):
     from evermatter import access
 
@@ -965,7 +1018,8 @@ def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(
 
     monkeypatch.setattr(Path, "read_bytes", refuse)
     coverage = commands.op_audit(vault, categories=["frontmatter_compliance"])["meta"]["coverage"]
-    assert coverage["unreadable_inputs"]["count"] == 1 and coverage["complete"] is False
+    assert coverage["unreadable_inputs"] == {"count": 1, "paths": ["Knowledge Base/_access.yaml"]}
+    assert coverage["complete"] is False
     assert coverage["checks"]["frontmatter_compliance"]["status"] != "complete"
 
 

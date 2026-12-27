@@ -3129,6 +3129,17 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
     def is_open(path: Path) -> bool:
         return indexable is None or indexable(path.relative_to(vault_root).as_posix())
 
+    def note_listed(path: Path) -> None:
+        # The walk reports an entry that went away after its folder was listed as one that it could not read.
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        if is_open(path):
+            note(path)
+
     schema = kb_root(vault_root) / "_Schema"
     for path in sorted(schema.glob("*.yaml")):
         request_budget.checkpoint()
@@ -3144,7 +3155,7 @@ def _unreadable_inputs(vault_root: Path) -> list[str]:
     skip = (lambda path: find_corpus._store_owned_path(path, vault_root)) if find_corpus.store_serves(
         vault_root) else None
     for path in vault_module.walk_vault_md(
-        vault_root, skip=skip, on_unreadable=lambda folder: note(folder) if is_open(folder) else None,
+        vault_root, skip=skip, on_unreadable=note_listed,
     ):
         request_budget.checkpoint()
         foreground_priority.yield_in_bulk()
@@ -3736,9 +3747,9 @@ def _check_wikilinks(
 ) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
 
-    def unreadable(_path: Path) -> None:
-        # A page that cannot be read hides the title that a link may name.
-        if coverage is not None:
+    def unreadable(path: Path) -> None:
+        # A page that cannot be read hides the title that a link may name. One in a closed folder is no target anyway.
+        if coverage is not None and access.is_indexable(vault_root, path.relative_to(vault_root).as_posix()):
             coverage.update(dict.fromkeys(selected, "unknown"))
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
