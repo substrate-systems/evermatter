@@ -2,7 +2,7 @@
 
 ### Requirement: The saving policy says where durable material is found
 
-Unless the disposition is `off`, the `capture_policy` block SHALL carry one sentence under the key `durable`, in every form. The sentence SHALL say that durable material is also found in what the person says beside another request. It SHALL lift no limit that stands: a fleeting preference, a one-off, an incidental association and trivia get no note, as `durable-personal-baseline-capture` states. The `say` text SHALL NOT carry the sentence. The key SHALL count as map room.
+Unless the disposition is `off`, the `capture_policy` block SHALL carry one sentence under the key `durable`; the shortest form only where the cut leaves it room. The sentence SHALL say that durable material is also found in what the person says beside another request. It SHALL lift no limit that stands: a fleeting preference, a one-off, an incidental association and trivia get no note, as `durable-personal-baseline-capture` states. The `say` text SHALL NOT carry it. It SHALL count as map room.
 
 #### Scenario: A reply is cut to its size
 
@@ -11,7 +11,7 @@ Unless the disposition is `off`, the `capture_policy` block SHALL carry one sent
 
 #### Scenario: The shortest form names an idea
 
-- **WHEN** the disposition is `silent` or `advisory` and a reply has room for the shortest form of the policy only
+- **WHEN** the disposition is `silent` or `advisory`, a reply has room for the shortest form of the policy only, and the key fits beside all that goes after it
 - **THEN** that form carries the key `durable`
 - **AND** its sentence says that durable includes what the person says beside another request, and names an idea that the person is only thinking of
 

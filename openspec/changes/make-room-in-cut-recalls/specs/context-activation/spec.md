@@ -137,7 +137,7 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
   34. `ambiguity`;
   35. `turn_slice`;
   36. in the shortest status, the first lead, which then does not go at 31
-- **AND** the entries of `records` with a row found by its name do not go at 17 but after 28, one collection at a time from the end, and the collection of the first one with the call that reads the row goes after all other parts
+- **AND** the entries of `records` that show a row found by its name do not go at 17 but after 28, one collection at a time from the end; and the collection of the first one, or of the first that only counts such rows where none shows one, goes after all other parts, with the call that reads the row
 
 #### Scenario: A short reply holds the turn's material
 

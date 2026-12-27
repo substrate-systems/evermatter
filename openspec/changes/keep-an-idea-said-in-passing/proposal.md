@@ -20,9 +20,9 @@ The added sentence reached the assistant inside the reply to its own recall call
 - **The line is the day.** What is over by tomorrow is a one-off and gets no note, however the person phrases it: "I might get pizza tonight."
 - **The saving level governs, as for every other save.** The policy states what each level does, and this change adds no behaviour of its own for a level. The new sentence travels at "save without asking" and at "ask first", and not at "off". There is no new setting.
 - **What stays unwritten is named by what it is, not by where the person said it.** A remark that names nothing the person may do, want or consider is not an idea. An anecdote about a stranger, a feeling about the moment or a momentary reaction gets no note, as today. Neither does thinking aloud about the task at hand or a question that somebody else asked. A lasting fact about the person's life is saved as today. The words "tangent" and "a passing mention" leave the rule.
-- **The saving policy says where durable material is found**, in one sentence, in every form that a recall reply carries. The sentence is the one that the earlier check used, word for word. It travels under its own key of the policy block, `durable`. The policy text that a hook renders does not hold it.
+- **The saving policy says where durable material is found**, in one sentence, in each form that a recall reply carries, the shortest one only where the reply has room for it. The sentence is the one that the earlier check used, word for word. It travels under its own key of the policy block, `durable`. The policy text that a hook renders does not hold it.
 - **The sentence lifts no limit that stands.** A fleeting preference, a one-off, an incidental association and trivia still get no note.
-- **The shortest form of the policy gains the key.** Two standing requirements define that form. Both are modified.
+- **The shortest form of the policy gains the key where it has room.** Two standing requirements define that form. Both are modified.
 
 ## What the promise depends on
 
@@ -47,7 +47,7 @@ The connector's instructions ask for a recall "for a lasting fact, decision, eve
 - Docs: the copyable `balanced` block in `docs/prominence.md`.
 - Derived copies: the Claude Code plugin tree and the generated cloud packages.
 - Specs: `agent-bootstrap-contract` (one requirement modified, three added) and `context-activation` (one requirement added, two modified).
-- Every form of the saving policy in a recall reply gains the key, at every saving level except off: 169 characters. A small recall is refused at a size that is 169 characters larger than today. The owner of the reply's fitting must agree before the merge.
+- Every form of the saving policy in a recall reply gains the key, at every saving level except off: 169 characters. In a cut reply the key gives way as `make-room-in-cut-recalls` says, so no recall is refused for it.
 - No hook release. An installed hook renders the policy text whole and inside its bound, as today; one sentence of it names an idea. The full capture rule gets no longer, so no hook drops it.
 - The release waits for a second check with real assistants, the release check, on this placement: 45 chats, 39 on the new build and 6 on the old one. `tasks.md` sets its cases, draws, marks, scorer, model and cost before any run. The test memory holds enough on each request's subject to fill a reply, so the policy comes in its shortest form, as in a memory in use.
 - Cost for a person: more notes, each from one more save call, and one more line in the assistant's answer per idea. The person can ask the assistant to remove a saved idea.
