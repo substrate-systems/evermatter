@@ -27,7 +27,12 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastmcp.server import dependencies
 from test_collection_store_service import service  # noqa: F401 - the served vault fixture
-from test_connected_sources import TRACKS, deliver, origin, refused  # noqa: F401 - the local provider
+from test_connected_sources import (  # noqa: F401 - the local provider
+    TRACKS,
+    deliver,
+    origin,
+    refused,
+)
 
 from evermatter import (
     artifact_broker,
