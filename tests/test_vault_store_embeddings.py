@@ -605,6 +605,32 @@ def test_short_pages_are_still_published_together(stored, writer, encoder, monke
     assert sizes == [4]
 
 
+def test_a_change_of_model_publishes_the_new_pages_rows_under_their_own_reservation(
+    stored, writer, encoder, monkeypatch,
+):
+    """Defect: publishing the older model's pages also gave back the share of the first page of the new one."""
+    catch_up(stored)
+    for number in range(2):
+        write.commit(writer, statement_page(number, 2))
+    prepare, publish, models, seen = vectors._prepare, EmbeddingIndex.upsert_batch, [], []
+
+    def each_page_by_another_model(*arguments, **keywords):
+        stamp, rows = prepare(*arguments, **keywords)
+        models.append(rows.producer)
+        return stamp, rows._replace(producer=f"model {len(models)}")
+
+    def spy(self, replacements, units, **keywords):
+        seen.append(runtime_resources.semantic_preparation_status()["reserved_bytes"])
+        return publish(self, replacements, units, **{**keywords, "identity": models[0]})
+
+    monkeypatch.setattr(vectors, "_prepare", each_page_by_another_model)
+    monkeypatch.setattr(EmbeddingIndex, "upsert_batch", spy)
+    drained = vectors.drain(stored)
+
+    assert drained.embedded == 2 and len(seen) == 2 and min(seen) > 0
+    assert runtime_resources.semantic_preparation_status()["reserved_bytes"] == 0
+
+
 def test_a_turn_that_ends_in_an_error_gives_its_reservation_back(stored, writer, encoder, monkeypatch):
     catch_up(stored)
     for number in range(2):

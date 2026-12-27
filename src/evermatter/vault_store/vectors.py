@@ -599,8 +599,10 @@ def _carry_out(
         else:
             other_model = bool(batch) and batch[0][2].producer != rows.producer
             if other_model:
-                flush()
+                with waiting.set_apart(_rows_bytes(rows)):
+                    flush()
             batch.append((rel, stamp, rows))
+            result = rows = None  # else a published page would stay alive while the next one is prepared
             # Under the small reserve, waiting rows never keep a page that fits its own budget from
             # being prepared. So a page that goes over it is published at once.
             over = waiting.reserved > runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES

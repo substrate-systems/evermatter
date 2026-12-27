@@ -504,23 +504,33 @@ def _source_line_bound(source: str) -> int:
     return 1 + sum(source.count(marker) for marker in _LINE_ENDS) - source.count("\r\n")
 
 
-#: What reading and cutting a page for its vectors takes at most, each at least a third above the
-#: largest peak that a dense page of that kind reached: per source byte, per line, and per list item or heading,
-#: which can each become a statement with its own record. `tests/test_long_pages_get_vectors.py`
-#: measures the peaks again.
-_PAGE_TEXT_COPIES = 32
+#: What reading and cutting a page for its vectors takes at most: per source byte, per byte of the
+#: text in memory, per line, per link, and per list item or heading, which can each become a
+#: statement with its own record. Each is above the largest peak that a dense page of that kind
+#: reached. `tests/test_long_pages_get_vectors.py` measures the peaks again.
+_PAGE_SOURCE_COPIES = 19
+_PAGE_TEXT_COPIES = 2
 _PAGE_LINE_BYTES = 1024
+_PAGE_LINK_BYTES = 512
 _PAGE_ENTRY_BYTES = 8192
 _PAGE_ENTRY_RE = re.compile(rf"(?:\A|(?<=[{_LINE_ENDS}]))[^\S{_LINE_ENDS}]*(?:[-*+]|\d+[.)]|#{{1,6}})\s")
 #: What one vector's text row takes beside the vector.
 _VECTOR_ROW_BYTES = 1024
 
 
+def _text_bytes(text: str) -> int:
+    """What `text` takes in memory. One character outside Latin-1 widens every other one too."""
+    width = 4 if re.search("[\U00010000-\U0010ffff]", text) else 2 if re.search("[\u0100-\uffff]", text) else 1
+    return width * len(text)
+
+
 def _vector_page_bytes(source: str) -> int:
     """The bound on parsing `source`, cutting it into chunks and reading its statements."""
     entries = sum(1 for _ in _PAGE_ENTRY_RE.finditer(source))
     return (
-        _PAGE_TEXT_COPIES * len(source.encode("utf-8"))
+        _PAGE_SOURCE_COPIES * len(source.encode("utf-8"))
+        + _PAGE_TEXT_COPIES * _text_bytes(source)
+        + _PAGE_LINK_BYTES * source.count("[[")
         + _PAGE_LINE_BYTES * _source_line_bound(source)
         + _PAGE_ENTRY_BYTES * entries
     )
@@ -678,7 +688,7 @@ class SemanticPreparation:
         amount = self.parser_bytes + 4 * chunks * len((page.title or "").encode("utf-8")) + self.reuse_allowance
         if vector_dim:
             windows = _source_line_bound(body) + 8
-            amount += 8 * len(body.encode("utf-8")) + windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
+            amount += 8 * max(_text_bytes(body), len(body.encode("utf-8"))) + windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
         self.reserve(amount)
 
     def check_projections(self, chunks: list[str], units: list[Any], *, vector_dim: int) -> None:
@@ -695,6 +705,14 @@ class SemanticPreparation:
             + count * (_VECTOR_ROW_BYTES + 2 * max(1, vector_dim) * 4)
             + self.reuse_allowance
         )
+
+    @contextlib.contextmanager
+    def set_apart(self, amount: int):
+        """Keep `amount` of this reservation through a `release` of the rest."""
+        with parser_preparation(0) as kept:
+            self.hand_over(kept, amount)
+            yield
+            kept.hand_over(self, amount)
 
     def hand_over(self, other: SemanticPreparation, amount: int) -> None:
         """Move `amount` of this reservation to `other`, for what outlives the preparation."""
