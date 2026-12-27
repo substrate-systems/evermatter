@@ -554,6 +554,30 @@ def test_the_item_ceiling_refuses_whole(vault_root: Path, monkeypatch: pytest.Mo
     assert _state(vault_root) == before
 
 
+@pytest.mark.parametrize("save", ["one row", "a batch"])
+def test_a_full_folder_takes_no_row_and_stays_readable(
+    vault_root: Path, monkeypatch: pytest.MonkeyPatch, save: str
+) -> None:
+    """Catches the row that is saved and then locks its whole collection: the reader counts files and folders."""
+    _bulk(vault_root, _rows(2))
+    manifest = collections.load_manifest(vault_root, vault_root / LEDGER_COLLECTION_PATH)
+    (vault_root / manifest.storage.source / "empty").mkdir()
+    for module in (records, record_formats):
+        monkeypatch.setattr(module, "_MAX_ITEM_FILES", 3)
+    before = _state(vault_root)
+    row = _rows(1, start=10)[0]
+    with pytest.raises(collections.CollectionError, match="COLLECTION_ITEM_LIMIT") as info:
+        if save == "a batch":
+            _bulk(vault_root, [row])
+        else:
+            records.append_record(
+                vault_root, LEDGER_COLLECTION_PATH, item=row["item"], why="add one", expected_container_hash=_hash(vault_root)
+            )
+    assert info.value.details == {"items": 3, "adding": 1, "maximum": 3}
+    assert _state(vault_root) == before
+    assert len(record_formats.load_adapter(vault_root, manifest).read().records) == 2
+
+
 @pytest.mark.parametrize("vault_root", ["files", "store"], indirect=True)
 def test_an_overlong_rationale_rejects_only_that_row(vault_root: Path) -> None:
     rows = _rows(2)
