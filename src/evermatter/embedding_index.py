@@ -1343,7 +1343,8 @@ class EmbeddingIndex:
     """
 
     DISK_BLOCK_ROWS = 2048
-    PAIRWISE_BLOCK_ROWS = 256
+    PAIRWISE_BLOCK_ROWS = 4096
+    PAIRWISE_STREAM_ROWS = 512
 
     def __init__(self, vault_root: Path, *, path: Path | None = None):
         self.vault_root = vault_root
@@ -3880,10 +3881,31 @@ class EmbeddingIndex:
                 conn.rollback()
                 conn.close()
 
+    @staticmethod
+    def _unit_rows(conn: sqlite3.Connection, path: str, start: int, stop: int, width: int) -> np.ndarray:
+        """The vectors of one run of a page's rows, each of length one."""
+        matrix = np.empty((stop - start, width), dtype=np.float32)
+        for row, (blob,) in enumerate(conn.execute(
+            "SELECT vector FROM chunks WHERE file_path=? AND chunk_idx>=? AND chunk_idx<? ORDER BY chunk_idx",
+            (path, start, stop),
+        )):
+            matrix[row] = np.frombuffer(blob, dtype=np.float32)
+        matrix /= np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-12)
+        return matrix
+
     def pairwise_current_chunks(
-        self, wanted: dict[str, list[str]],
+        self, wanted: dict[str, list[str]], expired: Callable[[], bool] = lambda: False,
     ) -> tuple[dict[frozenset[str], float], set[str]]:
-        """Exact selected-parent coverage and blocked cosine maxima, no corpus cache."""
+        """The best cosine between each two of `wanted`'s pages, and the pages whose stored rows are its exact chunks.
+
+        One read transaction, by primary key, that touches only these pages' rows and keeps nothing. A page of any
+        length counts with every chunk. Pages of at most `PAIRWISE_BLOCK_ROWS` rows together are read once and compared
+        whole. Otherwise a block of that many rows of the smaller pages is held, and the larger pages pass it in runs
+        of `PAIRWISE_STREAM_ROWS`; such a score can differ from the whole product's in its last bits. The vectors and
+        one product take at most 32 MiB at 1,024 dimensions, beside the text of the wanted chunks.
+
+        `expired` is asked between blocks. Once it is true there is no result at all, as no maximum may be partial.
+        """
         if not self.path.exists():
             return {}, set()
         conn = self._connect()
@@ -3899,6 +3921,8 @@ class EmbeddingIndex:
                     "SELECT chunk_idx, chunk_text, length(vector) FROM chunks "
                     "WHERE file_path=? ORDER BY chunk_idx", (path,),
                 ):
+                    if count % self.PAIRWISE_STREAM_ROWS == 0 and expired():
+                        return {}, set()
                     if count >= len(chunks) or chunk != count or text != chunks[count] or size != width * 4:
                         exact = False
                         break
@@ -3906,28 +3930,67 @@ class EmbeddingIndex:
                 if exact and count == len(chunks) and count:
                     covered.add(path)
 
-            def blocks(path: str):
-                cursor = conn.execute(
-                    "SELECT vector FROM chunks WHERE file_path=? ORDER BY chunk_idx", (path,),
-                )
-                while rows := cursor.fetchmany(self.PAIRWISE_BLOCK_ROWS):
-                    matrix = np.empty((len(rows), width), dtype=np.float32)
-                    for n, (blob,) in enumerate(rows):
-                        matrix[n] = np.frombuffer(blob, dtype=np.float32)
-                    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
-                    matrix /= np.maximum(norms, 1e-12)
-                    yield matrix
-
             best: dict[frozenset[str], float] = {}
-            names = sorted(covered)
-            for n, a in enumerate(names):
-                for b in names[n + 1:]:
-                    maximum = -np.inf
-                    for first in blocks(a):
-                        for second in blocks(b):
-                            maximum = np.maximum(maximum, (first @ second.T).max())
-                    best[frozenset((a, b))] = float(maximum)
-            return best, covered
+
+            def compare(one: str, its: np.ndarray, other: str, others: np.ndarray) -> None:
+                if one > other:
+                    one, its, other, others = other, others, one, its
+                pair = frozenset((one, other))
+                best[pair] = float(np.maximum(best.get(pair, -np.inf), (its @ others.T).max()))
+
+            # The largest page comes last, so it only passes and is never held.
+            pages = sorted(covered, key=lambda path: (len(wanted[path]), path))
+            if len(pages) < 2:
+                return best, covered
+            if sum(len(wanted[path]) for path in pages) <= self.PAIRWISE_BLOCK_ROWS:
+                whole = [(path, self._unit_rows(conn, path, 0, len(wanted[path]), width)) for path in pages]
+                for at, (one, its) in enumerate(whole):
+                    for other, others in whole[at + 1:]:
+                        if expired():
+                            return {}, set()
+                        compare(one, its, other, others)
+                return best, covered
+
+            def runs(at: int) -> Iterator[tuple[int, int]]:
+                """A page's rows in runs, with a short rest joined to the last. The shape of a product decides the order
+                in which its sums are made, and so their last bits. A run of one row would show that most often."""
+                start, count = 0, len(wanted[pages[at]])
+                while start < count:
+                    stop = start + self.PAIRWISE_STREAM_ROWS
+                    if count - stop < max(2, self.PAIRWISE_STREAM_ROWS // 4):
+                        stop = count
+                    yield start, stop
+                    start = stop
+
+            blocks: list[list[tuple[int, int, int]]] = []
+            rows_held = self.PAIRWISE_BLOCK_ROWS
+            for at in range(len(pages) - 1):
+                for start, stop in runs(at):
+                    if not blocks or rows_held + stop - start > self.PAIRWISE_BLOCK_ROWS:
+                        blocks.append([])
+                        rows_held = 0
+                    rows_held += stop - start
+                    if blocks[-1] and blocks[-1][-1][0] == at:
+                        start = blocks[-1].pop()[1]
+                    blocks[-1].append((at, start, stop))
+
+            def passed(held: list[tuple[int, np.ndarray]], at: int, start: int, stop: int) -> None:
+                run = self._unit_rows(conn, pages[at], start, stop, width)
+                for before, rows in held:
+                    if before < at:
+                        compare(pages[before], rows, pages[at], run)
+
+            def finished(block: list[tuple[int, int, int]]) -> bool:
+                held = [(at, self._unit_rows(conn, pages[at], start, stop, width)) for at, start, stop in block]
+                for at in range(block[0][0] + 1, len(pages)):
+                    for start, stop in runs(at):
+                        if expired():
+                            return False
+                        passed(held, at, start, stop)
+                return True
+
+            # Each call lets go of its block before the next one is read.
+            return (best, covered) if all(finished(block) for block in blocks) else ({}, set())
         finally:
             conn.rollback()
             conn.close()

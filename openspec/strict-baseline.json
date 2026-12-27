@@ -1054,7 +1054,7 @@
     "too-long spec/context-activation-continuity :: Anchor override resolves ambiguity by the agent's choice",
     "too-long spec/context-activation-continuity :: Continuity token is client-carried and never resolves alone",
     "too-long spec/context-miss-learning :: A miss remains linked to its evidence",
-    "too-long spec/context-packs :: Contradictions And Supersession Among The Packed Set",
+    "too-long spec/context-packs :: Contradictions And Supersession Between Packed Notes",
     "too-long spec/context-packs :: One-Hop Wikilink Neighbourhood Ranked By Co-Citation",
     "too-long spec/context-packs :: Optional Context Pack Assembly From `find`",
     "too-long spec/context-roles :: Deterministic role selection",

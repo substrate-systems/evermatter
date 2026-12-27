@@ -11820,24 +11820,41 @@ class WikilinkResolver:
         vault_root: Path,
         entries: Iterable[tuple[str, str | None]],
     ) -> WikilinkResolver:
-        """Build resolver maps from already-read paths/titles without I/O."""
-        resolver = cls.from_maps(
-            vault_root,
-            full_paths=(),
-            kb_stripped=(),
-            stems={},
-            titles={},
-            candidates_by_key={},
-            link_index={},
-        )
+        """Build resolver maps from already-read paths/titles without I/O.
+
+        The maps are those that `_add_entry` gives for each entry in turn. Each bucket is sorted once, so
+        many pages with one title cost no sort for each of them.
+        """
         normalized = sorted(
             (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
             for rel_path, title in entries
         )
-        for rel_path, title_lower, display in normalized:
+        stems: dict[str, list[str]] = {}
+        titles: dict[str, list[str]] = {}
+        link_index: dict[str, list[str]] = {}
+        candidates: dict[str, list[WikilinkCandidate]] = {}
+        # A path that comes twice counts once, with its last title.
+        for rel_path, (title_lower, display) in {path: titled for path, *titled in normalized}.items():
             request_budget.checkpoint()
-            resolver._add_entry(rel_path, title_lower, display)
-        return resolver
+            no_ext, stem, _title = wikilink_keys(rel_path, None)
+            candidates.setdefault(no_ext, []).append(
+                WikilinkCandidate(rel_path, title_lower, display if title_lower else None)
+            )
+            stems.setdefault(stem, []).append(no_ext)
+            if obsidian_links.visible(rel_path):
+                link_index.setdefault(obsidian_links.basename_key(rel_path), []).append(rel_path)
+            if title_lower:
+                titles.setdefault(title_lower, []).append(no_ext)
+        return cls.from_maps(
+            vault_root,
+            full_paths=candidates,
+            kb_stripped=map(managed_relative, candidates),
+            stems={key: tuple(sorted(group)) for key, group in stems.items()},
+            titles={key: tuple(sorted(group)) for key, group in titles.items()},
+            # `normalized` is in the order of the paths, as each of these groups must be.
+            candidates_by_key={key: tuple(group) for key, group in candidates.items()},
+            link_index={key: tuple(sorted(group)) for key, group in link_index.items()},
+        )
 
     def _build(self) -> None:
         from . import find_corpus, foreground_priority, runtime_resources

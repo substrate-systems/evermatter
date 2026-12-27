@@ -1049,7 +1049,7 @@ def test_pack_proximity_pairs_are_labelled_and_follow_asserted(
 
     cosines = {frozenset((c, d)): 0.85, frozenset((a, b)): 0.9}
 
-    def fake_pairwise(vault_root, pages):
+    def fake_pairwise(vault_root, pages, _expired):
         # The pack reads the packed pages' stored vectors; the fake stands in for
         # the sidecar and reports the same pairwise cosines it would have found.
         del vault_root
