@@ -1243,7 +1243,8 @@ def _axis_test_sql(
         if not test.values:
             return "0", []
         placeholders = ",".join("?" for _ in test.values)
-        return f"{scalar_col} IN ({placeholders})", list(test.values)
+        # Guarded as `$eq` below is: a row with no value answers no, not NULL, which every reader keeps.
+        return f"({scalar_col} IS NOT NULL AND {scalar_col} IN ({placeholders}))", list(test.values)
     if test.op == "all":
         assert members_col is not None
         if not test.values:
@@ -16724,12 +16725,14 @@ class LexicalStore:
 
     def _pages_to_interpret(
         self, conn: sqlite3.Connection, view: _SelectedUnits, col: str, registry_scope: str | None,
-    ) -> list[str] | None:
-        """The pages whose rows do not decide their units, so a count reads them as the search does; None for all.
+    ) -> tuple[list[str], dict[str, frozenset[tuple[str, str]]]] | None:
+        """The pages whose rows do not decide their units, so a count reads them as the search does, and the
+        headings that form a statement on every other page. None when a count reads every page.
 
-        A heading that some page can recognize owns everything below it, and only the page tells whether it does.
-        Two units with one address are one hit. A category that holds for some pages only, and a private
-        vocabulary, leave no page decided.
+        Those are the pages with a heading that only some pages recognize or that can also be a category of its
+        own, or with two units at one address. A
+        category that holds for some pages only, an alias that is also another category's name, and a private
+        vocabulary leave no page decided.
         """
         from . import semantic_language_registry
 
@@ -16739,11 +16742,23 @@ class LexicalStore:
         language = selected["snapshots"]["categories"].typed
         if language._has_error_findings() or any(
             definition.projects or definition.page_types for definition in language.categories.values()
+        ) or any(
+            language.resolve_category(alias).resolved != canonical
+            for alias, canonical in language.category_aliases.items()
         ):
             return None
         units, pages = lexical_source(conn, "semantic_units"), lexical_source(conn, "pages")
         reasons, params = self._doubtful_rows(conn)
-        headings = semantic_language_registry.heading_labels([language, semantic_language_registry.core_registry()])
+        headings = semantic_language_registry.statement_headings([language])
+        unsure = semantic_language_registry.heading_labels(
+            [language, semantic_language_registry.core_registry()]
+        ).difference(headings)
+        # A block under `Claims` that also writes `category: claims` has the row of one that writes none, but the
+        # written word is a category of its own.
+        unsure |= {
+            label for label, pairs in headings.items()
+            if language.resolve_category(label).resolved not in {category for category, _kind in pairs}
+        }
         return [str(path) for (path,) in conn.execute(
             f"SELECT u.parent_path FROM {units} u LEFT JOIN {pages} p ON p.path = u.parent_path "
             f"WHERE u.{col} = 1 AND (p.path IS NULL OR (u.form = 'rich' AND u.kind IN (SELECT value FROM json_each(?))) "
@@ -16753,8 +16768,8 @@ class LexicalStore:
             f"UNION SELECT u.parent_path FROM {units} u WHERE u.{col} = 1 AND u.parent_ref IN ("
             f"SELECT s.parent_ref FROM {units} s WHERE s.parent_ref IS NOT NULL "
             "GROUP BY s.parent_ref HAVING COUNT(DISTINCT s.parent_path) > 1)",
-            [json.dumps(sorted(headings), ensure_ascii=False), *params],
-        )]
+            [json.dumps(sorted(unsure), ensure_ascii=False), *params],
+        )], headings
 
     def _unit_counts(
         self,
@@ -16772,77 +16787,83 @@ class LexicalStore:
         """How many units a search of each key's own clauses and filter returns, within the parents and the
         released parents.
 
-        SQL counts the pages whose rows decide their units. Every other page is read as the search reads it
-        (`_pages_to_interpret`), once for all keys. A key that the clock stops, or whose filter needs a check of
-        each hit, gets no count.
+        SQL counts the pages whose rows decide their units: there a unit counts unless it stands inside the lines
+        of a heading that forms a statement. Every other page is read as the search reads it
+        (`_pages_to_interpret`), once for all keys. A key that the clock stops gets no count. The caller offers
+        no filter of the request whose columns only propose a match (`structured_filters.reads_proposed_axis`).
         """
-        from . import structured_filters
+        from . import semantic_language_registry, structured_filters
 
         def going() -> bool:
             return keep_counting is None or keep_counting()
 
-        bounds, bound_params = [f"u.{col} = 1"], []
+        # A search returns nothing from an index or a log page.
+        bounds, bound_params = [f"u.{col} = 1", "p.is_nav = 0"], []
         if parents is not None:
             bounds.append("u.parent_path IN (SELECT value FROM json_each(?))")
             bound_params.append(json.dumps(sorted(parents), ensure_ascii=False))
         released_bound, released_params = self._countable_units(conn, parents, released)
         bounds.extend(released_bound)
         bound_params.extend(released_params)
-        if not going():
-            return
-        doubtful = self._pages_to_interpret(conn, view, col, registry_scope)
-        held = json.dumps(doubtful, ensure_ascii=False)
+        decided: tuple[list[str], dict[str, frozenset[tuple[str, str]]]] | None = None
+        held: str | None = None
         units = lexical_source(conn, "semantic_units")
+        source = f"{units} u JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+        extra = _extra_category_arm(conn)
 
         def readable(rows: Iterable[tuple]) -> Iterator[tuple]:
             for index, row in enumerate(rows):
-                if index % _OCCURRENCE_TRANSPORT_BATCH == 0 and not going():
+                if index and index % _OCCURRENCE_TRANSPORT_BATCH == 0 and not going():
                     raise _CountStopped
                 yield row
 
         for key, clauses, filter_plan in clause_counts:
             if not going():
                 return
+            if held is None:
+                decided = self._pages_to_interpret(conn, view, col, registry_scope)
+                held = "" if decided is None else json.dumps(decided[0], ensure_ascii=False)
             plans = view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
-            source, proposal, proposed_params = f"{units} u", "1", []
+            within, within_params = " AND ".join(bounds), list(bound_params)
             if filter_plan is not None:
                 eligibility = structured_filters.plan_index_eligibility(filter_plan)
                 self._require_row_key_projection(conn, eligibility)
                 proposal, proposed_params = _eligibility_sql(
                     conn, eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
                 )
-                source += f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
-            within = " AND ".join([*bounds, f"({proposal}) IS NOT 0"])
-            within_params = [*bound_params, *proposed_params]
-            count = undecided = 0
-            if doubtful is not None:
-                # Only compact units are left here, and a kind never stands in for a compact unit's category.
-                compact = None if plans is None else [
-                    replace(plan, category_kind_labels=frozenset()) for plan in plans
-                ]
-                predicate, params = view.predicate(compact)
-                count, undecided = conn.execute(
-                    f"SELECT COUNT(*), COALESCE(SUM(({proposal}) IS NULL), 0) FROM {source} "
-                    f"WHERE {predicate} AND {within} AND u.form <> 'rich' "
-                    "AND u.parent_path NOT IN (SELECT value FROM json_each(?))",
-                    [*proposed_params, *params, *within_params, held],
-                ).fetchone()
+                # NULL is the key's own category or kind here, which the predicate and the reader decide.
+                within += f" AND ({proposal}) IS NOT 0"
+                within_params.extend(proposed_params)
+            count = 0
+            by_rows = decided is not None and plans is not None
+            if by_rows:
+                arms = [semantic_language_registry.counted_predicate(plan, decided[1], extra) for plan in plans]
+                predicate = "(" + " OR ".join(sql for sql, _ in arms) + ")" if arms else "0"
+                count = conn.execute(
+                    f"SELECT COUNT(*) FROM {source} WHERE {predicate} AND {within} "
+                    "AND u.parent_path NOT IN (SELECT value FROM json_each(?)) "
+                    f"AND NOT EXISTS (SELECT 1 FROM {units} h WHERE h.parent_path = u.parent_path AND h.form = 'rich' "
+                    "AND h.line < u.line AND h.end_line >= u.line AND h.kind IN (SELECT value FROM json_each(?)))",
+                    [
+                        *(label for _sql, labels in arms for label in labels), *within_params, held,
+                        json.dumps(sorted(decided[1]), ensure_ascii=False),
+                    ],
+                ).fetchone()[0]
             predicate, params = view.predicate(plans)
             rows = conn.execute(
-                f"SELECT {_OCCURRENCE_COLUMNS}, ({proposal}) IS NULL FROM {source} WHERE {predicate} AND {within}"
-                + ("" if doubtful is None else " AND u.parent_path IN (SELECT value FROM json_each(?))"),
-                [*proposed_params, *params, *within_params, *([] if doubtful is None else [held])],
+                f"SELECT {_OCCURRENCE_COLUMNS} FROM {source} WHERE {predicate} AND {within}"
+                + (" AND u.parent_path IN (SELECT value FROM json_each(?))" if by_rows else ""),
+                [*params, *within_params, *([held] if by_rows else [])],
             )
             found: set[str] = set()
             try:
                 for row, unit in view.served(readable(rows)):
                     if view.matches(plans, str(row[1]), unit):
                         found.add(str(unit.unit_ref))
-                        undecided += int(row[-1])
             except _CountStopped:
                 return
             view.require_complete()
-            if counts_out is not None and not undecided:
+            if counts_out is not None:
                 counts_out[key] = int(count) + len(found)
 
     def _tiered_unit_rows(

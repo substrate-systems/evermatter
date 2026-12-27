@@ -2561,7 +2561,7 @@ def find(
                     None if listing is None or dimension_lookups is not None
                     or category_counts_module.current() is None
                     # A filter on the category or the kind is exact only once each unit is checked.
-                    or structured_filters.names_category_or_kind(compiled(structured_filters.FilterShortcuts()))
+                    or structured_filters.reads_proposed_axis(compiled(structured_filters.FilterShortcuts()))
                     else lambda key: _withhold_positions(vault_root, compiled(replace(shortcuts, categories=(key,))))
                 ),
             )

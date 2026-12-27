@@ -413,12 +413,12 @@ def test_a_deadline_in_the_middle_of_the_counts_keeps_what_was_counted_and_says_
     candidates left out without a word when the clock stops the counts part way."""
     vault = _goal_vault(tmp_path)
     # No budget is bound, as over REST and the command line: the counts' own clock stops them after one count.
-    counted = _slow_counts(monkeypatch, cap=1.0, each=0.6)
+    counted = _slow_counts(monkeypatch, cap=5.0, each=3.0)
 
     started = time.monotonic()
     reply = _search(vault, query="", categories=["goal"])
 
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 20
     assert counted == ["shop_goal"]
     assert reply["near_categories"] == [
         {"category": "shop_goal", "count": 3, "why": "spelled like goal"},
@@ -677,7 +677,7 @@ def test_a_list_stopped_part_way_says_how_many_categories_were_not_counted(
 ) -> None:
     """Catches a list that overruns its clock, or a cut list that reads as every category in use."""
     vault = _shop_vault(tmp_path)
-    counted = _slow_counts(monkeypatch, cap=1.0, each=0.6)
+    counted = _slow_counts(monkeypatch, cap=5.0, each=3.0)
 
     reply = _search(vault, query="", list_categories=True)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import random
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_served import call, commit, store_thread
 
-from evermatter import cli_ops
+from evermatter import cli_ops, lexstore
 from evermatter import find as find_module
 from evermatter import unit_listing as ul
 from evermatter.governance import egress, lifecycle
@@ -115,6 +116,71 @@ def test_a_kind_that_one_project_uses_is_counted_on_its_pages(tmp_path: Path) ->
     near._refresh(made)
 
     assert _agrees(made, "shop_plan", "errand", "goal") == {"shop_plan": 1, "errand": 1, "goal": 1}
+
+
+def _mixed_page(pick: random.Random, number: int) -> str:
+    """A page of statements, statement headings and plain headings, nested at random."""
+    lines: list[str] = []
+    for part in range(pick.randint(1, 6)):
+        name = f"n{number}p{part}"
+        shape = pick.randrange(4)
+        if shape < 2:
+            labels = ", ".join(pick.sample(["goal", "rule", "risk", "insight", "question", "harbour"], pick.randint(1, 2)))
+            lines += [f"- [{labels}] Line {name}. ^{name}", ""]
+            continue
+        title = pick.choice(["Claim", "Decision", "Risk", "Open questions"] if shape == 2 else ["Goal", "Notes", "Observations"])
+        lines += [f"{'#' * pick.randint(2, 4)} {title}"]
+        if shape == 2 and pick.random() < 0.5:
+            lines += [f"- id: {name}"] + ([f"- category: {pick.choice(['harbour', 'goal'])}"] if pick.random() < 0.5 else [])
+        lines += ["", f"Words {name}.", ""]
+    return "\n".join(lines)
+
+
+@needs_fts5
+def test_counts_of_mixed_pages_agree_with_the_search_and_with_reading_every_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a rule of the store's count that differs from how a page is read, in either direction."""
+    pick = random.Random(4379)
+    made = _vault(tmp_path, *(_mixed_page(pick, number) for number in range(28)))
+    keys = ["goal", "rule", "risk", "insight", "question", "harbour", "claim", "decision", "notes"]
+
+    counted = _agrees(made, *keys)
+    monkeypatch.setattr(lexstore.LexicalStore, "_pages_to_interpret", lambda *_args: None)
+
+    assert counted and _listed(made, categories=keys) == counted
+
+
+@needs_fts5
+def test_pages_whose_rows_decide_their_units_are_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a count that reads the common page with a `Claim` heading, which costs a large vault its counts."""
+    made = _vault(tmp_path, "## Claim\n\nIt holds.\n\n- [goal] Inside. ^aa", "- [goal] Outside. ^bb")
+    listed = _listed(made, categories=["claim", "goal"])
+    monkeypatch.setattr(lexstore._SelectedUnits, "served", lambda _view, _rows: iter(()))
+
+    assert listed == {"claim": 1, "goal": 1} == _listed(made, categories=["claim", "goal"])
+
+
+@needs_fts5
+@pytest.mark.parametrize("field", ["unit.verdict", "unit.context"])
+def test_a_filter_on_a_value_that_no_statement_has_counts_nothing(tmp_path: Path, field: str) -> None:
+    """Catches a missing value that passes a one-of filter because the store answers NULL."""
+    made = _vault(tmp_path, "- [goal] One. ^aa", "- [rule] Two. ^bb")
+    asked = {"filters": {field: {"$in": ["refuted"]}}}
+
+    assert _listed(made, categories=["goal", "rule"], **asked) == {}
+    assert _listed(made, categories=["goal", "rule"]) == {"goal": 1, "rule": 1}
+
+
+@needs_fts5
+def test_a_category_written_as_the_heading_counts_under_the_written_word(tmp_path: Path) -> None:
+    """Catches a count that takes a written plural for a heading without a category."""
+    made = _vault(
+        tmp_path, "## Claims\n- id: one\n- category: claims\n\nIt holds.", "## Claims\n- id: two\n\nIt holds too.",
+        "## Outcomes\n- id: three\n- category: outcomes\n\nIt worked.",
+    )
+
+    assert _agrees(made, "claim", "claims", "result", "outcomes") == {"claim": 1, "claims": 1, "outcomes": 1}
 
 
 @needs_fts5

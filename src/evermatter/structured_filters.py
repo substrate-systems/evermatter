@@ -554,20 +554,6 @@ def reads_project_membership(plan: FilterPlan) -> bool:
     return visit(plan.root)
 
 
-def names_category_or_kind(plan: FilterPlan) -> bool:
-    """Whether a predicate asks for a unit's category or kind, which the store's columns only propose."""
-    def visit(node: FilterNode | None) -> bool:
-        if node is None:
-            return False
-        if isinstance(node, Predicate):
-            return node.field.name in {"unit.category", "unit.category_key", "unit.kind"}
-        if isinstance(node, Not):
-            return visit(node.child)
-        return any(visit(child) for child in node.children)
-
-    return visit(plan.root)
-
-
 def named_dimensions(plan: FilterPlan) -> frozenset[str]:
     """The dimension keys a plan's `unit.dimension` predicates name."""
     found: set[str] = set()
@@ -1296,6 +1282,23 @@ def plan_index_eligibility(plan: FilterPlan) -> EligibilityPlan:
         has_unit_axis=plan.has_unit_predicate,
         inexpressible=tuple(dict.fromkeys(issues.shapes)),
     )
+
+
+#: The unit axes whose stored columns only propose a match, which the selected unit then decides.
+PROPOSED_AXES: Final = frozenset({*ENTRY_AXES, "unit.category_key", "unit.row_keys", "unit.edge_families"})
+
+
+def reads_proposed_axis(plan: FilterPlan) -> bool:
+    """Whether an answer from the store's columns alone could be wrong for `plan`, because it asks for a unit's
+    category or kind, or for a dimension that the unit itself states."""
+    def visit(expr: EligibilityExpr) -> bool:
+        if isinstance(expr, AxisTest):
+            return expr.axis in PROPOSED_AXES
+        if isinstance(expr, EligibilityNot):
+            return visit(expr.child)
+        return isinstance(expr, (EligibilityAll, EligibilityAny)) and any(visit(child) for child in expr.children)
+
+    return visit(plan_index_eligibility(plan).expr)
 
 
 def _or_may_name(root: FilterNode | None, expr: EligibilityExpr) -> EligibilityExpr:
