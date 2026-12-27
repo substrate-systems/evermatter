@@ -235,3 +235,34 @@ restart once and answer `refused` with "the operator of this service turned this
 before anything is fetched. To take the
 feature out of service, deploy the gateway image that signs no `acquire` grants; cells then answer
 "this service cannot fetch links yet" and keep every saved Source.
+
+## Lists for a provider
+
+The broker also sends a list to a provider for a Cloud cell (`serve-connected-sources-on-cloud`). The cell sends the
+list with a gateway-signed, single-use `deliver_list` grant. The broker builds the request from the shipped provider
+row. `artifactBroker.providers` switches each provider, and every provider is off by default.
+
+1. Deploy the gateway image that signs `deliver_list` grants. A cell image from before this change does not read the
+   grant.
+2. Deploy the runtime and broker image that contains `evermatter.provider_broker`. Expect a delivery from a cell to
+   answer `CONNECTED_SOURCE_OFF`, because no provider is on.
+3. Check that the test cell can reach the broker: `artifactBroker.cellIds` lists it or `artifactBroker.allCells` is
+   true. A cell without the broker's address answers `CONNECTED_SOURCE_OFF`.
+4. Set `artifactBroker.providers.soundiiz.cellIds` to the test cell and deploy. Expect only the broker to restart,
+   with `EVERMATTER_ARTIFACT_BROKER_PROVIDERS` rendered.
+5. Deliver one invented list from the test cell. Expect `delivered` with an import link, and
+   `evermatter_artifact_broker_provider_requests_total{provider="soundiiz",outcome="answered"}` to rise by one on the
+   broker's metrics port.
+6. Set `artifactBroker.providers.soundiiz.allCells` to true and deploy. Expect only the broker to restart.
+
+An empty `cellIds` list means no cell. The chart also gives the broker each cell's `column` from
+`cellctl.linkAcquisitionCellSettings` and `cellctl.linkAcquisitionFleetDefault`. The broker refuses a cell whose
+column has the provider off, such as `business`, even under `allCells`. A cell with no column is `hosted`. A change to
+a column restarts the broker while a provider is on, as well as the cells that it concerns.
+
+The provider row's `cloud_limits` holds the limits. When a provider asks for a pause, the broker sends nothing to it
+until that time has passed. A restart clears the counters.
+
+To undo step 6, set `allCells` to false. To undo step 4, set `cellIds` to `[]`. Deploy after each. Expect the broker to
+restart and a delivery to answer `CONNECTED_SOURCE_OFF` with nothing sent. A list that already reached the provider
+stays there until its import link expires.
