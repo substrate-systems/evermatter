@@ -623,6 +623,39 @@ The core SHALL name each page and file that a search reply shows, a hit or besid
 - **WHEN** a search finds a value in a file of which the caller may see an excerpt only
 - **THEN** the value does not leave
 
+### Requirement: A search for pages in a named relation is whole or goes to Python
+
+The core SHALL keep the pages that Python would keep: those at an end of an edge that has a named relation, one that it replaced, or a kind of it. It SHALL keep to the asked direction, and count both ends of a symmetric relation. Each hit SHALL say which edge qualifies it. When the core cannot know every such page, Python SHALL answer, by a named reason.
+
+#### Scenario: The rows of a page are behind
+
+- **WHEN** the owner asks for a relation while the store has yet to derive the rows of any page
+- **THEN** Python answers, and the reason says that the rows are behind
+
+#### Scenario: The page at the other end is closed
+
+- **WHEN** the owner may see a hit, and not the page that it stands in the relation to
+- **THEN** no part of the core's reply leaves, and Python answers
+
+#### Scenario: Another page replaced the one at the other end
+
+- **WHEN** the only edge of a page leads to a Source that another page replaced
+- **THEN** that edge qualifies neither page
+
+### Requirement: The registry says what a relation is
+
+The core SHALL take what each name of a relation means from the registry that Python sends, the vault's own relations included. No relation SHALL be named in its code.
+
+#### Scenario: A vault adds a kind of a shipped relation
+
+- **WHEN** the vault's registry holds a relation whose parent is a shipped one, and the owner searches for the parent
+- **THEN** the pages that state the vault's relation count, and each says that it matched through its parent
+
+#### Scenario: No registry has the name
+
+- **WHEN** the owner asks for a relation by a name that neither the shipped registry nor the vault's own has
+- **THEN** Python answers, and names the nearest relations
+
 ### Requirement: A search that Python cut short is no measure of the core
 
 When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A recall that Python cut short SHALL count as not compared when the two replies differ, unless the core states the same gap of its own reply. A difference in what a caller may see SHALL count in every case.

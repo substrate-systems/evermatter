@@ -66,6 +66,20 @@ impl Vocabulary {
         precision.is_none_or(|key| self.precisions.get(key).is_some_and(|known| known.applies_to.contains(row)))
     }
 
+    /// The dates of a unit's own rows, each followed by its precision (`date_precision.stated`).
+    pub fn dates(&self, rows: &HashMap<String, Value>) -> Vec<(String, String)> {
+        let row = |name: &str| rows.get(name).and_then(Value::as_str).map(|text| text.trim_matches(space));
+        let mut dates = Vec::new();
+        for name in ["as_of", "until"] {
+            let Some(date) = row(name).filter(|date| crate::search::calendar_day(date).is_some()) else { continue };
+            let precise = format!("{name}_precision");
+            let written = row(&precise).filter(|key| self.accepts(name, Some(key)));
+            dates.push((name.to_owned(), date.to_owned()));
+            dates.push((precise.clone(), written.unwrap_or(&self.precision).to_owned()));
+        }
+        dates
+    }
+
     /// `date_precision.is_history` of a unit's own rows.
     pub fn ended(&self, rows: &HashMap<String, Value>, today: Day) -> bool {
         let row = |name: &str| rows.get(name).and_then(Value::as_str).map(|text| text.trim_matches(space));
@@ -304,6 +318,21 @@ mod tests {
             "precisions": {"day": precision("day", "exact"), "year": precision("year", "exact"), "by": precision("day", "upper")},
         }))
         .unwrap()
+    }
+
+    /// A hit that shows a bound as an exact day, or a text that is no day, tells the reader more than the page does.
+    #[test]
+    fn a_date_is_shown_with_the_precision_that_the_unit_states() {
+        let dates = |rows: Value| {
+            let rows: HashMap<String, Value> = serde_json::from_value(rows).unwrap();
+            vocabulary().dates(&rows).into_iter().map(|(row, value)| format!("{row}={value}")).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            dates(json!({"until": " 2024-03-01 ", "until_precision": "by", "as_of": "2021-01-01"})),
+            ["as_of=2021-01-01", "as_of_precision=day", "until=2024-03-01", "until_precision=by"],
+        );
+        assert_eq!(dates(json!({"as_of": "2021-01-01", "as_of_precision": "nonsense"})), ["as_of=2021-01-01", "as_of_precision=day"]);
+        assert!(dates(json!({"as_of": "soon", "until": 7, "until_precision": "by"})).is_empty());
     }
 
     /// A line inside a unit belongs to it, and a heading that the vocabulary does not know opens nothing: an edge from

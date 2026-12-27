@@ -82,6 +82,8 @@ def searches(service) -> dict:
         "a value in a table of text": ("dataset_values", search(service, "plover marker")),
         "every detail": ("served", search(service, "policy", detail="full")),
         "a filter": ("served", search(service, "policy", types=["insight"])),
+        "a relation": ("served", search(service, "policy", options={"relations": ["links_to"]})),
+        "a relation that no registry has": ("args_unported", search(service, "policy", options={"relations": ["nonsense"]})),
         "deep": ("served", search(service, "policy", deep=True)),
         "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
         "deep, without a hit": ("served", search(service, "gannet", deep=True)),
@@ -212,6 +214,26 @@ def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
         assert way != "served" and "Wait owner" in closed.text and title not in closed.text
     finally:
         rules.unlink()
+
+
+def test_the_closed_page_at_the_other_end_of_a_relation_does_not_leave(service):
+    """Catches a hit that names a closed page as the one that it stands in a relation to. The excerpt ends before the link,
+    so the relation is all that this reply would give away."""
+    service.running(**ON)
+    linked = pages.created(service, "Gannet count", "Ask the pilot #reliability")["path"]
+    pages.created(service, "Plover roster", f"Turnstones first. {'They wade at low water. ' * 60}See [[{linked[:-3]}]] #reliability")
+    ask = search(service, "turnstones", limit=1, options={"relations": ["links_to"]})
+    found, way = pages.in_time(service, ask)
+    [hit] = json.loads(result_of(found)["content"][0]["text"])["hits"]
+    assert way == "served" and hit["relation_match"]["counterpart"] == linked and "[[" not in hit["excerpt"], hit
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{linked.removeprefix('Knowledge Base/')!r}]\n", encoding="utf-8")
+    try:
+        closed, way = pages.in_time(service, ask)
+        assert way != "served" and linked[:-3] not in closed.text
+    finally:
+        rules.unlink()
+    pages.followed(service, rules)
 
 
 @pytest.mark.parametrize(("args", "state"), [

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use crate::protocol::Reason;
 
 use super::filters::Filters;
+use super::related;
 use super::words::{self, Unit};
 
 /// `commands._validated_find_limit`.
@@ -54,6 +55,8 @@ pub struct Query {
     pub vault: bool,
     /// What the caller asks of the pages besides the words.
     pub filters: Filters,
+    /// The relations that a hit must stand in.
+    pub relations: related::Asked,
     /// How many hits the reply may hold.
     pub shown: usize,
     /// How many hits the search looks for, which sets how deep each lane is read.
@@ -97,7 +100,7 @@ impl Query {
         }
         let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
         let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
-        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
+        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), relations: related::Asked::default(), shown, pool })
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {

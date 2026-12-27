@@ -192,6 +192,8 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     for path, hit in zip(shown, oracle["hits"], strict=True):
         if "graph" in hit and hit["graph"]["seed"] not in shown:
             released.append((hit["graph"]["seed"], hit["graph"]))
+        if "relation_match" in hit and hit["relation_match"]["counterpart"] not in shown:
+            released.append((hit["relation_match"]["counterpart"], hit["relation_match"]))
         released += [(picture["path"], picture) for picture in hit.get("pictures", [])] + [(path, hit)]
     named = oracle.get("referents", {})
     released += [(entity["path"], entity) for entity in [*named.get("resolved", []), *named.get("candidates", [])]]

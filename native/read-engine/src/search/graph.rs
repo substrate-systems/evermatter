@@ -66,14 +66,42 @@ impl Config {
         }
         Ok(label.strip_prefix(&self.core_prefix).filter(|key| self.core.contains(*key)).map(str::to_owned))
     }
+
+    /// What the registry says of the relation with this key.
+    pub fn relation(&self, key: &str) -> Option<&Relation> {
+        self.relations.get(key)
+    }
+
+    /// Whether Evermatter ships the relation.
+    pub fn shipped(&self, key: &str) -> bool {
+        self.core.contains(key)
+    }
+
+    /// A shipped relation's key as a page can write it to mean no other one.
+    pub fn prefixed(&self, key: &str) -> Option<String> {
+        self.shipped(key).then(|| format!("{}{key}", self.core_prefix))
+    }
+
+    /// Every key and every other spelling of one.
+    pub fn spellings(&self) -> impl Iterator<Item = &String> {
+        self.relations.keys().chain(self.aliases.keys())
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Relation {
+pub struct Relation {
     label: String,
     /// The `plain_link` trait: the edge says that a link exists, not what it means.
     plain: bool,
+    /// The relation that this one is a kind of.
+    pub parent: Option<String>,
+    /// Whether it says the same of both ends.
+    pub symmetric: bool,
+    /// Whether it is in use still, and not deprecated.
+    pub active: bool,
+    /// The relations that this one replaced, at any remove.
+    pub predecessors: Vec<String>,
 }
 
 /// Why the lane brought a page in (`find_types.GraphProvenance`).
@@ -123,9 +151,20 @@ struct Edge {
     written: Option<Written>,
 }
 
-struct Written {
-    raw: String,
-    metadata: String,
+pub struct Written {
+    pub raw: String,
+    pub metadata: String,
+}
+
+/// What such an edge says.
+#[derive(Default)]
+pub struct Meant {
+    /// The relation's key; empty when no registry has it.
+    pub relation: String,
+    /// The dates of the unit that states it, each followed by its precision.
+    pub dates: Vec<(String, String)>,
+    /// Whether that unit has ended.
+    pub ended: bool,
 }
 
 /// What `GraphView.edge` reads of such an edge.
@@ -156,7 +195,7 @@ fn holds(value: &Value) -> bool {
 }
 
 /// The pages whose units decide what such edges mean.
-struct Proposed<'a> {
+pub struct Proposed<'a> {
     reader: &'a Reader<'a>,
     config: &'a Config,
     units: &'a units::Vocabulary,
@@ -164,12 +203,16 @@ struct Proposed<'a> {
     pages: HashMap<String, Option<units::Page>>,
 }
 
-impl Proposed<'_> {
-    /// Whether the worker serves the edge, which then has its meaning (`GraphView.edge`).
-    fn read(&mut self, edge: &mut Edge) -> Result<bool, Reason> {
-        let Some(Written { raw, metadata }) = edge.written.take() else { return Err(Reason::StoreError) };
+impl<'a> Proposed<'a> {
+    pub fn new(reader: &'a Reader<'a>, config: &'a Config, units: &'a units::Vocabulary, today: (u32, u32, u32)) -> Self {
+        Proposed { reader, config, units, today, pages: HashMap::new() }
+    }
+
+    /// What an edge that the page at `source_path` wrote says, or None when the worker does not serve it
+    /// (`GraphView.edge`).
+    pub fn read(&mut self, source_path: &str, Written { raw, metadata }: Written) -> Result<Option<Meant>, Reason> {
         let written: Metadata = serde_json::from_str(&metadata).map_err(|_| Reason::PageUnported)?;
-        let mut paths = vec![edge.source_path.clone()];
+        let mut paths = vec![source_path.to_owned()];
         let stored = holds(&written.stored_relationship);
         if stored {
             paths.push(written.bound_target_path.clone().ok_or(Reason::PageUnported)?);
@@ -180,9 +223,9 @@ impl Proposed<'_> {
                 self.pages.insert(path.clone(), page);
             }
         }
-        let Some(source) = &self.pages[&paths[0]] else { return Ok(false) };
+        let Some(source) = &self.pages[&paths[0]] else { return Ok(None) };
         if stored {
-            let Some(target) = &self.pages[&paths[1]] else { return Ok(false) };
+            let Some(target) = &self.pages[&paths[1]] else { return Ok(None) };
             // The unit that a stored relationship names in another page is not ported.
             if holds(&written.target_fragment) {
                 return Err(Reason::PageUnported);
@@ -193,24 +236,26 @@ impl Proposed<'_> {
             if bound(&written.bound_source_parent) != Some(own(source)?)
                 || (written.bound_target_parent.is_some() && bound(&written.bound_target_parent) != Some(own(target)?))
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let unit = match written.occurrence_key.as_deref().filter(|key| !key.is_empty()) {
             None => None,
             Some(key) => match source.unit(key) {
-                None => return Ok(false),
+                None => return Ok(None),
                 unit => unit,
             },
         };
         let named = self.config.relations.contains_key(&raw);
         let spelled = holds(&written.canonical) || holds(&written.has_colon);
         if (stored && !named) || (unit.is_none() && !spelled && !named && !self.config.aliases.contains_key(&raw)) {
-            return Ok(false);
+            return Ok(None);
         }
-        edge.relation = self.config.meaning(&raw)?.unwrap_or_default();
-        edge.history |= unit.is_some_and(|unit| self.units.ended(&unit.rows, self.today));
-        Ok(true)
+        Ok(Some(Meant {
+            relation: self.config.meaning(&raw)?.unwrap_or_default(),
+            dates: unit.map(|unit| self.units.dates(&unit.rows)).unwrap_or_default(),
+            ended: unit.is_some_and(|unit| self.units.ended(&unit.rows, self.today)),
+        }))
     }
 }
 
@@ -300,15 +345,18 @@ impl Reach {
             let managed = seed.starts_with(&reader.state.vault.managed_prefix);
             return Err(if managed { Reason::GraphBehind } else { Reason::PageUnported });
         }
-        let mut proposed = Proposed { reader, config, units, today, pages: HashMap::new() };
+        let mut proposed = Proposed::new(reader, config, units, today);
         for (direction, near, far) in [("outbound", "src_key", "dst_key"), ("inbound", "dst_key", "src_key")] {
             for mut edge in edges(reader, config, &keys, near, far)? {
                 let Some(seed) = keys.get(&edge.seed_key) else { continue };
                 if edge.other == *seed || edge.other.is_empty() || !recalled(&edge.other)? {
                     continue;
                 }
-                if edge.status == config.candidate && !proposed.read(&mut edge)? {
-                    continue;
+                if edge.status == config.candidate {
+                    let written = edge.written.take().ok_or(Reason::StoreError)?;
+                    let Some(meant) = proposed.read(&edge.source_path, written)? else { continue };
+                    edge.relation = meant.relation;
+                    edge.history |= meant.ended;
                 }
                 steps.push(Step { seed: order[seed.as_str()], direction, edge });
             }
@@ -544,9 +592,12 @@ mod tests {
     use super::*;
 
     fn config() -> Config {
+        let relation = |label: &str| {
+            json!({"label": label, "plain": false, "parent": null, "symmetric": false, "active": true, "predecessors": []})
+        };
         serde_json::from_value(json!({
             "enabled": true, "derived_origins": [], "candidate": "candidate", "core": ["supports"], "core_prefix": "core.",
-            "relations": {"supports": {"label": "supports", "plain": false}, "vault.moors_to": {"label": "moors to", "plain": false}},
+            "relations": {"supports": relation("supports"), "vault.moors_to": relation("moors to")},
             "aliases": {"backs": "supports"},
         }))
         .unwrap()

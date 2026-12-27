@@ -185,8 +185,12 @@ def _vocabulary(root: Path) -> dict[str, Any]:
                 key: {
                     "label": relation_registry.display_label(relations, key),
                     "plain": relations.has(key, "plain_link"),
+                    "parent": definition.parent,
+                    "symmetric": definition.direction == "symmetric",
+                    "active": definition.status == "active",
+                    "predecessors": sorted(relations.predecessors(key)),
                 }
-                for key in (*relations.core, *relations.extensions)
+                for key, definition in {**relations.core, **relations.extensions}.items()
             },
             "aliases": dict(relations.aliases),
             "core": sorted(relations.core),

@@ -46,6 +46,27 @@ impl Eligible {
     pub fn len(&self) -> usize {
         self.paths.len()
     }
+
+    /// The pages of `paths` that pass the other filters too, when there are any.
+    pub fn among<'p>(reader: &Reader, paths: impl Iterator<Item = &'p String>, others: Option<Eligible>) -> Result<Eligible, Reason> {
+        let paths: HashSet<String> =
+            paths.filter(|path| others.as_ref().is_none_or(|others| others.holds(path))).cloned().collect();
+        let named = serde_json::to_string(&paths).map_err(|_| Reason::StoreError)?;
+        let found: Vec<(i64, Option<String>)> = reader
+            .conn
+            .prepare_cached("SELECT rowid, emitted_parent_path FROM pages WHERE path IN (SELECT value FROM json_each(?))")
+            .and_then(|mut statement| {
+                statement.query_map([named], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+            })
+            .map_err(reader.fail(Reason::StoreError))?;
+        // A page of a Source ranks for it. Python drops that place when the Source itself does not pass, and can show it
+        // all the same when nothing else ranks: not ported.
+        if found.iter().any(|(_, source)| source.as_ref().is_some_and(|source| !paths.contains(source))) {
+            return Err(Reason::PageUnported);
+        }
+        let rows: Vec<i64> = found.into_iter().map(|(row, _)| row).collect();
+        Ok(Eligible { paths, rows: serde_json::to_string(&rows).map_err(|_| Reason::StoreError)? })
+    }
 }
 
 /// A filter's argument, its column and the values as a page's are kept.

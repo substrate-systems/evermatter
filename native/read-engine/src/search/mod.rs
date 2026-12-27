@@ -24,6 +24,7 @@ mod pointers;
 pub mod query;
 pub mod rank;
 mod referents;
+mod related;
 pub mod semantic;
 mod stem;
 pub mod ties;
@@ -284,6 +285,7 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     query.full = asked.full;
     query.vault = asked.vault;
     query.filters = asked.filters;
+    query.relations = asked.relations;
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
@@ -310,11 +312,12 @@ struct Asked {
     full: bool,
     vault: bool,
     filters: Filters,
+    relations: related::Asked,
 }
 
 fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
-    let (query, filters) = (String::new(), Filters::default());
-    let mut asked = Asked { query, limit: default_limit, never_rerank: false, full: false, vault: false, filters };
+    let (query, filters, relations) = (String::new(), Filters::default(), related::Asked::default());
+    let mut asked = Asked { query, limit: default_limit, never_rerank: false, full: false, vault: false, filters, relations };
     let mut query = None;
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
@@ -342,6 +345,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                         ("scope", Value::String(scope)) if scope == "kb" => {}
                         // A client with an older list of the arguments still sends `file_types` here.
                         ("file_types" | "exclude_file_types", _) => asked.filters.set(option, value)?,
+                        ("relations", _) => asked.relations.name(value)?,
+                        ("relation_direction", _) => asked.relations.turn(value)?,
                         _ => return Err(Reason::ArgsUnported),
                     }
                 }
@@ -440,7 +445,7 @@ pub fn serve(
     }
     let values = Path::new(&search.values.file);
     // Python looks for the values of small datasets only when nothing filters the pages.
-    let valued = !query.filters.any();
+    let valued = !query.filters.any() && !query.relations.any();
     let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
@@ -455,7 +460,12 @@ pub fn serve(
     let reader = Reader { conn, control: &control, state };
     current(&reader, search)?;
     let pages = search.pages(&reader);
-    let eligible = query.filters.pages(&reader, &pages, query.scope())?;
+    let mut eligible = query.filters.pages(&reader, &pages, query.scope())?;
+    let mut related = HashMap::new();
+    if query.relations.any() {
+        related = related::pages(&reader, &search.graph, &search.units, search.day()?, &query.relations, &pages)?;
+        eligible = Some(Eligible::among(&reader, related.keys(), eligible)?);
+    }
     let only_visual = query.filters.only(&search.visual_kinds)?;
     let held = |path: &str| -> Result<bool, Reason> {
         Ok(eligible.as_ref().is_none_or(|eligible| eligible.holds(path)) && pages.recalled(path)?)
@@ -515,6 +525,7 @@ pub fn serve(
         cue: cue.as_ref(),
         pages: &pages,
         eligible: eligible.as_ref(),
+        related: &related,
         only_visual,
         depth,
         meaning: meaning.as_ref().map(|(meaning, _)| meaning),
@@ -679,6 +690,8 @@ struct Run<'a> {
     pages: &'a Pages<'a>,
     /// The pages that pass the caller's filters; none without one.
     eligible: Option<&'a Eligible>,
+    /// The edge by which each page stands in a relation that the caller named.
+    related: &'a HashMap<String, related::Match>,
     /// Whether the filters let only pictures and videos pass.
     only_visual: bool,
     /// How many pages each lane is read to.
@@ -1294,6 +1307,20 @@ impl Run<'_> {
                 }
                 hit.push(("graph".to_owned(), shown));
             }
+            if let Some(related) = self.related.get(path) {
+                let shown = related.to_json();
+                // So is the page at the other end.
+                if !selected.iter().any(|held| held.path == related.counterpart) {
+                    records.push(Record {
+                        path: related.counterpart.clone(),
+                        unit: related.counterpart.clone(),
+                        revision: pages.revision(&related.counterpart)?,
+                        fragment: serde_json::to_string(&shown).map_err(|_| Reason::StoreError)?,
+                        whole: false,
+                    });
+                }
+                hit.push(("relation_match".to_owned(), shown));
+            }
             hit.extend(self.media(path, page)?);
             if own.is_none() {
                 let half = search.moment_half;
@@ -1689,7 +1716,7 @@ mod tests {
     #[test]
     fn an_argument_the_port_does_not_apply_refuses() {
         let asked = |limit, never_rerank, filters| {
-            Ok(Asked { query: "tide".to_owned(), limit, never_rerank, full: false, vault: false, filters })
+            Ok(Asked { query: "tide".to_owned(), limit, never_rerank, full: false, vault: false, filters, relations: related::Asked::default() })
         };
         let tide = |limit, never_rerank| asked(limit, never_rerank, Filters::default());
         assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "types": null, "options": null}), 15), tide(500, false));
@@ -1705,6 +1732,7 @@ mod tests {
             same.set("file_types", &json!(["image"])).unwrap();
             assert_eq!(arguments(&args, 15), asked(15, false, same), "{args}");
         }
+        assert_eq!(arguments(&json!({"query": "tide", "options": {"relations": []}}), 15), tide(15, false));
         // A list of a project's pages asks for no match, so Python has nothing to say of the ones left out.
         assert!(arguments(&json!({"query": " ", "projects": ["alpha"]}), 15).is_ok());
         assert!(arguments(&json!({"query": "tide", "projects": []}), 15).is_ok());
@@ -1720,6 +1748,9 @@ mod tests {
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
             json!({"query": "tide", "options": {"scope": "kb-only"}}),
+            json!({"query": "tide", "options": {"relations": "supports"}}),
+            json!({"query": "tide", "options": {"relations": ["supports"], "relation_of": "Base/tide.md"}}),
+            json!({"query": "tide", "options": {"relations": ["supports"], "relation_direction": null}}),
             json!({"query": "tide", "nope": null}),
             json!({"query": "tide", "options": {"nope": null}}),
             json!({"query": "tide", "options": {"scope": null}}),
