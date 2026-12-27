@@ -873,13 +873,39 @@ class MediaWorker:
         except Exception:  # noqa: BLE001 - housekeeping must never stop the worker
             log.warning("voice sweep failed; it runs again at the next start", exc_info=True)
 
-    def _record_voice_prints(self, job: _Job, found: list[dict] | None) -> None:
-        """Store the published recording's voice prints; None, from a run that compared no voice, keeps the old ones."""
+    def _hand_over_voice_prints(self, job: _Job, found: list[dict] | None) -> str | None:
+        """The token under which `found` waits in the voice-print store for the publishing parent."""
+        if found is None:
+            return None
+        from . import voice_prints
+
+        try:
+            return voice_prints.hand_over(self._vault_root, found)
+        except Exception:  # noqa: BLE001 - a print is never worth a transcript
+            log.warning("voice prints: handing over the prints of %s failed", job.sidecar_path.name, exc_info=True)
+            return None
+
+    def _drop_voice_prints(self, token: str) -> None:
+        """Remove the prints of a result that the ledger refused; the sweep removes any that this leaves."""
+        from . import voice_prints
+
+        with contextlib.suppress(sqlite3.Error, OSError):
+            voice_prints.take(self._vault_root, token)
+
+    def _record_voice_prints(self, job: _Job, found: list[dict] | str | None) -> None:
+        """Store the published recording's voice prints, given as measured or by their token in the voice-print store.
+
+        None, from a run that compared no voice, keeps the old ones.
+        """
         if found is None:
             return
         from . import memory_refs, voice_prints
 
         try:
+            if isinstance(found, str):
+                found = voice_prints.take(self._vault_root, found)
+                if found is None:
+                    return
             content, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
             identity = memory_refs.read_identity(parse_frontmatter(content)[0]).id
             if identity is None:
@@ -2213,9 +2239,10 @@ class MediaWorker:
                 payload["replaces"] = replaces
             if supplied is not None:
                 payload["supplied"] = supplied.payload()
-            if voice_prints is not None:
-                payload["voice_prints"] = voice_prints
-            return _write_result(
+            token = self._hand_over_voice_prints(job, voice_prints)
+            if token is not None:
+                payload["voice_prints"] = token
+            written = _write_result(
                 job,
                 self._store.record_result,
                 kind="extraction",
@@ -2224,6 +2251,9 @@ class MediaWorker:
                 binary_identity=_result_binary_identity(expected_binary),
                 payload=payload,
             )
+            if token is not None and not written:
+                self._drop_voice_prints(token)
+            return written
         def commit():
             if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
                 return _STOPPED

@@ -4936,7 +4936,10 @@ def _voice_prints_off_main(argv: list[str]) -> int:
         argv, "evermatter voice-prints off", "Stop new voice prints and delete every stored print and voice.",
     )
     deleted = voice_prints.turn_off(root)
-    print(f"Voice prints are off. Deleted {deleted['prints']} print(s) of {deleted['voices']} voice(s).")
+    if deleted["prints"] is None:
+        print("Voice prints are off. The store could not be read, so its files were deleted without a count.")
+    else:
+        print(f"Voice prints are off. Deleted {deleted['prints']} print(s) of {deleted['voices']} voice(s).")
     if deleted["remaining"]:
         print(
             "Error [VOICE_PRINTS_LEFT]: these files in the state directory could not be deleted: "

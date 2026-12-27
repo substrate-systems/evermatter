@@ -4,12 +4,16 @@ Everything runs on the real profile store, the real entity writer and the real s
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from evermatter import __main__ as cli
-from evermatter import commands, enroll_speaker, speaker_links, voice_profiles
+from evermatter import access, commands, enroll_speaker, find, speaker_links, voice_profiles
+from evermatter.governance import egress, membership, policy
+from evermatter.governance.principal import RequestPrincipal, request_scope
 
 RECORDING = "Knowledge Base/Sources/Audio/garden-meeting.m4a.md"
 TIMED = "\n".join([
@@ -93,6 +97,73 @@ def test_a_link_follows_its_person_page_through_a_rename_and_goes_with_it(vault:
     assert "entity" not in kept and kept["centroids"] and kept["samples"] == 1
     hits = commands.op_find(vault, query="rain barrels", speakers=["Ally"], mode="keyword")
     assert not any(hit["path"] == RECORDING for hit in (hits["hits"] if isinstance(hits, dict) else hits))
+
+
+def _linked(vault: Path) -> tuple[Path, str]:
+    """A profile linked to a person page; the profile store and the page's path."""
+    store = _profile(vault)
+    path = _entity(vault, "person", "Alice Rivera", aliases=["Quillfeather"])
+    assert cli._enroll_speaker_main(["--name", "Alice", "--person", "Alice Rivera", "--vault", str(vault)]) == 0
+    return store, path
+
+
+def _link(vault: Path, store: Path) -> str | None:
+    return voice_profiles.entities(store, vault_root=vault).get("Alice")
+
+
+def test_a_closed_folder_hides_a_person_and_keeps_the_link(vault: Path) -> None:
+    """Catches a link deleted for good because its page was closed for a while."""
+    store, path = _linked(vault)
+    linked = _link(vault, store)
+    folder = Path(path).parent.relative_to("Knowledge Base").as_posix()
+    (vault / "Knowledge Base" / "_access.yaml").write_text(f"excluded:\n  - {folder}\n", encoding="utf-8")
+    access._CACHE.clear()
+    assert access.refuse_if_excluded(vault, path)
+
+    assert speaker_links.drop_gone(vault) == [] and _link(vault, store) == linked
+
+
+def test_a_page_with_a_broken_header_keeps_the_link(vault: Path) -> None:
+    """Catches a link deleted while a person edits the page's header."""
+    store, path = _linked(vault)
+    linked = _link(vault, store)
+    page = vault / path
+    whole = page.read_text(encoding="utf-8")
+    page.write_text(whole.replace("---\n", "---\nbroken: [\n", 1), encoding="utf-8")
+
+    assert speaker_links.drop_gone(vault) == [] and _link(vault, store) == linked
+
+    # A page without an id that only cites the person does not hold the link.
+    page.write_text(f"# Index\n\nSee {linked}.\n", encoding="utf-8")
+    assert speaker_links.drop_gone(vault) == ["Alice"]
+
+
+@pytest.mark.parametrize("ceiling", [0, 1, 4])
+def test_a_speaker_filter_confirms_no_name_of_a_page_the_caller_may_not_see(vault: Path, ceiling: int) -> None:
+    """Catches a restricted caller that learns a person's name or alias by guessing it as a speaker."""
+    _recording(vault, TIMED)
+    _store, path = _linked(vault)
+    rules = vault / "Knowledge Base" / "_Governance"
+    scope, rule = "01ARZ3NDEKTSV4RRFFQ69G5FAV", "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+    for folder in ("scopes", "rules"):
+        (rules / folder).mkdir(parents=True, exist_ok=True)
+    glob = json.dumps([Path(path).relative_to("Knowledge Base").as_posix()])
+    (rules / "scopes" / "w.yaml").write_text(
+        f"governance_version: 1\nid: {scope}\nname: Withheld\npaths: {glob}\n", encoding="utf-8")
+    (rules / "rules" / "w.yaml").write_text(
+        f'governance_version: 1\nid: {rule}\nscope_ids: ["{scope}"]\naudience: external\nceiling: {ceiling}\n',
+        encoding="utf-8")
+    policy._CACHE.clear()
+    policy._LAST_GOOD.clear()
+    membership.clear_memo()
+    egress.clear_decision_memo()
+    find.clear_cache()
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        for guess in ("Quillfeather", "Alice Rivera"):
+            assert speaker_links.with_linked_names(vault, [guess]) == [guess]
+        assert _hit(vault, "rain barrels", ["Alice"])
+    assert speaker_links.with_linked_names(vault, ["Quillfeather"]) == ["Quillfeather", "Alice"]
 
 
 def test_a_speaker_scoped_search_returns_only_that_speaker_s_lines_with_their_times(vault: Path) -> None:

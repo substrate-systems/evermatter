@@ -38,6 +38,8 @@ BUSY_TIMEOUT_MS = 5000
 OPEN, IGNORED = "open", "ignored"
 #: The most sample spans a print keeps for the owner to hear who it is.
 SAMPLES_PER_PRINT = 3
+#: How long prints wait for their recording's result to be published.
+WAITING_DAYS = 1
 TURN_ON_COMMAND = "evermatter voice-prints on"
 CONFIRMATION = "turn voice prints on"
 #: What the owner reads before turning prints on.
@@ -47,7 +49,7 @@ DISCLOSURE = (
     "recordings. With it the store keeps the recording's reference, the times the voice spoke and up to "
     "three sample times. It stays in this account's state directory, outside the vault: never in a page, "
     "an export, a search result or a backup. A voice heard in one recording only is deleted after the "
-    "speaker policy's `single_recording_days`, and a recording's prints go when its Source goes. "
+    "speaker policy's `single_recording_days`, and the prints of a recording that you remove go at the next print or start of the service. "
     "When a voice recurs, the review queue asks you to name it, ignore it or forget it. "
     "The people you record have not agreed to this, and their consent is not yours to give: turn prints "
     "on only where you may keep a voiceprint of everyone you record. `evermatter voice-prints off` stops "
@@ -73,6 +75,11 @@ CREATE TABLE IF NOT EXISTS prints (
     seconds REAL NOT NULL,
     turns TEXT NOT NULL,
     samples TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waiting (
+    token TEXT PRIMARY KEY,
+    found TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS prints_by_source ON prints (source_ref);
@@ -165,17 +172,22 @@ def turn_on(vault_root: Path, *, surface: str = "cli", now: datetime | None = No
 
 def turn_off(vault_root: Path) -> dict[str, object]:
     """Stop new prints and delete every print and voice, then the store's files. Returns the counts and what remains."""
-    counts = {"prints": 0, "voices": 0}
-    connection = _connect(vault_root, create=False)
-    if connection is not None:
-        with closing(connection):
-            counts["prints"] = connection.execute("SELECT COUNT(*) FROM prints").fetchone()[0]
-            counts["voices"] = connection.execute("SELECT COUNT(*) FROM voices").fetchone()[0]
-            with connection:
-                # Rows first, with secure_delete on, so their bytes are overwritten before the files go.
-                connection.execute("DELETE FROM prints")
-                connection.execute("DELETE FROM voices")
-                connection.execute("DELETE FROM consent")
+    counts: dict[str, int | None] = {"prints": 0, "voices": 0}
+    try:
+        connection = _connect(vault_root, create=False)
+        if connection is not None:
+            with closing(connection):
+                counts["prints"] = connection.execute("SELECT COUNT(*) FROM prints").fetchone()[0]
+                counts["voices"] = connection.execute("SELECT COUNT(*) FROM voices").fetchone()[0]
+                with connection:
+                    # Rows first, with secure_delete on, so their bytes are overwritten before the files go.
+                    for table in ("waiting", "prints", "voices", "consent"):
+                        connection.execute(f"DELETE FROM {table}")
+    except sqlite3.OperationalError:
+        raise  # a busy store: the owner runs `off` again
+    except sqlite3.DatabaseError:
+        # A damaged store, or one of a newer release: its files still go, but nothing in it can be counted.
+        counts = {"prints": None, "voices": None}
     remaining = []
     directory = store_dir(vault_root)
     try:
@@ -444,6 +456,40 @@ def record(
     return ids
 
 
+def hand_over(vault_root: Path, found: Sequence[Mapping], *, now: datetime | None = None) -> str | None:
+    """Keep the prints a media child measured until its result is published; the token that `take` asks for.
+
+    They wait in this store and never in the media job ledger, which backups copy and which does not
+    overwrite what it deletes. None while prints are off.
+    """
+    connection = _connect(vault_root, create=False)
+    if connection is None:
+        return None
+    token = secrets.token_hex(16)
+    with closing(connection), connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT 1 FROM consent WHERE id = 1").fetchone() is None:
+            return None
+        connection.execute(
+            "INSERT INTO waiting (token, found, created_at) VALUES (?, ?, ?)",
+            (token, json.dumps(list(found)), _now(now).isoformat(timespec="seconds")),
+        )
+    return token
+
+
+def take(vault_root: Path, token: str) -> list[dict] | None:
+    """The prints that wait under `token`, removed from the wait; None when none wait or they are malformed."""
+    connection = _connect(vault_root, create=False)
+    if connection is None:
+        return None
+    with closing(connection), connection:
+        row = connection.execute("DELETE FROM waiting WHERE token = ? RETURNING found", (token,)).fetchone()
+    try:
+        return None if row is None else checked_payload(json.loads(row[0]))
+    except ValueError:
+        return None
+
+
 def _seconds(spans: Iterable[Sequence[float]]) -> float:
     return sum(end - start for start, end in spans)
 
@@ -461,10 +507,10 @@ def _cap_ignored(connection: sqlite3.Connection, keep: int) -> None:
 def sweep(
     vault_root: Path, *, policy=None, now: datetime | None = None, gone: Callable[[str], bool] | None = None,
 ) -> dict[str, int]:
-    """Delete the prints of recordings that no longer resolve, expired one-recording voices and empty voices.
+    """Delete the prints of removed recordings, expired one-recording voices, empty voices and prints that
+    waited longer than `WAITING_DAYS` for a result that was never published.
 
-    `gone` says whether a Source ref no longer names a page; by default a ref that resolves to nothing or to
-    the trash, all of them over one identity census.
+    `gone` says whether the page of a Source ref was removed; by default `speaker_links.refs_gone`.
     """
     from . import speaker_links, speaker_policy
 
@@ -473,7 +519,9 @@ def sweep(
         return {"prints": 0, "voices": 0}
     policy = policy or speaker_policy.current()
     cutoff = (_now(now) - timedelta(days=policy.single_recording_days)).isoformat(timespec="seconds")
+    waited = (_now(now) - timedelta(days=WAITING_DAYS)).isoformat(timespec="seconds")
     with closing(connection), connection:
+        connection.execute("DELETE FROM waiting WHERE created_at < ?", (waited,))
         refs = [row[0] for row in connection.execute("SELECT DISTINCT source_ref FROM prints")]
         missing = speaker_links.refs_gone(vault_root, refs) if gone is None else frozenset(filter(gone, refs))
         removed = [ref for ref in refs if ref in missing]
