@@ -56,7 +56,7 @@ Soundiiz ships alone and touches nothing that saves pages or records. ListenBrai
 
 - **The broker carries more.** The process that fetches attachments also carries lists. The route shares no state with the attachment path except the process and its slots, and it takes its own slots.
 - **One address for all cells.** The provider sees Cloud as one client. The pace in D3 stays below the provider's limit, and a person gets a time to wait.
-- **A provider's terms.** Soundiiz's page names no rule for hosted services, and its terms were not read. The switch turns the provider off within one broker restart.
+- **A provider's terms.** Soundiiz's terms of 1 December 2026 let a service integrate its public API without prior agreement, within its documentation. They forbid reselling access, claiming approval and getting round a limit. So all requests keep one pace, and no text says that Soundiiz approved this. The switch turns the provider off within one broker restart.
 - **A list leaves Cloud.** The person asks for that delivery. The privacy page names the provider.
 
 ## Migration Plan
