@@ -875,6 +875,42 @@ The names function and folder steering SHALL read the keys of every spelling of 
 - **THEN** the first move is refused with `CASE_COLLISION` before any store write, telling the person to choose another name
 - **AND** the second move passes validation
 
+### Requirement: New paths and merges take the stored folder spelling
+A new page or binary SHALL take the stored spelling of each folder on its way. A folder is stored when the store holds a page or binary below it. A spelling only on disk SHALL count where the store holds none, for a file that exists as asked, or for a move that only respells its own folder. A merge SHALL use the canonical rule. A merge or move SHALL refuse a binary whose stored folder a twin on disk bars. A refusal SHALL name the twin only to a caller who may see it.
+
+#### Scenario: A picture sent to a folder that only the disk shows lands in the stored spelling
+- **WHEN** a governed create or move names `Notes/Garden/tulip.png`, the store holds a page or a binary only in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files
+- **THEN** the picture lands at `Notes/garden/tulip.png`, on disk and in the store
+
+#### Scenario: A merge folds a folder that only the disk shows into the stored spelling
+- **WHEN** the store holds one page in `Notes/garden/`, and `Notes/Garden/` stands on disk with more files that are not pages
+- **THEN** the path-variants preview names `garden` as canonical, moves those files into it and blocks no stored page
+
+#### Scenario: A merge fills the declared folder that only the disk shows
+- **WHEN** the store holds pages only in `Notes/insights/`, and the declared `Notes/Insights/` stands empty on disk
+- **THEN** the merge moves every page into `Notes/Insights/`, in the store and on disk, and removes `Notes/insights/`
+- **AND** a governed move of one page to `Notes/Insights/` outside the merge is still refused with `CASE_COLLISION`
+
+#### Scenario: A folder on disk that bars the stored folder is named
+- **WHEN** the store holds `Notes/garden/` with no folder on disk, and `Notes/Garden/` stands there with files that are not pages
+- **THEN** the preview lists each of those files as blocked with `PATH_VARIANT_EXISTS`, naming `Notes/Garden`
+- **AND** a move of a binary into the folder is refused with the same code before any commit
+- **AND** a caller who may not see the twin hears that the path is unavailable without its spelling
+
+### Requirement: A blocked merge does not open a folder spelling
+Only a merge MAY open the canonical spelling beside a stored one. A known blocker SHALL stop a merge that opens a new spelling before any change. Its preview SHALL name the blocker and omit apply. A merge into an existing stored spelling MAY skip refused moves. An interrupted merge MAY leave a split. Its report SHALL say what moved and what is left and tell the caller to preview and repeat the merge.
+
+#### Scenario: A missing file blocks a move into a new spelling
+- **WHEN** the store holds files only under one spelling, the merge picks a different spelling, and a file cannot move
+- **THEN** the preview names the blocker, says nothing will move, and omits the apply call
+- **AND** an apply leaves the store unchanged
+- **AND** repeating the merge reports the same blocker while the files stay as they are
+
+#### Scenario: The vault is busy after the first move
+- **WHEN** the first move opens the canonical spelling and the vault stays busy before the next move
+- **THEN** the merge reports the move it made, the work left, and why it stopped
+- **AND** repeating the merge from a fresh preview finishes the split once the vault is free
+
 ### Requirement: Case keys arrive without a schema revision
 The store SHALL keep the keys in a side table with one row for each stored page and binary path, and SHALL add no column to the page or binary tables. It SHALL create the table without a schema revision, so a build without it still serves the store. At start, before it serves a write, it SHALL add the keys that a path lacks and drop those of a path that is gone, and SHALL rebuild every key when the fold or its Unicode data changes. A backfill SHALL NOT fail on case twins.
 

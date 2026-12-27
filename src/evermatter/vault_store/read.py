@@ -383,6 +383,13 @@ class StoreSnapshot:
         folder's vault-relative path, or "" for the vault root. Fetch bounded batches of keys and
         skip the rest of each child folder before issuing the next query.
         """
+        return self._children(self._trusted("store_pages"), dir_rel)
+
+    def binary_children(self, dir_rel: str) -> Iterator[Child]:
+        """``children`` for the recorded binaries: the binaries of a folder, and the folders that hold one."""
+        return self._children("store_binaries", dir_rel)
+
+    def _children(self, source: str, dir_rel: str) -> Iterator[Child]:
         from .. import request_budget
 
         prefix = f"{dir_rel}/" if dir_rel else ""
@@ -390,7 +397,7 @@ class StoreSnapshot:
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                f"SELECT path FROM {source} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
             ).fetchall()
             for (path,) in rows:
@@ -402,6 +409,26 @@ class StoreSnapshot:
                 lower = prefix + name + ("0" if slash else "\x00")
             if len(rows) < KEYS_PER_QUERY:
                 return
+
+    def folders(self, dir_rel: str) -> tuple[str, ...]:
+        """The names of the folders directly in a folder that hold a page or a binary, in name order.
+
+        The query passes the pages beside them, so a folder of many pages gives no row for each of them.
+        """
+        prefix = f"{dir_rel}/" if dir_rel else ""
+        first = "SELECT path FROM {} WHERE path >= ?1 AND path < ?2 AND instr(substr(path, ?3), '/') ORDER BY path LIMIT 1"
+        pages, binaries = (first.format(table) for table in (self._trusted("store_pages"), "store_binaries"))
+        found, lower = [], prefix
+        while True:
+            request_budget.checkpoint()
+            (path,) = self.connection.execute(
+                f"SELECT min(path) FROM (SELECT * FROM ({pages}) UNION ALL SELECT * FROM ({binaries}))",
+                (lower, prefix + AFTER, len(prefix) + 1),
+            ).fetchone()
+            if path is None:
+                return tuple(found)
+            found.append(path[len(prefix):].partition("/")[0])
+            lower = f"{prefix}{found[-1]}0"  # "0" is the code point after "/", as in `children`
 
     def _keyed(self) -> bool:
         """Whether the store has the case-key table: a store that no release with it has opened has none."""
@@ -445,16 +472,16 @@ class StoreSnapshot:
                 break
         return frozenset(found)
 
-    def case_twin(self, rel: str, vacated: str | None = None) -> str | None:
+    def case_twin(self, rel: str, vacated: str | None = None, folds_into: str | None = None) -> str | None:
         """The stored spelling that a new path ``rel`` would split by case, as the commit's check finds it.
 
         A file twin is the stored path; a folder twin is the stored folder with a trailing "/". None when
         the store holds ``rel`` itself, holds no twin of it, or has no keys yet. ``vacated`` is the path
-        that the caller's own move leaves.
+        that the caller's own move leaves, and ``folds_into`` the folder that its merge folds a split into.
         """
         from . import case_check
 
-        return case_check.twin_of(self.connection, rel, vacated) if self._keyed() else None
+        return case_check.twin_of(self.connection, rel, vacated, folds_into) if self._keyed() else None
 
     def holds_case_key(self, rel: str) -> bool:
         """Whether the store holds ``rel`` in any spelling, as a page, a binary or a folder that holds one.
@@ -1044,6 +1071,8 @@ class StoreReadiness:
     derived_oldest_seconds: int | str | None = None
     #: Where the pass that records the running parser stands (``ParserPass``).
     parser_pass: ParserPass | None = None
+    #: A withdrawn save command's rows are being written again (``save_rebuild``).
+    saves_rebuilding: bool = False
 
 
 #: The ``degraded`` lane name of a search answer that read the rows of a store whose parser pass is still running.
@@ -1105,6 +1134,7 @@ def _parser_pass(view: StoreSnapshot) -> ParserPass:
 
 def readiness(vault_root: Path) -> StoreReadiness:
     """The readiness of the snapshot that this request reads, worked out once per snapshot."""
+    from .. import save_rebuild
     from . import derivation, rederive
 
     root = _as_path(vault_root)
@@ -1127,6 +1157,7 @@ def readiness(vault_root: Path) -> StoreReadiness:
                 failed,
                 oldest,
                 _parser_pass(view),
+                save_rebuild.rebuilding(view.connection),
             )
         return found
 
@@ -1200,10 +1231,11 @@ def registry_notice(state: StoreReadiness) -> dict | None:
     and never drops one, so only the labels of the pages after its cursor can lag, and the notice
     names them instead of refusing recall for the length of the pass.
     """
+    from .. import save_rebuild
     from . import rederive
 
     behind = state.derived_pending or state.derived_failed
-    if state.registry == rederive.CURRENT and not behind:
+    if state.registry == rederive.CURRENT and not behind and not state.saves_rebuilding:
         return None
     parser = parser_notice(state.parser_pass)
     if state.registry == rederive.CURRENT:
@@ -1214,6 +1246,8 @@ def registry_notice(state: StoreReadiness) -> dict | None:
         sentences = [parser["notice"] if parser is not None else _UNKNOWN_NOTICE]
     if behind:
         sentences.append(_DERIVED_BEHIND_NOTICE)
+    if state.saves_rebuilding:
+        sentences.append(save_rebuild.NOTICE)
     lag = {
         "registry": state.registry,
         "revision": state.registry_revision,
@@ -1222,6 +1256,7 @@ def registry_notice(state: StoreReadiness) -> dict | None:
         "derived_pending": state.derived_pending,
         "derived_failed": state.derived_failed,
         "oldest_derivation_age_seconds": state.derived_oldest_seconds,
+        **({"saves_rebuilding": True} if state.saves_rebuilding else {}),
     }
     notice = {"notice": " ".join(sentences), "lag": lag}
     if parser is not None:
@@ -1535,7 +1570,7 @@ def system_view(vault_root: Path, view: StoreSnapshot) -> Iterator[None]:
 @contextmanager
 def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> Iterator[None]:
     """Bind page and link reads to the store request's already pinned transaction."""
-    from . import derivation
+    from . import derivation, foreign_commits
 
     root = Path(vault_root)
     if not reader.in_transaction or path.resolve() != connection.store_path(root).resolve():
@@ -1543,6 +1578,7 @@ def page_snapshot_at_pin(vault_root: Path, path: Path, reader: Connection) -> It
     row = reader.execute("SELECT mode, revision FROM store_mode WHERE id = 1").fetchone()
     if row is None or row[0] != mode.STORE_MODE:
         raise connection.RecordsSnapshotIneligible("store_mode_unreadable")
+    foreign_commits.notice(root, reader, row[1])
     view = StoreSnapshot(revision=row[1], connection=reader)
     held_back = derivation.holds_back(reader, view.revision)
     snapshots = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
@@ -1677,6 +1713,8 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
     Under a mutation guard, ``join_request=False`` reads commits made after request preflight.
     ``holder`` names a reader outside any request (a fixed label) for the WAL bound, as ``request_snapshot`` does.
     """
+    from . import foreign_commits
+
     root = Path(vault_root)
     scope = _REQUEST.get() if join_request else None
     if scope is not None and scope.thread == threading.get_ident() and scope.root == root:
@@ -1702,6 +1740,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
                     "VAULT_STORE_SNAPSHOT_CHANGED",
                     "the worker read a different store revision; retry the request",
                 )
+            foreign_commits.notice(root, reader, row[1])
             view = StoreSnapshot(revision=row[1], connection=reader)
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for
@@ -1907,7 +1946,9 @@ def serves(vault_root: Path, rel: str) -> bool:
     return owned_as_page(vault_root, rel) and mode.store_mode_for_reads(vault_root)
 
 
-def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> str | None:
+def stored_case_twin(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> str | None:
     """The stored spelling that a new path ``rel`` would split by case, or None.
 
     A validation asks it before any bytes land, as the commit asks it after: a file twin is the stored
@@ -1918,7 +1959,7 @@ def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> 
     if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(vault_root):
         return None
     with snapshot(vault_root) as view:
-        return view.case_twin(rel, vacated)
+        return view.case_twin(rel, vacated, folds_into)
 
 
 def holds_case_key(vault_root: Path, rel: str) -> bool:
@@ -1934,7 +1975,9 @@ def holds_case_key(vault_root: Path, rel: str) -> bool:
         return view.holds_case_key(rel)
 
 
-def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:
+def case_refusal(
+    vault_root: Path, rel: str, vacated: str | None = None, folds_into: str | None = None
+) -> OpError | None:
     """The ``CASE_COLLISION`` error that a governed commit of the new path ``rel`` would raise, or None.
 
     A door that takes a path from its caller reads this before any bytes land, so that it refuses a twin with
@@ -1944,7 +1987,7 @@ def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpEr
     """
     from . import case_check
 
-    twin = stored_case_twin(vault_root, rel, vacated)
+    twin = stored_case_twin(vault_root, rel, vacated, folds_into)
     if twin is None:
         return None
     if twin.endswith("/"):
@@ -2171,7 +2214,8 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
     if unread:
         with snapshot(root) as view:
             found = view.held_pages(unread)
-        held.update((rel, rel in found) for rel in unread)
+        held.update(dict.fromkeys(unread, False))
+        held.update(dict.fromkeys(found, True))
 
     def lookup(rel: str) -> bool | None:
         served = classified.get(rel)
