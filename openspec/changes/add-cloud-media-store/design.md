@@ -280,6 +280,8 @@ The same provider holds backups and media. A second copy at another provider was
 - a provider incident;
 - a paying tenant asks for it.
 
+*Amendment, 2026-12-27.* `copy-cloud-originals-to-a-second-account` adds a second copy at the same provider, in another account. It costs storage only. Eviction then waits for that copy. A copy at another provider stays rejected on the terms above.
+
 ### D8. Data paths
 
 - **Arrival.** Files arrive as today: capture, attachments, imports, uploads. After the vault commit, an offload job on the existing durable media job ledger encrypts and uploads the original, confirms the new version's size and digest with a head, then writes the reference, version ID included, into the sidecar.
