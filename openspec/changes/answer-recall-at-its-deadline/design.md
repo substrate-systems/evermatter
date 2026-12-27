@@ -47,7 +47,7 @@ The watch is one daemon thread that starts with the first recall and sleeps unti
 
 On an empty turn the profiles run before the listing. They cost little, because an empty turn selects nothing and reads only the pages of the subjects that the caller named. With words in the turn the order stays: the listing does not depend on the turn, so it must not wait for stages that do.
 
-The registers compile after the guard. They keep a share of the budget, as the task projection does: a quarter of a second at most, and never more than a twentieth of the budget. The stages before the guard end that much earlier, only when the response can serve a profile.
+The registers compile after the guard. Every stage asks for one full second before it starts, and the registers come last, so a recall that served a profile late never served its register. They cost a small part of that second. They now start when a quarter of a second is left, or a twentieth of a smaller budget. No other stage may start in that last second, so nothing takes it from them.
 
 ## 7. Way back
 

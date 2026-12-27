@@ -2,7 +2,7 @@
 
 ### Requirement: The start of a session gets its profiles before the listing
 
-On an empty turn, recall SHALL compile the domain profiles before the skills listing. On a turn with words the listing SHALL stay before every stage that reads the turn. The registers of served profiles SHALL keep a share of the request's time that the stages before them do not use.
+On an empty turn, recall SHALL compile the domain profiles before the skills listing. On a turn with words the listing SHALL stay before every stage that reads the turn. The registers of served profiles SHALL be compiled while a small share of the request's time is left, also when no other stage may start.
 
 #### Scenario: The listing uses all the time
 
