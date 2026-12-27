@@ -2597,8 +2597,8 @@ def apply_write_delta(
 def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, count_write: bool = True) -> None:
     """Apply the projection delta of writes that have committed, best effort.
 
-    `count_write` is as in `apply_write_deltas`. A fault here costs the projection a refresh that the next reconcile performs,
-    never the write that already committed.
+    A fault here costs the projection a refresh that the next reconcile performs,
+    never the write that already committed. `count_write` is as in `apply_write_deltas`.
     """
     writes = list(writes)
     if not writes:
