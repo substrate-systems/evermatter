@@ -66,16 +66,20 @@ class Deferred(Exception):
     Not a failure: the tick skips the page, which stays pending behind the
     pages that can run, and a later tick retries it. Raised instead of
     proposing from a partial view. `reason` is a closed code status reports.
+    `page_alone` says that the page waits for something of its own, so the
+    wait says nothing about any other page.
     """
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, *, page_alone: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.page_alone = page_alone
 
 
 #: Closed Deferred.reason protocol: why a page is held, as status reports it.
 DEFERRAL_REASONS = frozenset(
     {
+        "derivation_pending",
         "graph_unavailable",
         "identity_cache_cold",
         "identity_unavailable",
@@ -462,7 +466,7 @@ def _identity_wait(vault_root: Path) -> str:
     """Why exact relation refs are unavailable: a cold cache, or a stale one."""
     from . import semantic_contract
 
-    if semantic_contract.current_reference_identity_snapshot(vault_root) is None:
+    if semantic_contract.graph_identity_snapshot(vault_root) is None:
         return "identity_cache_cold"
     return "identity_unavailable"
 

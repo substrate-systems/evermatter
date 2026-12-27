@@ -523,6 +523,140 @@ def test_a_map_pass_a_request_cancels_publishes_the_map_on_the_next_pass(
     assert family in context_views._OWNER_MAPS
 
 
+class _Clock:
+    """`time` for the build slot, with a `monotonic` that a test moves on."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    moved = _Clock()
+    monkeypatch.setattr(working_set_runtime, "time", moved)
+    return moved
+
+
+def _during_each_map_build(monkeypatch: pytest.MonkeyPatch, during) -> list[str]:
+    """Call `during` while the slot builds a map, before the check at which that build may end; what finished, in order."""
+    finished: list[str] = []
+    world, publish, warm = context_views._world, context_views._publish, working_set_runtime._warm_index
+
+    def building(*args, yielding: bool = False, **kwargs):
+        if yielding:  # the background pass; a request's own map does not yield
+            during()
+            foreground_priority.check_cancelled()
+        return world(*args, yielding=yielding, **kwargs)
+
+    monkeypatch.setattr(context_views, "_world", building)
+    monkeypatch.setattr(context_views, "_publish", lambda *args: (publish(*args), finished.append("map")))
+    monkeypatch.setattr(working_set_runtime, "_warm_index", lambda *args: (warm(*args), finished.append("index")))
+    return finished
+
+
+@pytest.mark.parametrize(("held", "order"), [(True, ["index", "map"]), (False, ["map", "index", "map"])])
+def test_a_map_build_gives_way_to_a_build_that_a_request_waits_for_only_when_its_owner_holds_a_map(
+    served, monkeypatch: pytest.MonkeyPatch, held: bool, order: list[str],
+) -> None:
+    """Defect: a restricted caller who asked after a save waited for a map that the save had already outdated.
+
+    That caller needs the index and the catalogue. An owner who holds no map is refused until his is built, so his
+    build keeps the slot.
+    """
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    building, asked = threading.Event(), threading.Event()
+    finished = _during_each_map_build(monkeypatch, lambda: (building.set(), asked.wait(30)))
+    with context_views._OWNER_MAPS_LOCK:
+        family, asker = next((f, a) for f, a in context_views._ASKERS.items() if f[0] == root.absolute())
+        if not held:
+            context_views._OWNER_MAPS.clear()
+    _bake(call, "2026-03-02")
+    with principal.request_scope(asker.who):  # the owner asks after the first save
+        before = working_set_runtime._live_stamp(root)
+        context_views._schedule_refresh(root, asker.caller, asker.purpose, before, asker.map_chars, family, cold=not held)
+    assert building.wait(30)
+    del finished[:]
+
+    _bake(call, "2026-03-03")
+    saved = working_set_runtime._live_stamp(root)
+    assert saved != before
+    working_set_runtime._schedule_build(root, freshness_stamp=saved, cold=True)  # as a restricted caller's request does
+    asked.set()
+    working_set_runtime.join_builds(root)
+
+    assert finished == order
+    # The owner asked at the key of the first save: his map is built at the key of now, and the index keeps it.
+    assert _built_from(root)[0] == saved
+    assert context_views._OWNER_MAPS[family][1].freshness_key == saved
+
+
+def test_steady_requests_delay_a_map_by_no_more_than_the_bound(served, monkeypatch: pytest.MonkeyPatch, clock) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    attempts: list[str] = []
+
+    def another_request() -> None:
+        attempts.append("map")
+        clock.ahead += 10
+        if len(attempts) < 20:
+            working_set_runtime._schedule_build(root, job=lambda: None, label="context catalogue", cold=True)
+
+    finished = _during_each_map_build(monkeypatch, another_request)
+    _bake(call, "2026-03-02")
+    working_set_runtime.join_builds(root)
+
+    assert "map" in finished
+    # It gives way while it has been ready for less than 30 s, and each attempt takes 10 s here.
+    assert 1 < len(attempts) <= 1 + working_set_runtime.GIVE_WAY_SECONDS / 10, attempts
+
+
+def test_a_stream_of_index_builds_that_requests_wait_for_never_starves_another_job(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch, clock,
+) -> None:
+    """The index goes first among the builds that are ready, so one asked for during each build kept every other out."""
+    builds(0, tmp_path)
+    runs: list[str] = []
+
+    def index_build(root: Path, _stamp: str, _stop) -> None:
+        runs.append("index")
+        clock.ahead += 10
+        if len(runs) == 1:
+            working_set_runtime._schedule_build(root, job=lambda: runs.append("map"), label="owner map")
+        if len(runs) < 20:
+            working_set_runtime._schedule_build(root, freshness_stamp=f"key-{len(runs)}", cold=True)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", index_build)
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key", cold=True)
+    working_set_runtime.join_builds(tmp_path)
+
+    assert runs.index("map") <= 2 + working_set_runtime.GIVE_WAY_SECONDS / 10, runs
+
+
+def test_stopping_the_runtime_ends_a_map_build_that_may_give_way(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    working_set_runtime.bind_shutdown(root, foreground_priority.StopEvent())
+    building, stopped = threading.Event(), threading.Event()
+    finished = _during_each_map_build(monkeypatch, lambda: (building.set(), stopped.wait(30)))
+    _bake(call, "2026-03-02")
+    assert building.wait(30)
+    del finished[:]
+    working_set_runtime._schedule_build(root, freshness_stamp="asked", cold=True)
+    working_set_runtime.stop_builds(root)
+    stopped.set()
+    working_set_runtime.join_builds(root)
+
+    assert finished == []  # neither the map nor the build that was asked for
+    assert context_views._DUE[root.absolute()], "the map that the stop cancelled is owed no more"
+
+
 def _built_from(root: Path) -> tuple:
     """The index's freshness key and generation, and the catalogue's token."""
     index = working_set_index.WorkingSetIndex(root)
@@ -552,3 +686,141 @@ def test_each_background_build_logs_its_wait_its_run_and_its_end(
     assert lines[0].args[2] >= 0.2 > lines[0].args[1]
     assert lines[1].args[1] >= 0.8 * WINDOW
     assert str(tmp_path) not in "".join(line.getMessage() for line in lines)
+
+
+class _FirstIndexBuild:
+    """The next index build, held `before` it reads the vault or once its rows are written, until `let_end`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, before: bool = True, fails: bool = False) -> None:
+        self.stamps: list[str] = []
+        self.running, self.let_end = threading.Event(), threading.Event()
+        warm = working_set_runtime._warm_index
+
+        def held(root: Path, stamp: str, stop) -> None:
+            first = not self.stamps
+            self.stamps.append(stamp)
+            if not (first and before):
+                warm(root, stamp, stop)
+            if first:
+                self.running.set()
+                assert self.let_end.wait(30)
+                if fails:
+                    raise OSError("the first build fails")
+                if before:
+                    warm(root, stamp, stop)
+
+        monkeypatch.setattr(working_set_runtime, "_warm_index", held)
+
+
+def _save_unasked(call, day: str) -> None:
+    """A save that asks for no build: the test asks for one itself, once."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(readiness, "runtime_managed", lambda: False)
+        _bake(call, day)
+
+
+def _ask_restricted(root: Path) -> bool:
+    """A request of a reader who is refused while the index lags; whether it found the index stale."""
+    _state, index, stale = working_set_runtime.ensure_index(
+        root, freshness_stamp=working_set_runtime._live_stamp(root), visible=lambda _path: True, abstains_on_lag=True)
+    index.close()
+    return bool(stale)
+
+
+@pytest.mark.parametrize("ends", ["during the build", "after the build"])
+def test_a_request_for_the_key_that_the_running_index_build_records_starts_no_second_build(
+    served, monkeypatch: pytest.MonkeyPatch, ends: str,
+) -> None:
+    """Defect: a request that found the index behind while its build ran had it built twice for the same key."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    with working_set_runtime.defer_index_refreshes():
+        assert _ask_restricted(root)
+        if ends == "after the build":
+            build.let_end.set()
+            working_set_runtime.join_builds(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert build.stamps == [working_set_runtime._live_stamp(root)]
+    assert not _ask_restricted(root)
+
+
+def test_a_request_that_a_running_index_build_covers_does_not_hurry_the_build_that_another_save_asked_for(
+    tmp_path: Path, builds, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The save's own build waits out its gap. The request waits for the catalogue, which that build would keep out."""
+    builds(60, tmp_path)
+    working_set_runtime.bind_shutdown(tmp_path, foreground_priority.StopEvent())  # the build left waiting ends with it
+    runs: list[str] = []
+    folded = threading.Event()
+
+    def index_build(root: Path, stamp: str, _stop) -> None:
+        runs.append("index")
+        if len(runs) == 1:
+            working_set_runtime._schedule_build(root, live=True)
+            working_set_runtime._schedule_build(root, freshness_stamp=stamp, cold=True)
+            working_set_runtime._schedule_build(
+                root, job=lambda: (runs.append("catalogue"), folded.set()), label="context catalogue", cold=True)
+
+    monkeypatch.setattr(working_set_runtime, "_warm_index", index_build)
+    working_set_runtime._schedule_build(tmp_path, freshness_stamp="key", cold=True)
+    assert folded.wait(30)
+    assert runs == ["index", "catalogue"]
+
+
+def test_a_request_for_a_newer_key_than_the_running_index_build_records_starts_the_next_one(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    _save_unasked(call, "2026-03-03")
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2 and build.stamps[1] == working_set_runtime._live_stamp(root) != build.stamps[0]
+    assert not _ask_restricted(root)
+
+
+def test_a_request_during_an_index_build_that_fails_still_gets_its_build(served, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch, fails=True)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2
+    assert not _ask_restricted(root)
+
+
+def test_a_request_that_finds_the_project_registry_changed_during_an_index_build_gets_the_next_one(
+    served, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The registry is no page, so its edit moves no key: a build for the same key can have read the old one."""
+    root, call = served
+    monkeypatch.setenv(working_set_runtime.WARM_COALESCE_ENV, "0")
+    build = _FirstIndexBuild(monkeypatch, before=False)
+    _save_unasked(call, "2026-03-02")
+    working_set_runtime.schedule_after_write(root)
+    assert build.running.wait(30)
+    registry = root / "Knowledge Base" / "_Schema" / "project-keys.yaml"
+    registry.write_text(registry.read_text(encoding="utf-8") + "\n  harbour-map:\n    folder: Harbour Map\n", encoding="utf-8")
+    assert _ask_restricted(root)
+    build.let_end.set()
+    working_set_runtime.join_builds(root)
+
+    assert len(build.stamps) == 2 and build.stamps[0] == build.stamps[1]
+    assert not _ask_restricted(root)
