@@ -69,15 +69,19 @@ def committing(operation: Any) -> Iterator[None]:
 
     The abort settles the receipt only while every item is still at its source, so a commit that
     refused, which moves nothing, aborts, and a write that raised after its commit and its renames
-    stays pending for reconcile. A governed transition's request derives its rows before it settles
+    stays pending for reconcile. So does a commit whose outcome nobody can tell: its items stay
+    withheld until reconcile reads which it was. A governed transition's request derives its rows before it settles
     and acknowledges (``derivation.own_rows``), so its reply reports the rows that settled it.
     """
     from ..governance import lifecycle
+    from ..writer_lease import CommitUnconfirmed
     from . import derivation
 
     try:
         with derivation.own_rows() if operation is not None else nullcontext():
             yield
+    except CommitUnconfirmed:
+        raise
     except BaseException:
         if operation is not None:
             if operation.operation == "recovery":

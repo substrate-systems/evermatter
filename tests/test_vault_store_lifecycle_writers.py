@@ -44,6 +44,7 @@ from evermatter import (
     move_file,
     recover_from_trash,
     semantic_contract,
+    writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
@@ -617,6 +618,31 @@ def test_a_trashed_folder_recovers_with_every_page_and_its_rows(served):
     assert store_rows(
         served, "SELECT 1 FROM store_binaries WHERE path = ?", trashed.trash_meta_path
     ) == []
+
+
+def test_a_recovered_folder_brings_its_parts_back_when_a_later_step_stops(served, monkeypatch):
+    """A folder that the store owns nothing in moves after the commit, also when the next step raises."""
+    pages = store_folder(served, 2)
+    part = f"{HARBOUR}/.parts/scan.bin"
+    (served / part).parent.mkdir(parents=True)
+    (served / part).write_bytes(b"one part of a scan")
+    trashed = delete_directory.delete_directory(served, path=HARBOUR, confirm=True, recursive=True)
+    assert not (served / part).exists()
+    usual = writer_lease.log_active_mutation_phase
+
+    def stop_once(phase, **fields):
+        if phase != "canonical_files_committed":
+            return usual(phase, **fields)
+        monkeypatch.setattr(writer_lease, "log_active_mutation_phase", usual)
+        raise OSError("commit log unavailable")
+
+    monkeypatch.setattr(writer_lease, "log_active_mutation_phase", stop_once)
+    with pytest.raises(OSError, match="commit log unavailable"):
+        recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+
+    with read.snapshot(served) as view:
+        assert view.held_pages(pages) == frozenset(pages)
+    assert (served / part).read_bytes() == b"one part of a scan"
 
 
 def test_a_restricted_caller_is_refused_a_recovery_of_a_trashed_page_as_of_an_absent_entry(served):

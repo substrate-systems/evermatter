@@ -143,6 +143,9 @@ class PublicationBatch:
         self.pending = False
         self.cut = False
         self.committed = False
+        #: Whether the COMMIT marks the caller's save (`mark_active_mutation_committed`), and whether as the save it
+        #: asked for. None marks nothing, as for a held row, a recovered view or a maintenance step.
+        self.marks = None
         self.contexts = {}
         self.history_contexts = {}
         self.precommits = {}
@@ -804,6 +807,10 @@ class PublicationBatch:
                         self._install(publication)
                     except (held_fs.HeldFsError, OSError):
                         self.pending = True
+        self.tell_pending()
+
+    def tell_pending(self):
+        """Name in each answer the view work that this commit leaves to a later pass."""
         if self.pending:
             for response in self.responses:
                 warnings = response.setdefault("warnings", [])

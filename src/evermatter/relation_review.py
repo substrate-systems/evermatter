@@ -4211,7 +4211,10 @@ def prevalidated_attempt(
 
 
 def _translate(error: Exception) -> Exception:
-    if isinstance(error, RelationReviewError):
+    from .writer_lease import _PostCommitOutcomeUncertain
+
+    if isinstance(error, (RelationReviewError, _PostCommitOutcomeUncertain)):
+        # A save that is there, or may be, keeps the error by which its claim knows that.
         return error
     if isinstance(error, OpError) and error.code in {"MUTATION_WARMING", "MUTATION_BUSY"}:
         # Preserve the pre-commit retry contract.  Converting this to a

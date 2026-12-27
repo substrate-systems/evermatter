@@ -1657,6 +1657,7 @@ def _recover_in_store(
                     [*log_plan.writes, *puts],
                     vault_root=root,
                     lifecycle=dataclasses.replace(restoring, binary_moves=moved.binary_moves),
+                    on_commit=moved.on_commit,
                 )
         except StoreConflict as conflict:
             if conflict.path in sources:

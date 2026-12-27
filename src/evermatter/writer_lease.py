@@ -533,7 +533,7 @@ def _drain_post_terminal_fanout(queue: list[Any]) -> tuple[list[Any], bool]:
             outcome = work()
             if isinstance(outcome, list):
                 reports.extend(outcome)
-        except Exception:  # noqa: BLE001 - the canonical terminal is durable
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the canonical terminal is durable
             failed = True
             logger.warning(
                 "post-terminal derived fan-out failed; index refresh is behind",
@@ -704,7 +704,7 @@ def _drain_post_terminal_housekeeping(queue: list[Callable[[], None]]) -> None:
         work = queue.pop(0)
         try:
             work()
-        except Exception:  # noqa: BLE001 - the canonical terminal is already durable
+        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the terminal is already durable
             logger.warning("post-terminal housekeeping failed", exc_info=True)
 
 
@@ -1855,7 +1855,7 @@ def active_mutation_recovery_identity() -> tuple[str, str, bool] | None:
 class _PostCommitOutcomeUncertain(OpError):
     """Sanitized terminal state for an unexpected exception after canonical commit."""
 
-    committed = True
+    committed: bool | None = True
     #: Derived components this acknowledgement could not prove, when it is the
     #: acknowledgement that failed. `None` means nothing is known about them --
     #: a terminal-persistence failure, or a failure before any batch was read --
@@ -1871,6 +1871,22 @@ class _PostCommitOutcomeUncertain(OpError):
             "the mutation committed data but its exact terminal result could not be persisted",
             "Do not rerun with a new identity; reconcile and retry only with the same identity.",
             details={"status": "committed", "committed": True},
+        )
+
+
+class CommitUnconfirmed(_PostCommitOutcomeUncertain):
+    """A COMMIT that stopped where nobody can tell whether its rows are there.
+
+    The save keeps its claim and its files, as a committed one does, and its answer claims neither outcome.
+    """
+
+    committed = None
+
+    def __init__(self) -> None:
+        OpError.__init__(
+            self, "MUTATION_OUTCOME_UNKNOWN",
+            "the store stopped during this mutation's commit, so whether it was saved is not known", None,
+            details={"status": "uncertain", "committed": None},
         )
 
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -975,6 +976,7 @@ def apply(
                 plan.guards[relative].recheck(root)
 
         staged: list[tuple[str, str, str]] = []
+        published = threading.Event()
         try:
             staged = _stage_moves(root, plan.moves, plan_id)
             move_by_source = {move.source: move for move in plan.moves}
@@ -1007,8 +1009,11 @@ def apply(
                     ensure_directories=(receipt_path.parent,),
                 )
             )
-            vault.batch_atomic_write(writes, vault_root=root)
+            vault.batch_atomic_write(writes, vault_root=root, _on_commit=published.set)
         except Exception as error:
+            if published.is_set() or isinstance(error, writer_lease.CommitUnconfirmed):
+                # The receipt may name the new paths, so the files stay there and the error keeps its meaning.
+                raise
             if staged:
                 _rollback_moves(root, staged)
             if isinstance(error, collections.CollectionError):

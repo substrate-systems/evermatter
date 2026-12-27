@@ -6813,6 +6813,7 @@ def batch_atomic_write(
     _relationship_change: RelationshipChange | None = None,
     _store_expectations: Mapping[str, StoreExpectation] | None = None,
     _anchor_landings: tuple[AnchorLanding, ...] = (),
+    _on_commit: Callable[[], None] | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
     """Commit one batch while serializing all in-process vault writers.
 
@@ -6823,7 +6824,8 @@ def batch_atomic_write(
     publication and once at the rollback-capable completion point, avoiding a
     full content rehash before every destination flip. A trusted owner's private
     binding validator runs at those same boundaries; byte guards alone cannot
-    establish fresh input permission.
+    establish fresh input permission. ``_on_commit`` runs as soon as the batch stands,
+    so a caller that renamed files for it takes them back only for an error before that.
 
     A store-mode vault keeps its pages in the collection store, so its batch commits there, on the
     store thread, and writes no Markdown for a page (``vault_store.batch``). Off that thread such a
@@ -6854,7 +6856,7 @@ def batch_atomic_write(
                     file_commit_witness=_file_commit_witness,
                     relationship_change=_relationship_change,
                     lifecycle=store_batch.Lifecycle(expect=_store_expectations) if _store_expectations else None,
-                    anchor_landings=_anchor_landings,
+                    anchor_landings=_anchor_landings, on_commit=_on_commit,
                 )
             except store_batch.NoStoreChange:
                 # Only files that the store does not hold (a curation run's JSON): file-mode's.
@@ -6930,6 +6932,7 @@ def batch_atomic_write(
                 ),
                 _payload_custody=_payload_custody,
                 _file_commit_witness=_file_commit_witness,
+                _on_commit=_on_commit,
             )
         except BaseException:
             working_set_heat.abandon_commit(heat_commit)
@@ -7025,6 +7028,8 @@ def _batch_atomic_write_locked(
     _before_first_install: Callable[[], None] | None = None,
     _graph_epoch: bool = True,
     _before_commit_point: Callable[[], None] | None = None,
+    _committed_elsewhere: Callable[[], bool] | None = None,
+    _on_commit: Callable[[], None] | None = None,
     _payload_custody: _BatchPayloadCustody | None = None,
     _file_commit_witness: _BatchFileWitness | None = None,
 ) -> list[Path] | DeferredGraphCompletion:
@@ -7496,6 +7501,7 @@ def _batch_atomic_write_locked(
     canonical_started_monotonic = _fast_ack_monotonic()
     additive_guard = None
     file_commit_sealed = False
+    restoring = ExitStack()
     try:
         from . import vocabulary_auxiliaries, vocabulary_gate
         from .writer_lease import (
@@ -7680,12 +7686,20 @@ def _batch_atomic_write_locked(
             # route, where nothing fans out yet live writes spent 0.3-1.8 s there.
             with call_spans.span("commit_tail.mutation_committed"):
                 mark_active_mutation_committed()
-    except Exception as commit_error:
+    except (Exception, request_budget.ReadBudgetExhausted) as commit_error:
+        # A deadline that stopped the batch must not stop the return of its files as well.
+        restoring.enter_context(request_budget.checking(None))
+        if _committed_elsewhere is not None and _committed_elsewhere():
+            # The store's rows name these files, and its owner marked the commit: the files stay.
+            _cleanup_batch_workspaces(workspace_by_parent.values())
+            raise
         if file_commit_sealed or (additive_guard is not None and additive_guard.committed):
             # A seal or a spent authority proves the canonical bytes already committed.
             # A later diagnostic failure must recover that outcome, never
             # roll the bytes back while leaving committed proof.
             mark_active_mutation_committed()
+            if _on_commit is not None:
+                _on_commit()
             raise
         rollback_errors: list[BaseException] = []
         implicated_workspaces: list[_BatchWorkspace] = []
@@ -7808,9 +7822,12 @@ def _batch_atomic_write_locked(
         _remove_empty_created_dirs(created_dirs)
         raise
     else:
+        if _on_commit is not None:
+            _on_commit()
         with call_spans.span("commit_tail.workspace_cleanup"):
             cleanup_retained = _cleanup_batch_workspaces(workspace_by_parent.values())
     finally:
+        restoring.close()
         if additive_guard is not None:
             additive_guard.abort()
         if _payload_custody is not None and _payload_custody.finished is not None:

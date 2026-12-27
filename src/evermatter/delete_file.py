@@ -1090,6 +1090,7 @@ def _trash_in_store(
                     binary_moves=moved.binary_moves,
                     expect=expect,
                 ),
+                on_commit=moved.on_commit,
             )
     except StoreConflict as conflict:
         if conflict.path == rel_path or (filing is not None and conflict.path == filing.original):
