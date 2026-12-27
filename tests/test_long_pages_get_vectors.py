@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import sqlite3
+import sys
 import tracemalloc
 from pathlib import Path
 
@@ -256,6 +257,17 @@ def test_a_waiting_page_is_charged_for_the_sections_its_headings_keep(tmp_path: 
     assert vectors._rows_bytes(rows) >= 4 * 6 * len("word " * 1_000)
 
 
+def test_waiting_chunks_are_charged_for_a_wide_character_in_the_title(tmp_path: Path) -> None:
+    source = HEAD.replace("Long page", "\N{BOOKS}") + ("statement " * 350 + "\n\n") * 20
+    _page, chunks, state = cut(tmp_path, source)
+    none = np.zeros((0, WIDTH), dtype=np.float32)
+    rows = embeddings.ParentRows(replacement=(REL, chunks, none, 1.0), unit=(state, none, 1.0), producer=None)
+    kept = sum(map(sys.getsizeof, chunks)) + sys.getsizeof(state.body)
+
+    assert len(chunks) > 10
+    assert vectors._rows_bytes(rows) >= kept
+
+
 def test_a_file_in_slices_holds_one_array_and_keeps_the_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERMATTER_LIVE_EMBED_MAX_CHUNKS", "4")
     monkeypatch.setattr(
@@ -288,3 +300,18 @@ def test_a_page_parked_under_the_older_bound_is_tried_again_and_a_newly_parked_o
         conn.execute("UPDATE store_page_vectors SET attempts = ? WHERE file_path = 'old.md'", (1 << 30,))
 
     assert index.store_owed_paths(5) == ["old.md"]
+
+
+def test_pages_that_keep_failing_do_not_hold_up_another_page_parked_under_the_older_bound(tmp_path: Path) -> None:
+    index = embedding_index.EmbeddingIndex(tmp_path)
+    failing = [f"a{n}.md" for n in range(4)]
+    parked = embedding_index.StoreStamp("a" * 64, 1, owed=True, parked=True)
+    index.record_store_stamps(dict.fromkeys([*failing, "z.md"], parked))
+    with sqlite3.connect(index.path) as conn:
+        conn.execute("UPDATE store_page_vectors SET attempts = ?", (embedding_index.PARKED_ATTEMPTS - 1,))
+
+    first = index.store_owed_paths(4)
+    index.record_store_stamps(dict.fromkeys(first, parked._replace(parked=False)))
+
+    assert first == failing
+    assert index.store_owed_paths(4)[0] == "z.md"

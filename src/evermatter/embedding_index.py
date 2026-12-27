@@ -200,9 +200,9 @@ STORE_CURSOR_SEQ = "store_audit_seq_seen"
 #: Beside the cursor: the picture-terms version that the cursor's picture stamps were cut with.
 STORE_PICTURE_TERMS = "store_picture_terms_seen"
 #: The attempts count of a parked stamp. The stamp table is never migrated (an older binary shares
-#: it), so a parked page is an owed page with this count rather than a new column; owed pages that
-#: merely keep failing stop one below it. Raise it by one when the preparation bound admits more
-#: pages: a page parked under the lower count is then tried once more, without a change to it.
+#: it), so a parked page is an owed page with this count rather than a new column. Raise it by one when
+#: the preparation bound admits more pages: a page parked under the lower count then takes its turn
+#: like a page that never failed, without a change to it, and counts from one when it fails again.
 PARKED_ATTEMPTS = (1 << 30) + 1
 #: Joins a page's byte hash to the picture-terms version in a picture page's stamp (`stamp_basis`).
 _BASIS_SEPARATOR = "+picture-terms-"
@@ -293,8 +293,8 @@ class StoreRecord:
             path
             for (path,) in self._conn.execute(
                 "SELECT file_path FROM store_page_vectors WHERE owed = 1 AND attempts < ? "
-                "ORDER BY attempts, file_path LIMIT ?",
-                (PARKED_ATTEMPTS, limit),
+                "ORDER BY CASE attempts WHEN ? THEN 0 ELSE attempts END, file_path LIMIT ?",
+                (PARKED_ATTEMPTS, PARKED_ATTEMPTS - 1, limit),
             )
         ]
 
@@ -1103,8 +1103,9 @@ def _ensure_store_stamps(conn: sqlite3.Connection) -> None:
 def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp]) -> None:
     """Write the stamps, creating the table on the first.
 
-    An owed stamp counts one more attempt on the same bytes and starts again at one on new bytes. A
-    parked stamp records `PARKED_ATTEMPTS`, which the retry turn skips.
+    An owed stamp counts one more attempt on the same bytes. It starts again at one on new bytes, and
+    on bytes that were parked under the count before this one. A parked stamp records
+    `PARKED_ATTEMPTS`, which the retry turn skips.
     """
     if not stamps:
         return
@@ -1115,8 +1116,8 @@ def _write_store_stamps(conn: sqlite3.Connection, stamps: dict[str, StoreStamp])
         "sha256 = excluded.sha256, revision = excluded.revision, owed = excluded.owed, "
         "attempts = CASE WHEN excluded.owed = 0 THEN 0 "
         "WHEN excluded.attempts >= ? THEN excluded.attempts "
-        "WHEN store_page_vectors.sha256 = excluded.sha256 "
-        "THEN min(store_page_vectors.attempts + 1, ? - 1) ELSE 1 END",
+        "WHEN store_page_vectors.sha256 = excluded.sha256 AND store_page_vectors.attempts < ? - 1 "
+        "THEN store_page_vectors.attempts + 1 ELSE 1 END",
         (
             (
                 path, stamp.sha256, stamp.revision, int(stamp.owed),

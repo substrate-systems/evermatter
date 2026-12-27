@@ -550,7 +550,8 @@ def _origin_object(pairs: list[tuple[str, object]]) -> dict:
 
 def may_have_origin(content: str) -> bool:
     """Whether `content` can hold an origin comment. Only then is its Markdown parsed to look for one."""
-    return "<!--" in content and ORIGIN_MARK in content.lower()
+    # A search, because `content.lower()` would hold a second copy of a long page beside the first.
+    return "<!--" in content and re.search(ORIGIN_MARK, content, re.IGNORECASE) is not None
 
 
 def parse_origin(

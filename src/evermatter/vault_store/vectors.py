@@ -38,6 +38,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import weakref
@@ -647,8 +648,10 @@ def _rows_bytes(rows: ParentRows) -> int:
     _path, chunks, vectors, _ = rows.replacement or ("", [], unit_vectors[:0], 0.0)
     text_bytes = sum(len(chunk.encode("utf-8")) for chunk in chunks)
     text_bytes += sum(len(unit.content.encode("utf-8")) for unit in state.occurrences)
+    # Every chunk repeats the title, and one wide character in it widens the whole chunk in memory.
+    held_text = sum(sys.getsizeof(chunk) for chunk in chunks) + sum(sys.getsizeof(unit.content) for unit in state.occurrences)
     return (
-        2 * (vectors.nbytes + unit_vectors.nbytes + text_bytes)
+        2 * (vectors.nbytes + unit_vectors.nbytes) + text_bytes + held_text
         + _STATEMENT_RECORD_BYTES * len(state.occurrences)
         + runtime_resources.text_in_memory(state.body)
         + runtime_resources.sections_in_memory(state.body)

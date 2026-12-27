@@ -2460,6 +2460,8 @@ def _upsert_after_write_status(
                 if preparation is not None:
                     preparation.check_page(page, vector_dim=width)
                 chunks = _chunks_for_page(vault_root, page)
+        except (runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy):
+            raise  # The caller parks a page over the budget. As a failed cut it would be tried without end.
         except Exception as e:  # noqa: BLE001 - chunk extraction is best-effort
             log.warning("embedding chunks could not be prepared: %s", e)
             failure_code = "embedding_chunking_failed"
