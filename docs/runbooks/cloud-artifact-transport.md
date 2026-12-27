@@ -271,3 +271,31 @@ until that time has passed. A restart clears the counters.
 To undo step 7, set `allCells` to false. To undo step 4, set `cellIds` to `[]`. Deploy after each. Expect the broker to
 restart and a delivery to answer `CONNECTED_SOURCE_OFF` with nothing sent. A list that already reached the provider
 stays there until its import link expires.
+
+## Listening history from a source
+
+The broker also fetches from a source for a Cloud cell (`connect-listenbrainz-on-cloud`). The person connects the
+account in Home. The broker needs no secret for it, and its egress rule stays as it is: port 443 to public addresses.
+
+1. Deploy the account service with its connection routes, and the gateway that sends `x-exomem-source-connection`. A
+   cell that gets no header answers `retry_later`.
+2. Deploy the runtime and broker image that contains `evermatter.source_broker`. Expect a call from a connected test
+   account to answer `CONNECTED_SOURCE_OFF`, because no source is on.
+3. Set `artifactBroker.connectionOrigin` to the public HTTPS origin of the account service, without a path. An empty
+   value turns every source off.
+4. Check that the public privacy page names the source. Stop here until it does.
+5. Set `artifactBroker.providers.listenbrainz.cellIds` to the test cell and deploy. Expect only the broker to restart.
+6. Connect a test account in Home. Expect the answer `scheduled`, and the newest listens in the vault within minutes.
+7. Disconnect it in Home and wait five minutes. Expect a requested refresh to fetch nothing and to name Home, and the
+   next scheduled run to stop the schedule with the reason `connection_ended`.
+8. Set `artifactBroker.providers.listenbrainz.allCells` to true and deploy.
+
+A vault that keeps its collections as files answers `CONNECTED_SOURCE_NEEDS_STORE` and stores nothing. The person
+connects the account after the vault's move.
+
+A schedule does not stop when the broker or the account service is away. Each run waits for a minute and asks again.
+The source row's `interval_ms` sets the pace of all cells together. A cell whose turn does not come runs again after
+the wait that the broker names.
+
+To undo step 8, set `allCells` to false. To undo step 5, set `cellIds` to `[]`. Deploy after each. Expect each schedule
+to stay on and to look again a cadence later, with nothing fetched. The listens that a vault holds stay there.
