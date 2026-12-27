@@ -157,8 +157,7 @@ def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client
     waits for that, as Python's own does (``vocabulary_delta.held``)."""
     from . import vocabulary_delta
 
-    if attempt.shadow or attempt.rehearsal:
-        # The worker of a shadow told its caller itself.
+    if attempt.rehearsal:
         return
     for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
         won = functools.partial(
@@ -177,8 +176,14 @@ def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, An
     """Whether this reply gets the claim. The attempt then knows how to give it back."""
     from . import due_state
 
+    if attempt.shadow:
+        if attempt.vocabulary is None:
+            # The worker did not get to the vocabulary, so its second read answers from the sample of this one.
+            attempt.vocabulary = claim["previous"], True
+        return attempt.vocabulary[1]
     if not due_state.claim(claim["scope"], claim["value"], **ledger):
         return False
+    attempt.vocabulary = claim["previous"], True
     attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
     return True
 
