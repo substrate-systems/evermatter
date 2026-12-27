@@ -2327,6 +2327,7 @@ class WorkerRuntime:
         self.environment_files = tuple(Path(entry) for entry in declared)
         self.environment_warnings: list[str] = []
         self._transition_environment: dict[str, str] | None = None
+        self._planned_store_operator_token: str | None = None
         #: Whether this transition's verified target must leave first-start store migration to the supervisor.
         self.store_migration_owner = False
         #: The read engine's socket, which children learn only while the manager supervises an engine.
@@ -2526,6 +2527,7 @@ class WorkerRuntime:
             yield
         finally:
             self._transition_environment = previous
+            self._planned_store_operator_token = None
 
     def _vault_setting(self) -> str:
         return (self._transition_environment or os.environ).get("EVERMATTER_VAULT_PATH", "")
@@ -2930,6 +2932,7 @@ class WorkerRuntime:
 
         The verified worker keeps running meanwhile, so whatever would refuse the move refuses here, before a stop.
         """
+        self._planned_store_operator_token = None
         token, problem = self._operator_credential()
         code = (
             "import json\n"
@@ -2945,13 +2948,18 @@ class WorkerRuntime:
             "    plan = {'unread': str(error) or type(error).__name__}\n"
             "else:\n"
             "    try:\n"
+            "        operator = None\n"
             # A vault in the store needs no credential, and the owner's choice counts before a missing one.
             "        if not held['pages']:\n"
             "            refuse_against_the_owner(root)\n"
             "            if problem:\n"
             "                raise RuntimeError(problem)\n"
-            "            configured_schema_fence_operator_client()\n"
+            "            operator = configured_schema_fence_operator_client()\n"
             "        plan = downtime_estimate(root)\n"
+            # Older targets keep their own preflight. The target that can prove the move checks its exact route.
+            "        probe = getattr(operator, 'probe_collection_store_fence_move', None)\n"
+            "        if probe is not None:\n"
+            "            probe()\n"
             "    except Exception as error:\n"
             "        plan = {'refused': ' '.join(filter(None, (str(error) or type(error).__name__,\n"
             "                                                  getattr(error, 'remediation', None))))}\n"
@@ -2975,6 +2983,8 @@ class WorkerRuntime:
             raise RuntimeError("the target reported no store migration downtime estimate") from error
         if not isinstance(seconds, (int, float)) or seconds < 0:
             raise RuntimeError("the target reported an invalid store migration downtime estimate")
+        if not plan.get("store_mode"):
+            self._planned_store_operator_token = token
         return plan
 
     async def store_default_outcome(self, target: dict[str, Any]) -> dict[str, Any]:
@@ -2994,9 +3004,11 @@ class WorkerRuntime:
     async def migrate_store_default(self, target: dict[str, Any], timeout: float) -> dict[str, Any]:
         """Run the backup-first store migration under the verified target, outside the handoff migrator."""
         deadline = Deadline(timeout)
-        token, problem = self._operator_credential()
-        if problem is not None:
-            raise RuntimeError(problem)
+        token, self._planned_store_operator_token = self._planned_store_operator_token, None
+        if token is None:
+            token, problem = self._operator_credential()
+            if problem is not None:
+                raise RuntimeError(problem)
         command = self._migration_command(
             target, "--migrate-state", "--offline", "--migrate-store-default", "--json"
         )

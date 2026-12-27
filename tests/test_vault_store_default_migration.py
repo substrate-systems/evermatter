@@ -791,6 +791,71 @@ def test_the_managed_migrator_command_reports_a_backup_refusal_as_json(vault_roo
     assert mode.state(vault_root) == mode.FILE_MODE
 
 
+def test_a_rejected_operator_token_refuses_the_move_before_the_second_stop(vault_root, monkeypatch, tmp_path):
+    from evermatter import writer_lease
+
+    init_vault(vault_root)
+    reader = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    before = reader.collection_store_fence()
+
+    async def scenario():
+        manager, _, worker, target = _store_default_supervisor(tmp_path)
+        runtime = service_manager.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+        runtime._operator_credential = lambda: ("rejected-fixture-credential", None)
+        probe = runtime._interpreter_probe
+
+        async def with_ready_backup(interpreter, code, **options):
+            source = str(Path(service_manager.__file__).parents[1])
+            prelude = (
+                f"import sys; sys.path.insert(0, {source!r})\n"
+                "from exomem import vault_backup\n"
+                "from exomem.collection_store import capability\n"
+                "capability.RELEASED |= {capability.VAULT_STORE_V1}\n"
+                "vault_backup.require_recent = vault_backup.require_ready = lambda root: None\n"
+            )
+            return await probe(interpreter, prelude + code, **options)
+
+        runtime._interpreter_probe = with_ready_backup
+        worker.store_default_plan = runtime.store_default_plan
+        refused = await manager.upgrade(target)
+        assert refused["ok"] is True
+        assert refused["handoff"]["vault_store"]["state"] == "refused"
+        assert "rejected the operator credential" in refused["handoff"]["vault_store"]["reason"]
+        assert worker.events.count("stop") == 1 and "store-migrate" not in worker.events
+
+        worker.events.clear()
+        runtime._operator_credential = lambda: (OPERATOR_SECRET, None)
+
+        class Migrator:
+            returncode = 0
+
+            async def wait(self):
+                return 0
+
+        async def spawn(command, *, environment, stdout, **options):
+            assert environment[OPERATOR] == OPERATOR_SECRET
+            stdout.write(b'{"data": {"vault_store": {"status": "migrated"}}}')
+            runtime.child = Migrator()
+
+        async def stop_migrator(timeout):
+            runtime.child = None
+
+        async def migrate(target, timeout):
+            # Replacing the file between the plan and the second stop cannot substitute a credential.
+            runtime._operator_credential = lambda: ("replaced-fixture-credential", None)
+            return await runtime.migrate_store_default(target, timeout)
+
+        runtime._spawn = spawn
+        runtime.stop = stop_migrator
+        worker.migrate_store_default = migrate
+        admitted = await manager.upgrade(target)
+        assert admitted["handoff"]["vault_store"]["state"] == "migrated"
+        assert worker.events.count("stop") == 2
+
+    asyncio.run(scenario())
+    assert reader.collection_store_fence() == before
+
+
 def test_the_default_capability_is_the_managed_migration_declaration(monkeypatch):
     """The target declares the managed step only when its default capability is released."""
     monkeypatch.setattr(capability, "RELEASED", RELEASED)

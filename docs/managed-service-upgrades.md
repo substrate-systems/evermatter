@@ -1439,6 +1439,7 @@ upgrade tries again. The move needs:
 - A platform that `evermatter store-mode migrate` admits, and a loopback writer-lease
   coordinator that answers.
 - The operator credential in `operator.env`, as "The operator credential file" describes.
+  The coordinator checks it before the second stop.
 - A configured backup target that answers (`docs/personal-vault-backup.md`). A vault
   with no configured backup stays in files.
 - A last backup that is complete and no older than two of the backup's own intervals,
