@@ -211,3 +211,20 @@ def test_a_continued_stop_records_proof_without_naming_any_file(session: Session
     assert state.is_file()
     reason = session.stop()
     assert missing.name in reason and kept.name not in reason
+
+
+def test_a_call_that_is_no_json_does_not_stop_the_check(session: Session) -> None:
+    report = session.file("tides.md")
+    append(session.root, line("response_item", type="function_call", call_id="cut", name="shell", arguments='{"command": '))
+    session.finish(session.helper(2), report.name)
+    assert report.name in session.stop()
+
+
+def test_an_abandoned_empty_log_does_not_stop_the_check(session: Session) -> None:
+    report = session.file("tides.md")
+    session.finish(session.helper(2), report.name)
+    empty = session.rollout(str(UUID(int=6)))
+    empty.write_text("", encoding="utf-8")
+    assert session.stop() == ""  # it can be a helper that just started
+    os.utime(empty, (1, 1))
+    assert report.name in session.stop()

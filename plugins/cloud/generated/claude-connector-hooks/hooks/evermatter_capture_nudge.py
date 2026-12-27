@@ -1799,6 +1799,8 @@ _DOCUMENTS = (".md", ".html", ".pdf", ".docx", ".odt", ".pptx")  # nosemgrep: ep
 _LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
 #: A report or a folder gives this many names. A larger file does not count, and a report is in a transcript's last MiB.
 _LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
+#: Seconds without a write after which a Codex log with no whole first row counts as abandoned.
+_LEFT_ALONE = 600
 
 
 def _path_words(text: str) -> Iterator[str]:
@@ -2502,7 +2504,12 @@ class _CodexFileCheck(_FileCheck):
         for path in self._rollouts(self.sessions):
             if path == self.transcript:
                 continue
-            meta = self._metadata(path)
+            try:
+                meta = self._metadata(path)
+            except ValueError:
+                if time.time() - path.stat().st_mtime > _LEFT_ALONE:
+                    continue  # a session that ended before its first row was whole
+                raise
             source = meta.get("source")
             if not isinstance(source, dict) or not isinstance(subagent := source.get("subagent"), dict):
                 continue
@@ -2550,7 +2557,9 @@ class _CodexFileCheck(_FileCheck):
         kind, call = payload["type"], f"{key}:{payload.get('call_id')}"
         calls = self.memory["calls"]
         if kind == "function_call":
-            arguments = json.loads(payload["arguments"])
+            arguments = None
+            with suppress(ValueError):  # a model can write a call that is no JSON; the call then failed
+                arguments = json.loads(payload["arguments"])
             upload = arguments.get("upload") if isinstance(arguments, dict) else None
             if isinstance(upload, dict) and isinstance(path := upload.get("path"), str):
                 calls[call] = _local_path(cwd, path)
