@@ -132,6 +132,27 @@ def test_a_rule_that_names_the_owner_still_withholds_the_page(vault, ready, monk
     _same(vault, _owner(), {shown}, monkeypatch)
 
 
+@pytest.mark.parametrize("withheld_by", ["a rule for the owner", "a tombstone", "a closed folder"])
+def test_what_is_withheld_after_the_list_was_kept_leaves_the_kept_list(vault, ready, withheld_by, monkeypatch):  # noqa: F811
+    """Catches a kept list that answers an owner without asking what withholds a page now."""
+    shown, held = _due(vault, "shown"), _due(vault, "held", "tags: [secret]\n")
+    restrict_external(vault, "tags: [secret]")
+    ready()
+    due_state.reset_serve_cache()
+    with request_scope(_owner()):
+        assert {row["path"] for row in due_state.served_entries(vault, principal=_owner())} == {shown, held}
+        assert due_state._SERVE_CACHE, "control: the list was kept"
+        if withheld_by == "a rule for the owner":
+            rule = policy.governance_root(vault) / "rules/secret-external.yaml"
+            rule.write_text(rule.read_text().replace("audience: external", "audience: owner"))
+        elif withheld_by == "a tombstone":
+            monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda _: frozenset({held}))
+        else:
+            access.access_config_path(vault).write_text('excluded: ["Notes/Insights/held.md"]\n')
+            assert access.refuse_if_excluded(vault, held)
+        assert {row["path"] for row in due_state.served_entries(vault, principal=_owner())} == {shown}
+
+
 def test_a_limited_connector_keeps_only_its_own_items(vault, ready, configured_boundary, monkeypatch):  # noqa: F811
     _, authenticate = configured_boundary
     shown = _due(vault, "shown")
