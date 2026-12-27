@@ -11,7 +11,6 @@ from typing import Any
 
 from . import (
     extraction_parts,
-    media_store,
     originals,
     preserve,
     semantic_segments,
@@ -36,7 +35,7 @@ def in_window(vault_root: Path, video: str, start: float | None, end: float | No
         stored = markdown_lf(read_guarded_text(vault_root, Path(vault_root) / page)[0])
         at, timed = _position(vault_root, page, stored, start or 0.0)
         if not timed:
-            return {"spoken_unavailable": _why_not(vault_root, video, stored)}
+            return {"spoken_unavailable": _why_not(stored)}
         lines = semantic_segments.parse_timed_lines(_released(vault_root, page, at, end))
     except OSError:
         return {"spoken_unavailable": "unreadable"}
@@ -98,9 +97,11 @@ def _shown(lines: list[semantic_segments.TimedLine]) -> dict[str, Any]:
     return {"spoken": spoken, **({"spoken_truncated": True} if left < 0 else {})}
 
 
-def _why_not(vault_root: Path, video: str, stored: str) -> str:
-    row = media_store.processing_status(vault_root, path=video)[0][0]
-    state = str(row.get("processing_state") or "unknown")
+def _why_not(stored: str) -> str:
+    """The page's own state. The processing status calls a finished video without speech unknown."""
+    words = preserve.extracted_text(stored).strip()
+    # A page from before processing states were recorded holds none beside its text.
+    state = str(parse_frontmatter(stored)[0].get("processing_state") or ("completed" if words else "unknown"))
     if state != "completed":
         return state
-    return "untimed" if preserve.extracted_text(stored).strip() else "no_transcript"
+    return "untimed" if words else "no_transcript"

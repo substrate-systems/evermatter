@@ -94,7 +94,7 @@ Three facts follow for an exact-v4 vault:
 - **States, for a reader with full release:**
   - a window without speech returns `spoken: []`;
   - a transcript without timed lines returns `spoken_unavailable: "untimed"`;
-  - a page whose processing has not completed returns its processing state, as `media_store.processing_status` reads it, such as `pending` or `failed`;
+  - a page whose processing has not completed returns the processing state that the page states, such as `pending` or `failed`;
   - a page whose processing completed without a transcript returns `"no_transcript"`;
   - a transcript with a missing part page returns `"unreadable"`, and the pictures still come.
 - A reader below full release gets neither field, whatever the page holds. The answer then does not show whether a transcript exists.
