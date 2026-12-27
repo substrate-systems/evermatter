@@ -1,5 +1,29 @@
 ## MODIFIED Requirements
 
+### Requirement: The first refresh connects a collection
+
+`refresh_source` SHALL take `connection: {provider, account?}`. When no collection holds a saved import named after the provider, the call SHALL need `account`, or on Cloud a live connection. It SHALL connect the collection with the row's template title, else a new collection from the template. The connected collection SHALL hold `imports.<provider>` with the row's format, mapping and `connection: {provider, account}`.
+
+#### Scenario: The first call creates the collection
+- **WHEN** a vault has no plays collection and an agent calls `refresh_source` with `{provider: listenbrainz, account: <name>}`
+- **THEN** the service creates the collection from the row's template, saves the import with its connection, and imports the fetched listens
+
+#### Scenario: An existing collection is adopted
+- **WHEN** a collection with the template's title, natural key and mapped field types already exists
+- **THEN** the service adds the saved import and a descending index on the cursor field to that collection in one revise, and imports into it, without a new collection
+
+#### Scenario: The collection changes during adoption
+- **WHEN** another change revises the collection after the refresh read its manifest and before the refresh's revise
+- **THEN** the store refuses the refresh's revise as stale, the other change is kept, and the reply says to refresh again
+
+#### Scenario: The collection already has a saved import of that name
+- **WHEN** the collection holds the person's own saved import named after the provider
+- **THEN** the refresh refuses with `CONNECTED_SOURCE_IMPORT_TAKEN`, changes nothing, and names the rename that frees the name
+
+#### Scenario: The first call on Cloud
+- **WHEN** a connection is live, no collection exists and the owner calls `refresh_source` without `account`
+- **THEN** the collection is connected to the account of the live connection
+
 ### Requirement: Cloud needs an ownership proof first
 
 A source row that is `on` in the `hosted` or `business` column SHALL declare an `ownership` attribute with a value that the service implements. The pack loader SHALL refuse such a row without it, because a Cloud cell must prove that the account belongs to the caller. A destination row names no account and SHALL need no proof.
@@ -64,7 +88,7 @@ On Cloud, a source row with `ownership` SHALL fetch only the account of a live c
 
 #### Scenario: The account belongs to another listener
 - **WHEN** the owner answers in Home that the account is not the recorded one under a new name
-- **THEN** Home makes no connection, and an earlier connection stays live
+- **THEN** Home makes no connection, and an earlier connection stays as it was
 
 #### Scenario: An agent tries to change the account
 - **WHEN** a tool call names another account than the connection's
