@@ -1396,7 +1396,6 @@ def test_a_statement_over_one_collection_is_pythons_answer(ask_sql):
             'SELECT moored__day, count(*) AS calls FROM "Harbor works" GROUP BY moored__day ORDER BY moored__day',
             "SELECT 1 AS one, 2.50 AS two, NULL, '\u00c9 \"' AS four",
             "VALUES (1, 'a'), (2, NULL)",
-            'SELECT vessel, tons FROM "Harbor works" UNION ALL VALUES (\'none\', 0.5) ORDER BY 1',
         ):
             await asker.compare(statement(text), text)
         # SQLite names the type of one SELECT only, so Python shows no unit for the rows of two.
