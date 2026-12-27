@@ -279,7 +279,7 @@ def send_together(count, send):
 
 def bound_pages(root):
     with closing(sqlite3.connect(write_intake.store_path(root))) as conn:
-        return [json.loads(keys) for keys, in conn.execute("SELECT page_keys FROM intake")]
+        return [json.loads(keys)["keys"] for keys, in conn.execute("SELECT page_keys FROM intake")]
 
 
 def test_saves_that_queue_together_are_all_bound(vault, corpus_cache_on, managers, paused_replay, monkeypatch):
@@ -434,6 +434,35 @@ def test_a_queued_edit_of_a_page_outside_the_reference_scan_lands_by_its_path(
     assert row["state"] == "applied", row
     assert _TAG in page.read_text(encoding="utf-8")
     assert _TAG not in (vault / _PAGE).read_text(encoding="utf-8")
+
+
+def test_an_unrelated_edit_ahead_leaves_a_queued_edit_on_the_page_it_named(
+    vault, corpus_cache_on, managers, paused_replay,
+):
+    other = (vault / _PAGE).with_name("moss-care.md")
+    other.write_text(_note("Moss care", "0b6b6c3e-4a53-4f0e-9d6c-5a0f1a2b3c4d"), encoding="utf-8")
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        refs = [_send(_command("edit_memory"), vault, call)["queued_write"]["ref"]
+                for call in ({**_EDIT, "path": other.relative_to(vault).as_posix()}, _EDIT)]
+        _swap(vault)
+    paused_replay.set()
+    assert [_terminal(vault, ref)["state"] for ref in refs] == ["applied", "applied"]
+    _landed_on_the_moved_page(vault)
+
+
+def test_a_copy_with_the_same_id_does_not_stop_a_queued_edit_by_path(vault, corpus_cache_on, managers, paused_replay):
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("edit_memory"), vault, {**_EDIT, "path": _PAGE})["queued_write"]
+        copy = (vault / _PAGE).with_name("fern-care-copy.md")
+        copy.write_bytes((vault / _PAGE).read_bytes())
+        _publish_file_changes(vault)
+    paused_replay.set()
+    row = _terminal(vault, queued["ref"])
+    assert row["state"] == "applied", row
+    assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")
+    assert _TAG not in copy.read_text(encoding="utf-8")
 
 
 def test_two_queued_edits_of_one_page_both_land(vault, corpus_cache_on, managers, paused_replay):

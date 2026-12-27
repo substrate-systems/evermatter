@@ -6,6 +6,7 @@ import contextvars
 import json
 import logging
 import sqlite3
+import time
 from collections.abc import Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from . import (
     record_governance,
     request_budget,
     reserved_paths,
+    vault,
 )
 from .cli_ops import OpError
 from .governance import egress
@@ -55,28 +57,22 @@ def _named_values(command: Any, arguments: Mapping[str, Any]) -> Iterator[tuple[
                 yield field, value
 
 
-def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str | None:
-    """Resolve the caller's spelling and read only a page they may see whole. `_SEVERAL` when it names no single page."""
-    prefer = {"editable": page_names.prefer_editable, "source": page_names.prefer_source}.get(field.mode)
+def page_key(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False,
+             shared: bool = False) -> str | None:
+    """Resolve the caller's spelling and read only a page they may see whole. `_SEVERAL` when it names no single page.
+
+    A reference that two pages hold names neither, so a save bound to it could only be refused; `shared` gives it.
+    """
     try:
-        named = page_names.resolve_page(
-            root, name, prefer=prefer, field=field.name.rsplit(".", 1)[-1],
-            by_stem=field.mode == "editable", resident_only=resident_only,
-        )
-        page = _page(root, named)
+        page = _page(root, _holder(root, field, name, resident_only=resident_only))
     except page_names.AmbiguousTitle:
         return _SEVERAL
     except _UNREAD:
         return None
     # A content hash would turn an edit to a page without a ref into a change of identity.
-    identity = memory_refs.read_identity(page.frontmatter).id if page is not None else None
-    if identity is None:
+    if page is None or (ref := _ref_of(page)) is None:
         return None
-    ref = memory_refs.memory_ref(identity)
-    # A reference that two pages hold, or that leads to no page because its folder is not scanned, finds nothing at
-    # the replay. On arrival, owners that could not be read bind nothing either.
-    owners = memory_refs.owners_without_walk(root, ref)
-    return ref if (not resident_only if owners is None else tuple(owners) == (page.path,)) else None
+    return ref if shared or len(memory_refs.owners_without_walk(root, ref) or ()) < 2 else None
 
 
 class PageLookup:
@@ -87,12 +83,9 @@ class PageLookup:
     """
 
     def __init__(self, root: Path, command: Any, arguments: Mapping[str, Any]) -> None:
-        self._root = root
+        #: When the call arrived: a save ahead that ends after this can still give a name to another page.
+        self.sent_at = time.time()
         self._keys: dict[str, str | None] = {}
-        #: The names that a save queued ahead can give to another page: no reference, and no path of a page.
-        self._loose: dict[str, str] = {}
-        #: `write_intake.declaration_mark` from before the first name was read.
-        self._mark: int | None = None
         self._budget: request_budget.RequestBudget | None = None
         self._reading: Future[None] | None = None
         self._wait = _BIND_SECONDS
@@ -122,20 +115,16 @@ class PageLookup:
             self._reading.add_done_callback(lambda _reading: _READINGS.release())
 
     def _read(self, root: Path, fields: tuple[tuple[operation_entries.PageTarget, str], ...]) -> None:
-        from . import write_intake
         from .collection_store import preview
         from .vault_store import read as store_read
 
         request_budget.checkpoint()
-        self._mark = write_intake.declaration_mark(root, seconds=_BIND_SECONDS)
         store_read.leave_request_scope()
         with (preview.unbound(), preview.beside_store_only(), store_read.request_snapshot(root),
               egress.decide_without_receipt(root), reserved_paths.whole_budget_identity_wait()):
             for field, name in fields:
                 request_budget.checkpoint()
                 try:
-                    if not (memory_refs.names_reference(name) or page_names.names_file(root, name)):
-                        self._loose[field.name] = name
                     self._keys[field.name] = page_key(root, field, name, resident_only=True)
                 except (OSError, OpError, memory_refs.ReferenceError):
                     continue  # Another field may still be readable within the same allowance.
@@ -147,33 +136,6 @@ class PageLookup:
             self._wait = 0.0  # An insert that is tried again waits no second time.
         return self._keys.copy()
 
-    def keys_behind_open_saves(self) -> dict[str, str | None]:
-        """`keys`, without each name that may mean another page once the saves ahead of this one have run.
-
-        The caller of a save that follows a queued create or rename means the page as it will be then, so such a
-        name keeps ordinary replay. A save ahead that changes the bound page itself does not count: the reference
-        follows that page. Where the saves ahead cannot be read, they may have done anything.
-        """
-        from . import write_intake
-
-        keys = self.keys()
-        loose = {field: name for field, name in tuple(self._loose.items()) if keys.get(field) is not None}
-        if not loose:
-            return keys
-        has_keys = "SELECT COUNT(*) FROM pragma_table_info('intake') WHERE name = 'page_keys'"
-        kept = write_intake._declaration_query(self._root, _BIND_SECONDS, has_keys, (), empty=(0,))  # noqa: SLF001
-        ahead = None if kept is None or self._mark is None else write_intake.saves_since(
-            self._root, self._mark, seconds=_BIND_SECONDS, column="i.page_keys" if kept[0] else "NULL")
-        for field, name in loose.items():
-            bare = None if "/" in name or "\\" in name else name
-            if ahead is None or any(
-                keys[field] not in json.loads(theirs or "{}").values()
-                and write_intake.may_add_page(command, title, slug, bare)
-                for command, title, slug, theirs in ahead
-            ):
-                keys[field] = None
-        return keys
-
     def abandon(self) -> None:
         """End a reading that nobody waits for: at its next checkpoint, or before it starts."""
         if self._budget is not None:
@@ -182,12 +144,13 @@ class PageLookup:
             self._reading.cancel()
 
 
-def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None]) -> None:
+def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float) -> None:
     if not keys:
         return
     if "page_keys" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN page_keys TEXT")
-    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (json.dumps(keys), intake_id))
+    conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (
+        json.dumps({"keys": keys, "sent_at": sent_at}), intake_id))
 
 
 def note_accepted(keys: Mapping[str, str | None]) -> None:
@@ -196,7 +159,7 @@ def note_accepted(keys: Mapping[str, str | None]) -> None:
 
 
 def load(row: sqlite3.Row) -> dict[str, str | None]:
-    keys = json.loads(row["page_keys"]) if "page_keys" in row.keys() and row["page_keys"] else {}
+    keys = json.loads(row["page_keys"])["keys"] if "page_keys" in row.keys() and row["page_keys"] else {}
     if not isinstance(keys, dict) or any(
         ref not in (None, _SEVERAL) and not memory_refs.is_canonical_ref(ref) for ref in keys.values()
     ):
@@ -204,13 +167,16 @@ def load(row: sqlite3.Row) -> dict[str, str | None]:
     return keys
 
 
-def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None]) -> dict[str, Any]:
+def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None],
+           intake_id: str | None = None) -> dict[str, Any]:
     """The top-level arguments that name a bound page, with its reference in place of the caller's spelling.
 
-    The reference leads to the page wherever it moved, so a page that took the name is never the target. When the
-    page was replaced and the name left it, the save goes to the replacement, as a save sent now would.
+    The reference leads to the page wherever it moved, so a page that took the name is not the target. When the
+    page was replaced and the name left it, the save goes to the replacement, as a save sent now would. A name that
+    a save ahead of `intake_id` gave to another page stays as written: its caller means the page as that save leaves it.
     """
     bound: dict[str, Any] = {}
+    given: frozenset[str] | None = None
     if not any(keys.values()):
         return bound
     for field, name in _named_values(command, arguments):
@@ -223,7 +189,12 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
                 "Name the page by its path or id, and send the save again.",
                 details={"committed": False, "status": "terminal"},
             )
+        if given := _written_ahead(root, intake_id) if given is None else given:
+            if _names_one_of(root, field, name, given, ref):
+                continue
         if _seen(root, ref) is None:
+            if page_key(root, field, name, shared=True) == ref:
+                continue  # Its folder is not scanned, or a copy repeats its id: the name still leads to it.
             # The same words whoever holds the name now, so the refusal tells nothing of a page the caller may not see.
             raise OpError(
                 "NOT_FOUND", f"the page that {field.name} named when this save was sent is gone: {name}",
@@ -238,6 +209,51 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
         else:
             bound[top] = ref
     return bound
+
+
+def _written_ahead(root: Path, intake_id: str | None) -> frozenset[str]:
+    """The pages that saves queued ahead of `intake_id` wrote after it was sent."""
+    from . import write_intake
+
+    rows = () if intake_id is None else write_intake._declaration_query(  # noqa: SLF001
+        root, _READ_SECONDS,
+        "SELECT ahead.outcome FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
+        "AND ahead.state = ? AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at')",
+        (intake_id, write_intake.APPLIED), empty=(), all_rows=True,
+    )
+    if rows is None:
+        raise OpError("MUTATION_BUSY", "the saves ahead of this one could not be read",
+                      details={"committed": False, "status": "retryable"})
+    outcomes = [json.loads(outcome) for outcome, in rows if outcome]
+    return frozenset(path for outcome in outcomes
+                     for path in (outcome.get("path"), outcome.get("new_path"), *(outcome.get("paths") or ()))
+                     if isinstance(path, str))
+
+
+def _names_one_of(root: Path, field: operation_entries.PageTarget, name: str, paths: frozenset[str], ref: str) -> bool:
+    """Whether `name` now means one of `paths` and not the page at `ref`, alone or among several pages."""
+    try:
+        page = _page(root, _holder(root, field, name))
+    except page_names.AmbiguousTitle:
+        key = vault.title_key(name)
+        pages = [(page, page_names.read_identity(root, path)) for path in paths if (page := _seen(root, path))]
+        return any(_ref_of(page) != ref and key in (vault.title_key(named.title), vault.title_key(Path(named.path).stem))
+                   for page, named in pages if named is not None)
+    except _UNREAD:
+        return False
+    return page is not None and page.path in paths and _ref_of(page) != ref
+
+
+def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str:
+    return page_names.resolve_page(
+        root, name, prefer={"editable": page_names.prefer_editable, "source": page_names.prefer_source}.get(field.mode),
+        field=field.name.rsplit(".", 1)[-1], by_stem=field.mode == "editable", resident_only=resident_only,
+    )
+
+
+def _ref_of(page: get_page.GetResult) -> str | None:
+    identity = memory_refs.read_identity(page.frontmatter).id
+    return None if identity is None else memory_refs.memory_ref(identity)
 
 
 def still_named(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping[str, str | None] | None) -> bool:
