@@ -1601,22 +1601,22 @@ def _known(read: Callable[[], Any]) -> Any:
 
 
 def coverage(vault_root: Path, row: connected_sources.Provider, collection_id: str, *,
-             served: bool = True) -> dict[str, Any]:
+             served: bool = True, known: Callable[[Callable[[], Any]], Any] = _known) -> dict[str, Any]:
     """What the connected collection holds against what the provider reports, computed now.
 
     `served` reads through the store's last commit, as a refresh must (`_served`); a query's own dispatch reads in
-    the snapshot it already holds.
+    the snapshot it already holds. `known` runs each read of the store, and decides what one that fails gives.
     """
     from . import source_schedule
 
     state = source_runs.run_state(vault_root, row.key)
     now = time.time()
-    room = _known(lambda: _rows_and_limit(vault_root, collection_id, served))
+    room = known(lambda: _rows_and_limit(vault_root, collection_id, served))
     stored, limit = (UNKNOWN, UNKNOWN) if room == UNKNOWN else room
-    if type(stored) is int and _known(lambda: _whole_release(vault_root, collection_id, served)) is not True:
+    if type(stored) is int and known(lambda: _whole_release(vault_root, collection_id, served)) is not True:
         stored = WITHHELD
-    newest = _known(lambda: _edge(vault_root, collection_id, row, "desc", served))
-    oldest = _known(lambda: _edge(vault_root, collection_id, row, "asc", served))
+    newest = known(lambda: _edge(vault_root, collection_id, row, "desc", served))
+    oldest = known(lambda: _edge(vault_root, collection_id, row, "asc", served))
     last = state.get("last_success")
     succeeded = _seconds(last) if isinstance(last, str) else None
     age = now - succeeded if succeeded is not None else None
@@ -1758,6 +1758,16 @@ def _covered(vault_root: Path, row: connected_sources.Provider, reply: dict[str,
     return reply
 
 
+def of_first_page(vault_root: Path, row: connected_sources.Provider, collection_id: str,
+                  known: Callable[[Callable[[], Any]], Any] = _known) -> dict[str, Any]:
+    """The coverage that leads the first page of a query read, with its note."""
+    block = coverage(vault_root, row, collection_id, served=False, known=known)
+    note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
+    # The note leads the block and the block leads the reply: an agent reads a long page of rows top
+    # down and, asked for a bare number, keeps what it met first.
+    return {"note": note, **block} if note else block
+
+
 #: What a later page of a query read on a connected collection holds in place of coverage.
 ON_FIRST_PAGE = "on the first page of this read"
 
@@ -1778,14 +1788,7 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
     if connected is None:
         return result
     row, collection_id = connected
-    if later_page:
-        block: Any = ON_FIRST_PAGE
-    else:
-        block = coverage(vault_root, row, collection_id, served=False)
-        note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
-        # The note leads the block and the block leads the reply: an agent reads a long page of rows top
-        # down and, asked for a bare number, keeps what it met first.
-        block = {"note": note, **block} if note else block
+    block: Any = ON_FIRST_PAGE if later_page else of_first_page(vault_root, row, collection_id)
     invocation = invocation_served()
     if invocation is None:
         return {"coverage": block, **result}

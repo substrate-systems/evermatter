@@ -1262,7 +1262,7 @@ def bind_vault(
                 invocation_writes_outside_writer,
             )
             from .governance.egress import SelectorCoverageError
-            from .read_door import command_dispatcher, in_door
+            from .read_door import command_dispatcher, words_reply
 
             invoke_command = command_dispatcher()
             try:
@@ -1366,8 +1366,8 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                # The read door's reply is the engine's, which already speaks this surface's names.
-                rendered_here = isinstance(result, dict) and not in_door()
+                # Most replies of the read door are the engine's, which already speaks this surface's names.
+                rendered_here = isinstance(result, dict) and words_reply(command.name)
                 if rendered_here:
                     if (
                         serves_no_rendered()
