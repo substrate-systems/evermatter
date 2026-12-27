@@ -14,7 +14,10 @@ and acts on no key. Readiness reports the vault's mode, read from the store, and
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -22,6 +25,8 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 #: The cell-init key, delivered in one Secret field to cell-init alone (env_compat maps the `EXOMEM_` name).
 KEY_ENV = "EVERMATTER_CLOUD_STORE_MIGRATION"
@@ -59,13 +64,17 @@ class RecordUnreadable(Exception):
 class Key:
     action: str
     id: str
+    retry_after: str | None = None
 
 
 def parse_key(raw: str) -> Key | None:
-    action, _, ident = raw.strip().partition(":")
+    action, _, suffix = raw.strip().partition(":")
+    retry_after, _, ident = suffix.rpartition(":")
+    if ":" in suffix and not re.fullmatch(r"[a-f0-9]{64}", retry_after):
+        return None
     if action not in _ACTIONS or not _SNAPSHOT_ID.fullmatch(ident):
         return None
-    return Key(action, ident)
+    return Key(action, ident, retry_after or None)
 
 
 def record_path(vault_root: Path) -> Path:
@@ -77,6 +86,8 @@ def read_record(vault_root: Path) -> dict:
     path = record_path(vault_root)
     try:
         raw = path.read_text(encoding="utf-8")
+    except UnicodeError:
+        raise RecordUnreadable("not UTF-8") from None
     except FileNotFoundError:
         return {"v": RECORD_VERSION, "consumed": [], "attempts": [], "last": None}
     except OSError as error:
@@ -89,7 +100,22 @@ def read_record(vault_root: Path) -> dict:
             or not isinstance(record.get("consumed"), list) or not isinstance(record.get("attempts"), list)
             or not (record.get("last") is None or isinstance(record.get("last"), str))):
         raise RecordUnreadable("unknown shape")
+    attempts, consumed = record["attempts"], record["consumed"]
+    if ("last" not in record or any(not isinstance(i, str) or not _SNAPSHOT_ID.fullmatch(i) for i in consumed)
+            or len(attempts) != min(len(consumed), _ATTEMPTS_KEPT)
+            or any(not isinstance(item, dict) or item.get("id") != ident
+                   or item.get("action") not in _ACTIONS or not isinstance(item.get("outcome"), str)
+                   or not item["outcome"] for item, ident in zip(attempts, consumed[-_ATTEMPTS_KEPT:], strict=True))
+            or record["last"] != KEY_INVALID and record["last"] != (attempts[-1]["outcome"] if attempts else None)):
+        raise RecordUnreadable("inconsistent attempt record")
     return record
+
+
+def _retry_after(record: dict) -> str | None:
+    # Expose an attempt reference to the operator without publishing the restic snapshot id on readiness.
+    if not record["attempts"] or record["last"] in (MIGRATED, ROLLED_BACK, ALREADY_STORE, ALREADY_FILE):
+        return None
+    return hashlib.sha256(("cell-store-retry:" + record["attempts"][-1]["id"]).encode("ascii")).hexdigest()
 
 
 def _write_record(vault_root: Path, record: dict) -> None:
@@ -125,6 +151,7 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
     Every refusal keeps the vault in the mode it had and is the attempt's outcome code. None means no key
     was ever acted on.
     """
+    _finish_interrupted(vault_root, host_root)
     try:
         record = read_record(vault_root)
     except RecordUnreadable:
@@ -135,15 +162,23 @@ def run(vault_root: Path, *, host_root: Path, key: str | None) -> str | None:
         attempts[-1] = {**attempts[-1], "outcome": INTERRUPTED}
         record["last"] = INTERRUPTED
         _write_record(vault_root, record)
+    if record["last"] == INTERRUPTED:
+        # Its private copy of the notes would take the room that a retry needs, and go into every backup.
+        from .vault_store import migrate
+
+        with contextlib.suppress(OSError):
+            migrate.remove_stale_staging(vault_root)
     if not key or not key.strip():
         return record["last"]
     parsed = parse_key(key)
     if parsed is None:
+        if _retry_after(record):
+            return record["last"]
         if record["last"] != KEY_INVALID:
             record["last"] = KEY_INVALID
             _write_record(vault_root, record)
         return KEY_INVALID
-    if parsed.id in record["consumed"]:
+    if parsed.id in record["consumed"] or parsed.retry_after != _retry_after(record):
         return record["last"]
     record["consumed"] = [*record["consumed"], parsed.id]
     _attempt(record, parsed, STARTED)
@@ -251,10 +286,62 @@ def readiness_block(vault_root: Path | None) -> dict[str, str | None]:
     except Exception:  # noqa: BLE001 - an unreadable mode is reported, never guessed
         current = UNKNOWN
     try:
-        last = read_record(vault_root)["last"] or None
+        record = read_record(vault_root)
     except RecordUnreadable:
-        last = UNKNOWN
-    return {"mode": current, "last_outcome": last}
+        return {"mode": current, "last_outcome": UNKNOWN}
+    block = {"mode": current, "last_outcome": record["last"]}
+    if retry := _retry_after(record):
+        block["retry_after"] = retry
+    return block
+
+
+def _unfinished(vault_root: Path) -> str | None:
+    """What a mode change that died left behind in a file-mode vault: its records, or the vault's marker."""
+    from .collection_store import connection
+    from .vault_store import marker, mode
+
+    current = mode.state(vault_root)
+    if current == mode.STORE_MODE:
+        return None
+    if current != mode.FILE_MODE:
+        return current
+    published = marker.read_replica(vault_root)
+    if published.state != marker.STORE:
+        return None
+    here = marker.order(marker.read_store_meta(connection.store_path(vault_root)) or {})
+    # This store decided file after the published claim: only the hand-back that publishes it is owed.
+    return "unpublished" if not here.bit and here.n > published.order.n else None
+
+
+def _finish_interrupted(vault_root: Path, host_root: Path) -> None:
+    """Return a vault whose mode change died between its records to plain file mode.
+
+    The leftover store id fails the backup check, and without a backup no restore point can admit a retry.
+    A failure here keeps the cell serving its files, as it did before, and the next start tries again.
+    """
+    left = _unfinished(vault_root)
+    if left is None:
+        return
+    try:
+        from . import cell_lease, cloud_cell
+        from .collection_store import admission
+        from .governance.principal import OWNER_AUDIENCE, RequestPrincipal, request_scope
+        from .vault_store import rollback
+
+        principal = RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cell-init",
+                                     issuer_family=f"cloud-cell:{cloud_cell.configured_cell_id()}")
+        with request_scope(principal):
+            cell_lease.embed("init", vault_root, operator=True)
+            if left == "unpublished":
+                admission.store_mode_route(vault_root, "cell-init", lambda session, token, writer: None)
+                return
+            # The store holds no page here, so the route clears the records and writes no export. It keeps the
+            # collections, whose only current rows may already live in this store.
+            rollback.apply_route(vault_root, export_to=host_root / "store-rollback" / "interrupted",
+                                 why="cell-init clears an interrupted mode change", rebuild=False)
+    except Exception as error:  # noqa: BLE001 - the vault serves from its files in either case
+        log.warning("cell-init could not clear an interrupted mode change (%s)",
+                    getattr(error, "code", type(error).__name__))
 
 
 def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[str, str | None]:
