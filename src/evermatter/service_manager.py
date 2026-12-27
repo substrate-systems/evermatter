@@ -247,11 +247,14 @@ async def stop_owned_process(
     ignore_sessions: frozenset[int] = frozenset(),
     kill_after: float | None = None,
     outside: OutsideWorker | None = None,
+    reap_group: bool = False,
 ) -> None:
     """Stop an owned process tree and require observed exit before returning.
 
     ``include_adopted`` is only for the single-purpose daemon after enabling
     Linux subreaper mode. A caller must never use it in a shared application.
+    ``reap_group`` limits reaping to the child's group, for a probe that can
+    time out while the serving worker is still running.
 
     ``kill_after`` opts in to escalation: that many seconds after SIGTERM, the
     group and each owned descendant still alive get SIGKILL, and so does each
@@ -264,7 +267,7 @@ async def stop_owned_process(
     signalled: set[int] = set()
     killed: set[int] = set()
     group_killed = False
-    if child.returncode is None:
+    if child.returncode is None or reap_group:
         try:
             os.killpg(child.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -280,6 +283,14 @@ async def stop_owned_process(
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
+                pass
+        if reap_group and child.returncode is not None:
+            # The event loop has reaped the leader. A subreaper can now reap its
+            # adopted children without competing for the leader or the worker.
+            try:
+                while os.waitpid(-child.pid, os.WNOHANG)[0]:
+                    pass
+            except ChildProcessError:
                 pass
         owned = _descendants(ignore_sessions=ignore_sessions, outside=outside) if include_adopted else {}
         for pid, (_, state) in owned.items():
@@ -2602,6 +2613,7 @@ class WorkerRuntime:
     @staticmethod
     async def _interpreter_probe(
         interpreter: str, code: str, *, env: dict[str, str] | None = None, timeout: float = COLD_RELEASE_PROBE_SECONDS,
+        stop_tree: bool = False,
     ) -> bytes | None:
         probe = await asyncio.create_subprocess_exec(
             interpreter, "-I", "-c", code,
@@ -2613,7 +2625,9 @@ class WorkerRuntime:
         try:
             output, _ = await asyncio.wait_for(probe.communicate(), timeout)
         except BaseException as error:
-            if probe.returncode is None:
+            if stop_tree:
+                await stop_owned_process(probe, timeout=5, kill_after=1, reap_group=True)
+            elif probe.returncode is None:
                 probe.kill()
                 await probe.wait()
             if isinstance(error, TimeoutError):
@@ -2945,7 +2959,9 @@ class WorkerRuntime:
             "print(json.dumps(plan))"
         )
         environment = {**(self._transition_environment or os.environ), **({OPERATOR_TOKEN_ENV: token} if token else {})}
-        output = await self._interpreter_probe(target["python"], code, env=environment, timeout=STORE_PLAN_SECONDS)
+        output = await self._interpreter_probe(
+            target["python"], code, env=environment, timeout=STORE_PLAN_SECONDS, stop_tree=True,
+        )
         if output is None:
             raise RuntimeError("its interpreter failed")
         try:

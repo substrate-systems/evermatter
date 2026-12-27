@@ -1428,8 +1428,9 @@ runs the checks of the move itself and changes nothing. Only when every check
 passes does the supervisor stop the worker once more, take a backup and move the vault.
 
 Nobody is served during these checks. The ingress holds each request, and refuses a
-request that it held for 45 seconds. The checks end after at most 60 seconds, and
-running out of time moves nothing and is recorded as `unknown`.
+request that it held for 45 seconds. After 60 seconds the supervisor stops the check
+and waits for the backup tool it started to exit. Running out of time moves nothing
+and is recorded as `unknown`.
 
 A refusal costs no second stop. The release serves the vault from its files, and
 `handoff.vault_store` holds `"state": "refused"` with the reason. The next managed

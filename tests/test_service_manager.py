@@ -443,16 +443,17 @@ def test_the_store_migration_probe_gets_a_vault_scale_budget(tmp_path):
         runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
         seen = {}
 
-        async def probe(interpreter, code, *, env=None, timeout=None):
+        async def probe(interpreter, code, *, env=None, timeout=None, stop_tree=False):
             seen["timeout"] = timeout
             seen["token"] = env[module.OPERATOR_TOKEN_ENV]
+            seen["stop_tree"] = stop_tree
             return b'{"pages": 10, "store_mode": false, "downtime": {"expected_seconds": 2.5}}'
 
         runtime._interpreter_probe = probe
         runtime._operator_credential = lambda: ("token", None)
         plan = await runtime.store_default_plan({"python": sys.executable, "version": "1.2.3"})
         assert plan["downtime"]["expected_seconds"] == 2.5
-        assert seen == {"timeout": 60, "token": "token"}
+        assert seen == {"timeout": 60, "token": "token", "stop_tree": True}
 
     asyncio.run(scenario())
 
@@ -763,6 +764,49 @@ def test_a_plan_that_did_not_read_the_mode_never_says_that_the_vault_stays_in_fi
         assert result["handoff"]["vault_store"]["state"] == "unknown"
 
     asyncio.run(scenario())
+
+
+def test_a_timed_out_store_plan_stops_and_reaps_its_backup_tool(tmp_path, monkeypatch):
+    import ctypes
+    import signal
+    from contextlib import suppress
+
+    module = _manager()
+    pid_file = tmp_path / "backup.pid"
+    backup = (
+        "import os, signal, time; from pathlib import Path; "
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"Path({str(pid_file)!r}).write_text(str(os.getpid())); time.sleep(20)"
+    )
+    interpreter = tmp_path / "target-python"
+    interpreter.write_text(
+        f"#!{sys.executable}\nimport subprocess, sys\n"
+        f"subprocess.run([sys.executable, '-c', {backup!r}], stdout=subprocess.DEVNULL)\n"
+    )
+    interpreter.chmod(0o700)
+    monkeypatch.setattr(module, "STORE_PLAN_SECONDS", 3)
+    runtime = module.WorkerRuntime(tmp_path / "worker.sock", host="127.0.0.1", port=1)
+    runtime._operator_credential = lambda: ("operator", None)
+
+    # Match the managed supervisor's ownership so the test can prove reaping and clean up on failure.
+    libc = ctypes.CDLL(None, use_errno=True)
+    previous = ctypes.c_int()
+    assert libc.prctl(37, ctypes.byref(previous), 0, 0, 0) == 0
+    module.enable_subreaper()
+    try:
+        with pytest.raises(module.TargetProbeTimeout):
+            asyncio.run(runtime.store_default_plan({"python": str(interpreter)}))
+        pid = int(pid_file.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        if pid_file.exists():
+            pid = int(pid_file.read_text())
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+            with suppress(ChildProcessError):
+                os.waitpid(pid, 0)
+        assert libc.prctl(36, previous.value, 0, 0, 0) == 0
 
 
 @pytest.mark.parametrize(("token", "keep", "reason"), [
