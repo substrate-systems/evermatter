@@ -260,6 +260,12 @@ item_schema:
 SIGNALS = CHARTS.replace(CHARTED, SIGNALLED).replace("title: Charts", "title: Signals").replace(
     "  details: [sheet, checked, edition]\n", "")
 
+
+def with_a_list_in_the_key(manifest: str) -> str:
+    return manifest.replace("natural_key: [edition]", "natural_key: [edition, tags]").replace(
+        "    remark:", "    tags: {type: array, items: {type: string}}\n    remark:")
+
+
 WORKS = "Knowledge Base/Records/Harbor works/_collection.md"
 
 LOG = "Knowledge Base/Records/Watch log/_collection.md"
@@ -868,7 +874,7 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"
         charts, signals = (f"Knowledge Base/Records/{name}/_collection.md" for name in ("Charts", "Signals"))
-        await collection(client, signals, SIGNALS, [{"edition": "a", "name": "Quay"}])
+        await collection(client, signals, with_a_list_in_the_key(SIGNALS), [{"edition": "a", "tags": ["a", "b"], "name": "Quay"}])
         await collection(client, charts, CHARTS, [
             {"edition": "First", "name": "Quay", "checked": "2030-05-01", "sheet": 4, "remark": "torn"},
             {"edition": "Second", "name": "Quay", "sheet": None},
@@ -1291,6 +1297,7 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
         "keyed by a link": CHARTS.replace("edition: {type: string, required: true}", "edition: {type: link, required: true}").replace(
             "[sheet, checked, edition]", "[sheet, checked]"),
         "dated": CHARTS.replace("natural_key: [edition]", "natural_key: [checked, edition]"),
+        "keyed by a list": with_a_list_in_the_key(CHARTS),
         "indexed by a flag": CHARTS.replace("indexes:\n  by_name:\n    keys: [{field: name}]\n", "").replace(
             "    name: {type: string, required: true}", "    name: {type: string, required: true, filterable: true}"),
         "nested": CHARTS.replace("details: [sheet, checked, edition]", "details: [wet, depth, drawn, sheet]").replace(
@@ -1319,6 +1326,7 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             row |= {"nested": {"legend": {"scale": 1.0, "signs": ["\u00e9", "b"]}, "depth": 12.0, "wet": True,
                                "drawn": "2026-01-02T03:04:05Z"}, "with a link": {"home": "[[Wren]]"},
                     "tabled": {"calls": [{"ship": "[[Wren]]"}]}, "keyed by a link": {"edition": "[[Wren]]"},
+                    "keyed by a list": {"tags": ["a", "b"]},
                     "keyed by other rows": {"edition": "Quay"}}.get(kind, {})
             await collection(client, path, manifest.replace(CHARTED, identity).replace("title: Charts", f"title: {kind}"), [row])
         await published(vault_root)
@@ -1329,10 +1337,14 @@ def test_a_title_search_by_row_names_reads_each_kind_of_register_as_python_does(
             assert replies[0]["matches"], shape
             return replies
 
-        await each("behind")
-        await read_names(vault_root)
-        whole, *_ = await each("current")
-        assert {row["collection"]["title"] for row in whole["matches"]} >= {"Pilots", "closed", "dated", "nested"}, whole
+        for state in ("behind", "current"):
+            if state == "current":
+                await read_names(vault_root)
+            whole, *_ = await each(state)
+            details = {row["collection"]["title"]: row["details"] for row in whole["matches"]}
+            assert details["keyed by a list"] == {"edition": "First", "sheet": 4, "checked": "2030-05-01"}, (state, whole)
+            assert len(details) > 1, state
+        assert details.keys() >= {"Pilots", "closed", "dated", "nested"}, whole
         for title in ("quay", "First", "!!!"):
             await asker.compare({"title": title}, title)
         for args in ({}, {"sort_by": "name"}, {"filters": [{"column": "name", "value": "Quay"}]}):

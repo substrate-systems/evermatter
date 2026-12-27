@@ -430,7 +430,7 @@ enum By {
 struct Scope {
     collection: Collection,
     title: String,
-    /// The natural key, then the details that the manifest declares.
+    /// The natural key without its lists and objects, then the details that the manifest declares.
     details: Vec<String>,
     by: By,
 }
@@ -495,7 +495,11 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
     if !collection.natural_key.iter().all(plain) {
         return Ok(Reach::Incomplete);
     }
-    let mut details = collection.natural_key.clone();
+    // Python's reader of the matches takes scalar cells alone. The row's reference still holds the whole key.
+    let scalar = |name: &&String| {
+        collection.field(name).is_some_and(|spec| !matches!(spec.kind, Kind::Array | Kind::Object))
+    };
+    let mut details: Vec<String> = collection.natural_key.iter().filter(scalar).cloned().collect();
     let mut field = None;
     if let Some(declared) = declared {
         for name in declared.details {
@@ -516,7 +520,7 @@ fn reach(query: &Query, listed: Listed, by_names: bool) -> Result<Reach, Reason>
         _ => By::Names,
     };
     let scope = Scope { collection, title, details, by };
-    let mut read: Vec<&str> = scope.details.iter().map(String::as_str).collect();
+    let mut read: Vec<&str> = scope.collection.natural_key.iter().chain(&scope.details).map(String::as_str).collect();
     match &scope.by {
         By::Names => read.extend(scope.names()),
         By::Title { field, .. } => read.push(field),
