@@ -164,12 +164,12 @@ class PageReadBroker:
                 raise refusal()
         except (jwt.PyJWTError, ValueError, TypeError, OverflowError, KeyError, AttributeError) as error:
             raise refusal() from error
-        settings = self._settings
-        if settings is None or not (settings.all_cells or cell in settings.cell_ids):
-            raise refusal()
         if issued < self.broker.started_ms + _AHEAD_MS:
             # The broker before this one may have used it. That one took no grant from further ahead of its clock.
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "the broker restarted", cause="restarted")
+        settings = self._settings
+        if settings is None or not (settings.all_cells or cell in settings.cell_ids):
+            raise refusal()
         if sum(self._active.values()) >= READS_AT_ONCE or self._active.get(account, 0) >= READS_AT_ONCE_AN_ACCOUNT:
             raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "too many reads are on their way", cause="busy")
         # No await between the checks and the claim: all of this state belongs to one event loop.

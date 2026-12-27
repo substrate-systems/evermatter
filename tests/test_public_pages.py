@@ -300,6 +300,26 @@ def test_only_a_personal_server_with_a_key_lists_the_tool(vault, site, monkeypat
     assert site.asked == []
 
 
+def test_a_cloud_cell_lists_the_tool_only_with_its_setting_and_a_broker(monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv(public_pages.KEY_ENV, "k-12345")  # a key in the cell opens nothing
+    assert not _listed(cloud=True)
+    monkeypatch.setenv("EVERMATTER_CLOUD_PAGE_READS", "1")
+    assert not _listed(cloud=True)
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
+    assert _listed(cloud=True)
+    monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps({"routes": {route: "off" for route in link_providers.routes()}}))
+    assert not _listed(cloud=True)
+
+
+def test_the_setting_of_a_cloud_cell_changes_nothing_on_a_personal_server(vault, site, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_PAGE_READS", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_ARTIFACT_BROKER_URL", "http://10.0.0.7:8767")
+    assert "used 1 of 500" in comments(vault)["user_summary"] and len(site.asked) == 1
+    monkeypatch.delenv(public_pages.KEY_ENV)
+    assert not _listed()
+
+
 @pytest.mark.parametrize("setting", [{"hosts": {"reddit.com": "off"}}, {"hosts": {"redd.it": "link-only"}}, {"routes": {"page-capture": "off"}}])
 def test_a_site_that_the_owner_turned_off_is_neither_found_nor_read(vault, site, monkeypatch, setting):
     monkeypatch.setenv("EVERMATTER_LINK_ACQUISITION", json.dumps(setting))

@@ -557,8 +557,9 @@ def read_page(read: str, options: Mapping[str, str]) -> dict[str, object]:
         body = response.read()
         if response.status == 200:
             return json.loads(body)
-        # The broker answers so before it reads for the call: it restarted, it is busy, or it refuses the grant.
-        failed = "unreachable"
+        # The broker answers so before it reads for the call: it restarted, it is busy, or it refuses the grant. A fault
+        # of its own, 500, can also come after the read.
+        failed = "broken_off" if response.status == 500 else "unreachable"
     except (OSError, http.client.HTTPException, ValueError):
         pass
     finally:

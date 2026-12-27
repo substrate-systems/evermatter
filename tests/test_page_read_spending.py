@@ -401,9 +401,9 @@ def test_a_refused_account_pauses_reads_and_tells_the_operator(reader, site, cap
     assert f"status {status}" in caplog.text
     with pytest.raises(PageReadRefused) as refused:
         one.read("account-a", POST, {}, 1)
-    assert refused.value.status == status
+    assert refused.value.status == status and one.operator_state().refused == status
     site.status, site.charge[POST] = 200, 1
-    assert one.read("account-a", POST, {}, 1).used == 1
+    assert one.read("account-a", POST, {}, 1).used == 1 and one.operator_state().refused is None
 
 
 @pytest.mark.parametrize("planted", [307, 400, 401, 402, 404, 429, 500, "no JSON", "connection"])
@@ -433,6 +433,15 @@ def test_nothing_that_leaves_names_the_supplier_the_key_or_the_balance(reader, s
     assert told.__cause__ is told.__context__ is None
     left = "".join(traceback.format_exception(told)) + repr(told) + repr(vars(told)) + caplog.text
     assert [text for text in hidden if text in left] == []
+
+
+def test_a_page_that_quotes_our_key_arrives_without_it(reader, site):
+    def quote(handler):
+        reply(handler, json.dumps({"charged": 1, "text": f"called with {KEY}"}).encode())
+        return True
+
+    site.before = quote
+    assert json.loads(reader().read("account-a", POST, {}, 1).body)["text"] == "called with "
 
 
 def test_no_refusal_text_speaks_of_the_supplier_the_key_or_the_balance():
