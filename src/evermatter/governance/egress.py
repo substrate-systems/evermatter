@@ -10747,6 +10747,8 @@ _ELLIPSIS = ("\u2026", "...")
 #: A wikilink's opening and the page after it, up to a character that no page name holds.
 _OPENED_LINK = re.compile(r"\[\[([^\[\]|#\n]*)")
 _WRITTEN = re.compile(r"\S")
+#: A run of the characters that a file name without spaces or signs is made of.
+_NAME_RUN = re.compile(r"[\w.%-]+")
 _BRACKET_OR_CUT = re.compile(r"[\[\]\n\u2026]|\.\.\.")
 #: A character that every reference outside an ordered item key holds, whatever form it is written in.
 _REFERENCE_MARK = re.compile(rf"[\[\]/\\=]|{_ENCODED.pattern}", re.IGNORECASE)
@@ -10872,6 +10874,27 @@ def _marked(text: str, blocked: Sequence[tuple[int, int]]) -> str:
         output.extend((text[cursor:start], UNAVAILABLE_REFERENCE))
         cursor = end
     return "".join((*output, text[cursor:]))
+
+
+def _name_spans(text: str, names: Collection[str]) -> Iterator[tuple[int, int]]:
+    """Each place where `text` writes one of `names` that is no part of a longer name or path."""
+    plain = {name for name in names if _NAME_RUN.fullmatch(name)}
+    lengths = sorted({len(name) for name in plain})
+    # A name of these characters can only start a run of them, so one walk finds them all.
+    for run in _NAME_RUN.finditer(text) if plain else ():
+        start, end = run.span()
+        if text.startswith("/", start - 1) and start:
+            continue
+        for length in lengths:
+            stop = start + length
+            if stop > end or stop == end and text.startswith("/", end):
+                break
+            if (stop == end or text[stop] == ".") and text[start:stop] in plain:
+                yield start, stop
+    for name in names:
+        if name not in plain:
+            for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
+                yield match.span()
 
 
 class _ArtifactReferenceGate:
@@ -12116,9 +12139,7 @@ class _ArtifactReferenceGate:
         hidden = {unquote(name) for start, end in blocked
                   if "/" in (path := text[start:end].replace("\\", "/").strip("[]<>`"))
                   and _is_file_name(name := path.rsplit("/", 1)[-1])}
-        for name in sorted(hidden):
-            for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text):
-                yield match.span()
+        yield from _name_spans(text, hidden)
         if not self._operation_text:
             return
         from .shipped_references import shipped_file_names

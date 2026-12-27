@@ -209,6 +209,27 @@ def test_many_cut_links_in_one_line_are_found_in_linear_time(opened: str) -> Non
     assert time.process_time() - started < 4
 
 
+def test_hidden_file_names_are_found_as_if_each_were_searched_by_itself() -> None:
+    rng, found = random.Random(17), 0
+    parts = ("a", "b", ".", ".md", "a.md", "a.md.md", "b c.md", "é.md", "-", "%20", "/", " ", "(", "\n", "[[", "_")
+    for _ in range(60_000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(12)))
+        names = {"".join(rng.choice(parts[:12]) for _ in range(rng.randrange(1, 4))) for _ in range(4)}
+        expected = sorted(match.span() for name in names
+                          for match in re.finditer(rf"(?<![\w./%-]){re.escape(name)}(?![\w/%-])", text))
+        assert sorted(egress._name_spans(text, names)) == expected, (text, names)
+        found += len(expected)
+    assert found > 1_000
+
+
+def test_many_hidden_file_names_are_found_in_linear_time() -> None:
+    names = [f"n{number}.md" for number in range(40_000)]
+    text = " ".join(f"[[a/{name}" for name in names) + "\n" + " ".join(names)
+    started = time.process_time()
+    assert sum(1 for _ in egress._name_spans(text, set(names))) == len(names)
+    assert time.process_time() - started < 4
+
+
 def test_replacing_found_links_is_sub() -> None:
     pattern = entity_recurrence._MARKDOWN_LINK
     for text in ("", "plain", "[a](b)", "x [a](b)[c](d) [e](f", "[[a]](b) ](c) [d](e)\n"):
