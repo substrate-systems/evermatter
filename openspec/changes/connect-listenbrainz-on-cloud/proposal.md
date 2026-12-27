@@ -5,7 +5,7 @@ A person on a personal server keeps a listening history: Evermatter fetches thei
 ## What Changes
 
 - In Home, a signed-in person connects ListenBrainz with the token from their ListenBrainz settings. Home checks the token with ListenBrainz, keeps the account name and forgets the token.
-- The newest plays then arrive at once, and new ones by schedule, without a word in a chat. `refresh_source` works on Cloud for that account. The platform's broker makes the requests, on the route that `serve-connected-sources-on-cloud` adds.
+- The newest plays then arrive within minutes, and new ones by schedule, without a word in a chat. `refresh_source` works on Cloud for that account. The platform's broker makes the requests, on the route that `serve-connected-sources-on-cloud` adds.
 - Home shows the connection and ends it. An ended connection stays ended, also when the vault is restored from a backup.
 - One queue for all cells keeps to the provider's limit. Cells take turns.
 

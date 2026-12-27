@@ -1,3 +1,41 @@
+## MODIFIED Requirements
+
+### Requirement: Cloud needs an ownership proof first
+
+A source row that is `on` in the `hosted` or `business` column SHALL declare an `ownership` attribute with a value that the service implements. The pack loader SHALL refuse such a row without it, because a Cloud cell must prove that the account belongs to the caller. A destination row names no account and SHALL need no proof.
+
+#### Scenario: A source row is on for Cloud
+- **WHEN** a source row is `on` in the `hosted` column and declares no `ownership`
+- **THEN** loading the pack fails and names the missing attribute
+
+#### Scenario: A destination row is on for Cloud
+- **WHEN** a destination row is `on` in the `hosted` column
+- **THEN** the pack loads
+
+### Requirement: Connecting follows the capture setting
+
+A new collection and a manifest revision SHALL follow the vault's capture setting, unless the owner connected the account in Home. When the setting refuses, the call SHALL answer with the drafted call and write no row. A collection that lacks a mapped field SHALL refuse with the fields it lacks. A collection whose natural key or mapped field types differ from the template's SHALL refuse with `CONNECTED_SOURCE_FIELDS_MISMATCH`.
+
+#### Scenario: The capture setting refuses a new collection
+- **WHEN** the capture setting refuses automatic creation
+- **THEN** the reply carries the drafted create call and no collection or row is written
+
+#### Scenario: The owner connected the account in Home
+- **WHEN** the capture setting refuses automatic creation and the owner connects the account in Home
+- **THEN** the collection is created and the first plays are saved
+
+### Requirement: A connected collection keeps its account
+
+A later call SHALL find the collection by its saved import and SHALL need no `account`. A call whose `account` differs from the connected account SHALL refuse with `CONNECTED_SOURCE_ACCOUNT_CHANGED`, fetch nothing, and name the revise that changes the connection. On Cloud it SHALL name the address in Home instead, and the collection SHALL take a new account name only when the owner confirmed it there.
+
+#### Scenario: A later call without an account
+- **WHEN** a collection holds the saved import for ListenBrainz and an agent calls `refresh_source` with `{provider: listenbrainz}`
+- **THEN** the service refreshes that collection for the connected account
+
+#### Scenario: A different account
+- **WHEN** an agent calls `refresh_source` with an account that differs from the connected one
+- **THEN** the call refuses with `CONNECTED_SOURCE_ACCOUNT_CHANGED` and fetches nothing
+
 ## ADDED Requirements
 
 ### Requirement: A person connects a source account in Home
@@ -21,7 +59,7 @@ On Cloud, a source row with `ownership` SHALL fetch only the account of a live c
 - **THEN** the refresh refuses and fetches nothing
 
 #### Scenario: The person has a new account name
-- **WHEN** the owner confirms in Home that the connected account is the recorded one under a new name
+- **WHEN** the last connection, live or ended, names another account and the owner confirms in Home that the connected account is the recorded one under a new name
 - **THEN** the collection follows the new name, and its rows stay
 
 #### Scenario: The account belongs to another listener
@@ -75,6 +113,14 @@ The state of a connection SHALL live outside the cell. The broker SHALL confirm 
 #### Scenario: The provider no longer knows the account
 - **WHEN** the provider answers that the account does not exist
 - **THEN** the schedule stops and the reply sends the owner to Home
+
+### Requirement: The broker keeps an answer about a connection for a short time
+
+The broker MAY keep an answer about a connection in memory for five minutes, with the account name and the cell. It SHALL keep no play, no token and no list of accounts, and no log line and no metric SHALL hold an account name or an identifier.
+
+#### Scenario: A fetch has ended
+- **WHEN** five minutes have passed after the last fetch for a connection
+- **THEN** the broker holds nothing about that connection
 
 ### Requirement: Cells take turns at a source
 

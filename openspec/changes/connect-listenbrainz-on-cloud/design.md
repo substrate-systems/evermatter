@@ -10,7 +10,7 @@ So the proof protects no secret of the provider. It keeps the service from colle
 
 ### D1: Home holds the connection and never the token
 
-Substrate keeps one row for each connection: a secret random identifier, the person's tenant, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. One request does everything: Substrate sends the token once to `validate-token` over TLS, takes the account name from the answer, makes the row and drops the token. The browser never sends an account name. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
+Substrate keeps one row for each connection: a secret random identifier, the person's tenant, the provider, the account name, when it was made, when it runs out and when it ended. The person enters the token in Home. One request does everything: Substrate sends the token to `validate-token` over TLS, takes the account name from the answer, makes the row and drops the token. When Home must ask about a new account name (D3), this request makes nothing and returns the question. The answer sends the token again from the open form, and Substrate checks it again. The browser never sends an account name. The token enters no log, error, row or analytics event. It is never a tool argument, because a chat provider keeps its transcript.
 
 One tenant has at most one live connection for each provider. A new check ends the old row and makes a new identifier. A connection runs out after one year. Home and the refresh replies say so from 30 days before. The row names the tenant and not the cell, so it stays right when a person moves to a new cell.
 
@@ -41,7 +41,7 @@ When the cell is stopped or the call fails, Home says that the account is connec
 
 The first refresh of an empty collection fetches the newest plays only, one page. Home says this and points to the import of the ListenBrainz export for the older ones.
 
-A person may have a new account name. Before Home ends an earlier connection for another account name, it asks whether this is the same listener under a new name. On a yes the new row keeps the old name as well. On a no, Home makes no connection: the earlier one stays, and the text says that this vault follows the old account. The broker's answer to the cell carries the confirmed old name, and the cell then takes the new name for the collection that records the old one. No tool has an argument for this, so no agent in a chat can mix two accounts.
+A person may have a new account name. When the tenant's last connection, live or ended, names another account, Home asks whether this is the same listener under a new name. On a yes the new row keeps the old name as well. On a no, Home makes no connection. An earlier one stays as it is, and the text says that this vault follows the old account. The broker's answer to the cell carries the confirmed old name, and the cell then takes the new name for the collection that records the old one. No tool has an argument for this, so no agent in a chat can mix two accounts.
 
 ### D4: What the proof does not promise
 
