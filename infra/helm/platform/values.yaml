@@ -590,6 +590,13 @@ artifactBroker:
     # a cell over it answers busy rather than holding the fleet's slots.
     slotsPerCell: 2
     scratchMiB: 1792
+  # serve-connected-sources-on-cloud: for which cells the broker sends a list to a provider. `cellIds` lists the
+  # cells, such as one test cell; `allCells` serves every cell. An empty list with `allCells` false means no cell.
+  # The broker also refuses a cell whose column (cellctl.linkAcquisitionCellSettings over
+  # cellctl.linkAcquisitionFleetDefault, hosted when neither names one) has the provider off, such as `business`,
+  # whatever is set here. A change restarts the broker and no cell.
+  providers:
+    soundiiz: {cellIds: [], allCells: false}
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
