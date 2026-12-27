@@ -2891,8 +2891,8 @@ def _store_registry_lag(
 
     A store-mode vault serves its search, graph and link rows while a registry pass re-derives them,
     and every reader says so in the same words. The revisions count the vault's writes, which a
-    restricted caller is not shown. Nor is it told that recent saves wait: the count covers the whole
-    vault, so a withheld page alone can make it nonzero. ``restricted`` is the reader's own decision
+    restricted caller is not shown. It is told that recent saves wait only when a page that it may
+    see is among them, because the count covers the whole vault. ``restricted`` is the reader's own decision
     when it has one; otherwise the caller is decided here, and only when there is a notice to trim.
     """
     from .vault_store import read as store_read
@@ -2906,7 +2906,7 @@ def _store_registry_lag(
     if restricted is None:
         restricted = egress_module.caller_restricted(vault_root)
     if restricted and not parser_only:
-        found = store_read.request_registry_notice(vault_root, include_pending_pages=False)
+        found = store_read.request_registry_notice(vault_root, restricted=True)
         if found is None:
             return None
     return store_read.notice_for_caller(found, restricted=restricted)

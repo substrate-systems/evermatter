@@ -38,6 +38,7 @@ None.
 ## Impact
 
 - **Code:** the store's relationship reads, the page read, the inbound read, the delete reply, link suggestions, the graph view, link name resolution, and the read engine.
-- **Replies:** every file-mode reply keeps its bytes. So does a read of a page without stored links, as long as the store can answer.
-- **Order:** the engine's part reaches `main` before the Python part (see `design.md`, "D8").
+- **Replies:** a page read, a graph reply and the reply to a delete keep their bytes in file mode. Two things change in both modes: a link that names a page by a title that ends in `.md` now finds it, in a save too, and the inbound read makes one choice among the visible pages of the same name. A read of a page without stored links keeps its bytes, as long as the store can answer.
+- **Callers with limited access:** they hear that recent saves wait only when a page that they may see is among them. Before, a withheld page alone could cause that sentence in search, recall, the map, the brief, the graph and the settings.
+- **Order:** the engine's refusals and the Python part ship in one release (see `design.md`, "D8").
 - **Later work outside this change:** the owner of the read engine ports the field.

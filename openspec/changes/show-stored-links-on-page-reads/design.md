@@ -50,12 +50,12 @@ One rule holds for every reader. A link shows exactly when both of its ends stan
 
 ### D1. One function reads the rows when the page is read
 
-To be built: `unit_edges.page_links`, beside `relationship_page`. It reads both directions of one page, with the other pages whose links that page counts (D11). For each direction it returns the visible items, the exact total, the next cursor and the set of linked pages. The page read, the inbound read, the delete and `suggest_links` call it.
+`unit_edges.page_links` stands beside `relationship_page`. It reads both directions of one page, with the other pages whose links that page counts (D11). For each direction it returns the visible items, the exact total, the next cursor and the set of linked pages. The page read, the inbound read, the delete and `suggest_links` call it.
 
 - It uses the frame of `relationship_page`: the read budget, the release decision context, the request snapshot and the parser check.
 - Outgoing rows come from `identities_at` and `outgoing_unit_batch`. The first is asked for the anchors that stand on the page now, as `_relationship_edge_batches` asks it for the graph. `units_on` does not serve here, because it also gives units that were removed.
-- To be built: `relationships.incoming_at`, for the incoming rows of one or more paths. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page`, and gives the rows as they come. Each index holds the item order of "Each direction gives an exact total and its first ten links" for one unit or one page only. An order across several would need a temporary sort of all their rows. The exact total reads every row in any case, so `page_links` counts them in the order of the index and keeps the first items of the reply while it counts. It never holds more than one item above the limit.
-- `_visible_relationships` judges the target end only. To be built: a parameter that names the end to judge, so that incoming rows are judged at their source end. The end on the page that is read is judged there too. `_RelationshipEndpoint.from_units` gives the anchors that name exactly one unit, for either end.
+- `relationships.incoming_at` gives the incoming rows of one or more paths. It seeks `store_relationships_by_target_unit` and `store_relationships_by_target_page`, and gives the rows as they come. Each index holds the item order of "Each direction gives an exact total and its first ten links" for one unit or one page only. An order across several would need a temporary sort of all their rows. The exact total reads every row in any case, so `page_links` counts them in the order of the index and keeps the first items of the reply while it counts. It never holds more than one item above the limit.
+- `_visible_relationships` judged the target end only. A parameter now names the end to judge, so that incoming rows are judged at their source end. The end on the page that is read is judged there too. `_RelationshipEndpoint.from_units` gives the anchors that name exactly one unit, for either end.
 
 A stored link outlives its line: "Removing a unit keeps its stored relationships" in `make-vault-store-canonical` promises that. A line keeps its links as long as its anchor stands, whatever its words. `require_kept` already refuses an edit that drops a linked anchor, unless the edit retires that unit by name. A link can therefore lose its line through such an edit, an edit outside Evermatter or a delete.
 
@@ -87,7 +87,7 @@ A cap on the withheld rows is no alternative. The total would then be wrong, or 
 
 `_with_cited_by` adds its field only when the reply holds a `content_hash` and a memory reference. A window of a long extracted text holds no hash, nor does a Source page that is read without its readings. These are the pages of the files that people link. The condition is therefore a `body`, full release and no frontmatter-only read.
 
-`op_read_memory` adds its fields after `read_memory_stored` has closed the snapshot that it opened itself. A served request holds one snapshot for the whole call. To be built: `op_read_memory` holds one request snapshot for the page and its links in a direct call too.
+`op_read_memory` adds its fields after `read_memory_stored` has closed the snapshot that it opened itself. A served request holds one snapshot for the whole call. `op_read_memory` therefore holds one request snapshot for the page and its links in a direct call too.
 
 ### D4. The field stands before the frontmatter
 
@@ -101,10 +101,12 @@ For a caller from whom nothing is withheld, the read first asks the three indexe
 
 The engine's look (D8) leaves every page for which this look can find a row. The engine therefore never answers for a page that can have the field or the sentence. A store without the table `store_relationships` can hold no stored link, so both looks find none.
 
-A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. Two things could still tell of withheld pages, and each has a rule:
+A restricted caller gets no such look, because its result would show in the reply. "An unchecked reply does not tell which pages have links" is the requirement behind this. The reply must tell nothing of withheld pages. These are all the exceptions:
 
 - **A parser pass is one state of the whole memory.** While it runs, every reply that could carry stored links says "unchecked", to every caller. The sentence names no page and gives no number. This stays so when only withheld pages are left in the pass. The caller learns that the memory is being read again, and a pass over visible pages looks the same. To leave out withheld pages, each read would have to decide the release of every page that the pass has left.
-- **The time that a reply takes is the one exception.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. The content of the reply does not change. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
+- **The time that a reply takes.** A lookup reads the withheld rows at the page before it leaves them out, so a page with many of them takes longer to answer. Padding every lookup to one fixed time would slow each read of each page, and it would still fail for a page with more rows than that time allows.
+- **A page with withheld links beyond `PAUSED_SECONDS`.** The reply then says "unchecked" (D2), and without the withheld pages it would not. Without that limit, one read could hold a worker without end.
+- **A replaced Source whose successor is withheld.** Its links do not show, and in a vault without the successor they would (D11). The read of that Source is refused today, for the same reason.
 
 ### D6. The inbound read lists and continues
 
@@ -129,7 +131,7 @@ The source page alone is not enough. An edit of the target page can remove the l
 
 **The release.** `GraphView.keep` admits a page of which the caller gets an excerpt only. The page read lists a link of a line only when the page that has the line is released in full. `_interpreted` applies that rule to stored edges, through the same `full_release_among`. A page that is itself the end of a link needs no more than the view's own check, as in the page read.
 
-**The notice.** A graph reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone can cause it. `_store_registry_lag` leaves it out for every restricted caller. The inbound read, graph context, search, the brief, the map and recall all use that rule.
+**The notice.** A reply can say that recent saves still wait. That count covers the whole memory, so a withheld page alone could cause the sentence. A restricted caller therefore gets it only when a stored page that it may see is among the waiting ones (`_a_visible_page_waits` in `vault_store/read.py`). The release decision that every reader uses decides about each waiting page, as the page stands now. A page that was deleted has no label left to judge, so it does not count, and such a caller is not told that the deletion still waits. The caller gets the sentence and no figure. The inbound read, graph context, search, the brief, the map, recall and the settings all use that rule. It costs a decision about the waiting pages, in groups, until one visible page is found.
 
 **The second derivation.** When a withheld page could change where a written link leads, `GraphView._derive` resolves the linking page's written links again. It also brings back the linking page's indexed name mentions. Each graph reader keeps stored links in the indexed rows it already reads and replaces the written links that the view resolved again. This lets the reader use its existing endpoint checks and limits. A withheld link spends no place in a limit, and the links that show still pass `GraphView.edge`.
 
@@ -147,7 +149,7 @@ A page that counts the links of another page (D11) is left whether or not a link
 
 The engine cannot read which file a page names, and it needs no such code here. It also leaves an ordinary page with such a name. That costs a slower read and changes no reply.
 
-`native/test_read_units_parity.py` compares unit lists of pages that hold stored links ("stored", "told twice" and "an address that is taken"). With the Python part first, those comparisons fail. The engine part therefore merges first, and the three cases become refusals. This order is safe: a refusal costs time and changes no reply.
+`native/test_read_units_parity.py` compares unit lists of pages that hold stored links ("stored", "told twice" and "an address that is taken"). The three cases therefore become refusals. Both parts are in this change and ship in one release. A refusal costs time and changes no reply.
 
 The engine's owner ports the field later, outside this change. "The stored links field has fixed parts, order and place" is the one place that names the parts and their order.
 
@@ -170,7 +172,7 @@ Both ways between the versions are bounded:
 - **From the line to the page that answers.** `speaking_path` follows the corrections. It fails when the caller may not see a page on the way, and the link then does not show.
 - **From a Source back to those it replaced.** A successor names the Source that it replaces in `supersedes`. `_corrected_paths` follows these names through visible pages, for `MAX_HOPS` steps at most. `Silence.covers` confirms each one.
 
-A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. This is the one exception of "A withheld stored link leaves no trace". Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
+A caller who sees a replaced Source but not its successor therefore gets no link to it and no link from a line of it. A vault without the successor would show those links. This is the last exception that D5 lists. Today `op_get` refuses to read that Source (`src/evermatter/commands.py` 5242), as "The caller may read only the replaced page" in `durable-source-capture` asks. A link must not name a page that the read refuses.
 
 The promise allows no word, title or path of a replaced Source, so `linked_version` holds its reference. An anchor can be a word that a person wrote in the replaced Source, and the successor may not hold it. The item therefore shows none. A read of the exact old version is outside the promise ("The replaced file stays visible to an exact look"), so its links keep their anchors.
 
@@ -180,7 +182,7 @@ Only a Markdown file can be a kept file and a page at once, so only there can a 
 
 ### D12. A delete tells about stored links, and refuses for none
 
-`op_delete` serves the delete of a file (`delete_file`) and of a folder (`delete_directory`). Each of the two knows which paths it removes, and each checks the written links to them before anything moves. To be built: an argument with which `op_delete` asks them for the stored links too. They then call `page_links` after that check, and their result holds the field. The other callers of `delete_file` do not ask.
+`op_delete` serves the delete of a file (`delete_file`) and of a folder (`delete_directory`). Each of the two knows which paths it removes, and each checks the written links to them before anything moves. With an argument, `op_delete` asks them for the stored links too. They then call `page_links` after that check, and their result holds the field. The other callers of `delete_file` do not ask.
 
 - **A file.** `delete_file` passes all `filing_paths` of the deletion. For a shared original these include its page, which goes to the trash with it. Any other kept file goes alone, so `delete_file` also passes the page that `bound_companion` gives. A link to a picture ends on its page, so the picture's own path would find none. When `bound_companion` fails on a malformed page, the delete still succeeds, and its reply holds `stored_links_unchecked`.
 - **A folder.** `delete_directory` passes the folder's pages. It leaves out the links that start in the folder.
@@ -197,9 +199,8 @@ A refusal `INBOUND_LINKS` protects the text of other pages, which a delete would
 
 ## Order
 
-1. The engine part, with its parity cases, on `main`.
-2. The Python part: failing tests, then the code.
-3. The counts before and after, on the live store and read-only.
+1. The engine's refusals, with their parity cases, and the Python part, in one release.
+2. The counts before and after, on the live store and read-only.
 
 An undo of the Python part removes the field and leaves no trace in the store.
 
@@ -301,7 +302,7 @@ G is the `get-payload-shape` delta, E is `epistemic-graph` and S is `semantic-wr
 
 ## Existing names
 
-Each name was read at its line. A name that D1 to D12 call "to be built" does not exist yet.
+Each name was read at its line. The table holds the names that stood before this change.
 
 | Name | File and line | What it does |
 |---|---|---|

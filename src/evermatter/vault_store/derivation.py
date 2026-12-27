@@ -545,6 +545,17 @@ def lag(conn: Connection) -> tuple[int, int, int | str | None]:
     return pending, failed, _age(oldest)
 
 
+def waiting_pages(conn: Connection, *, after: str, limit: int) -> list[str]:
+    """The next ``limit`` stored pages after the path ``after`` whose rows still wait, pending or failed."""
+    rows = _queue_rows(
+        conn,
+        "SELECT q.path FROM store_derivation_queue AS q WHERE q.path > ? "
+        "AND EXISTS (SELECT 1 FROM store_pages AS p WHERE p.path = q.path) ORDER BY q.path LIMIT ?",
+        (after, limit),
+    )
+    return [path for path, in rows or ()]
+
+
 def _age(oldest: int | None) -> int | str | None:
     # A negative age is a clock that went backwards: it is not known, and it is never a zero.
     return mode.UNKNOWN if oldest is not None and oldest < 0 else oldest

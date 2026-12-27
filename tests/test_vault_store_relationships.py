@@ -2783,6 +2783,76 @@ def test_a_waiting_save_of_a_withheld_page_leaves_no_notice_in_any_reader(
             assert reply_bytes(reply) == reply_bytes(other), name
 
 
+@pytest.mark.parametrize("state", ["pending", "failed"])
+def test_a_waiting_save_that_the_caller_may_see_is_told_with_no_trace_of_a_withheld_one(
+    served, writer, tmp_path, monkeypatch, state,  # noqa: F811
+):
+    """Catches a restricted caller that misses its own new page in a search and is not told that it still waits."""
+    from contextlib import nullcontext
+
+    from test_vault_store_rederive import store_writer
+
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    control = store_without_extra_pages(served, tmp_path / "without-withheld-pages")
+    # More withheld pages wait than one release decision takes, and each path stands before the visible page's.
+    monkeypatch.setattr(store_read, "_WAITING_PAGES", 2)
+    withheld = {f"Knowledge Base/Charts/Pier {n}.md": b"---\ntags: [secret]\n---\n\n# Pier\n" for n in range(5)}
+    visible = {"Knowledge Base/Notes/Observations/Quay.md": b"# Quay\n\nThe quay lamp is green.\n"}
+    for root, pages in ((served, withheld | visible), (control, visible)):
+        with (nullcontext(writer) if root == served else store_writer(root)) as bound:
+            with monkeypatch.context() as parked:
+                parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+                write.commit(bound, write.StoreChange(
+                    write.Origin.GOVERNED, "Record places.",
+                    puts=tuple(write.PagePut(path, body) for path, body in pages.items()),
+                ))
+            if state == "failed":
+                with bound.handle.transaction() as tx:
+                    tx.execute("UPDATE store_derivation_queue SET attempts = ?", (derivation.ATTEMPTS,))
+    readers = {
+        "graph": lambda root: commands.op_graph_context(root, path=SIGNAL),
+        "search": lambda root: commands.op_ask_memory(root, query="lamp", mode="keyword", graph=False),
+        "links": lambda root: commands.op_list_inbound_links(root, target=SIGNAL),
+        "map": lambda root: commands.op_read_memory(root, path="evermatter://map"),
+        "recall": lambda root: commands.op_activate_context(root, turn="When do I light the lamp?"),
+    }
+    with request_scope(EXTERNAL):
+        assert "Indexing is behind" in str(memory_settings.op_memory_settings(served))
+    for name, read in readers.items():
+        with request_scope(EXTERNAL):
+            reply, other = read(served), read(control)
+        assert reply["notice"] == other["notice"] and "recently saved" in reply["notice"], name
+        assert "lag" not in reply, f"{name}: the figures count withheld pages"
+        if name in {"graph", "links"}:
+            assert reply_bytes(reply) == reply_bytes(other), name
+
+
+def test_a_page_that_became_withheld_or_went_away_is_no_waiting_page_of_the_caller(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    """Catches a notice that follows the page's earlier words, or a page whose label went away with it."""
+    restrict_external(served, 'tags: ["secret"]')
+    _claim_with_stored_links(served, writer, 1)
+    turned, gone = "Knowledge Base/Notes/Observations/Turned.md", "Knowledge Base/Notes/Observations/Gone.md"
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record places.", puts=(
+        write.PagePut(turned, b"# Turned\n"), write.PagePut(gone, b"---\ntags: [secret]\n---\n\n# Gone\n"),
+    )))
+    with monkeypatch.context() as parked:
+        parked.setattr(derivation, "committed", lambda *_args, **_kwargs: None)
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, "Withhold one place and remove another.",
+            puts=(write.PagePut(turned, b"---\ntags: [secret]\n---\n\n# Turned\n"),),
+            deletes=(write.PageDelete(gone),),
+        ))
+    assert {path for path, in rows(served, "SELECT path FROM store_derivation_queue")} >= {turned}
+    with library_scope():
+        assert "notice" in commands.op_graph_context(served, path=SIGNAL), "control: the owner is told"
+    with request_scope(EXTERNAL):
+        assert "notice" not in commands.op_graph_context(served, path=SIGNAL)
+        assert "notice" not in commands.op_ask_memory(served, query="lamp", mode="keyword", graph=False)
+
+
 def test_a_bare_name_counts_the_same_beside_a_withheld_page_of_that_name(served, writer, tmp_path):  # noqa: F811
     """Catches an answer whose count follows a withheld page of the same name while its stored links follow the visible
     one, so that the two together tell of the withheld page."""

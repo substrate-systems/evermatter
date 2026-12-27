@@ -4,7 +4,7 @@ Requirement and scenario titles stand in quotation marks. Each test uses invente
 
 ## 1. Read engine: leave a linked page to Python
 
-This group merges first, in its own pull request (design D8).
+This group ships in the same release as the Python part (design D8).
 
 - [x] 1.1 Add Rust tests beside the test of `units::unlinked` in `native/read-engine/src/read.rs`. Cover text, raw, units and a window. Cover a link that starts on a unit of the page, ends on a unit of it, and ends on the page. Cover a page whose links are all retired, and a frontmatter-only read. Cover the successor of a replaced Source. Cover a kept Markdown file with its page, for both names that the page can have. Cover a note named `guide.md` without such a partner, which the engine still serves.
 - [x] 1.2 Refuse the page read with `Reason::UnitLinks`, as "Every route of a page read decides about stored links" requires. Look in the reader's own snapshot, through the three indexes of active links. Refuse a page that counts the links of another page in the same way, by the three tests of design D8.

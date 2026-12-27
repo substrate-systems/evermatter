@@ -247,7 +247,7 @@ A Markdown file that is kept as an original has a page beside it, and a stored l
 
 ### Requirement: A withheld stored link leaves no trace
 
-A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with one exception: outside an exact look, a link to or from a replaced Source does not show when its successor is withheld.
+A stored link that the caller may not see SHALL count in no item, total, outcome, cursor or suggestion. The reply to a restricted caller SHALL be byte-identical to the reply from a vault without the withheld page and its links, with two exceptions: outside an exact look, a link to or from a replaced Source does not show when its successor is withheld, and a direction says `unchecked` when the withheld links reach the limit that "The work on withheld pages does not show in a reply" names.
 
 #### Scenario: One of two linking pages is withheld
 
@@ -278,7 +278,7 @@ A stored link that the caller may not see SHALL count in no item, total, outcome
 
 ### Requirement: The work on withheld pages does not show in a reply
 
-The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`, unless it reaches the one limit that keeps a lookup from holding a worker without end. That limit SHALL lie far above the work for a page that a person writes. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL NOT be told that recent saves wait, because the count of those saves covers withheld pages too.
+The work that withheld links cause SHALL make no reply say `stored_links_unchecked` or `unchecked`, unless it reaches the one limit that keeps a lookup from holding a worker without end. That limit SHALL lie far above the work for a page that a person writes. The time that a reply takes is outside this requirement: a page with many withheld links MAY take longer to answer. A restricted caller SHALL be told that recent saves wait when, and only when, a stored page that it may see is among them. It SHALL get no figure, because the figures cover withheld pages too.
 
 #### Scenario: More withheld links than the read can check in its time
 
@@ -288,6 +288,17 @@ The work that withheld links cause SHALL make no reply say `stored_links_uncheck
 #### Scenario: A withheld page has a save that waits
 
 - **WHEN** the only save that the store has not yet derived is one of a withheld page
+- **THEN** no reply to a restricted caller says that recent saves wait
+
+#### Scenario: A page that the caller may see waits beside withheld ones
+
+- **WHEN** the store has not yet derived a page that a restricted caller may see, nor many withheld pages
+- **THEN** search, recall, the map, the graph and the inbound read tell the caller that recent saves wait
+- **AND** they say it in the same words, and with the same absence of a figure, as in a vault without the withheld pages
+
+#### Scenario: A waiting page is withheld now or gone
+
+- **WHEN** the only waiting pages are one that the caller could see before its last save withheld it, and one that was deleted
 - **THEN** no reply to a restricted caller says that recent saves wait
 
 ### Requirement: An unchecked reply does not tell which pages have links

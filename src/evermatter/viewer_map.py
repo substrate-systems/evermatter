@@ -224,7 +224,7 @@ def _viewer_map(
         if store_read.parser_pass_serving(conn):
             # Unseen edges can change both ranking and totals, even if the bounded scan finishes.
             stop("inspection_edges", store_read.PARSER_PASS_LANE, None)
-            notice = store_read.request_registry_notice(vault_root, include_pending_pages=not restricted_store_read)
+            notice = store_read.request_registry_notice(vault_root, restricted=restricted_store_read)
             if notice:
                 notice = store_read.notice_for_caller(notice, restricted=restricted_store_read)
                 result["notice"] = notice["notice"]

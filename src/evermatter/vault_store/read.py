@@ -1235,13 +1235,43 @@ def notice_for_caller(notice: dict, *, restricted: bool) -> dict:
     return {key: value for key, value in notice.items() if key != "lag"} if restricted else notice
 
 
-def request_registry_notice(vault_root: Path, *, include_pending_pages: bool = True) -> dict | None:
-    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode."""
+#: How many waiting pages one release decision takes when a restricted caller's notice is decided.
+_WAITING_PAGES = 256
+
+
+def _a_visible_page_waits(root: Path) -> bool:
+    """Whether the rows of a stored page that this request's caller may see still wait to be derived.
+
+    Only the pages that the caller may see are asked for, so a waiting page that is withheld from it
+    changes nothing in its reply. A page that is gone has no label left to judge, so it never counts.
+    """
+    from ..governance import egress
+    from . import derivation
+
+    with snapshot(root) as view:
+        after = ""
+        while paths := derivation.waiting_pages(view.connection, after=after, limit=_WAITING_PAGES):
+            if egress.release_among(root, paths, level=egress.RELEASE_FLOOR):
+                return True
+            after = paths[-1]
+    return False
+
+
+def request_registry_notice(vault_root: Path, *, restricted: bool = False) -> dict | None:
+    """``registry_notice`` at this request's snapshot, or None when the vault is not in store mode.
+
+    The counts cover the whole vault. A ``restricted`` caller is told that recent saves wait only
+    when a page that it may see is among them.
+    """
     root = _as_path(vault_root)
     if not mode.store_mode_for_reads(root):
         return None
     try:
-        return registry_notice(readiness(root), include_pending_pages=include_pending_pages)
+        state = readiness(root)
+        waits = bool(state.derived_pending or state.derived_failed)
+        return registry_notice(
+            state, include_pending_pages=waits and (not restricted or _a_visible_page_waits(root)),
+        )
     except connection.CollectionStoreError as error:
         if error.code != NOT_ACTIVE:
             raise
