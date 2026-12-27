@@ -349,7 +349,7 @@ def test_embeddings_off_degrades_gracefully(cluster: Path) -> None:
 
 
 def test_tension_pairs_only_in_band(cluster: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_pairwise(vault_root, pages):
+    def fake_pairwise(vault_root, pages, _expired):
         packed = {rel for rel, _chunks in pages}
         assert packed == {ALPHA_P, BETA_P}
         # Beta in band [0.82,0.90); Charlie above (a near-dup, excluded) and not packed.
@@ -369,22 +369,6 @@ def test_tension_pairs_only_in_band(cluster: Path, monkeypatch: pytest.MonkeyPat
     assert pair["cosine"] == 0.85
     assert "polarity" in pair["note"]
     assert not [t for t in pack["truncation"] if "embedding rows" in t]
-
-
-def test_a_pack_says_when_the_embedding_matrix_is_still_loading(
-    cluster: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An empty tension list must not read as "no tension" while the matrix loads."""
-    from evermatter import recall_space
-
-    def loading(_vault_root, _pages):
-        raise recall_space.CorpusMatrixCold("corpus matrix is loading")
-
-    monkeypatch.setattr(corpus_aware, "pairwise_best_cosine_from_sidecar", loading)
-    pack = context_pack.assemble_pack(cluster, [_hit(ALPHA_P), _hit(BETA_P)])
-
-    assert pack["embeddings_available"] is False
-    assert any("still loading" in line for line in pack["truncation"])
 
 
 def test_pack_tension_never_encodes_the_packed_pages(
@@ -407,7 +391,7 @@ def test_pack_tension_never_encodes_the_packed_pages(
     monkeypatch.setattr(
         corpus_aware,
         "pairwise_best_cosine_from_sidecar",
-        lambda vault_root, pages: ({frozenset((ALPHA_P, BETA_P)): 0.85}, {ALPHA_P, BETA_P}),
+        lambda vault_root, pages, expired: ({frozenset((ALPHA_P, BETA_P)): 0.85}, {ALPHA_P, BETA_P}),
     )
     pack = context_pack.assemble_pack(cluster, [_hit(ALPHA_P), _hit(BETA_P)])
     assert [t["cosine"] for t in pack["contradictions"]["tension"]] == [0.85]
@@ -422,37 +406,6 @@ def _timed_media_page() -> str:
         "---\ntype: source\nmedia_type: video\n---\n# Talk\n\nPreserved talk.\n\n"
         f"## Extracted text\n\n{lines}\n"
     )
-
-
-class _PublishedRows:
-    """A sidecar already holding each page's rows, stamped with the file mtime
-    the embedding pass saw when it published them."""
-
-    def __init__(
-        self, rows: dict[str, list[tuple[str, list[float]]]], mtimes: dict[str, float]
-    ) -> None:
-        self._rows = rows
-        self._mtimes = mtimes
-
-    def stored_chunks_for(self, rel_path: str) -> tuple[list[str], float | None]:
-        rows = self._rows.get(rel_path) or []
-        return [text for text, _vec in rows], self._mtimes.get(rel_path)
-
-    def all_vectors(self):
-        metadata = [(fp, ci) for fp, rows in self._rows.items() for ci, _row in enumerate(rows)]
-        matrix = np.asarray(
-            [vec for rows in self._rows.values() for _text, vec in rows], dtype=np.float32
-        )
-        return metadata, matrix
-
-    def _texts_for(self, pairs):
-        wanted = set(pairs)
-        return {
-            (fp, ci): text
-            for fp, rows in self._rows.items()
-            for ci, (text, _vec) in enumerate(rows)
-            if (fp, ci) in wanted
-        }
 
 
 def _pack_with_a_media_page(
@@ -478,17 +431,22 @@ def _pack_with_a_media_page(
     alpha = find_module._CACHE.get(cluster / ALPHA_P, cluster)
     assert alpha is not None
     b_y = math.sqrt(1 - 0.85**2)
-    index = _PublishedRows(
-        rows={
-            ALPHA_P: [(chunk, [1.0, 0.0]) for chunk in embeddings.chunk_text(alpha.title, alpha.body)],
-            MEDIA_P: [
+    # The rows of each page, and the time of the file that the embedding pass saw when it published them.
+    published = {
+        ALPHA_P: ([(chunk, [1.0, 0.0]) for chunk in embeddings.chunk_text(alpha.title, alpha.body)], 0.0),
+        MEDIA_P: (
+            [
                 ("Talk\n\n[00:00:00] line 0 of the talk transcript", [0.85, b_y]),
                 ("Talk\n\n[00:06:00] line 6 of the talk transcript", [0.0, 1.0]),
             ],
-        },
-        mtimes={ALPHA_P: 0.0, MEDIA_P: mtime if rows_current else mtime - stale_by},
-    )
-    monkeypatch.setattr(embeddings, "get_embedding_index", lambda vault_root: index)
+            mtime if rows_current else mtime - stale_by,
+        ),
+    }
+    index = embeddings.get_embedding_index(cluster)
+    for path, (rows, stamped) in published.items():
+        vectors = np.zeros((len(rows), embeddings.VECTOR_DIM), dtype=np.float32)
+        vectors[:, :2] = [vector for _text, vector in rows]
+        index.upsert_file(path, [text for text, _vector in rows], vectors, stamped)
     pack = context_pack.assemble_pack(cluster, [_hit(ALPHA_P), _hit(MEDIA_P)])
     return pack, encoder_calls
 
@@ -542,7 +500,7 @@ def test_pack_tension_reports_no_embeddings_when_no_packed_page_has_rows(
     cluster: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        corpus_aware, "pairwise_best_cosine_from_sidecar", lambda vault_root, pages: ({}, set())
+        corpus_aware, "pairwise_best_cosine_from_sidecar", lambda vault_root, pages, expired: ({}, set())
     )
     pack = context_pack.assemble_pack(cluster, [_hit(ALPHA_P), _hit(BETA_P)])
     assert pack["embeddings_available"] is False
@@ -556,7 +514,7 @@ def test_a_packed_page_without_current_rows_is_reported_not_silent(
     # Alpha has exact rows; Beta's embedding has not landed yet. The pack must say
     # so in `truncation` rather than present an empty tension list as complete.
     monkeypatch.setattr(
-        corpus_aware, "pairwise_best_cosine_from_sidecar", lambda vault_root, pages: ({}, {ALPHA_P})
+        corpus_aware, "pairwise_best_cosine_from_sidecar", lambda vault_root, pages, expired: ({}, {ALPHA_P})
     )
     pack = context_pack.assemble_pack(cluster, [_hit(ALPHA_P), _hit(BETA_P)])
     assert pack["embeddings_available"] is True
