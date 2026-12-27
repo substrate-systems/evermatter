@@ -83,6 +83,7 @@ from .vault import (
     document_newline,
     folder_split_warnings,
     kb_root,
+    log_failed_write,
     parse_frontmatter,
     plan_log_content,
     prepend_log_entry,
@@ -391,6 +392,18 @@ def _sidecar_name(name: str, *, protected: bool) -> str:
     return f"{name}.md"
 
 
+def markdown_originals(page: str) -> tuple[str, ...]:
+    """The Markdown files that a page at this path would describe by its name alone: the reverse of `_sidecar_name`.
+
+    A `-notes.md` page does not say how its file spells the `.md`, so each spelling is given.
+    """
+    lowered = page.lower()
+    named = [page[:-3]] if lowered.endswith(".md.md") else []
+    if lowered.endswith(MARKDOWN_NOTES_SUFFIX):
+        named.extend(page[:-len(MARKDOWN_NOTES_SUFFIX)] + suffix for suffix in (".md", ".MD", ".Md", ".mD"))
+    return tuple(named)
+
+
 def has_sidecar_pair(path: str, files: AbstractSet[str]) -> bool:
     """Whether a Markdown path is either end of a named original and sidecar pair in the set of vault path keys."""
     from .governance import raw_protection
@@ -557,7 +570,7 @@ def admit_destination(
     root = Path(vault_root)
     relative = target.relative_to(root)
     try:
-        connector_boundary.require_create(root, relative.as_posix(), directory=directory)
+        connector_boundary.require_create(root, relative.as_posix(), directory=directory, adds=directory)
     except ValueError:
         _raise("WRITE_REFUSED", [], _UNAVAILABLE)
     if (protected := access.writable_reason(root, relative.as_posix())) is not None:
@@ -1308,8 +1321,8 @@ def preserve(
                 written_artifact,
             )
         else:
-            log.exception("preserve() failed mid-write; artifact_written=%s", written_artifact)
-        warnings.append(f"partial write — reconcile on desktop: {e}")
+            stage = "preserve, after its files were written," if written_artifact else "preserve"
+            log_failed_write(log, stage, e)
         raise
     finally:
         container_stack.close()

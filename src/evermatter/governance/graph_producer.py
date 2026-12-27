@@ -64,6 +64,7 @@ def _edges_by_source(
                     corpus.vault_root,
                     resolver=resolver,
                     strict=False,
+                    visible=vault.every_page,  # A link to a closed page still decides what a rule reaches.
                 )
             except (OSError, RuntimeError, UnicodeError, ValueError):
                 continue

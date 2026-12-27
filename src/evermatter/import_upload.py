@@ -25,7 +25,6 @@ import json
 import os
 import shutil
 import uuid
-import zipfile
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -63,8 +62,6 @@ _MEMBER_REASONS = {
 #: Magic numbers are fixed by the ZIP and gzip specifications; the file's name is the sender's word and decides nothing.
 _ZIP_MAGIC = b"PK\x03\x04"
 _GZIP_MAGIC = b"\x1f\x8b"
-#: The ZIP methods whose decompressors stop at the size a read asks for; `zipfile`'s bzip2 and lzma ones do not.
-_ZIP_METHODS = (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
 #: One entry's pax, long-name and sparse headers may add up to this much; `tarfile` reads them into memory.
 _HEADER_LIMIT = 1024**2
 _GZIP_WBITS = zlib.MAX_WBITS | 16  # zlib's switch for the gzip wrapper
@@ -181,10 +178,15 @@ def _unrecorded(vault_root: Path, import_id: str) -> bool:
 
 
 def unrecorded_note(path: str) -> dict:
-    """What only the person can do when the stage has no record: the files filed from it are still in it."""
+    """What only the person can do when the stage has no record: the files filed from it are still in it.
+
+    With no record there is no residual, so nothing here says which files the import left out. The text is therefore the
+    same for every caller and every outcome, and it never says that the whole folder can go.
+    """
     return {"need": "discard", "text": (
-        f"The staged copies in {path} are kept, because this vault cannot yet vouch for them. "
-        "Never delete them yourself; tell the person that they may.")}
+        f"The staged copies in {path} are kept, because this vault cannot yet vouch for them. Never delete them yourself. "
+        "Tell the person to delete a copy only when its file is in the vault: the import can have left files out, "
+        "and the staged copy of such a file is the only one here.")}
 
 
 def _redeem(vault_root: Path, nonce: str) -> held_uploads.Redeemed:
@@ -300,12 +302,6 @@ def _unpack_zip(
                 raise archive_members.ArchiveError(archive_members.INVALID, "the zip has other data in front of it")
             entries = archive_members.central_directory(
                 zipped, max_entries=archive_members.MAX_ENTRIES, portable_paths=True)
-            for entry in entries:
-                current = entry.path
-                if entry.info.compress_type not in _ZIP_METHODS:
-                    raise archive_members.ArchiveError(
-                        archive_members.INVALID, "it is compressed with a method other than deflate, which is the only one read")
-            current = None
             if sum(entry.info.file_size for entry in entries) > cap:
                 raise archive_members.ArchiveError(archive_members.TOO_LARGE, "the members declare more bytes than the cap")
             written = 0
