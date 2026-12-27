@@ -467,9 +467,12 @@ class _FakeSeg:
         self.text = text
         self.start = start
         self.end = end
+        self.seek = 0  # the frame where the engine's window starts
 
 
 class _FakeWhisper:
+    frames_per_second = 100
+
     def __init__(
         self, segs: list, *, info: object | None = None, supported=("en", "et"), device: str = "cpu"
     ) -> None:
