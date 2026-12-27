@@ -248,6 +248,25 @@ def test_store_drain_derives_a_labelled_mention_from_canonical_entity_metadata(s
     assert [(row["path"], row["origin"]) for row in mentions["mentions"]] == [(note, "name_mention")]
 
 
+def test_a_corpus_build_asks_for_the_vaults_mode_as_often_for_many_pages_as_for_few(stored, writer, monkeypatch):
+    """Defect: the build looked at the mode's file on disk for each page, so a start grew with the vault."""
+    from evermatter.vault_store import mode
+
+    looks, real = [], mode._manifest_signature
+    monkeypatch.setattr(mode, "_manifest_signature", lambda manifest: looks.append(manifest) or real(manifest))
+    asked = []
+    for number in range(2):
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "test", puts=tuple(
+            write.PagePut(f"Knowledge Base/Notes/Tide {number}-{page}.md", b"---\ntype: insight\n---\n\n- [risk] A tide.\n")
+            for page in range(1 + 30 * number)
+        )))
+        semantic_contract.reset_corpus_context_cache()
+        looks.clear()
+        semantic_contract.warm_corpus_context(stored)
+        asked.append(len(looks))
+    assert asked[1] <= asked[0] + 5
+
+
 def test_store_drain_relinks_earlier_prose_as_entity_names_change(stored, writer, tmp_path: Path, monkeypatch):
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     original = "Knowledge Base/Entities/Libraries/Amber Registry.md"
@@ -466,6 +485,37 @@ def test_creation_guards_an_unguarded_stored_auxiliary(stored, writer, projectio
             auxiliary_writes=(vault_module.PlannedWrite(stored / auxiliary, "# Current navigation\n"),),
         )
     assert stored_body(stored, auxiliary) == b"# Current navigation\n"
+    assert stored_body(stored, _PAGE_B) == source.encode("utf-8")
+
+
+def test_a_history_that_could_not_be_read_in_time_is_busy_and_not_a_taken_identity(stored, writer, monkeypatch):
+    """Defect (25 Dec 2026): the check of a draft's identity ran out of time, and the save ended as taken."""
+    from test_relation_review import _ID_B, _PAGE_B, _source
+
+    from evermatter import relation_review
+    from evermatter.cli_ops import OpError
+    from evermatter.collection_store import preview
+
+    source = _source(_ID_B)
+    with preview.preview_store(stored, writer.handle):
+        validation = relation_review.validate_creation_draft(
+            stored, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+        )
+
+        def commit():
+            relation_review.commit_creation_draft(
+                stored, path=_PAGE_B, source=source, draft_id=_ID_B, operation="create",
+                relation_disposition="reviewed_none", relation_review_hash=validation.draft_hash,
+                relation_review_reason="No matching relation in this draft",
+            )
+
+        with monkeypatch.context() as patched:
+            patched.setattr(relation_review, "_LIFECYCLE_CENSUS_SECONDS", 0)
+            with pytest.raises(OpError) as busy:
+                commit()
+        assert (busy.value.code, busy.value.details["committed"]) == ("MUTATION_BUSY", False)
+        assert not rows(stored, "SELECT 1 FROM store_pages WHERE path = ?", _PAGE_B)
+        commit()
     assert stored_body(stored, _PAGE_B) == source.encode("utf-8")
 
 

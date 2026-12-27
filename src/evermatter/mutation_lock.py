@@ -2597,25 +2597,33 @@ class VaultMutationCoordinator:
         with state.metadata_guard:
             local = state.interactive_waiters
         local += self._queued_writers() if self._queued_writers is not None else 0
-        if local or os.name == "nt":
-            return local
+        return local or int(self.another_process_waits())
+
+    def another_process_waits(self) -> bool:
+        """Whether an interactive writer of another process waits, by an answer at most one poll interval old.
+
+        While a thread of this process holds the signal itself the probe would meet that, so the answer is no.
+        """
+        state = _state_for(self.lock_path)
+        if os.name == "nt":
+            return False
         with state.metadata_guard:
             now = time.monotonic()
             if now - state.foreign_probed_at < self.poll_interval_seconds:
-                return int(state.foreign_waiter)
+                return state.foreign_waiter
+            if state.signal_handle is not None:
+                return False
         if not state.foreign_probe.acquire(blocking=False):
             # Another thread is probing now; its answer is at most this old.
             with state.metadata_guard:
-                return int(state.foreign_waiter)
+                return state.foreign_waiter
         try:
-            # This process holds its shared lock only while an interactive thread waits, which
-            # the count above found none of, so the probe cannot meet it here.
             found = _another_process_waits(self.lock_path)
             with state.metadata_guard:
                 state.foreign_waiter, state.foreign_probed_at = found, now
         finally:
             state.foreign_probe.release()
-        return int(found)
+        return found
 
     def hand_over(self) -> float:
         """After a hold that ended for a waiting writer, wait while one still waits; return the wait.
@@ -3454,12 +3462,26 @@ def _holder_snapshot(
     }
 
 
+#: The kind of a holder in another process that left no record of itself.
+_UNRECORDED_HOLDER_KIND = "external"
+
+
+def refused_by_unrecorded_holder(error: BaseException) -> bool:
+    """Whether ``error`` is a refusal of the vault boundary that another process holds without a record.
+
+    Every hold of a command, a sweep or a drain writes its record. The save core writes none and removes the one that
+    it finds, so among the processes of one service this names the core.
+    """
+    holder = (getattr(error, "details", None) or {}).get("holder")
+    return holder is not None and holder.get("holder_kind") == _UNRECORDED_HOLDER_KIND
+
+
 def _unknown_external_holder() -> dict[str, object]:
     return {
         "state": "held",
         "request_id": "untracked",
         "operation": UNKNOWN_LABEL,
-        "holder_kind": "external",
+        "holder_kind": _UNRECORDED_HOLDER_KIND,
         "age_seconds": 0.0,
         "overdue": False,
         "verified": False,
