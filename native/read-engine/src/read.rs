@@ -10,6 +10,8 @@
 //! The door computes the frame's `state.read` with the worker's own functions
 //! (`read_engine_client.read_frame_state`): configuration and constants, never a stage's result.
 
+mod corrections;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
@@ -23,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::citations::{self, Citations};
+use crate::citations::Citations;
 use crate::evidence;
 use crate::fold;
 use crate::held::{self, Root};
@@ -1460,7 +1462,7 @@ impl Reader<'_> {
     }
 
     // Visit only this page's unit ids. A link to the page itself needs no unit on it.
-    const PAGE_LINKS: &str =
+    const PAGE_LINKS: &'static str =
         "SELECT EXISTS(SELECT 1 FROM store_relationships INDEXED BY store_relationships_by_target_page \
              WHERE target_page_path = ?1 AND retired_revision IS NULL) \
          OR EXISTS(SELECT 1 FROM store_unit_ids AS unit INDEXED BY store_unit_ids_by_locator \
@@ -1686,22 +1688,29 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     no_symlinks(state, &page.path)?;
+    let raw = raw_page(&page, state)?;
+    let (page, correction) = match identity(&page.frontmatter, &state.names.identity_keys)? {
+        Identity::Valid(id) if raw && !matches!(admitted.part, Part::Unit(_)) => corrections::follow(&reader, page, &id)?,
+        Identity::Valid(id) => {
+            state.current(&id)?;
+            (page, None)
+        }
+        Identity::Missing => (page, None),
+    };
     let held = identity(&page.frontmatter, &state.names.identity_keys)?;
-    if let Identity::Valid(id) = &held {
-        // Python follows the receipt to the page that speaks now.
-        state.current(id)?;
-    }
     let header_only = admitted.part == Part::Header;
     if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
-    let raw = raw_page(&page, state)?;
     if !header_only && state.sources.may_be_video(&page.frontmatter) {
         return Err(Reason::PageUnported);
     }
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
+    if correction.is_some() && (cut.is_some() || admitted.part == Part::Units) {
+        return Err(Reason::Replaced);
+    }
     let ocr = state.sources.ocr_told(&page.frontmatter);
     if (cut.is_some() && !matches!(admitted.part, Part::Text(_))) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
         return Err(Reason::PageUnported);
@@ -1741,7 +1750,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let skill = skill_of(&page, state)?;
     if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
-        return header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision);
+        let mut reply = header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision)?;
+        if let Some(correction) = correction {
+            correction.finish(&mut reply, &control, true)?;
+        }
+        return Ok(reply);
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
@@ -1777,12 +1790,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
         Some(id) if cut.is_none() => {
-            let mut cited = Citations::open(conn, &control)?.of(id, citations::LISTED)?;
+            let (cited, records, count) = Citations::page(conn, &control, id, correction.is_some())?;
             // Python finds a cited page in its index of the derived pages, which has a page that was just saved only later.
-            if cited.count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
+            if count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
                 return Err(Reason::DerivationBehind);
             }
-            Some((cited.reply(), cited.records))
+            Some((cited, records))
         }
         _ => None,
     };
@@ -1836,6 +1849,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     fields.extend(ocr);
     let mut reply = served(request, &page, memory_ref, fields, records, false, revision);
     reply.records[0].fragment = stored;
+    if let Some(correction) = correction {
+        correction.finish(&mut reply, &control, false)?;
+    }
     Ok(reply)
 }
 
@@ -1954,9 +1970,10 @@ fn shown_text(
 ) -> Result<(Shown, Option<J>), Reason> {
     let state = &admitted.state;
     let listed;
-    let silence = Silence::read(reader)?;
+    let silence;
     // A unit's text is a part of the body, so it has no link where the body has none.
     let mut links = if body.contains("[[") {
+        silence = Silence::read(reader)?;
         let files = match &admitted.loose {
             Some(files) => files,
             None => {
@@ -2075,24 +2092,28 @@ fn served(
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: vec![
-            // `query_log.log_get_call` and `working_set_heat.note_selection` (commands.py:5089-5094).
-            J::obj([
-                ("kind", J::str("query_log")),
-                ("tool", J::str("get")),
-                ("read_path", J::str(&page.path)),
-                ("frontmatter_only", J::Bool(header_only)),
-                ("include_history", J::Bool(false)),
-            ]),
-            J::obj([
-                ("kind", J::str("heat")),
-                ("paths", J::Arr(vec![J::str(&page.path)])),
-                ("reason", J::str("read")),
-            ]),
-        ],
+        intents: read_intents(&page.path, header_only),
         revision,
         timings: Timings::default(),
     }
+}
+
+fn read_intents(path: &str, header_only: bool) -> Vec<J> {
+    vec![
+        // `query_log.log_get_call` and `working_set_heat.note_selection`.
+        J::obj([
+            ("kind", J::str("query_log")),
+            ("tool", J::str("get")),
+            ("read_path", J::str(path)),
+            ("frontmatter_only", J::Bool(header_only)),
+            ("include_history", J::Bool(false)),
+        ]),
+        J::obj([
+            ("kind", J::str("heat")),
+            ("paths", J::Arr(vec![J::str(path)])),
+            ("reason", J::str("read")),
+        ]),
+    ]
 }
 
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`

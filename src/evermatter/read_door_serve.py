@@ -288,9 +288,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             _store_view(root) if records and paths else _owned_pages(root),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
-                withheld = (_withheld(root, paths, whole=records) if asks is None
+                historical = {intent["path"] for intent in answer.intents if intent["kind"] == "correction_check"}
+                citations = answer.reply.get("cited_by")
+                warming = isinstance(citations, dict) and citations.get("state") == "warming"
+                # A correction requires full release of each hop. A warming citation names the state of a collection
+                # whose fields the worker would consider only at full release.
+                withheld = (_withheld(root, paths, whole=records or bool(historical) or warming) if asks is None
                             else asks.withheld(root, answer, arguments))
-                replaced = [] if records or asks or withheld else _replaced(root, answer.reply, paths, held.corrections[1])
+                replaced = [] if records or asks or withheld else _replaced(
+                    root, answer.reply, [path for path in paths if path not in historical], held.corrections[1])
                 if withheld or replaced:
                     # The mark of a page that the worker refuses for the same reason (`_withheld_page_refusal`), or that
                     # its search drops (`op_find`).
@@ -357,7 +363,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
             call_ledger.note_released_items(egress.released_item_count(collector, result))
-    intents = answer.intents
+    intents = [intent for intent in answer.intents if intent["kind"] != "correction_check"]
     if recall:
         # Its claims are made.
         intents = [intent for intent in intents if intent["kind"] == "query_log"]

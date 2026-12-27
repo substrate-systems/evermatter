@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import re
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import UUID
 
 import pytest
 from _public_call import public_call
@@ -43,6 +45,7 @@ from evermatter import (
     reserved_paths,
     runtime_state,
     session_emission,
+    source_corrections,
     vault,
     writer_lease,
 )
@@ -549,3 +552,97 @@ def test_no_reserved_name_pattern_matches_a_page_that_the_engine_serves():
         for pattern in patterns:
             source = pattern.pattern.removeprefix("^").removesuffix("$")
             assert source.startswith(r"\.") or re.search(r"\\\.[^/]*[a-ce-z0-9]$", source), (descriptor.id, pattern.pattern)
+
+
+def correction_fixture(root, serial, *, length=2, fault=None, historical_hash=False):
+    """Write the same immutable receipt format as a Source save, including its legacy reference spelling."""
+    def reference(ordinal):
+        return f"evermatter://memory/{UUID(int=0xc034 + serial * 16 + ordinal, version=4)}"
+
+    def path(ordinal):
+        return f"Knowledge Base/Sources/Fenmere {serial} {ordinal}.md"
+
+    receipts = source_corrections.receipt_root(root)
+    receipts.mkdir(parents=True, exist_ok=True)
+    predecessor = ""
+    for ordinal in range(length):
+        current = reference(ordinal)
+        text = (
+            f"---\ntype: source\nsource_type: session\nexomem_id: {current.rsplit('/', 1)[1]}\n"
+            f"title: Fenmere {serial} {ordinal}\ncaptured: 2026-01-02\n{predecessor}"
+            f"---\n\n# Fenmere {serial} {ordinal}\n\nSurvey marker {ordinal}.\n"
+        )
+        save(root, path(ordinal), text)
+        if ordinal + 1 == length:
+            continue
+        receipt = {
+            "version": True if fault == "version" else 1,
+            "old_ref": current,
+            "new_ref": reference(ordinal + 1).replace("evermatter:", "exomem:"),
+            "new_path": path(ordinal + 1),
+            # A correction guards the bytes at capture; later back-references may change the historical page.
+            "expected_hash": "0" * 64 if historical_hash else vault.content_hash(text),
+            "reason": "The marker moved.",
+            "timestamp": "2026-01-02T03:04:05+00:00",
+        }
+        if fault == "timestamp":
+            receipt["timestamp"] = "2026-01-02T26:04:05Z"
+        if fault == "cycle":
+            receipt.update(new_path=path(ordinal), new_ref=current)
+        slot = receipts / (current.rsplit("/", 1)[1] + ".json")
+        if fault == "moved":
+            receipt["new_path"] = "Knowledge Base/Sources/Fenmere former address.md"
+        slot.write_text("{" if fault == "unreadable" else json.dumps(receipt), encoding="utf-8")
+        predecessor = "" if fault == "predecessor" else f"supersedes: {current}\n"
+    return [(path(i), reference(i)) for i in range(length)]
+
+
+def test_correction_chains_match_python_or_refuse_the_whole_read(vault_root, engine):  # noqa: F811
+    seed = 0xFE21
+    print(f"source correction seed {seed}")
+    rng = random.Random(seed)
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            cases = []
+            for serial, (length, fault) in enumerate((
+                (1, None), (2, None), (3, None), (4, None),
+                (2, "version"), (2, "predecessor"), (2, "timestamp"), (2, "cycle"),
+                (2, "unreadable"), (2, "moved"),
+            )):
+                chain = await asyncio.to_thread(
+                    correction_fixture, vault_root, serial, length=length, fault=fault, historical_hash=serial == 3,
+                )
+                for path, _ in chain:
+                    await derived(vault_root, path)
+                cases.append((chain, fault))
+
+            for draw in range(240):
+                # Each branch is visited even if the seed changes.
+                chain, fault = cases[draw % len(cases)]
+                asked = rng.randrange(2)
+                options = rng.choice(({}, HEADER, {"options": {"include_raw": True}}, {"options": {"offset": 0}}))
+                args = {"page": chain[0][asked], **options}
+                oracle = await python_read(client, args)
+                served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                if fault:
+                    if fault == "moved":
+                        assert oracle["source_resolution"]["selected_path"] == chain[-1][0]
+                    else:
+                        assert "error" in oracle, (fault, oracle)
+                    assert (served.status, served.reason) == ("not_served", "replaced"), (fault, served)
+                else:
+                    same_reply(oracle, served, (seed, draw, args))
+                    assert json.dumps(served.reply) == json.dumps(oracle)
+                    assert [record["path"] for record in served.records] == [chain[-1][0], *[p for p, _ in chain[:-1]]]
+                    assert [intent["path"] for intent in served.intents if intent["kind"] == "correction_check"] == [
+                        path for path, _ in chain[:-1]
+                    ]
+                    assert [intent["read_path"] for intent in served.intents if intent["kind"] == "query_log"] == (
+                        [chain[0][0], chain[-1][0]] if len(chain) > 1 else [chain[0][0]]
+                    )
+
+    asyncio.run(scenario())
