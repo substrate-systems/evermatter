@@ -72,6 +72,10 @@
 - **WHEN** the server drafts the collection from the row
 - **THEN** the title is `collection`, the declared natural key is required, each key of `item` is a field typed from its value's JSON shape (string, number for every JSON number, boolean, or date for an ISO calendar-date string, or from a measured value `{value, unit}`, which types a number field with that `unit`; the row's own `sensitivity` classes type an array of strings), the manifest declares no saved views, rollups or derived rows, and declares a reference on each field that `references` names, and storage is the vault's default
 
+#### Scenario: `new_fields` beside `new_collection` adds nothing
+- **WHEN** the call that starts the collection also names fields of the row in `new_fields`
+- **THEN** it creates the collection and the row as without them, and `options.references` in that call is refused, saying to put the links in `new_collection.references`
+
 #### Scenario: The receipt names the creation and the row
 - **WHEN** the call commits
 - **THEN** the receipt names the created collection and the row and records `automatic: true`

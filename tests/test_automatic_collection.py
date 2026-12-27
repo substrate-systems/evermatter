@@ -961,6 +961,26 @@ def test_a_first_row_that_fails_after_its_markdown_create_is_reported_unsaved_wi
     assert [row["title"] for row in rows] == ["first"]
 
 
+def test_new_fields_beside_new_collection_is_only_redundant(file_vault):
+    """Defect: a first row that also named its fields in `new_fields` was refused, though the create declares them all."""
+    call = {"action": "append", "collection": "Ledger", "why": WHY, "new_collection": NEW}
+
+    created = commands.op_record_memory(file_vault, item=ROW, new_fields=[*ROW], **call)
+    extended = commands.op_record_memory(
+        file_vault, item={**ROW, "title": "second", "shade": "blue"}, new_fields=["shade"], **call)
+
+    assert "added_fields" not in created and extended["added_fields"] == {"shade": "string"}
+    rows = commands.op_record_memory(file_vault, "query", collection="Ledger")["rows"]
+    assert {row["title"]: row.get("shade") for row in rows} == {"first": None, "second": "blue"}
+
+
+def test_a_link_beside_new_fields_in_a_call_that_starts_the_collection_is_sent_to_new_collection(file_vault):
+    with pytest.raises(OpError, match=r"put the links in new_collection\.references"):
+        commands.op_record_memory(file_vault, "append", collection="Ledger", item=ROW, why=WHY, new_collection=NEW,
+                                  new_fields=[*ROW], references={"title": "Ledger"})
+    assert not list(file_vault.rglob("Ledger"))
+
+
 def test_a_queued_first_row_that_fails_after_its_markdown_create_fails_incomplete_with_its_input(
     vault, managers, drainer, monkeypatch,
 ):

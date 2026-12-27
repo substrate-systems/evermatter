@@ -226,7 +226,8 @@ def record_memory(
             candidate that `held` resumes, that the collection does not declare yet. Under silent proactive_capture the server adds them, typed
             from the values, then writes the row, in one call; the reply names them in `added_fields`.
             Under advisory or off, or past the field bound, it refuses AUTOMATIC_FIELDS_REFUSED with the
-            proposal. A declared field is never retyped, renamed or removed this way.
+            proposal. A declared field is never retyped, renamed or removed this way. Beside `new_collection`, a call
+            that starts the collection declares every field of `item`, so these names add nothing.
         references: with new_fields only, `{<added field>: <target>}`, with a target as in `new_collection`: the
             added field declares a reference to that existing collection. A target the caller cannot read is refused
             exactly as a missing one.
@@ -392,10 +393,16 @@ def record_memory(
             _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
         if action == "save_view":
             return _save_view(vault_root, values)
-        if new_fields is not None:
+        starts = automatic_collection.creates_from_row(action, collection, new_collection)
+        if new_fields is not None and not starts:
             with named_row:
-                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
-        if automatic_collection.creates_from_row(action, collection, new_collection):
+                return _with_new_fields(vault_root, action, values, new_fields, references)
+        if starts:
+            if new_fields is not None:
+                # The create declares every field of the row, so the names are checked and add nothing.
+                _validate_new_fields(action, values, new_fields)
+            if references is not None:
+                _invalid_arguments("this call starts the collection, so put the links in new_collection.references")
             return _append_creating(vault_root, values, new_collection, *unfinished)
         values, conversions = _as_row_call(
             vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
@@ -1165,12 +1172,10 @@ def _resumed_carried(
 
 
 def _validate_new_fields(
-    action: object, values: Mapping[str, Any], names: Any, new_collection: Any,
+    action: object, values: Mapping[str, Any], names: Any,
     held_values: Callable[[], Mapping[str, Any]] | None = None,
 ) -> Mapping[str, Any]:
     carried_key = "item" if action == "append" else "changes"
-    if new_collection is not None:
-        _invalid_arguments("new_fields adds fields to an existing collection, and new_collection starts one")
     if not (
         isinstance(names, list) and names and all(isinstance(name, str) and name for name in names)
         and len(set(names)) == len(names)
@@ -1205,7 +1210,7 @@ def _held_reader(
 
 
 def _with_new_fields(
-    vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any, references: Any = None,
+    vault_root: Path, action: str, values: dict[str, Any], names: Any, references: Any = None,
 ) -> dict[str, Any]:
     """`add_record` or `edit_record` with `new_fields`: add the fields the call names, typed from its values, then run the write.
 
@@ -1219,7 +1224,7 @@ def _with_new_fields(
     """
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
-        action, values, names, new_collection, held_values=_held_reader(vault_root, action, values, current)
+        action, values, names, held_values=_held_reader(vault_root, action, values, current)
     )
     if references is not None and any(field not in names for field in references or {}):
         _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
@@ -2016,7 +2021,7 @@ def _declared_by_call(
     current, text, _created = _served_manifest(vault_root, manifest)
     names = arguments["new_fields"]
     try:
-        carried = _validate_new_fields(action, arguments, names, None)
+        carried = _validate_new_fields(action, arguments, names)
         added = automatic_collection.fields_to_add(current, {name: carried[name] for name in names}, vault_root)
     except (CollectionError, OpError):
         return None
@@ -2086,7 +2091,7 @@ def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
         return None  # Title selection or row binding may refuse before new_fields is considered.
     if (names := arguments.get("new_fields")) is not None:
         try:
-            _validate_new_fields(arguments.get("action"), arguments, names, arguments.get("new_collection"))
+            _validate_new_fields(arguments.get("action"), arguments, names)
         except OpError as facade_refusal:
             return facade_refusal
     if not isinstance(item := arguments.get("item"), Mapping):
