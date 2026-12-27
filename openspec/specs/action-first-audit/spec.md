@@ -331,6 +331,14 @@ An audit SHALL find the folders, pages and schema files that it cannot open or d
 - **WHEN** a registry file in the schema folder does not parse
 - **THEN** the report names that file and no check that ran is reported as complete
 
+#### Scenario: A closed folder holds a page that cannot be decoded
+- **WHEN** the access rules exclude the folder of that page
+- **THEN** the page is not an input, so the report neither names nor counts it
+
+#### Scenario: The access rules cannot be read
+- **WHEN** no earlier rules are known, so every page stays hidden
+- **THEN** the rules file is an unreadable input and no check that ran is reported as complete
+
 ### Requirement: Check counts and inexpensive progress reads
 
 Every requested check SHALL report its exact observed count or an explicit unknown. The default `detail=counts` read SHALL request a measurement when due and show progress and dated results without parsing the corpus on the request. The service SHALL keep the latest measured attempt distinct from the last full pass. Background counting SHALL NOT submit model jobs.

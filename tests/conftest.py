@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import logging
 import os
 import re
 import shutil
@@ -655,6 +656,26 @@ def _unbind_managed_root():
     kbdir.unbind()
     yield
     kbdir.unbind()
+
+
+def _served_vault_and_log_level():
+    """Give back the vault that the process serves and the level of its log.
+
+    A test that starts a service binds that vault for the refusals of the process, and turns the log to INFO. Later tests on
+    the same worker then read a foreign vault id, or lines that they do not expect.
+    """
+    from evermatter import serving_vault
+
+    served, root = list(serving_vault._BOUND), logging.getLogger()
+    level = root.level
+    yield
+    serving_vault._BOUND[:] = served
+    root.setLevel(level)
+
+
+# Once for each test, and once around a module, whose own service its tests share.
+_state_of_a_test = pytest.fixture(autouse=True)(_served_vault_and_log_level)
+_state_of_a_module = pytest.fixture(scope="module", autouse=True)(_served_vault_and_log_level)
 
 
 @pytest.fixture(autouse=True)

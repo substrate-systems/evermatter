@@ -13,6 +13,7 @@ or a replaced Source.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable
@@ -909,6 +910,70 @@ def importing(tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch) 
     delta._seed_corpus(vault)
     delta._prime(vault)
     return vault, writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"))
+
+
+@pytest.mark.parametrize("held", [0, 300], ids=["few files open", "many files open"])
+def test_filing_a_folder_fits_a_low_open_file_limit(importing, monkeypatch, held) -> None:
+    """The process holds what the tests before this one left open, so the limit leaves room above that."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    vault, manager = importing
+    limit = len(os.listdir("/dev/fd")) + held + 200
+    if soft != resource.RLIM_INFINITY and soft < limit:
+        pytest.skip(f"test needs a soft limit of at least {limit}")
+    files = {f"log{number}.txt": f"The harbour log names entry {number}.\n".encode() for number in range(100)}
+    # Keep the time budget from splitting the batch before the file limit can.
+    monkeypatch.setattr(adoption_run._ApplyPacer, "_cost", lambda self, chunk: 0.01)
+    keep: list[int] = []
+    try:
+        keep.extend(os.open(os.devnull, os.O_RDONLY) for _ in range(held))
+        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
+        _file_folder(vault, manager, files)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+        for descriptor in keep:
+            os.close(descriptor)
+    sources = [(vault / path).read_text() for path in _sources(vault)]
+    assert len(sources) == len(files)
+    assert all(any(content.decode().strip() in page for page in sources) for content in files.values())
+
+
+def test_a_batch_holds_one_item_when_no_file_can_be_opened(monkeypatch) -> None:
+    import errno
+
+    pytest.importorskip("resource")
+
+    def refuse(path):
+        raise OSError(errno.EMFILE, "Too many open files", path)
+
+    monkeypatch.setattr(adoption_run.os, "listdir", refuse)
+    assert adoption_run._open_file_items() == 1
+
+
+@pytest.mark.parametrize("error_number", ["EMFILE", "ENFILE"])
+def test_original_read_reports_open_file_exhaustion(vault, monkeypatch, error_number) -> None:
+    import errno
+
+    from evermatter import adoption_plan, reserved_paths
+
+    original = vault / "incoming.txt"
+    original.write_text("Harbour log.\n")
+    inode = original.stat().st_ino
+    dup = os.dup
+
+    def exhaust_original(descriptor):
+        if os.fstat(descriptor).st_ino == inode:
+            raise OSError(getattr(errno, error_number), "Too many open files")
+        return dup(descriptor)
+
+    monkeypatch.setattr(os, "dup", exhaust_original)
+    with pytest.raises(reserved_paths.ReservedPathLeafError) as failure:
+        with reserved_paths.open_generic_binary(vault, original.name, physical=True):
+            pytest.fail("the stream opened after its descriptor was refused")
+    assert adoption_plan.source_failure(failure.value) == {
+        "code": "TOO_MANY_OPEN_FILES",
+        "reason": "Too many files are open. Retry with a smaller batch.",
+    }
 
 
 def test_an_imported_folder_is_found_while_many_pages_wait(importing, monkeypatch: pytest.MonkeyPatch) -> None:

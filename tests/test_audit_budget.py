@@ -38,6 +38,48 @@ def test_interrupted_corpus_cannot_report_an_orphan(vault, monkeypatch):
     assert "audit.orphan_entity" in budget.skipped
 
 
+def test_a_slow_role_check_leaves_time_for_later_checks(vault, monkeypatch):
+    from evermatter import artifact_role_state
+
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=25)
+    finding = audit.AuditFinding(category="tag_inconsistency", severity="warn", path="Notes/a.md", detail="Tag variants")
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", lambda pages: [finding])
+
+    def slow_roles(*args):
+        nonlocal now
+        while True:
+            now += 1
+            request_budget.checkpoint()
+
+    monkeypatch.setattr(artifact_role_state, "build", slow_roles)
+    report = audit.audit(vault, categories=["artifact_role_promotion", "tag_inconsistency"], budget=budget)
+
+    assert report.findings == [finding]
+    assert report.metadata["coverage"]["artifact_role_promotion"] == "unknown"
+    assert report.metadata["coverage"]["completed_categories"] == ["tag_inconsistency"]
+    assert "audit.artifact_role_promotion" in budget.truncated
+
+
+def test_a_check_that_finishes_after_its_share_keeps_its_result(vault, monkeypatch):
+    now = 0
+    monkeypatch.setattr(request_budget.time, "monotonic", lambda: now)
+    budget = request_budget.RequestBudget(seconds=50)
+    finding = audit.AuditFinding(category="tag_inconsistency", severity="warn", path="Notes/a.md", detail="Tag variants")
+
+    def finishes_late(pages):
+        nonlocal now
+        now += 26
+        return [finding]
+
+    monkeypatch.setattr(audit, "_check_tag_inconsistency", finishes_late)
+    report = audit.audit(vault, categories=["tag_inconsistency", "semantic_contract_drift"], budget=budget)
+
+    assert finding in report.findings
+    assert "tag_inconsistency" in report.metadata["coverage"]["completed_categories"]
+
+
 @pytest.mark.parametrize("detail", ["actionable", "full"])
 def test_completed_category_survives_interrupted_semantic_check(vault, monkeypatch, detail):
     budget = request_budget.RequestBudget(seconds=50)
@@ -896,6 +938,35 @@ def test_no_check_is_complete_while_an_input_cannot_be_read(vault, check, monkey
     assert coverage["checks"][check]["status"] != "complete" and coverage["complete"] is False
     assert result["presentation"]["actionable_count"] is None
     assert "could not read 1" in result["outcome"]
+
+
+def test_a_closed_folder_is_no_unreadable_input_but_unreadable_access_rules_are(vault, monkeypatch):
+    from evermatter import access
+
+    page = vault / "Knowledge Base" / "Notes" / "Insights" / "Hidden" / "gauge.md"
+    page.parent.mkdir(parents=True)
+    page.write_bytes(b"---\ntype: insight\n---\n\xff\n")
+    rules = vault / "Knowledge Base" / "_access.yaml"
+    rules.write_text("excluded:\n  - Notes/Insights/Hidden\n")
+    result = commands.op_audit(vault, categories=["frontmatter_compliance"])
+    assert "unreadable_inputs" not in result["meta"]["coverage"]
+    assert result["meta"]["coverage"]["complete"] is True
+    assert "Hidden" not in str(result)
+
+    # Rules that cannot be read close every page, so every check would find nothing.
+    monkeypatch.setattr(access, "_CACHE", {})
+    monkeypatch.setattr(access, "_kept", lambda _root: None)
+    read = Path.read_bytes
+
+    def refuse(path):
+        if path.name == rules.name:
+            raise PermissionError(13, "closed", str(path))
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    coverage = commands.op_audit(vault, categories=["frontmatter_compliance"])["meta"]["coverage"]
+    assert coverage["unreadable_inputs"]["count"] == 1 and coverage["complete"] is False
+    assert coverage["checks"]["frontmatter_compliance"]["status"] != "complete"
 
 
 def test_a_sampled_review_and_a_check_that_is_off_hold_no_total_back(vault, monkeypatch):

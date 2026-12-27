@@ -117,6 +117,13 @@ def test_missing_null_and_exact_type_equality_are_distinct() -> None:
     assert evaluate_filter(bool_plan, page=_page(frontmatter={"flag": True}))
     assert not evaluate_filter(bool_plan, page=_page(frontmatter={"flag": 1}))
 
+    # A stored key keeps its own meaning, also where a page field of a similar name exists.
+    typed = _page(frontmatter={"source_type": "article"})
+    both = _page(frontmatter={"source_type": "article", "source_kind": "book"})
+    book = compile_filter({"page.frontmatter:/source_kind": {"$eq": "book"}})
+    assert evaluate_filter(book, page=both) and not evaluate_filter(book, page=typed)
+    assert not evaluate_filter(compile_filter({"page.frontmatter:/source_kind": {"$exists": True}}), page=typed)
+
 
 def test_array_and_string_operators_remain_distinct() -> None:
     page = _page(frontmatter={"labels": ["auth", "oauth"], "title": "oauth rollout"})

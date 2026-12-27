@@ -4348,10 +4348,13 @@ def hold_local_proof(vault: Path, path: str, *, recorded_sha256: Callable[[held_
 
 def read_original_bytes(vault: Path, path: str, *, max_bytes: int | None = None) -> reserved_paths.GenericFileSnapshot:
     """Read one authorized logical original, retaining its physical version through the complete read."""
-    stored = reserved_paths._read_stored_generic(vault, path, physical=False)
+    try:
+        stored = reserved_paths._read_stored_generic(vault, path, physical=False, max_bytes=max_bytes)
+    except reserved_paths.ReservedPathLeafError as error:
+        if error.code == "INPUT_TOO_LARGE":
+            raise reserved_paths.ReservedPathLeafError("TOO_LARGE") from error
+        raise
     if stored is not None:
-        if max_bytes is not None and len(stored.data) > max_bytes:
-            raise reserved_paths.ReservedPathLeafError("TOO_LARGE")
         return stored
     with open_original(vault, path) as source:
         if max_bytes is not None and source.version.size > max_bytes:
