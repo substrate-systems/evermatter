@@ -17,7 +17,7 @@ from filelock import Timeout as FileLockTimeout
 from .. import cloud_cell, state_paths, vault_backup
 from ..cli_ops import OpError
 from ..collection_store import admission as collection_admission
-from ..collection_store import capability, connection, preflight
+from ..collection_store import authority, capability, connection, preflight, served_import, takeover
 from . import availability, mode, ownership
 from . import migrate as vault_migrate
 
@@ -97,15 +97,48 @@ def new_vault_admitted() -> bool:
     return True
 
 
+def _unfinished_import(root: Path) -> dict | None:
+    """The intent of a collections step that put its store in place and did not finish, or None."""
+    intent = served_import.pending_intent(root)
+    return intent if intent is not None and intent["kind"] == authority.MIGRATE else None
+
+
+def collections_unfinished(vault_root: Path) -> bool:
+    """Whether a file-mode vault refuses its collections because the step that moves them did not finish."""
+    return not mode.store_mode_active(vault_root) and _unfinished_import(Path(vault_root).resolve()) is not None
+
+
+def _move_collections(root: Path) -> dict:
+    """Run the collections step, or finish the one that ended early, and refuse to go on past an unfinished one.
+
+    The published store counts every collection as stored while its fence, copy or marker is still owed. The pages
+    refuse until those are done, and only this step can do them."""
+    unfinished = _unfinished_import(root)
+    first = not connection.store_path(root).exists() or (
+        unfinished is not None and unfinished["expected_marker"] is None)
+    result = collection_admission.migrate_route(root, step="apply", create_empty=first)
+    if _unfinished_import(root) is not None:
+        raise connection.CollectionStoreError(
+            takeover.SYNC_PENDING, "the collections are in the store, but their copy or marker is not finished; "
+            "run the same step again")
+    return result
+
+
+def finish_collections(vault_root: Path) -> None:
+    """Finish the collections step that a stopped or failed move left, so that the vault answers for them again."""
+    root = Path(vault_root).resolve()
+    with _migration_owner(root):
+        if collections_unfinished(root):
+            _move_collections(root)
+
+
 def _migrate_store_contents(root: Path, *, why: str, plan: dict, cell_admitted: bool = False) -> dict:
     """Migrate collections and pages after the caller has satisfied this use's backup rule."""
     store_exists = connection.store_path(root).exists()
     collections_result = None
     collections_migrated = 0
-    if plan["collections"]["pending"] or not store_exists:
-        collections_result = collection_admission.migrate_route(
-            root, step="apply", create_empty=not store_exists
-        )
+    if plan["collections"]["pending"] or not store_exists or _unfinished_import(root) is not None:
+        collections_result = _move_collections(root)
         collections_migrated = len(collections_result.get("collection_ids") or ())
     elif plan["collections"]["blocked"]:
         # No collection can move, so the step does not run; its result still names each blocked collection.

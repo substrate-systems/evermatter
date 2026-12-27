@@ -61,7 +61,7 @@ def _spy(
         calls.append({"today": today, "now": now, "purpose": purpose, "payload": payload})
         rows = [{"ref": f"exomem://memory/{len(calls)}", "kind": "open", "path": PAGE}]
         # As the real build does: record the verdict the plane gave at build time.
-        keep = egress.release_walk_filter(vault_root, principal=principal, purpose=purpose)
+        keep = egress.due_list_filter(vault_root, principal=principal, purpose=purpose)
         asked = {PAGE: True if keep is None else bool(keep(PAGE))}
         return rows, horizon, asked, role_token
 
@@ -246,7 +246,7 @@ def test_a_changed_release_verdict_rebuilds_before_any_file_changes(
     assert len(calls) == 1
     # A policy arrives that withholds the served page: no file the memo keys
     # on changed, and the very next read must still rebuild under it.
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: lambda path: path != PAGE)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: lambda path: path != PAGE)
     due_state.served_entries(tmp_path, now=now, principal=_principal())
     assert len(calls) == 2
     due_state.served_entries(tmp_path, now=now, principal=_principal())
@@ -264,7 +264,7 @@ def test_a_release_plane_that_cannot_decide_serves_nothing_from_a_hit(
     def broken(*_a, **_k):
         raise RuntimeError("release plane down")
 
-    monkeypatch.setattr(egress, "release_walk_filter", broken)
+    monkeypatch.setattr(egress, "due_list_filter", broken)
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
 
 
@@ -320,7 +320,7 @@ def test_a_projection_that_owes_nothing_asks_the_release_plane_nothing(
 ) -> None:
     due_state.save(tmp_path, {"version": due_state.SCHEMA_VERSION, "categories": {}})
     calls: list[int] = []
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: calls.append(1) or None)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: calls.append(1) or None)
     now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
     assert due_state.served_entries(tmp_path, now=now, principal=_principal()) == []
@@ -399,7 +399,7 @@ def test_an_expired_build_whose_verdict_was_revoked_is_never_served(
     now = dt.datetime(2026, 9, 15, 12, tzinfo=dt.UTC)
     due_state.served_entries(tmp_path, now=now, principal=_principal())
     monkeypatch.setattr(due_state, "_SERVE_CACHE_TTL_SECONDS", 0.0)
-    monkeypatch.setattr(egress, "release_walk_filter", lambda *_a, **_k: lambda path: path != PAGE)
+    monkeypatch.setattr(egress, "due_list_filter", lambda *_a, **_k: lambda path: path != PAGE)
     served = due_state.served_entries(tmp_path, now=now, principal=_principal())
     # Rebuilt inline under the new verdict; the expired rows never left the memo.
     assert [row["ref"] for row in served] == ["exomem://memory/2"]

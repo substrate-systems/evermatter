@@ -531,6 +531,8 @@ class Attempt:
     pinned_bytes: int = 0
     #: Whether an outcome-unknown row is read-first (`read_first_of`); None for every other row.
     read_first: bool | None = None
+    #: The end of the answer budget W on the monotonic clock, for a busy answer: the kept write may use what is left.
+    answer_by: float | None = None
 
 
 def read_first_of(command: Any, leaf: Mapping[str, Any] | None) -> bool:
@@ -560,7 +562,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
     `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs. A refusal that a caller waits for may take
-    `REFUSED_BOUND_SECONDS` instead: a late answer costs less than the input. The target key's read keeps the short one.
+    `REFUSED_BOUND_SECONDS` instead: a late answer costs less than the input. The target key's read keeps the short
+    one. A busy answer given before W ends adds the rest of W to both.
     Never raises for a store fault: a miss within `bound` is `unavailable` and is counted. A store that is still to
     be created, or whose creation was cut short, is created outside the bound, which then starts again.
     """
@@ -575,10 +578,11 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     if bound is None:
         bound = WRITE_BOUND_SECONDS
         wait = max(bound, REFUSED_BOUND_SECONDS) if _refusal_awaited(attempt) else bound
-    deadline = started + wait
+    unused = max(0.0, attempt.answer_by - started) if attempt.answer_by is not None else 0.0
+    deadline = started + unused + wait
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
-        key_deadline = started + bound * _KEY_SHARE
+        key_deadline = started + (unused + bound) * _KEY_SHARE
         target, guard, resolved_target = _written_key(vault_root, attempt, key_deadline)
         attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
@@ -598,7 +602,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
             if not _no_table(error):
                 raise
             _create_store(vault_root)
-            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + wait, limits, pinning=pinning)
+            keeping = _keep(vault_root, attempt, encoded, size, max(deadline, time.monotonic() + wait), limits,
+                            pinning=pinning)
         if oversized and keeping.intake_id is not None:
             return replace(keeping, not_kept="too_large")
         return keeping
@@ -1345,7 +1350,8 @@ def _keep_exit(vault_root: Any, command: Any, leaf: Mapping[str, Any], error: Ba
     captured = capture(vault_root, command, leaf)
     if captured is not None:
         captured = replace(captured, resend_claim=_resend_claim(resend))
-        kept = keep_with_files(Path(vault_root), captured.attempted(refusal))
+        attempt = replace(captured.attempted(refusal), answer_by=getattr(error, "answer_by", None))
+        kept = keep_with_files(Path(vault_root), attempt)
         mark(error, kept, fill=captured.fill)
 
 
