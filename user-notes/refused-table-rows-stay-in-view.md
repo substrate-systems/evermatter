@@ -1,4 +1,4 @@
 ---
 title: Table rows that did not save stay in view
 ---
-When a table refuses a row because a value does not fit, your assistant's review now lists that row until it is corrected or dropped.
+When your assistant saves a single row and the table refuses it because a value does not fit, the review now lists that row until it is corrected or dropped.
