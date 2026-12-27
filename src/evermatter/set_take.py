@@ -31,8 +31,6 @@ from .vault import _mask_code_spans
 FIELD = "take"
 # An empty placeholder: `[take: ]` or `[take:]`.
 _FIELD_EMPTY_RE = re.compile(rf"\[{FIELD}:\s*\]")
-# Any take field, capturing the current value ("" when unfilled).
-_FIELD_RE = re.compile(rf"\[{FIELD}:\s*([^\]]*?)\s*\]")
 # Markdown list item (allowing leading indent + `-` or `*` bullet).
 _LIST_ITEM_RE = re.compile(r"^\s*[-*]\s")
 
@@ -95,6 +93,19 @@ def _normalize(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+def _find_field(line: str) -> tuple[int, int, str] | None:
+    """The start, end and trimmed value of the first take field."""
+    opener = f"[{FIELD}:"
+    start = line.find(opener)
+    if start == -1:
+        return None
+    value_start = start + len(opener)
+    end = line.find("]", value_start)
+    if end == -1:
+        return None
+    return start, end + 1, line[value_start:end].strip()
+
+
 def set_take(
     vault_root: Path,
     *,
@@ -142,11 +153,11 @@ def set_take(
     for line, mline in zip(lines, masked_lines, strict=True):
         if not _LIST_ITEM_RE.match(line):
             continue
-        field_in_code = _FIELD_RE.search(mline)  # masked → None if inside code
-        if field_in_code is None:
+        visible_field = _find_field(mline)
+        if visible_field is None:
             continue
-        head = line[: field_in_code.start()]  # offsets align: masked is same length
-        rows.append((line, (_FIELD_RE.search(line) or field_in_code).group(1), head))
+        head = line[:visible_field[0]]  # the mask preserves offsets
+        rows.append((line, (_find_field(line) or visible_field)[2], head))
     # A restricted caller finds a row by the text that it reads, so no key confirms a letter of a hidden name.
     by_view = egress.stored_values_by_view(vault_root)
     heads = [head for _, _, head in rows]
@@ -186,8 +197,10 @@ def set_take(
         )
 
     target_line = fillable[0][0]
-    take_clean = take.strip()
-    new_line = _FIELD_RE.sub(lambda _m: f"[{FIELD}: {take_clean}]", target_line, count=1)
+    new_line = target_line
+    if field := _find_field(target_line):
+        start, end, _ = field
+        new_line = f"{target_line[:start]}[{FIELD}: {take.strip()}]{target_line[end:]}"
 
     # Delegate the actual write to edit's surgical core. `target_line` is unique
     # among take-rows matching row_key (else AMBIGUOUS_ROW above); edit's own

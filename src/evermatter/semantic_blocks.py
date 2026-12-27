@@ -31,7 +31,10 @@ _BLOCK_TYPE_ALIASES: dict[str, str] = semantic_kinds.heading_aliases()
 RELATION_TYPES: frozenset[str] = relation_registry.core_registry().keys
 
 _FENCE_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-_METADATA_RE = re.compile(r"^\s*[-*+]\s+([A-Za-z0-9 _-]+):\s*(.*)$")
+# A key can be just a space. Leave the last space for the key when there is
+# no non-whitespace before the colon.
+_METADATA_ROW_START = r"^\s*+[-*+](?>\s+(?=[^\s:]| ))"
+_METADATA_RE = re.compile(_METADATA_ROW_START + r"([A-Za-z0-9 _-]++):\s*+(.*)$")
 _NORMALIZE_RE = re.compile(r"[\s-]+")
 # Leading rows the language itself owns. A block whose only rows are these is
 # not "a block with content" — it has no body. `verdict` and `check_by` belong

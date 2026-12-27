@@ -28,8 +28,9 @@ _CANONICAL_RE = re.compile(
     r"(?P<link>\[\[[^\[\]\n]+\]\])\s*$"
 )
 _LEGACY_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<rel>[a-z][a-z0-9_.-]{1,80})\s*(?P<colon>:?)[ \t]+"
-    r"(?P<link>\[\[[^\]\n]+\]\])",
+    # Skip whitespace up to a colon, or leave the last space or tab before the link.
+    r"^\s*+[-*+]\s++(?P<rel>[a-z][a-z0-9_.-]{1,80})(?>\s*(?=[: \t]))"
+    r"(?P<colon>:?)[ \t]++(?P<link>\[\[[^\]\n]+\]\])",
     re.IGNORECASE,
 )
 _BULLET_RE = re.compile(r"^\s*[-*+]\s+")

@@ -47,7 +47,7 @@ _ANCHOR_RE = re.compile(rf"(?:^|[ \t])\^(?P<anchor>{_ANCHOR_ID})$")
 _UNIT_IDENTITY_RE = re.compile(r"unit-[0-9a-f]{64}")
 _TRAILING_TAG_RE = re.compile(r"(?:^|[ \t])#(?P<tag>[^\s#]+)$")
 _RICH_METADATA_RE = re.compile(
-    r"^\s*[-*+]\s+(?P<key>[A-Za-z0-9 _-]+)\s*:", re.IGNORECASE
+    semantic_blocks._METADATA_ROW_START + r"(?P<key>[A-Za-z0-9 _-]++)\s*+:", re.IGNORECASE
 )
 _TASK_LABELS = frozenset({"", " ", "x", "X", "-"})
 # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
