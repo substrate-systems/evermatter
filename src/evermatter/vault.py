@@ -41,6 +41,7 @@ from markdown_it import MarkdownIt
 from slugify import slugify as _slugify
 
 from . import (
+    bounded_yaml,
     call_ledger,
     call_spans,
     directory_listing,
@@ -9330,8 +9331,8 @@ class _DuplicateYamlKey(yaml.YAMLError):
     pass
 
 
-class FrontmatterWorkLimit(yaml.YAMLError):
-    """The YAML header exceeds a limit on the work required to read it."""
+# The YAML header exceeds a limit on the work required to read it.
+FrontmatterWorkLimit = bounded_yaml.YamlWorkLimit
 
 
 # One extension list sends up to 50 headers. Bound each header's input and expansion before constructing it.
@@ -9340,7 +9341,6 @@ _SKILL_FRONTMATTER_BYTES = 64 * 1024
 SKILL_HEADER_UNSAFE = "\x7f-\x9f\u2028\u2029\ud800-\udfff\ufffe\uffff"
 # JSON also escapes a quote, a backslash and each control character; six characters is the longest of those escapes.
 _SKILL_HEADER_ESCAPED = re.compile(f'["\\\\\x00-\x1f{SKILL_HEADER_UNSAFE}]')
-_SKILL_FRONTMATTER_DEPTH = 64
 # PyYAML builds a list of pairs before it resolves overrides. Bound the total pairs copied by merges in one load.
 _YAML_MERGE_PAIRS = 64 * 1024
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
@@ -9389,11 +9389,11 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
     active: set[yaml.Node] = set()
 
     @functools.cache
-    def weight(node: yaml.Node) -> tuple[int, int]:
-        if node in active or len(active) >= _SKILL_FRONTMATTER_DEPTH:
-            raise FrontmatterWorkLimit("skill frontmatter exceeds its nesting limit or contains a cyclic alias")
+    def weight(node: yaml.Node) -> int:
+        if node in active:
+            raise FrontmatterWorkLimit("skill frontmatter contains a cyclic alias")
         active.add(node)
-        size, depth = 8, 1
+        size = 8
         if isinstance(node, yaml.ScalarNode):
             # Charge each character about as the served header writes it, plus the structure of each occurrence. An
             # integer written in hex serves in decimal, slightly longer, so the budget is close, not exact.
@@ -9405,15 +9405,13 @@ def _check_skill_yaml_tree(root: yaml.Node) -> None:
         else:
             children = node.value
         for child in children:
-            child_size, child_depth = weight(child)
-            size += child_size
-            depth = max(depth, 1 + child_depth)
-            if size > _SKILL_FRONTMATTER_BYTES or depth > _SKILL_FRONTMATTER_DEPTH:
-                raise FrontmatterWorkLimit("skill frontmatter exceeds its size or nesting limit")
+            size += weight(child)
+            if size > _SKILL_FRONTMATTER_BYTES:
+                raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         if size > _SKILL_FRONTMATTER_BYTES:
             raise FrontmatterWorkLimit("skill frontmatter exceeds its size limit")
         active.remove(node)
-        return size, depth
+        return size
 
     weight(root)
 
@@ -9522,7 +9520,7 @@ def yaml_safe_load(text: str):
     # YAML spells an implicit merge as << and starts each explicit tag with !, so this test is exact, and pages
     # without either skip the merge check on this hot path.
     loader = _BoundedMergeSafeLoader if "<<" in text or "!" in text else _YAML_SAFE_LOADER
-    return _acyclic(yaml.load(text, Loader=loader), text)  # noqa: S506 — safe schema, see above
+    return _acyclic(bounded_yaml.load(text, Loader=loader), text)
 
 
 def _acyclic(value: Any, text: str) -> Any:
@@ -9636,7 +9634,7 @@ def parse_frontmatter(
     Ordinary strict readers treat such a document as a
     plain note, so one stray note never blocks a vault-wide write.
 
-    `skill_header` selects the bounded skill reader in strict mode: it caps size and nesting and checks authored
+    `skill_header` selects the bounded skill reader in strict mode: it caps the size and checks authored
     keys before YAML merges apply. `reject_invalid_values` makes text that YAML cannot parse or construct, or that
     nests too deep, a FrontmatterError instead of an empty mapping, for admission readers. A root that is not a
     mapping still reads as empty, as in a lenient read.
@@ -9659,7 +9657,7 @@ def parse_frontmatter(
     try:
         if strict:
             loader = _UniqueAuthoredKeySafeLoader if skill_header and not custody else _UniqueKeySafeLoader
-            fm = _acyclic(yaml.load(fm_text, Loader=loader), fm_text)  # noqa: S506 - custom loader retains SafeLoader schema
+            fm = _acyclic(bounded_yaml.load(fm_text, Loader=loader), fm_text)
         else:
             fm = yaml_safe_load(fm_text)
     except FrontmatterWorkLimit as error:
@@ -9763,7 +9761,7 @@ def yaml_scalar(value: Any) -> str:
     """Render a scalar, quoting if it contains YAML-special chars."""
     s = str(value)
     try:
-        parsed = yaml.load(s, Loader=scalar_loader(s))  # noqa: S506 - safe schema only
+        parsed = bounded_yaml.load(s, Loader=scalar_loader(s))
     except (yaml.YAMLError, UnicodeError):
         parsed = None
     needs_quote = (
@@ -13212,7 +13210,7 @@ def append_frontmatter_list_item(text: str, key: str, value: str) -> str:
 
     block = match.group(1)
     try:
-        root = yaml.compose(block)
+        root = bounded_yaml.compose(block)
     except yaml.YAMLError:
         return text
     if not isinstance(root, yaml.MappingNode):
@@ -13272,7 +13270,7 @@ def set_frontmatter_entries(text: str, keys: Collection[str], values: Mapping[st
     block = match.group(1)
     try:
         before, _body, _raw = parse_frontmatter(text, strict=True)
-        root = yaml.compose(block)
+        root = bounded_yaml.compose(block)
     except (FrontmatterError, yaml.YAMLError):
         return None
     if root is not None and (not isinstance(root, yaml.MappingNode) or root.flow_style):

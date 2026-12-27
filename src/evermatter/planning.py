@@ -14,6 +14,7 @@ from typing import Any, Never
 import yaml
 
 from . import (
+    bounded_yaml,
     collection_refs,
     context_refs,
     memory_refs,
@@ -883,7 +884,7 @@ def _yaml_scalar(value: str) -> str:
     A registered value such as `off` or `null` is a boolean or null to YAML.
     A JSON string is a valid double-quoted YAML scalar.
     """
-    return value if yaml.safe_load(value) == value else json.dumps(value)
+    return value if bounded_yaml.safe_load(value) == value else json.dumps(value)
 
 
 def add(

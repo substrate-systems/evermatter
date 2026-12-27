@@ -45,7 +45,7 @@ from typing import Any
 
 import yaml
 
-from . import registry_history, vault
+from . import bounded_yaml, registry_history, vault
 from .kbdir import Layout, is_managed_root_name, managed_root
 
 log = logging.getLogger(__name__)
@@ -345,7 +345,7 @@ def shipped_conventions() -> ConventionsRegistry:
     global _SHIPPED
     if _SHIPPED is None:
         raw = shipped_conventions_text()
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
         conventions, findings = _parse_shipped(data)
         if findings:
             # A broken SHIPPED registry is a build defect, not a runtime state.
@@ -392,7 +392,7 @@ def load_conventions(
     if cached is not None and cached[0] == file_digest:
         return cached[1]
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         registry = replace(
             shipped, findings=(_finding("invalid_yaml", "conventions", str(exc)),)

@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from . import access, activation, episode_capture, lifecycle_statuses, note_types
+from . import access, activation, bounded_yaml, episode_capture, lifecycle_statuses, note_types
 from . import find as find_module
 from .kbdir import managed_root, managed_split_parts
 from .memory_refs import IDENTITY_KEYS, normalize_id, read_identity
@@ -304,7 +304,7 @@ def _manifest_from_bytes(key: str, path: Path, raw_bytes: bytes) -> ActivationMa
             f"could not read {path}: {error}",
         ) from error
     try:
-        value = yaml.safe_load(raw)
+        value = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as error:
         raise ActivationManifestError(
             "ACTIVATION_MANIFEST_INVALID_YAML",

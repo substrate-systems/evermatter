@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from . import context_intents, registry_history, semantic_language_registry, vault
+from . import bounded_yaml, context_intents, registry_history, semantic_language_registry, vault
 from .kbdir import managed_root
 
 log = logging.getLogger(__name__)
@@ -235,7 +235,7 @@ def shipped_registry() -> RoleRegistry:
     global _SHIPPED
     if _SHIPPED is None:
         raw = shipped_registry_text()
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
         resolver = semantic_language_registry.load_registry(None)
         roles, findings = _parse_shipped(data, resolver)
         if findings:
@@ -283,7 +283,7 @@ def load_roles(vault_root: Path | None = None, *, proposal: Any | None = None) -
     if cached is not None and cached[0] == cache_key:
         return cached[1]
     try:
-        data = yaml.safe_load(raw)
+        data = bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         registry = replace(
             semantic_shipped, findings=(_finding("invalid_yaml", "roles", str(exc)),)

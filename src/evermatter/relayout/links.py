@@ -22,7 +22,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from .. import kbdir, layout, obsidian_links, provenance, vault
+from .. import bounded_yaml, kbdir, layout, obsidian_links, provenance, vault
 from ..held_fs import vault_name_key
 
 if TYPE_CHECKING:
@@ -183,7 +183,7 @@ def quoted_text(style: str, text: str) -> str | None:
     if style not in ("'", '"'):
         return text
     try:
-        value = vault.yaml.safe_load(f"{style}{text}{style}")
+        value = bounded_yaml.safe_load(f"{style}{text}{style}")
     except vault.yaml.YAMLError:
         return None
     return value if isinstance(value, str) else None

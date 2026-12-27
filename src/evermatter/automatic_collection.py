@@ -33,7 +33,7 @@ from typing import Any, Never
 
 import yaml
 
-from . import kbdir, measurement_units, memory_refs, sensitivity_classes, vault
+from . import bounded_yaml, kbdir, measurement_units, memory_refs, sensitivity_classes, vault
 from . import structured_collections as collections
 from .collection_store import import_time
 
@@ -561,7 +561,7 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
     which leaves the confirmed `revise`.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
+    document = bounded_yaml.compose(front_text or "")
 
     def child(node: Any, key: str) -> Any:
         if not isinstance(node, yaml.MappingNode):
@@ -587,10 +587,10 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str,
         line_start = end.index - end.column
         revised = front_text[:line_start] + entries + front_text[line_start:]
     # The edit is checked against the document it edits, so a layout this does not foresee is refused, never written.
-    expected = yaml.safe_load(front_text)
+    expected = bounded_yaml.safe_load(front_text)
     expected["item_schema"]["fields"].update({name: _field_spec(field_type, False) for name, field_type in added.items()})
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
@@ -620,8 +620,8 @@ def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any],
     without `key` gains it at the end of its frontmatter. The edit is checked against the document it edits.
     """
     _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
-    document = yaml.compose(front_text or "")
-    current = yaml.safe_load(front_text) or {}
+    document = bounded_yaml.compose(front_text or "")
+    current = bounded_yaml.safe_load(front_text) or {}
     merged = {**(current.get(key) or {}), name: dict(spec)}
     value = json.dumps(merged, ensure_ascii=False)
     node = next((value_node for key_node, value_node in document.value
@@ -637,7 +637,7 @@ def with_entry(manifest_text: str, key: str, name: str, spec: Mapping[str, Any],
         revised = front_text[:start] + value + kept + front_text[end:]
     expected = {**current, key: merged}
     try:
-        intact = yaml.safe_load(revised) == expected
+        intact = bounded_yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:

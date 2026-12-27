@@ -43,7 +43,7 @@ from typing import Any
 
 import yaml
 
-from . import kbdir, state_paths
+from . import bounded_yaml, kbdir, state_paths
 from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
@@ -511,7 +511,9 @@ def read_config(raw: bytes) -> Reading:
     """
     tiers = _empty_policy()
     try:
-        loader = _Loader(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+        bounded_yaml.require_shallow(text, _Loader)
+        loader = _Loader(text)
         try:
             document = loader.get_single_node()
             if isinstance(document, yaml.MappingNode):
@@ -520,7 +522,7 @@ def read_config(raw: bytes) -> Reading:
             loader.dispose()
     except UnicodeError:
         return Reading(tiers, "it is not UTF-8 text", whole=False, parsed=False)
-    except RecursionError:
+    except (RecursionError, bounded_yaml.YamlWorkLimit):
         return Reading(tiers, "it holds lists too far inside each other", whole=False, parsed=False)
     except yaml.YAMLError as error:
         mark = getattr(error, "problem_mark", None)
@@ -627,7 +629,7 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     """
     plain = hashlib.sha256(raw).hexdigest()
     try:
-        before = yaml.safe_load(raw)
+        before = bounded_yaml.safe_load(raw)
         before = before if isinstance(before, dict) else {}
         lists = {name: before.get(name) or [] for name in tiers}
         same = all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]

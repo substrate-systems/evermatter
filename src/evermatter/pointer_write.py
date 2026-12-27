@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import obsidian_links, page_fields, page_lineage, private_state, vault
+from . import bounded_yaml, obsidian_links, page_fields, page_lineage, private_state, vault
 from .kbdir import managed_form, managed_relative
 
 #: The owner-only store under the vault's state directory that holds the records.
@@ -313,8 +313,8 @@ def _require_lineage_append(
     rel: str, old_yaml: str, new_yaml: str, old_entry: str | None, new_entry: str | None
 ) -> None:
     """Refuse a lineage change other than one entry appended after the list's earlier bytes."""
-    old_value = (vault.yaml.safe_load(old_yaml) or {}).get(page_lineage.LINEAGE_FIELD)
-    new_value = (vault.yaml.safe_load(new_yaml) or {}).get(page_lineage.LINEAGE_FIELD)
+    old_value = (bounded_yaml.safe_load(old_yaml) or {}).get(page_lineage.LINEAGE_FIELD)
+    new_value = (bounded_yaml.safe_load(new_yaml) or {}).get(page_lineage.LINEAGE_FIELD)
     earlier = old_value or []
     appended = (
         isinstance(earlier, list)

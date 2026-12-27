@@ -40,7 +40,7 @@ from typing import Protocol
 
 import yaml
 
-from . import collection_profiles, homes, kbdir, note_types, reserved_paths, vault
+from . import bounded_yaml, collection_profiles, homes, kbdir, note_types, reserved_paths, vault
 from .cli_ops import OpError
 from .freshness import signature_from_stat
 from .held_fs import vault_name_key
@@ -136,7 +136,7 @@ def _shipped_names() -> frozenset[str]:
 
 def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
     try:
-        value = yaml.safe_load(text)
+        value = bounded_yaml.safe_load(text)
     except yaml.YAMLError as error:
         raise LayoutError(
             "LAYOUT_RECORD_INVALID",

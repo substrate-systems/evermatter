@@ -44,6 +44,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import yaml
 
+from .. import bounded_yaml
+
 if TYPE_CHECKING:
     from ..vault import PathGuard
     from ..vault_store.read import PageMeta
@@ -266,7 +268,7 @@ def pack_entries(name: str) -> tuple[Entry, ...]:
     A pack is product data: a malformed one is a build defect, so this raises
     instead of degrading to findings.
     """
-    data = yaml.safe_load(pack_text(name))
+    data = bounded_yaml.safe_load(pack_text(name))
     if (
         not isinstance(data, dict)
         or data.get("schema_version") != PACK_SCHEMA_VERSION
@@ -333,7 +335,7 @@ class FixedPackAdapter:
         if text is None:
             return {"schema_version": 1, "entries": {}}
         try:
-            value = yaml.safe_load(text)
+            value = bounded_yaml.safe_load(text)
         except yaml.YAMLError as error:
             raise RegistryError("INVALID_REGISTRY_OVERLAY: overlay YAML is invalid") from error
         if (

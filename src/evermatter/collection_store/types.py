@@ -27,8 +27,7 @@ from importlib.resources import files
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
+from .. import bounded_yaml
 from .. import structured_collections as collections
 from ..query_engine.indexes import IndexDeclarationError, IndexSpec, normalize_indexes
 
@@ -291,7 +290,7 @@ def builtin_types() -> Mapping[str, CollectionType]:
     """The shipped built-in types, keyed by name."""
     loaded: dict[str, CollectionType] = {}
     for name in BUILTIN_TYPE_NAMES:
-        declared = parse_declaration(yaml.safe_load(declaration_text(name)), builtin=True)
+        declared = parse_declaration(bounded_yaml.safe_load(declaration_text(name)), builtin=True)
         if declared.name != name:
             raise CollectionTypeError("INVALID_DECLARATION", "built-in name mismatch", name)
         loaded[name] = declared
@@ -340,7 +339,7 @@ def register_builtins(conn: sqlite3.Connection, *, txn_id: int) -> None:
         text = declaration_text(name)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         declaration = json.dumps(
-            yaml.safe_load(text), ensure_ascii=False, sort_keys=True,
+            bounded_yaml.safe_load(text), ensure_ascii=False, sort_keys=True,
             separators=(",", ":"), allow_nan=False,
         )
         current = conn.execute(

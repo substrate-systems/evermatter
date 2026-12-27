@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from . import access, repository_identity
+from . import access, bounded_yaml, repository_identity
 from .kbdir import managed_join
 from .vault import (
     FILENAME_STYLES,
@@ -234,7 +234,7 @@ def load_project_registry(vault_root: Path, *, max_bytes: int | None = None) -> 
 
 def _load_project_registry(path: Path, read_registry: Callable[[], bytes]) -> ProjectRegistry:
     try:
-        data = yaml.safe_load(read_registry().decode("utf-8")) or {}
+        data = bounded_yaml.safe_load(read_registry().decode("utf-8")) or {}
     except (FileNotFoundError, NotADirectoryError):
         log.warning(
             "project-keys.yaml missing at %s; using built-in fallback set", path
@@ -464,7 +464,7 @@ def _parse_filename_style(raw: bytes) -> str | None:
     """`filename_style` parsed from the registry file's bytes."""
     where = registry_relpath()
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = bounded_yaml.safe_load(raw.decode("utf-8"))
     except (UnicodeError, yaml.YAMLError) as error:
         raise _style_refusal(error) from error
     if data is None:
@@ -738,7 +738,7 @@ def plan_project_keys(
         text, guard = read_guarded_text(root, path)
         path_exists = True
         try:
-            parsed = yaml.safe_load(text) or {}
+            parsed = bounded_yaml.safe_load(text) or {}
         except yaml.YAMLError:
             parsed = {}
         current = _registry_from_data(parsed) or _fallback_registry()

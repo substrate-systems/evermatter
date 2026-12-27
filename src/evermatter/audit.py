@@ -141,6 +141,7 @@ import yaml
 from . import (
     access,
     audit_pages,
+    bounded_yaml,
     call_spans,
     capabilities,
     context_refs,
@@ -4928,7 +4929,7 @@ def _relevance_golden_queries(path: Path) -> set[str]:
     if not path.exists():
         return set()
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        raw = bounded_yaml.safe_load(path.read_text(encoding="utf-8")) or []
     except yaml.YAMLError:
         return set()
     return {e["query"].strip().lower() for e in raw if isinstance(e, dict) and e.get("query")}

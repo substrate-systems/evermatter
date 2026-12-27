@@ -37,7 +37,7 @@ from typing import Any
 import yaml
 from slugify import slugify as _slugify
 
-from . import envelope
+from . import bounded_yaml, envelope
 from .kbdir import Layout, managed_root
 from .project_keys import _closest_existing_key, _title_case_slug
 from .vault import (
@@ -695,7 +695,7 @@ def _parse_overlay_text(text: str | None) -> SourceTaxonomy:
     if text is None:
         return core_taxonomy()
     try:
-        data = yaml.safe_load(text) or {}
+        data = bounded_yaml.safe_load(text) or {}
     except yaml.YAMLError as exc:
         log.warning("%s unreadable (%s); using built-in source taxonomy", _REGISTRY_FILENAME, exc)
         return _unreadable(exc)
@@ -1253,7 +1253,7 @@ def _insert_in_section(text: str, section: str, entry: Sequence[str]) -> str:
         return "".join(f"{' ' * indent}{line}{newline}" for line in entry)
 
     try:
-        root = yaml.compose(text)
+        root = bounded_yaml.compose(text)
     except yaml.YAMLError as exc:
         raise vocabulary_registry.RegistryError(
             f"INVALID_REGISTRY_OVERLAY: {_REGISTRY_FILENAME} does not parse; fix it or "
@@ -1411,7 +1411,7 @@ class _Adapter:
     def document(self, text: str | None) -> dict[str, Any]:
         source = _BOOTSTRAP_HEADER if text is None else text
         try:
-            data = yaml.safe_load(source) or {}
+            data = bounded_yaml.safe_load(source) or {}
         except yaml.YAMLError as exc:
             raise vocabulary_registry.RegistryError(
                 f"INVALID_REGISTRY_OVERLAY: {_REGISTRY_FILENAME} does not parse; fix it or "

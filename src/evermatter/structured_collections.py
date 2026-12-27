@@ -21,7 +21,16 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import (
+    bounded_yaml,
+    call_spans,
+    context_refs,
+    item_keys,
+    memory_refs,
+    query_compat,
+    reserved_paths,
+    vault,
+)
 from .collection_profiles import RECORDS_PROFILE, profile_for
 from .kbdir import (
     Layout,
@@ -3626,7 +3635,7 @@ def _profile_owned_audit_name(text: str) -> str | None:
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError:
         return None
     if not isinstance(document, vault.yaml.nodes.MappingNode):
@@ -3656,7 +3665,7 @@ def _validate_audit_source(
     if closing is None:
         return None
     try:
-        document = vault.yaml.compose(text[opening.end() : opening.end() + closing.start()])
+        document = bounded_yaml.compose(text[opening.end() : opening.end() + closing.start()])
     except vault.yaml.YAMLError as error:
         raise CollectionError(
             "INVALID_COLLECTION_MANIFEST", "manifest requires valid frontmatter"
@@ -3708,7 +3717,7 @@ def _manifest_stable_hash(text: str) -> str:
     end = start + closing.start()
     frontmatter = text[start:end]
     try:
-        document = vault.yaml.compose(frontmatter)
+        document = bounded_yaml.compose(frontmatter)
     except vault.yaml.YAMLError:
         return hashlib.sha256(text.encode("utf-8")).hexdigest()
     if not isinstance(document, vault.yaml.nodes.MappingNode):
