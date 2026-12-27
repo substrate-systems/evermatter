@@ -3148,9 +3148,7 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    # The name of a floored page decides who may know of it, and no scope says so: the scalar chain asks it.
-    ordinary = [path for path in paths if not raw_protection.floored(path)]
-    scope_sets = {} if named is None else page_admission.scopes_many(root, ordinary, policy, described=True)
+    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy, described=True)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only

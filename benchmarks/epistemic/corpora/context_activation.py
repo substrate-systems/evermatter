@@ -66,6 +66,8 @@ from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
+from membench.starting_list import remove_starting_list
+
 from evermatter.env_compat import SETTING_PREFIXES
 
 FIXTURE_SET_ID = "context-activation-fixtures-v1"
@@ -1724,6 +1726,7 @@ def _build_corpus_in_process(
 
     root = Path(root)
     init_vault(root, vault_layout="nested")
+    remove_starting_list(root)
     _register_corpus_vocabulary(root)
     rng = random.Random(seed)
     key_to_path: dict[str, str] = {}

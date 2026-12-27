@@ -4,6 +4,7 @@ import datetime as dt
 import types
 
 import pytest
+from record_fixtures import init_vault_without_lists
 from test_agenda import NOW, VISITS, dated_plan, key, plan, visit
 from test_agenda import vault as vault  # noqa: F401 - the agenda's store fixture
 from test_collection_store_writer import CID
@@ -14,7 +15,6 @@ from evermatter import structured_collections as collections
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection
 from evermatter.governance.principal import RequestPrincipal, owner_principal, request_scope
-from evermatter.init import init_vault
 from evermatter.query_engine import runtime
 from evermatter.writer_lease import invoke_command
 
@@ -424,7 +424,7 @@ def test_a_store_the_census_cannot_count_is_a_reply_with_null_counts_and_coverag
             hold_every_reader(root, stack)
         else:
             root = tmp_path / "bare"
-            init_vault(root)
+            init_vault_without_lists(root)
             if reason == "store_unavailable":
                 store = connection.store_path(root)
                 store.parent.mkdir(parents=True, exist_ok=True)

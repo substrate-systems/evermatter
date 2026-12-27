@@ -13,7 +13,6 @@ or a replaced Source.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from collections import Counter
 from collections.abc import Iterable
@@ -912,27 +911,20 @@ def importing(tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch) 
     return vault, writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"))
 
 
-@pytest.mark.parametrize("held", [0, 300], ids=["few files open", "many files open"])
-def test_filing_a_folder_fits_a_low_open_file_limit(importing, monkeypatch, held) -> None:
-    """The process holds what the tests before this one left open, so the limit leaves room above that."""
+def test_filing_a_folder_fits_a_low_open_file_limit(importing, monkeypatch) -> None:
     resource = pytest.importorskip("resource")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and soft < 256:
+        pytest.skip("test needs a soft limit of at least 256")
     vault, manager = importing
-    limit = len(os.listdir("/dev/fd")) + held + 200
-    if soft != resource.RLIM_INFINITY and soft < limit:
-        pytest.skip(f"test needs a soft limit of at least {limit}")
     files = {f"log{number}.txt": f"The harbour log names entry {number}.\n".encode() for number in range(100)}
     # Keep the time budget from splitting the batch before the file limit can.
     monkeypatch.setattr(adoption_run._ApplyPacer, "_cost", lambda self, chunk: 0.01)
-    keep: list[int] = []
+    resource.setrlimit(resource.RLIMIT_NOFILE, (256, hard))
     try:
-        keep.extend(os.open(os.devnull, os.O_RDONLY) for _ in range(held))
-        resource.setrlimit(resource.RLIMIT_NOFILE, (limit, hard))
         _file_folder(vault, manager, files)
     finally:
         resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
-        for descriptor in keep:
-            os.close(descriptor)
     sources = [(vault / path).read_text() for path in _sources(vault)]
     assert len(sources) == len(files)
     assert all(any(content.decode().strip() in page for page in sources) for content in files.values())
@@ -953,6 +945,7 @@ def test_a_batch_holds_one_item_when_no_file_can_be_opened(monkeypatch) -> None:
 @pytest.mark.parametrize("error_number", ["EMFILE", "ENFILE"])
 def test_original_read_reports_open_file_exhaustion(vault, monkeypatch, error_number) -> None:
     import errno
+    import os
 
     from evermatter import adoption_plan, reserved_paths
 

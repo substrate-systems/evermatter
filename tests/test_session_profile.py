@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -35,6 +36,7 @@ from evermatter import (
     commands,
     context_catalogue,
     domain_profiles,
+    request_budget,
     server,
     session_units,
     unit_corrections,
@@ -218,6 +220,51 @@ def test_an_unreadable_catalogue_is_unavailable(bound, monkeypatch, answer) -> N
     monkeypatch.setattr(context_catalogue, "ensure_unlisted", lambda *a, **k: answer)
 
     assert _ask(bound, ATLAS) == UNAVAILABLE
+
+
+def test_the_log_says_why_no_profile_was_read_and_names_nothing_of_the_vault(bound, monkeypatch, caplog) -> None:
+    said = []
+
+    def ask() -> None:
+        caplog.clear()
+        assert _ask(bound, ATLAS) == UNAVAILABLE, "the reply gives no reason"
+        said.append([r.getMessage() for r in caplog.records if r.getMessage().startswith("session profile unread")])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(context_catalogue, "ensure_unlisted", lambda *a, **k: (context_catalogue.WARMING, None, False))
+        ask()
+    with monkeypatch.context() as patch:
+        _pending(patch, f"{PROFILES}/cooking.md")
+        ask()
+    with monkeypatch.context() as patch:
+        def late(*_args, **_kwargs):
+            raise request_budget.ReadBudgetExhausted()
+
+        patch.setattr(context_catalogue, "ensure_unlisted", late)
+        token = request_budget.set_current(request_budget.RequestBudget(seconds=30))
+        try:
+            ask()
+        finally:
+            request_budget.reset_current(token)
+    with monkeypatch.context() as patch:
+        def broken(_self):
+            raise OSError(f"cannot open {PROFILES}/cooking.md")
+
+        patch.setattr(context_catalogue.ContextCatalogue, "profile_ids", broken)
+        ask()
+        everything = [r.getMessage() + (r.exc_text or "") for r in caplog.records if r.levelno >= logging.WARNING]
+    with monkeypatch.context() as patch:
+        patch.setattr(egress, "guard_session_profile", lambda *a, **k: domain_profiles.session_reply("unavailable"))
+        ask()
+    (bound / REGISTRY).write_text("projects: [\n", encoding="utf-8")
+    ask()
+
+    assert [len(rows) for rows in said] == [1] * 6
+    warming, waiting, late_row, error, refused, registry = (rows[0] for rows in said)
+    assert context_catalogue.WARMING in warming and "waits to be indexed" in waiting and "time ran out" in late_row
+    assert "OSError" in error and everything == [error], "the error's own text can name a page"
+    assert "release was refused" in refused and "registry" in registry
+    assert not any(name in rows[0] for rows in said for name in ("atlas", "cooking", PROFILES))
 
 
 def test_a_catalogue_that_fails_while_it_is_read_is_unavailable(bound, monkeypatch) -> None:
