@@ -259,7 +259,9 @@ or more settled than its source made it), a held view or an unsure report (attri
 with its uncertainty, never as fact), a question left open (as an open question,
 including whether something happened), and settled values (in full, not file pointers).
 What the person says about their aims, priorities, the people they know, their belongings
-or their past is saved in the turn they say it, even as an aside, whatever the task.
+or their past is saved in the turn they say or show it, even as an aside or only in a picture,
+whatever the task. How to reach a person they know goes on that person's page. A picture they share
+is kept by its exact bytes, with a note of what it means when a later session needs that.
 For a goal you offer as a profile line, follow the timing in the profiles block before saving automatically.
 Mid-thought exploration and incidental names get no note, and no write mentions them.
 Capture unambiguous landings under the current disposition and existing scope
