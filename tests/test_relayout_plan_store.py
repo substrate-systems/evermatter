@@ -67,6 +67,7 @@ from evermatter import (
     layout,
     layout_report,
     memory_refs,
+    page_ids,
     records,
     recover_from_trash,
     relayout_record,
@@ -358,6 +359,10 @@ def test_relayout_keeps_page_moves_records_and_rekeyed_projections_together(stor
         # The whole-vault pass that the commit owes writes the graph again, so no edge keeps an old path until then.
         assert db.execute("SELECT count(*) FROM graph_edges").fetchone() == (0,)
         assert rederive.pending(db, stored) != rederive.IDLE
+        # A page without an id of its own is opened by a hash of its path, so the hash moves with it.
+        assert db.execute("SELECT path_head FROM identities WHERE path = ?", (draft.moved[BETA],)).fetchone() == (
+            page_ids.id_head(None, draft.moved[BETA]),
+        )
 
 
 @pytest.mark.timeout(140)
