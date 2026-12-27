@@ -371,6 +371,53 @@ def test_activity_ignores_nested_items_and_stops_at_a_setext_heading() -> None:
     assert changed == text.replace(nested, f"- {entry}\n{nested}")
 
 
+def _summaries(number: int) -> dict[str, str]:
+    """What each writer says of an entry whose free text holds the marks that its own row uses."""
+    from types import SimpleNamespace
+
+    from evermatter import add, link
+
+    title = f'The "blue" one (no. {number}) — "again"'
+    return {
+        "source": add._activity_summary(
+            rel_source_no_ext=f"Sources/Papers (old)/page-{number}", title=title, source_type="article", tags=["it's", "a]b"]),
+        "entity": link._activity_summary(
+            rel_entity_no_ext=f"Entities/Tools/tool-{number}", name=title, entity_type="tool", fields=(), domain=None, project=None),
+        "note": note_module._activity_summary(
+            definition=SimpleNamespace(project_field=None, fields=(), partition=None, statuses=None), rel_note_no_ext=f"Notes/Insights/page-{number}", title=title,
+            note_type="insight", project=None, projects=None),
+        "evidence": f"`Evidence/Trial (one)/Scans (raw)/{number}.pdf` (evidence, Trial (one)/Scans (raw), mobile via evermatter)",
+        "file": f"`Reference/a `quoted` name {number}` (Tier 2 create)",
+    }
+
+
+@pytest.mark.parametrize("writer", ["source", "entity", "note", "evidence", "file"])
+@pytest.mark.parametrize("package", ["evermatter", "exomem"])
+def test_the_activity_list_stays_within_its_cap_whatever_a_title_holds(
+    monkeypatch: pytest.MonkeyPatch, writer: str, package: str
+) -> None:
+    from evermatter import indexes
+
+    monkeypatch.setattr(indexes, "RECENT_ACTIVITY_CAP", 2)
+    manual = f'- 2026-05-17 — {_summaries(9)["note"]} (reviewed by hand)\n'
+    text = f"# Index\n\n## Recent activity (newest first)\n\n{manual}"
+    for number in range(4):
+        summary = _summaries(number)[writer].replace("via evermatter", f"via {package}")
+        text, _ = indexes._prepend_recent_activity(text, date_iso="2026-05-17", summary=summary)
+    assert text.count("- 2026-05-17 — ") == 3
+    assert manual in text
+
+
+@pytest.mark.parametrize("folder", ["Papers (old)", "Talks: 2024"])
+def test_a_count_row_is_refreshed_whatever_a_folder_is_called(folder: str) -> None:
+    from evermatter import indexes
+
+    text = "# Index\n\n## Counts\n\n- Sources: 0  \n- Notes: 1 \n"
+    for total in (1, 2, 3):
+        text, _ = indexes._patch_top_index(text, sources_counts={"Articles": 2, folder: total}, notes_counts={"insight": total})
+    assert text == f"# Index\n\n## Counts\n\n- Sources: 5 (articles: 2, {folder.lower()}: 3)\n- Notes: 3\n"
+
+
 def test_note_refreshes_sources_only_in_counts_and_preserves_line_endings(vault: Path) -> None:
     top = vault / "Knowledge Base" / "index.md"
     manual = f"- {_activity(1)}\r\n- Sources: read the field notes\n- {_activity(2)}\r\n"

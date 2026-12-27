@@ -45,12 +45,6 @@ class MarkdownPositionError(ValueError):
 _LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
-def first_line_ending(text: str) -> str:
-    """Use the first physical line ending when inserting into otherwise untouched text."""
-    match = _LINE_ENDING.search(text)
-    return match[0] if match else "\n"
-
-
 def line_bounds(text: str) -> tuple[list[int], list[int]]:
     """The start and end offset of each line, numbered as markdown-it numbers token `map` lines."""
     starts, ends = [0], []

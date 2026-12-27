@@ -703,23 +703,19 @@ def _prepend_recent_activity(
     return _patch_top_index(text, entries=((date_iso, summary),))
 
 
-# These are the writers' complete rendered forms. An unrecognised legacy form
-# or an ambiguous title stays out of the cap. A timestamp alone conveys no ownership.
-_TAG_TEXT = r"""(?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")"""
+# The fixed start and end of each writer's row; what stands between is free text, such as a title with quotes.
+# A row with words after that end was extended by hand. It stays, and the cap does not count it.
 _ACTIVITY_ROW = re.compile(
     r'- [0-9]{4}-[0-9]{2}-[0-9]{2} — (?:'
-    r'`[^`]+` \((?:'
-    r'[^()]+, mobile via evermatter\) — "[^"]*"'
-    r'|evidence, [^()/]+/[^()/]+, mobile via evermatter\)'
-    r'|source, [^(),]+, mobile capture via evermatter\) — "[^"]*"'
-    rf'(?:; tags: \[{_TAG_TEXT}(?:, {_TAG_TEXT})*\])?'
-    r'|Tier 2 create\)|adoption manifest\) — saved scan-first existing-vault report)'
-    r'|`Sources/[^`]+/`(?:, `Sources/[^`]+/`)* \(imported sources\)'
-    r' - copied [0-9]+ selected file\(s\) with original path/hash provenance)'
+    r'`.+` \(evidence, .+ via (?:evermatter|exomem)\)'
+    r'|`.+` \((?!evidence, ).+ via (?:evermatter|exomem)\) — ".*"(?:; tags: \[.*\])?'
+    r'|`.+` \(Tier 2 create\)'
+    r'|`.+` \(adoption manifest\) — saved scan-first existing-vault report'
+    r'|`Sources/.+/` \(imported sources\) - copied [0-9]+ selected file\(s\) with original path/hash provenance)'
 )
-_SOURCES_TOTAL_LINE = re.compile(r"- Sources: [0-9]+(?: \([^():]+: [0-9]+(?:, [^():]+: [0-9]+)*\))?")
-_OTHER_TOTAL_LINE = re.compile(r"- (Notes|Entities): [0-9]+")
-_TYPE_COUNT_LINE = re.compile(r"(- (Notes|Entities) \(([^)]+)\): )[0-9]+")
+_SOURCES_TOTAL_LINE = re.compile(r"- Sources: [0-9]+(?: \(.*: [0-9]+\))?[ \t]*")
+_OTHER_TOTAL_LINE = re.compile(r"- (Notes|Entities): [0-9]+[ \t]*")
+_TYPE_COUNT_LINE = re.compile(r"(- (Notes|Entities) \(([^)]+)\): )[0-9]+[ \t]*")
 _IndexEdit = tuple[int, int, str]
 
 
@@ -727,7 +723,7 @@ class _TopIndex:
     def __init__(self, text: str) -> None:
         self.text = text
         self.starts, self.ends = markdown_regions.line_bounds(text)
-        self.newline = markdown_regions.first_line_ending(text)
+        self.newline = document_newline(text)
         self.structure = markdown_regions.BlockStructure(text)
         self.headings = tuple(self.structure.headings())
 
@@ -738,9 +734,10 @@ class _TopIndex:
         return self.text[self.starts[line]:self.ends[line]]
 
     def section(self, header: str) -> tuple[int, int] | None:
+        """The lines below `header`, whose title may carry a remark in parentheses."""
         title = header.removeprefix("## ")
         for i, heading in enumerate(self.headings):
-            if heading.level == 2 and heading.title == title:
+            if heading.level == 2 and (heading.title == title or heading.title.startswith(f"{title} (")):
                 end = next((h.start for h in self.headings[i + 1:] if h.level <= 2), len(self.starts))
                 return heading.end, end
         return None

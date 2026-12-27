@@ -79,6 +79,7 @@ from .vault import (
     WikilinkResolver,
     admit_write_target,
     content_hash,
+    document_newline,
     escape_wikilinks_for_log,
     excluded_path,
     in_append_only_tree,
@@ -308,7 +309,7 @@ def edit(
 
         remember_hash(vault_root, rel_path, editable.raw_hash)
     raw_frontmatter = _FM_PATTERN.match(editable.raw_text) if heading_mode and editable.has_frontmatter else None
-    newline = markdown_regions.first_line_ending(editable.raw_text) if heading_mode else "\n"
+    newline = document_newline(editable.raw_text) if heading_mode else "\n"
     fm_text = raw_frontmatter[1] if raw_frontmatter is not None else editable.fm_text
     body = editable.body
 
@@ -937,8 +938,8 @@ def render_editable(editable: _Editable, body: str, fm_text: str) -> str:
     can only ever answer LF, and a call that reads as preservation while
     guaranteeing canonicalization is worse than none. Editing a CRLF page
     through this seam rewrites it as LF -- that is the current contract, not an
-    accident. Restoring real preservation is a larger change than it looks,
-    because `SemanticPageState.source_hash` hashes whatever bytes it is handed
+    accident. A section edit does not come through here: it keeps the page's own
+    endings. Restoring real preservation is a larger change than it looks, because `SemanticPageState.source_hash` hashes whatever bytes it is handed
     while `semantic_index` compares that against a normalized re-read.
     """
     body = body.rstrip() + "\n"
@@ -1270,6 +1271,11 @@ def _section_text_edit_tools() -> tuple[str, str]:
     return read, f"Use {edit_tool} with {action}"
 
 
+def _heading_offsets(text: str) -> list[int]:
+    starts, _ = markdown_regions.line_bounds(text)
+    return [starts[heading.start] for heading in markdown_regions.BlockStructure(text).headings()]
+
+
 def apply_section_edit(
     body: str,
     heading: str,
@@ -1287,7 +1293,7 @@ def apply_section_edit(
     from .governance import egress
 
     where = f" in {rel_path}" if rel_path else ""
-    newline = newline or markdown_regions.first_line_ending(body)
+    newline = newline or document_newline(body)
     supplied = next(markdown_regions.BlockStructure(heading).headings(), None)
     want_title = supplied.title if supplied is not None and supplied.start == 0 else heading.strip()
     want = markdown_relations.heading_key(want_title)
@@ -1300,18 +1306,20 @@ def apply_section_edit(
     # Exact spelling takes precedence. Document order only names the choices in a refusal.
     exact = [i for i, title in enumerate(readable) if title == want_title]
     matches = exact or [i for i, title in enumerate(readable) if markdown_relations.heading_key(title) == want]
+    if len(matches) > 1 and supplied is not None and supplied.start == 0:
+        # The caller gave the level too.
+        matches = [i for i in matches if headings[i].level == supplied.level] or matches
     if len(matches) > 1:
-        choices = ", ".join(
-            f"{readable[i]!r} ({n} of {len(matches)})" for n, i in enumerate(matches, start=1)
-        )
+        spelled = [f"{'#' * headings[i].level} {readable[i]}" for i in matches]
+        choices = ", ".join(f"{name!r} ({n} of {len(matches)})" for n, name in enumerate(spelled, start=1))
         if fixed_heading:
             read, replace_tool = _section_text_edit_tools()
             next_step = (
                 f"{read} {replace_tool} and nearby text to give the other headings distinct titles. "
                 f"Keep one '## {want_title}' heading. Reread the page, refresh the review item, and retry acceptance."
             )
-        elif len({readable[i] for i in matches}) == len(matches):
-            next_step = "Retry with one of the exact titles shown."
+        elif len(set(spelled)) == len(matches):
+            next_step = "Retry with one of the headings exactly as shown."
         else:
             read, replace_tool = _section_text_edit_tools()
             next_step = f"{read} {replace_tool} and nearby text to identify the edit."
@@ -1379,20 +1387,16 @@ def apply_section_edit(
         adjacent = next((h for h in headings[index + 1:] if offset(h.start) == stop), None)
         if adjacent is not None and adjacent.end - adjacent.start > 1 and not inserted.endswith(newline * 2):
             inserted += newline
-    result = before + inserted + after
-    protected = next((h for h in headings[index + 1:] if offset(h.start) >= stop), None)
-    if inserted and protected is not None:
-        expected = offset(protected.start) + len(inserted) - (stop - start)
-        new_starts, _ = markdown_regions.line_bounds(result)
-        if not any(
-            new_starts[h.start] == expected and h.level == protected.level and h.title == protected.title
-            for h in markdown_regions.BlockStructure(result).headings()
-        ):
+    if inserted and after.strip():
+        # A heading in the place of what follows is found only when no block of the text above it is still open.
+        lead = before + inserted
+        if not any(starts_at == len(lead) for starts_at in _heading_offsets(f"{lead}# x")):
             raise EditError(
                 code="INVALID_EDIT", missing=[],
-                reason="The new text would absorb the following heading. Close any open Markdown block and retry.",
+                reason="The new text leaves a Markdown block open that would take in the text below it. "
+                "Close the block and retry.",
             )
-    return result, warnings
+    return before + inserted + after, warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -1661,7 +1665,7 @@ def reviewed_render(text: str, stamp: str) -> str:
     match = _FM_PATTERN.match(text)
     if match is None:
         return text
-    newline = markdown_regions.first_line_ending(text)
+    newline = document_newline(text)
     fm_text = _set_or_append(match[1], "updated", stamp, newline=newline)
     return _render_raw_frontmatter(match, fm_text, match[2], newline)
 

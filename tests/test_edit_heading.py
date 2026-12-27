@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from evermatter import commands
+from evermatter import commands, temporal
 from evermatter import edit as edit_module
 from evermatter import find as find_module
-from evermatter import temporal
 
 NOTE_REL = "Knowledge Base/Notes/Insights/heading-test.md"
 
@@ -330,14 +329,32 @@ def test_an_unclosed_replacement_cannot_absorb_the_next_section(vault) -> None:
             section_position="replace", new_string="```text\nUnclosed example.",
         )
     assert refused.value.code == "INVALID_EDIT"
-    assert "would absorb the following heading" in refused.value.reason
+    assert "leaves a Markdown block open" in refused.value.reason
     assert p.read_bytes() == before
 
 
+@pytest.mark.parametrize("position, text", [("replace", "```text\nUnclosed."), ("prepend", "<!-- Unclosed.")])
+def test_an_unclosed_block_cannot_take_in_the_text_below_the_last_section(vault, position, text) -> None:
+    body = "## First\n\nHandwritten.\n\n## Last\n\nKept below.\n"
+    heading = "Last" if position == "prepend" else "First"
+    with pytest.raises(edit_module.EditError) as refused:
+        edit_module.apply_section_edit(body, heading, position, text, vault)
+    assert "Close the block" in refused.value.reason
+
+
+def test_a_heading_given_with_its_level_names_one_of_two_equal_titles(vault) -> None:
+    body = "## Status\n\nOverall.\n\n### Status\n\nIn detail.\n"
+    changed, _ = edit_module.apply_section_edit(body, "### Status", "replace", "Revised.", vault)
+    assert changed == "## Status\n\nOverall.\n\n### Status\nRevised.\n"
+    with pytest.raises(edit_module.EditError) as refused:
+        edit_module.apply_section_edit(body, "Status", "replace", "Revised.", vault)
+    assert "'## Status' (1 of 2), '### Status' (2 of 2). Retry with one of the headings" in refused.value.reason
+
+
 @pytest.mark.parametrize("heading", ["Details", "details"])
-def test_identical_headings_at_different_depths_refuse_with_an_actionable_choice(vault, heading) -> None:
+def test_identical_headings_refuse_with_an_actionable_choice(vault, heading) -> None:
     p = _seed(vault)
-    p.write_text(BODY + "\n\n### Details\n\nSeparate details.\n", encoding="utf-8")
+    p.write_text(BODY + "\n\n## Details\n\nSeparate details.\n", encoding="utf-8")
     before = p.read_bytes()
 
     with pytest.raises(ValueError, match="AMBIGUOUS_MATCH") as refused:
@@ -347,8 +364,8 @@ def test_identical_headings_at_different_depths_refuse_with_an_actionable_choice
         )
 
     message = str(refused.value)
-    assert "'Details' (1 of 2)" in message
-    assert "'Details' (2 of 2)" in message
+    assert "'## Details' (1 of 2)" in message
+    assert "'## Details' (2 of 2)" in message
     assert "replace_string" in message
     assert "nearby text" in message
     assert "missing:" not in message
@@ -374,8 +391,8 @@ def test_a_restricted_reader_only_gets_visible_titles_in_the_refusal(vault) -> N
             edit_module.apply_section_edit(body, shown, "replace", "Updated.", vault)
 
     assert refused.value.code == "AMBIGUOUS_MATCH"
-    assert f"{shown!r} (1 of 2)" in refused.value.reason
-    assert f"{shown!r} (2 of 2)" in refused.value.reason
+    assert f"'## {shown}' (1 of 2)" in refused.value.reason
+    assert f"'### {shown}' (2 of 2)" in refused.value.reason
     assert "unreleased-method" not in refused.value.reason
 
 

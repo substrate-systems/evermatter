@@ -5384,7 +5384,7 @@ def op_edit(
             are optional) under which to place `new_string`. The section
             spans from that heading to the next heading of equal-or-higher
             level (or EOF). Mutually exclusive with new_body/old_string.
-            Raises HEADING_NOT_FOUND if absent.
+            Raises HEADING_NOT_FOUND if absent, AMBIGUOUS_MATCH if several match.
         section_position: With `heading`, where to put `new_string`:
             "append" (default), "prepend", or "replace" the section body.
         create_missing: With `heading`, add the section at the end of the page
