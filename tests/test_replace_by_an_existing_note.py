@@ -32,6 +32,7 @@ from test_write_no_loss import _kept_rows
 from evermatter import (
     access,
     commands,
+    context_refs,
     page_ids,
     page_names,
     semantic_writes,
@@ -633,10 +634,13 @@ def test_a_note_that_takes_the_name_while_the_call_waits_is_not_linked(
     assert "supersedes" not in _front(notes, NEW)
 
 
-def test_a_note_that_takes_the_name_of_a_queued_call_is_not_linked(notes: Path, managers, drainer) -> None:  # noqa: F811
+@pytest.mark.parametrize("by", [NEW, context_refs.vault_ref(NEW)], ids=["path", "address"])
+def test_a_note_that_takes_the_name_of_a_queued_call_is_not_linked(
+    notes: Path, managers, drainer, by: str,  # noqa: F811
+) -> None:
     _writer, holder = managers
     with _Hold(holder, notes):
-        queued = _send(_command("replace_memory"), notes, BY_PATH)
+        queued = _send(_command("replace_memory"), notes, {**BY_PATH, "by": by})
         assert queued["state"] == "queued"
         _let_another_note_take_the_name(notes)
 
@@ -794,6 +798,23 @@ def test_a_newer_note_that_is_gone_at_the_replay_is_not_named_by_its_id(notes: P
     refused = json.dumps(_wait_for_state(notes, queued["queued_write"]["ref"], "failed")["error"])
 
     assert "the note in `by` is not there any more" in refused and "0000-4000" not in refused
+    assert _front(notes, OLD)["status"] == "active"
+
+
+@pytest.mark.parametrize("by", [NEW, context_refs.vault_ref(NEW)], ids=["path", "address"])
+def test_a_queued_note_without_an_id_is_not_replaced_by_one_with_an_id_that_takes_its_path(
+    notes: Path, managers, drainer, by: str,  # noqa: F811
+) -> None:
+    held = re.search(r"exomem_id: .*\n", (notes / NEW).read_text(encoding="utf-8")).group()
+    _edit(notes, NEW, held, "")
+    _writer, holder = managers
+    with _Hold(holder, notes):
+        queued = _send(_command("replace_memory"), notes, {**BY_PATH, "by": by})
+        _let_another_note_take_the_name(notes)
+
+    refused = json.dumps(_wait_for_state(notes, queued["queued_write"]["ref"], "failed")["error"])
+
+    assert "TARGET_CHANGED" in refused
     assert _front(notes, OLD)["status"] == "active"
 
 

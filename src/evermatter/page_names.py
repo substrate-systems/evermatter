@@ -790,10 +790,11 @@ def _lasting_ref(root: Path, path: str) -> str | None:
 def lasting_name(root: Path, value: str, *, field: str) -> str:
     """The name that finds the page that `value` names exactly also after it moved (`exact_page`, `_lasting_ref`).
 
-    A title is refused. A value that names no page, or whose lookup did not answer, is returned unchanged, and the
+    Only a memory reference already is such a name: the address `evermatter://vault/<path>` names a page by its place,
+    as a path does. A title is refused. A value that names no page, or whose lookup did not answer, is returned unchanged, and the
     operation refuses it as before.
     """
-    if memory_refs.names_reference(str(value or "").strip()):
+    if context_refs.parse_ref(str(value or "").strip(), memory_refs.NAMESPACE) is not None:
         return value
     root = Path(root)
     try:

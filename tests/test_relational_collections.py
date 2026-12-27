@@ -139,29 +139,33 @@ def test_a_vaults_own_concentration_scale_never_converts_with_the_shipped_one(fi
     assert {row["title"]: row["level"] for row in answer["rows"]} == {"own": 1}
 
 
-@pytest.mark.parametrize("own", [{"torr": ("mmHg", "1")}, {"cmh2o": ("cmH2O", "1"), "torr": ("mmHg", "1.36")}])
-def test_a_vault_whose_pressure_scale_contradicts_the_shipped_one_converts_only_inside_it(tmp_path, own):
-    # Defect: 120 mm Hg, a spelling that only the shipped unit has, was stored as 15999 in a field of the vault's mmHg.
+@pytest.mark.parametrize("own", [
+    {"torr": ("mmHg", "1")}, {"cmh2o": ("cmH2O", "1"), "torr": ("mmHg", "1.36")}, {"cmh2o": ("cmH2O", "1")},
+    {"torr": ("mmHg", "0.133322")}, {"torr": ("mmHg", "133")},
+], ids=["its-reference", "beside-its-reference", "another-unit", "kilopascal-reference-unsaid", "rounded-pascal"])
+def test_a_vaults_own_pressure_units_never_convert_with_the_pressure_units_shipped_later(tmp_path, own):
+    # Defect: 120 mm Hg, a spelling that only the shipped unit has, was stored as 15999 or 120000 in a vault's mmHg.
     overlay(tmp_path, {key: vault_unit(symbol, quantity="pressure", factor=factor) for key, (symbol, factor) in own.items()})
-    torr = measurement_units.resolve(tmp_path, "mmHg")
-    assert torr.key == "torr" and measurement_units.convert(120, torr, torr).stored == 120
 
-    for written in ("mm Hg", "psi", "kPa"):
-        with pytest.raises(measurement_units.UnitError) as refused:
-            measurement_units.convert(120, measurement_units.resolve(tmp_path, written), torr)
-        assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
-    if "cmh2o" in own:
-        water = measurement_units.resolve(tmp_path, "cmH2O")
-        assert measurement_units.convert(100, torr, water).stored == 136
-    bar, kilopascal = (measurement_units.resolve(tmp_path, name) for name in ("bar", "kPa"))
-    assert measurement_units.convert(1, bar, kilopascal).stored == 100
+    for symbol, _factor in own.values():
+        local = measurement_units.resolve(tmp_path, symbol)
+        assert local.key in own and measurement_units.convert(120, local, local).stored == 120
+        for written in ("mm Hg", "psi"):
+            with pytest.raises(measurement_units.UnitError) as refused:
+                measurement_units.convert(120, measurement_units.resolve(tmp_path, written), local)
+            assert refused.value.code == "UNIT_QUANTITY_MISMATCH"
 
 
-def test_a_vault_pressure_unit_on_the_shipped_scale_converts_with_every_shipped_unit(tmp_path):
-    overlay(tmp_path, {"torr": vault_unit("mmHg", quantity="pressure", factor="133322387415/1000000000")})
+def test_a_vaults_own_pressure_unit_converts_with_the_older_shipped_units_as_before(tmp_path):
+    overlay(tmp_path, {"torr": vault_unit("mmHg", quantity="pressure", factor="133")})
 
-    torr = measurement_units.resolve(tmp_path, "mmHg")
-    assert measurement_units.convert(120, measurement_units.resolve(tmp_path, "mm Hg"), torr).stored == 120
+    torr, kilopascal = (measurement_units.resolve(tmp_path, name) for name in ("mmHg", "kPa"))
+    assert measurement_units.convert(133, kilopascal, torr).stored == 1000
+
+
+def test_the_shipped_pressure_units_of_health_convert_with_each_other():
+    mercury, inch = (measurement_units.resolve(None, name) for name in ("mmHg", "psi"))
+    assert measurement_units.convert("1.00", inch, mercury).stored == 51.715
 
 
 @pytest.mark.parametrize("own", [False, True])

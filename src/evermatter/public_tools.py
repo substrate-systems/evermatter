@@ -934,7 +934,7 @@ class SupersedeNote(Wire):
         if not isinstance(call, Mapping):
             return call
         beside = sent(call.get("by"))
-        optional = {"by", "title", "content"}  # nosemgrep: ep-word-membership -- this model's own field names.
+        optional = {"by", "title", "content"}  # nosemgrep: ep-word-set -- this model's own field names.
         return {key: value for key, value in call.items() if sent(value) or not (beside or key in optional)}
 
     @field_validator("title", "content")

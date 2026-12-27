@@ -14,7 +14,8 @@ registry: measurement-units
 # to the quantity's reference unit as `value × factor + offset`, written as exact rationals
 # ("1/1000", "5/9"). The reference unit of a quantity has factor 1 and offset 0. A quantity that
 # this pack adds later names its reference unit (mass-concentration-kg-per-m3): a vault may already
-# have a quantity of the plain name with another reference unit, and equal names convert. A vault adds
+# have a quantity of the plain name with another reference unit, and equal names convert. For the same
+# reason mmHg and psi, which came after kPa and bar, are pressure-pa and do not convert to pressure. A vault adds
 # units in `_Schema/measurement-units.yaml`; stored values depend on symbol, quantity, factor
 # and offset, so none of them changes once an entry exists. A month and a year have no fixed
 # number of days, so they are a quantity of their own (calendar-time) and convert only to each
@@ -206,10 +207,10 @@ entries:
     attributes: {symbol: bar, quantity: pressure, factor: "100000", offset: "0"}
   millimetre-of-mercury:
     label: Millimetre of mercury
-    attributes: {symbol: mmHg, spellings: [mm Hg], quantity: pressure, factor: "133322387415/1000000000", offset: "0"}
+    attributes: {symbol: mmHg, spellings: [mm Hg], quantity: pressure-pa, factor: "133322387415/1000000000", offset: "0"}
   pound-per-square-inch:
     label: Pounds per square inch
-    attributes: {symbol: psi, quantity: pressure, factor: "44482216152605/6451600000", offset: "0"}
+    attributes: {symbol: psi, quantity: pressure-pa, factor: "44482216152605/6451600000", offset: "0"}
   beat-per-minute:
     label: Beats per minute
     attributes: {symbol: bpm, spellings: [beats/min, BPM], quantity: beat-rate-per-minute, factor: "1", offset: "0"}
