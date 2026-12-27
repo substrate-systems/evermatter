@@ -947,10 +947,11 @@ def build_packages(
                         "saves landed. A Stop hook acts only when a turn of the root conversation ends with no "
                         "tool call: a cancelled turn, an error, a call limit and a subagent's stop record nothing "
                         "and ask for nothing. It reads what Antigravity's own log of the conversation gained, and "
-                        "from `balanced` on it also names files that a subagent wrote and nothing proves kept. A command "
+                        "from `balanced` on it also names files that a subagent wrote and nothing proves kept. For that "
+                        "check it computes a digest of a file that a reply names. A command "
                         "in the background does not silence it. The hooks keep bounded state in "
                         "`~/.gemini/evermatter-hooks`, in a folder for each connection, keyed on the root "
-                        "conversation. Hook logs contain metadata only. The commands call `python3` "
+                        "conversation; it holds the paths and digests of those files. Hook logs contain metadata only. The commands call `python3` "
                         "with a relative path, so use macOS, Linux or WSL. Evermatter's tools load "
                         "eagerly, which puts their definitions into every request.\n\n"
                         + _HOOK_LEVEL
