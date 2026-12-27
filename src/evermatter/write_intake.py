@@ -3124,6 +3124,7 @@ class Admission:
     through_claim: ReplayOrigin | None = field(default=None, init=False)
     #: The page that each page field named when the call started, for a replay that runs after the name moved on.
     page_keys: dict[str, str | None] = field(default_factory=dict, init=False)
+    page_lookup: write_intake_bound_target.PageLookup | None = field(default=None, init=False, repr=False)
     _released: bool = field(default=False, init=False, repr=False)
 
     @property
@@ -3137,6 +3138,23 @@ class Admission:
         _check_login(effective_principal(), write=True, record_delivery=not before_read)
 
     def run(self, call: Callable[[], Any]) -> Any:
+        """Run or queue the save, beside the lookup of the pages it names."""
+        if self.drainer.running and not self.claim_only and enabled():
+            # Before any wait: a page renamed while the save waits is still the page that its caller named.
+            self.page_lookup = write_intake_bound_target.PageLookup(
+                self.drainer.vault_root, self.command, self.arguments)
+        try:
+            return self._run(call)
+        finally:
+            if self.page_lookup is not None:
+                self.page_lookup.abandon()
+
+    def _take_page_keys(self) -> None:
+        """Before an insert opens: the wait for the lookup must hold up no other save."""
+        if self.page_lookup is not None:
+            self.page_keys = self.page_lookup.keys()
+
+    def _run(self, call: Callable[[], Any]) -> Any:
         """Run the save, or queue it when the boundary stays busy.
 
         A fresh save skips the intake store while the in-memory claim index has coverage.
@@ -3152,9 +3170,6 @@ class Admission:
         in_flight = False
         after_wait = None
         rewound = False
-        if self.drainer.running and not self.claim_only and enabled():
-            # Before any wait: a page renamed while the save waits is still the page that its caller named.
-            self.page_keys = write_intake_bound_target.capture(self.drainer.vault_root, self.command, self.arguments)
         try:
             known = self._enter_origin()
             checked_at = min(checked_at, time.time())
@@ -4000,6 +4015,7 @@ class Admission:
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
         conflict = None
+        self._take_page_keys()
         self.drainer.begin_insert()
         try:
             with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
@@ -4042,6 +4058,7 @@ class Admission:
                      hold_head: bool = False, verified: bool, passed_claim: str | None = None) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
+        self._take_page_keys()
         self.drainer.begin_insert()
         try:
             try:

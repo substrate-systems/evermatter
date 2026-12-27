@@ -6709,6 +6709,79 @@ def test_a_queued_edit_lands_on_the_page_it_named_in_store_mode(queued_fern, by_
         assert _TAG.encode() in view.page(_MOVED).body
 
 
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_supersede_marks_the_older_note_that_it_named_in_store_mode(queued_fern, by_title):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    with queued_fern.busy():
+        arguments = {**_SUPERSEDE, "old_path": _TITLE if by_title else _PAGE}
+        queued = call(root, "replace_memory", **arguments, idempotency_key="queued-supersede")["queued_write"]
+    with read.snapshot(root) as view:
+        older = view.page(_PAGE).body
+    other = draft(_TITLE, _SECOND_ID)
+    commit(root, puts=(write.PagePut(_PAGE, other), write.PagePut(_MOVED, older)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert row["state"] == "applied", row
+    with read.snapshot(root) as view:
+        assert view.page(_PAGE).body == other
+        assert b"status: superseded" in view.page(_MOVED).body
+
+
+@pytest.mark.parametrize("on_arrival", [False, True], ids=["title-shared-later", "title-shared-on-arrival"])
+def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern, on_arrival):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    second = draft(_TITLE, _SECOND_ID)
+    if on_arrival:
+        commit(root, puts=(write.PagePut(_MOVED, second),))
+    with queued_fern.busy():
+        # A save that runs at once refuses a title of two pages itself, so this one waits behind another.
+        assert "queued_write" in call(root, "remember", **QUOKKA, idempotency_key="queued-ahead")
+        queued = call(root, "replace_memory", **_SUPERSEDE, idempotency_key="queued-supersede")["queued_write"]
+    if on_arrival:
+        second = draft("Indoor ferns", _SECOND_ID)
+    commit(root, puts=(write.PagePut(_MOVED, second),))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert row["state"] == ("failed" if on_arrival else "applied"), row
+    if on_arrival:
+        assert row["error"]["code"] == "AMBIGUOUS_REFERENCE"
+    with read.snapshot(root) as view:
+        assert view.page(_MOVED).body == second
+        assert (b"status: superseded" in view.page(_PAGE).body) is not on_arrival
+
+
+def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):
+    from test_write_intake_page_identity import _EDIT, _FIRST_ID, bound_pages, send_together
+
+    from evermatter import memory_refs, write_intake_bound_target
+
+    root = queued_fern.root
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 30.0)
+    with queued_fern.busy():
+        send_together(12, lambda number: call(
+            root, "edit_memory", **{**_EDIT, "why": f"Mark rule {number}"}, idempotency_key=f"queued-fern-{number}"))
+    assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
+
+
 def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):
     from test_write_intake_page_identity import _EDIT, _PAGE, _TAG, _TITLE, _terminal
 

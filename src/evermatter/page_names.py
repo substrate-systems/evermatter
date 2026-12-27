@@ -594,7 +594,11 @@ def resolve_page(
         resolver = (
             semantic_contract.current_store_writer_resolver(root, walk=False)
             or find.borrow_query_resolver(root, schedule_rebuild=False)
-        ) if find_corpus.store_serves(root) else find.borrow_preview_resolver(root, schedule_rebuild=False, wait=0.05)
+        ) if find_corpus.store_serves(root) else find.borrow_preview_resolver(
+            root, schedule_rebuild=False,
+            # The save itself can hold these locks beside this lookup: wait within the lookup's own allowance.
+            wait=check.remaining() if (check := request_budget.current_checkpoint()) is not None else 0.0,
+        )
     else:
         resolver = _default_resolver(root)
     if resolver is None:
@@ -640,11 +644,10 @@ def resolve_page(
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
     if len(paths) > 1 and resident_only:
-        # A replaced page keeps its title as history. A corrected Source can need a scan to tell it from its replacement.
-        paths = _current(root, paths) if len(paths) <= _MAX_CANDIDATES_READ else paths
-        if len(paths) != 1 or prefer_source(paths[0]):
+        # A corrected Source can need a scan to tell it from its replacement.
+        if any(prefer_source(path) for path in paths):
             raise PageTitlesWarming()
-    if len(paths) > 1:
+    elif len(paths) > 1:
         # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
         replaced = source_corrections.silence(root)
         paths = [path for path in paths if not replaced.covers(path)] or paths

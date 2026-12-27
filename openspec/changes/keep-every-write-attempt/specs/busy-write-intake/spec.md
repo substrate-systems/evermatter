@@ -42,7 +42,7 @@ When the service refuses a covered save after authorization, on any cell, Cloud 
 
 ### Requirement: A queued save lands on the page its caller named
 
-At the start of a call, before any wait, the intake SHALL read within its own bounded time which page each page field names, without a vault scan. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. When that page is gone or withheld, the replay SHALL refuse, write nothing and retain the input. A field with no known identity, and a row of an earlier release, SHALL use ordinary replay.
+At the start of a call the intake SHALL begin a bounded reading, without a vault scan, of the page that each page field names. It SHALL NOT delay a save that does not queue. A replay SHALL write to that page wherever it moved, or to its successor when a replace retired it and the name left it. When that page is gone or withheld, or the name held several pages, the replay SHALL refuse and keep the input. A field of unknown identity, or an earlier release's row, SHALL use ordinary replay.
 
 #### Scenario: Another page takes the name of the intended page
 
@@ -50,6 +50,17 @@ At the start of a call, before any wait, the intake SHALL read within its own bo
 - **AND** that page moves and another page takes its name before the replay
 - **THEN** the save lands on the moved page
 - **AND** the page that took the name is unchanged
+
+#### Scenario: A second page gets the same title
+
+- **WHEN** a queued supersede names a page by title and another save gives that title to a second page
+- **THEN** the page that held the title on arrival is superseded
+- **AND** the second page is unchanged
+
+#### Scenario: The title names several pages on arrival
+
+- **WHEN** a queued save names a title that several pages hold, and only one of them holds it at the replay
+- **THEN** the save is refused with its unchanged input and writes nothing
 
 #### Scenario: The page is renamed while the save waits to be accepted
 
@@ -60,6 +71,17 @@ At the start of a call, before any wait, the intake SHALL read within its own bo
 
 - **WHEN** a save queues because its call has no time left
 - **THEN** the save is still bound to the page that its call named
+
+#### Scenario: A save that does not queue
+
+- **WHEN** a save applies at once while the reading of its page is still blocked
+- **THEN** the save answers without waiting for the reading
+- **AND** the reading stops when it is released
+
+#### Scenario: Saves queue together
+
+- **WHEN** several saves queue at one moment and their readings compete for the same resources
+- **THEN** each reading waits its turn within its bounded time and each save is bound to its page
 
 #### Scenario: A queued replace of the page runs first
 

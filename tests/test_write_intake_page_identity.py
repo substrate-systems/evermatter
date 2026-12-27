@@ -5,8 +5,10 @@ import logging
 import sqlite3
 import threading
 import time
+from concurrent.futures import wait
 from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 import test_write_intake as intake_tests
@@ -14,6 +16,7 @@ from test_write_intake import (
     _command,
     _Hold,
     _read_past_busy,
+    _remember_kwargs,
     _send,
     _send_after_deadline,
     _warm_the_corpus,
@@ -25,6 +28,7 @@ from evermatter import (
     freshness,
     memory_refs,
     operation_entries,
+    reserved_paths,
     write_intake,
     write_intake_bound_target,
 )
@@ -51,7 +55,7 @@ def _note(title, identity):
 
 
 def _terminal(vault, ref):
-    until = time.monotonic() + 15
+    until = time.monotonic() + 40
     while time.monotonic() < until:
         row = _read_past_busy(vault, ref)["queued_write"]
         if row["state"] in {"applied", "failed"}:
@@ -64,6 +68,7 @@ def _initial_page(vault, *, identity=_FIRST_ID):
     (vault / _PAGE).write_text(_note(_TITLE, identity), encoding="utf-8")
     freshness.rebaseline(vault)
     _warm_the_corpus(vault)
+    reserved_paths._baseline_identity_catalogue(vault)  # as a start does
 
 
 def _publish_file_changes(vault):
@@ -121,6 +126,51 @@ def test_a_queued_save_lands_on_the_page_it_named_after_another_page_takes_the_n
         assert "status: superseded" in (vault / _MOVED).read_text(encoding="utf-8")
 
 
+_SUPERSEDE = {  # What `supersede_note` sends for `note`, `title` and `content`.
+    "old_path": _TITLE, "title": "Fern guide",
+    "content": "# Fern guide\n\n## Observations\n\n- [operating constraint] Keep the soil moist.\n",
+}
+
+
+def test_a_queued_supersede_by_title_replaces_the_page_that_held_the_title_on_arrival(
+    vault, corpus_cache_on, managers, paused_replay,
+):
+    _initial_page(vault)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("replace_memory"), vault, _SUPERSEDE)["queued_write"]
+    second = vault / "Knowledge Base/Notes/Insights/fern-care-indoors.md"
+    second.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")  # The first page keeps the title too.
+    _publish_file_changes(vault)
+    paused_replay.set()
+    row = _terminal(vault, queued["ref"])
+    assert row["state"] == "applied", row
+    assert "status: superseded" in (vault / _PAGE).read_text(encoding="utf-8")
+    assert second.read_text(encoding="utf-8") == _note(_TITLE, _SECOND_ID)
+
+
+@pytest.mark.parametrize(("command", "call"), [("replace_memory", _SUPERSEDE), ("edit_memory", _EDIT)])
+def test_a_save_whose_title_named_two_pages_on_arrival_chooses_neither(
+    vault, corpus_cache_on, managers, paused_replay, command, call,
+):
+    second = vault / "Knowledge Base/Notes/Insights/fern-care-indoors.md"
+    second.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
+    _initial_page(vault)
+    ahead = _remember_kwargs(vault, 1)
+    with _Hold(managers[1], vault):
+        assert "queued_write" in _send(_command("remember"), vault, ahead)
+        # Only a save behind a queue waits with such a title: one that runs at once refuses it itself.
+        queued = _send(_command(command), vault, call)["queued_write"]
+    first = (vault / _PAGE).read_text(encoding="utf-8")
+    second.write_text(_note("Indoor ferns", _SECOND_ID), encoding="utf-8")  # Now the title names one page.
+    _publish_file_changes(vault)
+    paused_replay.set()
+    row = _terminal(vault, queued["ref"])
+    assert (row["state"], row["error"]["code"], row["error"]["committed"]) == ("failed", "AMBIGUOUS_REFERENCE", False)
+    assert row["arguments"] == call
+    assert (vault / _PAGE).read_text(encoding="utf-8") == first
+    assert second.read_text(encoding="utf-8") == _note("Indoor ferns", _SECOND_ID)
+
+
 def test_a_save_that_spent_its_call_time_is_still_bound_to_its_page(vault, corpus_cache_on, managers, paused_replay):
     _initial_page(vault)
     queued = _send_after_deadline(_command("edit_memory"), vault, _EDIT)["queued_write"]
@@ -128,6 +178,153 @@ def test_a_save_that_spent_its_call_time_is_still_bound_to_its_page(vault, corpu
     paused_replay.set()
     assert _terminal(vault, queued["ref"])["state"] == "applied"
     _landed_on_the_moved_page(vault)
+
+
+@pytest.fixture
+def held_lookup(monkeypatch):
+    """Each lookup stops before it reads a page until `release` is set. `started` lists the lookups."""
+    held = SimpleNamespace(release=threading.Event(), started=[])
+    page_key, start = write_intake_bound_target.page_key, write_intake_bound_target.PageLookup.__init__
+
+    def held_page_key(*args, **kwargs):
+        if kwargs.get("resident_only"):  # The replay reads its page without this limit.
+            assert held.release.wait(60)
+        return page_key(*args, **kwargs)
+
+    def recorded(self, *args):
+        held.started.append(self)
+        start(self, *args)
+
+    monkeypatch.setattr(write_intake_bound_target, "page_key", held_page_key)
+    monkeypatch.setattr(write_intake_bound_target.PageLookup, "__init__", recorded)
+    yield held
+    held.release.set()
+
+
+def test_an_ordinary_save_does_not_wait_for_the_lookup_of_its_page(
+    vault, corpus_cache_on, managers, drainer, monkeypatch, held_lookup, caplog,
+):
+    _initial_page(vault)
+    monkeypatch.setattr(write_intake_bound_target.PageLookup, "keys", lambda _self: pytest.fail("the save waited"))
+    reply = _send(_command("edit_memory"), vault, _EDIT)
+    assert "queued_write" not in reply
+    assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")
+    lookup, = held_lookup.started
+    assert not lookup._reading.done()
+
+    caplog.clear()
+    held_lookup.release.set()
+    wait((lookup._reading,), timeout=30)
+    assert lookup._reading.done()
+    assert lookup._keys == {"path": None}  # The save had ended, so its lookup stopped without a reading.
+    assert not [record for record in caplog.records
+                if record.threadName.startswith("evermatter-intake-page-binding") and record.levelno >= logging.WARNING]
+
+
+def test_a_lookup_that_never_ends_holds_up_no_acceptance(
+    vault, corpus_cache_on, managers, paused_replay, monkeypatch, held_lookup,
+):
+    _initial_page(vault)
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 0.01)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 60.0)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
+        lookup, = held_lookup.started
+        assert not lookup._reading.done()
+    assert bound_pages(vault) == [{"path": None}]
+    paused_replay.set()
+    assert _terminal(vault, queued["ref"])["state"] == "applied"
+    assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")  # The save ran by the name of its page.
+
+
+def test_a_slow_lookup_that_ends_before_the_acceptance_binds_the_save(
+    vault, corpus_cache_on, managers, paused_replay, monkeypatch, held_lookup,
+):
+    _initial_page(vault)
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 0.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 60.0)
+    accept = write_intake.Admission._accept
+
+    def end_the_lookup_first(self, **kwargs):
+        assert not self.page_lookup._reading.done()
+        held_lookup.release.set()
+        wait((self.page_lookup._reading,), timeout=30)
+        return accept(self, **kwargs)
+
+    monkeypatch.setattr(write_intake.Admission, "_accept", end_the_lookup_first)
+    with _Hold(managers[1], vault):
+        queued = _send(_command("edit_memory"), vault, _EDIT)["queued_write"]
+    _swap(vault)
+    paused_replay.set()
+    assert _terminal(vault, queued["ref"])["state"] == "applied"
+    _landed_on_the_moved_page(vault)
+
+
+def send_together(count, send):
+    """Send `count` saves from as many threads at one moment."""
+    gate, replies = threading.Barrier(count), []
+
+    def one(number):
+        gate.wait()
+        replies.append(send(number))
+
+    threads = [threading.Thread(target=one, args=(number,)) for number in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(90)
+    assert len(replies) == count
+    return replies
+
+
+def bound_pages(root):
+    with closing(sqlite3.connect(write_intake.store_path(root))) as conn:
+        return [json.loads(keys) for keys, in conn.execute("SELECT page_keys FROM intake")]
+
+
+def test_saves_that_queue_together_are_all_bound(vault, corpus_cache_on, managers, paused_replay, monkeypatch):
+    """The allowance is long, so only a lookup that gives up beside another one leaves its save without a page."""
+    _initial_page(vault)
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 30.0)
+    with _Hold(managers[1], vault):
+        send_together(12, lambda number: _send(_command("edit_memory"), vault, {**_EDIT, "why": f"Mark rule {number}"}))
+    assert bound_pages(vault) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
+
+
+def test_a_save_beside_the_first_private_path_check_is_still_bound_to_its_page(vault, corpus_cache_on, monkeypatch):
+    """After a start, a lookup waits for the check that another call runs, within the lookup's own time."""
+    _initial_page(vault)
+    build, follow = reserved_paths._build_baseline_identity_catalogue, reserved_paths._await_baseline_flight
+    started, resume, waits = threading.Event(), threading.Event(), []
+
+    def held_build(*args, **kwargs):
+        started.set()
+        assert resume.wait(30)
+        return build(*args, **kwargs)
+
+    def followed(flight, timeout):
+        waits.append(timeout)
+        resume.set()
+        return follow(flight, timeout)
+
+    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
+    monkeypatch.setattr(reserved_paths, "_await_baseline_flight", followed)
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    # An ordinary follower keeps more than this for the write after it, so it would not wait at all.
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 5.0)
+    monkeypatch.setattr(reserved_paths, "_BASELINE_IDENTITY_CATALOGUES", {})
+    leader = threading.Thread(target=reserved_paths._baseline_identity_catalogue, args=(vault,))
+    leader.start()
+    try:
+        assert started.wait(30)
+        with request_scope(local_owner_principal(surface="mcp")):
+            keys = write_intake_bound_target.PageLookup(vault, _command("edit_memory"), _EDIT).keys()
+    finally:
+        resume.set()
+        leader.join(30)
+    assert waits and waits[0] > 0
+    assert keys == {"path": memory_refs.memory_ref(_FIRST_ID)}
 
 
 def test_a_save_beside_another_reader_of_the_titles_is_still_bound_to_its_page(vault, corpus_cache_on, monkeypatch):
@@ -146,7 +343,7 @@ def test_a_save_beside_another_reader_of_the_titles_is_still_bound_to_its_page(v
     monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 5.0)
     monkeypatch.setattr(find, "_RESOLVER_LOCK", Held())
     with request_scope(local_owner_principal(surface="mcp")):
-        keys = write_intake_bound_target.capture(vault, _command("edit_memory"), _EDIT)
+        keys = write_intake_bound_target.PageLookup(vault, _command("edit_memory"), _EDIT).keys()
     assert keys == {"path": f"evermatter://memory/{_FIRST_ID}"}
 
 
@@ -157,6 +354,7 @@ def test_a_page_renamed_while_its_save_waits_is_still_the_page_it_named(
     accept = write_intake.Admission._accept
 
     def rename_before_acceptance(self, **kwargs):
+        wait((self.page_lookup._reading,), timeout=30)
         _swap(vault)
         find.shared_resolver(vault)
         return accept(self, **kwargs)
@@ -243,9 +441,9 @@ def test_a_save_whose_page_is_gone_keeps_its_input_and_shows_no_other_page(vault
 
     assert refusals[0] == refusals[1] == refusals[2]
     with request_scope(local_owner_principal(surface="mcp")):
-        keys = write_intake_bound_target.capture(
+        keys = write_intake_bound_target.PageLookup(
             vault, _command("edit_memory"), {**_EDIT, "path": private.relative_to(vault).as_posix()},
-        )
+        ).keys()
     assert keys == {"path": None}
 
 
@@ -286,6 +484,6 @@ def test_an_additional_declared_page_field_has_its_own_binding(vault, corpus_cac
     monkeypatch.setattr(commands, "save_custody", lambda *_args: extended)
     monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 1.0)
     with request_scope(local_owner_principal(surface="mcp")):
-        keys = write_intake_bound_target.capture(vault, command, arguments)
+        keys = write_intake_bound_target.PageLookup(vault, command, arguments).keys()
         assert keys == {"old_path": memory_refs.memory_ref(_FIRST_ID), "by": memory_refs.memory_ref(_SECOND_ID)}
         assert write_intake_bound_target.rebind(vault, command, arguments, keys) == keys
