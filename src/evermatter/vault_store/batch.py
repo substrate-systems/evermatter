@@ -6,8 +6,8 @@ batch commit with their lexical, graph and identity rows in one store transactio
 (``write.commit``). A file that the store holds as a binary, or does not hold at all (a Markdown
 file outside the managed root folder, a machine-local file), is published to disk through the
 file-mode machinery, and the store commit runs inside that batch's rollback window as its last
-step: it records the binary or derives the rows of the file, and a failure of any part restores the
-published files. Only what lives outside the store runs after the commit: the free-text census
+step: it records the binary or derives the rows of the file, and a failure up to that commit restores
+the published files. Only what lives outside the store runs after the commit: the free-text census
 note, the semantic drain's wake and the heat projection.
 """
 
@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .. import call_spans, mode, vault
+from .. import call_spans, mode, request_budget, vault
 from ..cli_ops import OpError
 from . import ownership, read, relationships, unit_anchors
 from . import write as store_write
@@ -137,6 +137,7 @@ def commit_batch(
     file_commit_witness: vault._BatchFileWitness | None = None,
     relationship_change: relationships.Change | None = None,
     anchor_landings: tuple[AnchorLanding, ...] = (),
+    on_commit: Callable[[], None] | None = None,
 ) -> list[Path]:
     """Commit one batch to the store of ``vault_root`` in place of the file-mode flip.
 
@@ -148,6 +149,8 @@ def commit_batch(
     ``lifecycle`` adds a delete, move or recover's page moves and removals to the same transaction.
     A stale expectation of it raises the ``StoreConflict`` itself, which the lifecycle writer maps
     to its own error, since file mode has no such guard to name.
+
+    ``on_commit`` runs directly after the store's COMMIT, before anything that can still raise.
     """
     root = Path(vault_root)
     caller_writes = list(writes)
@@ -213,6 +216,7 @@ def commit_batch(
             file_commit_witness,
             relationship_change,
             anchor_landings,
+            on_commit,
         )
     except BaseException:
         working_set_heat.abandon_commit(heat)
@@ -473,8 +477,10 @@ def _commit(
     file_commit_witness: vault._BatchFileWitness | None = None,
     relationship_change: relationships.Change | None = None,
     anchor_landings: tuple[AnchorLanding, ...] = (),
+    on_commit: Callable[[], None] | None = None,
 ) -> _Plan:
     from ..writer_lease import (
+        CommitUnconfirmed,
         log_active_mutation_phase,
         mark_active_mutation_committed,
         validate_active_write_fence,
@@ -516,6 +522,16 @@ def _commit(
     if file_commit_witness is None and before_publication is not None:
         # The owner's own durable write; the commit does not undo it.
         before_publication()
+    in_store = False
+
+    def committed() -> None:
+        # Marked at the COMMIT itself: a later error can neither undo the files nor free the claim.
+        nonlocal in_store
+        in_store = True
+        if commit_point:
+            mark_active_mutation_committed()
+        if on_commit is not None:
+            on_commit()
 
     def commit_to_store() -> None:
         from .. import vocabulary_auxiliaries as auxiliaries
@@ -549,8 +565,12 @@ def _commit(
             anchor_landings=anchor_landings,
             registry_audit=audit,
         )
+        nonlocal in_store
         try:
-            store_write.commit(writer, change)
+            store_write.commit(writer, change, committed=committed)
+        except CommitUnconfirmed:
+            in_store = True  # The rows may be there, so the files stay with them.
+            raise
         except StoreConflict as conflict:
             if conflict.path not in change.expect or conflict.path in plan.lifecycle.expect:
                 raise
@@ -561,22 +581,29 @@ def _commit(
 
     if plan.files:
         with vault._BATCH_COMMIT_LOCK:
-            vault._batch_atomic_write_locked(
-                plan.files,
-                vault_root=root,
-                required_guards=[*plan.disk_guards, *plan.disk_censuses],
-                completion_guards=plan.disk_completion,
-                post_commit_fanout=False,
-                commit_point=False,
-                # The access gates above judged the whole batch with its manifest, which a part of
-                # the batch cannot be judged against alone.
-                _vocabulary_auxiliaries=None,
-                # A store commit derives its graph rows itself; the epoch is file-mode graph sync.
-                _graph_epoch=False,
-                _before_commit_point=commit_to_store,
-                _before_first_install=before_publication if file_commit_witness is not None else None,
-                _file_commit_witness=file_commit_witness,
-            )
+            try:
+                vault._batch_atomic_write_locked(
+                    plan.files,
+                    vault_root=root,
+                    required_guards=[*plan.disk_guards, *plan.disk_censuses],
+                    completion_guards=plan.disk_completion,
+                    post_commit_fanout=False,
+                    commit_point=False,
+                    # The access gates above judged the whole batch with its manifest, which a part of
+                    # the batch cannot be judged against alone.
+                    _vocabulary_auxiliaries=None,
+                    # A store commit derives its graph rows itself; the epoch is file-mode graph sync.
+                    _graph_epoch=False,
+                    _before_commit_point=commit_to_store,
+                    _committed_elsewhere=lambda: in_store,
+                    _before_first_install=before_publication if file_commit_witness is not None else None,
+                    _file_commit_witness=file_commit_witness,
+                )
+            except vault.BatchWriteError as left:
+                if not (in_store and left.committed):
+                    raise
+                # The save stands in the store with its files. Only its staging folder is left over.
+                log.warning("a committed batch left its staging folder behind", exc_info=True)
     else:
         vault.recheck_path_guards(root, (*plan.disk_guards, *plan.disk_completion))
         for census in plan.disk_censuses:
@@ -588,14 +615,15 @@ def _commit(
                 file_commit_witness.begin()
                 before_publication()
                 commit_to_store()
-            except Exception:
-                file_commit_witness.retire_rolled_back()
+            except (Exception, request_budget.ReadBudgetExhausted):
+                if not in_store:
+                    # A deadline that stopped the batch must not stop the return of its receipt as well.
+                    with request_budget.checking(None):
+                        file_commit_witness.retire_rolled_back()
                 raise
             file_commit_witness.seal()
     log_active_mutation_phase("canonical_files_committed", affected_count=len(writes))
     call_spans.mark("canonical_files_committed")
-    if commit_point:
-        mark_active_mutation_committed()
     return plan
 
 

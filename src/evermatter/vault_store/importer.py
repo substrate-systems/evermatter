@@ -1129,6 +1129,8 @@ class Importer:
         self, writer: CollectionWriter, rel: str, facts: Facts, disk: OnDisk | None,
         verdict: Verdict, report: ImportReport,
     ) -> None:
+        from ..writer_lease import CommitUnconfirmed
+
         if verdict is Verdict.CLEAR:
             projector.release_hold(writer, facts.held_row)
             report.cleared.append(rel)
@@ -1157,6 +1159,8 @@ class Importer:
                     relationship_change=change,
                     files_seen=(write.FileSeen(rel, disk.sha256, disk.size, disk.mtime_ns),),
                 ))
+            except CommitUnconfirmed:
+                raise  # The rows may be there, so nothing is held: the next pass reads which it was.
             except (OpError, sqlite3.IntegrityError):
                 pass  # Keep the exact external bytes for the owner to resolve.
             else:

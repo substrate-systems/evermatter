@@ -18,6 +18,7 @@ import dataclasses
 import datetime as dt
 import hashlib
 import logging
+import threading
 import time
 import unicodedata
 import uuid
@@ -2384,7 +2385,7 @@ def _move_file_local(
                         else:
                             graph_sync.restore_deletion_epoch(move_epoch)
                     raise
-                child_started = False
+                child_started, child_committed = False, threading.Event()
                 try:
                     if move_epoch is not None:
                         graph_sync.publish_rename_epoch(move_epoch)
@@ -2406,10 +2407,13 @@ def _move_file_local(
                                     if write.path.relative_to(vault_root).as_posix()
                                     in semantic_states
                                 },
+                                _on_commit=child_committed.set,
                             )
                 except Exception as error:
                     working_set_heat.abandon_commit(heat_move)
-                    if _move_outcome_is_unproved(error, move_epoch, child_started):
+                    if child_committed.is_set() or _move_outcome_is_unproved(
+                        error, move_epoch, child_started
+                    ):
                         if move_epoch is not None:
                             graph_sync.provision_rename_recovery(move_epoch)
                         raise
@@ -2645,7 +2649,7 @@ def _move_file_local(
                 if move_epoch is not None:
                     graph_sync.provision_rename_recovery(move_epoch)
                 raise
-            child_started = False
+            child_started, child_committed = False, threading.Event()
             try:
                 if move_epoch is not None:
                     graph_sync.publish_rename_epoch(move_epoch)
@@ -2656,9 +2660,12 @@ def _move_file_local(
                         batch_atomic_write(
                             writes, vault_root=vault_root,
                             _validate_prepared_bindings=_validate_prepared_bindings,
+                            _on_commit=child_committed.set,
                         )
             except Exception as e:
-                if _move_outcome_is_unproved(e, move_epoch, child_started):
+                if child_committed.is_set() or _move_outcome_is_unproved(
+                    e, move_epoch, child_started
+                ):
                     if move_epoch is not None:
                         graph_sync.provision_rename_recovery(move_epoch)
                     raise
@@ -3083,6 +3090,7 @@ def _commit_in_store(
                 required_guards=required_guards,
                 validate_prepared_bindings=validate_prepared_bindings,
                 lifecycle=dataclasses.replace(lifecycle, binary_moves=moved.binary_moves),
+                on_commit=moved.on_commit,
             )
     except StoreConflict as conflict:
         if conflict.path in sources:

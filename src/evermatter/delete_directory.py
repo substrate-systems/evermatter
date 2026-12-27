@@ -969,6 +969,7 @@ def _delete_in_store(
                         expect=expect,
                         vacated_folders=vacated,
                     ),
+                    on_commit=moved.on_commit,
                 )
     except StoreConflict as conflict:
         if conflict.path in moves or conflict.path in relocation.recorded or (

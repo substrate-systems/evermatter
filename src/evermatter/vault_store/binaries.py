@@ -126,6 +126,11 @@ class Moved:
     binary_moves: tuple[BinaryMove, ...]
     #: The entries left at their source after the commit, which the projector or a person moves.
     left: list[str] = field(default_factory=list)
+    #: Whether the body's commit is durable. The body hands ``on_commit`` to it.
+    committed: bool = False
+
+    def on_commit(self) -> None:
+        self.committed = True
 
     @property
     def records(self) -> tuple[BinaryRecord, ...]:
@@ -144,11 +149,14 @@ def relocated(
     ``CROSS_DEVICE``. The body commits ``Moved.binary_moves`` with the rest of its change. After a
     commit, every entry and placement moves; what cannot is named in ``Moved.left`` and stays for
     the projector, or at its source when the store does not own it. When the body raises before its
-    commit, the temporaries go and nothing else has changed. ``writer`` drops the intent of each
+    commit, the temporaries go and nothing else has changed. When nobody can tell whether the commit
+    is there (``CommitUnconfirmed``), every file and temporary stays where it is: the next start
+    may find the rows, whose queued moves then find their files. ``writer`` drops the intent of each
     binary move that the writer finished and derives the rows of moved Markdown that the store does
     not own.
     """
     from .. import reserved_paths
+    from ..writer_lease import CommitUnconfirmed
 
     root = Path(vault_root)
     for entry in relocation.entries:
@@ -158,6 +166,7 @@ def relocated(
         _planned(root, entry, read_at) for entry in relocation.entries if _moves_a_binary(entry)
     ]
     staged: list[tuple[str, str]] = []
+    moved = Moved(())
     try:
         for placement in relocation.placements:
             folder = placement.dst.rpartition("/")[0]
@@ -180,10 +189,12 @@ def relocated(
                     len(placement.data),
                 )
             )
-        moved = Moved(tuple(moves))
+        moved.binary_moves = tuple(moves)
         yield moved
+    except CommitUnconfirmed:
+        raise  # This store cannot say, and the one that the next start reads may hold the rows.
     except BaseException:
-        landed = _landed(root, moves, relocation.recorded)
+        landed = moved.committed or _landed(root, moves, relocation.recorded)
         if landed:
             # The commit is durable and something after it failed: its files still move.
             _finish(root, relocation, staged, moves, read_at, writer)
