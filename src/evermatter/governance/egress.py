@@ -1430,10 +1430,14 @@ def direct_text_references_verdict(
         if lookup.state != working_set_runtime.LOOKUP_CURRENT:
             # A refusal on staleness owes the stamped build that ends it; this only schedules one.
             working_set_runtime.request_lookup_refresh(root, lookup)
-            # With no live registry or index no build can help, so that refusal is permanent.
             if lookup.state == working_set_runtime.LOOKUP_STALE:
                 return TEXT_LOOKUP_STALE
-            return TEXT_REFUSED
+            # With no live registry or index, as in every stored vault, no build can help, so that refusal is
+            # permanent. A name that nothing can place withholds nothing from a caller that may see every page.
+            if caller_restricted(root, principal=who):
+                return TEXT_REFUSED
+            names.clear()
+    if names:
         checkpoint = lookup.checkpoint
         try:
             resolved = _resolved_prose_names(root, names)
@@ -5745,6 +5749,8 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None and intent_resolution.witnesses:
+        from ..vault_store import read as store_read
+
         # The slice checks lexical refusals. The final map guard must still catch later withdrawals.
         witness = {"anchors": intent_resolution.witnesses}
         # Checking a page for the status does not serve the page.
@@ -5754,10 +5760,10 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
-        from ..vault_store import read as store_read
-
-        if invalid or any(
-            not any(store_read.holds_file(vault_root, reading) for reading in readings)
+        # A saved page stands in the store before its file is written.
+        held = store_read.held_lookup(vault_root, frozenset().union(*interpretations.values()))
+        if invalid or not all(
+            any((vault_root / reading).is_file() if (stored := held(reading)) is None else stored for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,
@@ -8758,6 +8764,10 @@ def postfilter(
 
             # A connected collection's coverage joins the reply only now, after its sealed bytes were released.
             value = attach_coverage(value)
+        if command_name in {"record_memory", "plan_memory"}:
+            from ..save_rebuild import with_notice
+
+            value = with_notice(vault_root, command_name, (request_kwargs or {}).get("action"), value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.

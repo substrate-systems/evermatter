@@ -66,6 +66,5 @@ pub fn lane(
             rows.push(Row { path: Arc::from(path), chunk: at as i64, score });
         }
     }
-    let place = |at: usize| rows[at].chunk as usize;
-    Ok(Lane::new(&rows, |at| pictures.copies(place(at - 1), place(at)), most, depth))
+    Ok(Lane::new(&rows, most, depth))
 }
