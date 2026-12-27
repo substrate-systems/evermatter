@@ -196,9 +196,11 @@ def prime_rows(
 def project_rows(
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]], rows: list[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
-    """`project_values` over `rows`, after `prime_rows`."""
+    """`project_values` over `rows`, after `prime_rows`. A projector with an `every` projects them all in that one
+    call, to the answers that it gives row by row."""
     prime_rows(project_values, rows)
-    return [project_values(row) for row in rows]
+    every = getattr(project_values, "every", None)
+    return [project_values(row) for row in rows] if every is None else every(rows)
 
 
 def _infer_columns(
