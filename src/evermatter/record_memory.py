@@ -1239,10 +1239,12 @@ def _with_new_fields(
             if targets is not None:
                 # As in `_append_creating`: a link that the revise would refuse is refused before the person is asked.
                 # Any other failure of the revise leaves the proposal standing (`_field_refusal_details`).
+                from .collection_store import reference_declarations
+
                 try:
                     _field_revision(vault_root, manifest, text, added, values["why"])
                 except (OpError, CollectionError) as link:
-                    if ".references" in str((link.details or {}).get("field")):
+                    if link.code in reference_declarations.REFUSALS:
                         raise
             raise CollectionError(
                 refusal.code, refusal.reason,

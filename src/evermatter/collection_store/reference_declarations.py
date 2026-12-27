@@ -13,6 +13,10 @@ from collections.abc import Sequence
 
 from .. import structured_collections as collections
 
+#: The codes that refuse a declared link itself, whatever else its manifest or row holds.
+# nosemgrep: ep-word-set -- this module's own closed error codes.
+REFUSALS = frozenset({"INVALID_FIELD_REFERENCE", "INVALID_REFERENCE_TARGET", "UNSUPPORTED_REFERENCE_TARGET"})
+
 
 def require_declarations(operation, proposed: collections.CollectionManifest,
                          current: collections.CollectionManifest | None = None) -> None:
@@ -180,15 +184,26 @@ def _proposal(key: Sequence[str], types: dict[str, str], declaration: collection
     without a field of its name and type keeps an open place, because only the caller knows which field holds it.
     """
     declaring, sent = declaration.path[0], {part.key: part.source for part in declaration.key}
+    if len(declaration.path) != 1 or source.fields[declaring].type != "string":
+        return ""  # Only a top-level field that holds one value can take a key.
 
     def held(name: str) -> str | None:
         spec = source.fields.get(name)
         return name if spec is not None and (name == declaring or spec.type == types[name]) else None
 
-    filled = {name: sent.get(name) or held(name) for name in key}
+    def kept(name: str) -> str | None:
+        """The source that the caller sent, unless another place has it too or its type cannot supply the key field."""
+        field = sent.get(name)
+        spec = source.fields.get(field) if field is not None else None
+        fits = spec is not None and (field == declaring or spec.type == types[name])
+        return field if fits and [*sent.values()].count(field) == 1 else None
+
+    # A sent source that stays is not offered again for the place of its own name.
+    used = {kept(name) for name in key}
+    filled = {name: kept(name) or (held(name) if name not in used else None) for name in key}
     proposed = {"collection": declaration.collection,
                 "key": {name: field or f"<your field for {name}, type {types[name]}>" for name, field in filled.items()}}
-    guessed = [name for name in key if name not in sent and filled[name]]
+    guessed = [name for name in key if filled[name] and not kept(name)]
     # The reference and its place come first. Agents that read the advice on fields first sent the title again, and
     # agents that were not told the place put the reference into another argument.
     text = (f". A title or id alone does not say which row, so change the reference itself: in the same place where you "

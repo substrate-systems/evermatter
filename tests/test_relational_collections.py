@@ -975,9 +975,16 @@ def titles(root) -> set[str]:
 def batches(served):
     """A parent whose natural key has two fields, so that naming it alone does not say which row a child means."""
     for batch, out in (("A", 600), ("B", 250)):
-        served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
-                    item={"fruit": "pear", "batch": batch, "dried": out},
-                    new_collection={"natural_key": ["fruit", "batch"]})
+        for _ in range(200):  # the write after a create retries as `weighed` does
+            try:
+                served_call(served, "record_memory", action="append", collection=BATCHES, why=WHY,
+                            item={"fruit": "pear", "batch": batch, "dried": out},
+                            new_collection={"natural_key": ["fruit", "batch"]})
+                break
+            except OpError as busy:
+                if busy.as_public_dict().get("code") != "COLLECTION_STORE_BUSY":
+                    raise
+                time.sleep(0.1)
     return served
 
 
@@ -1001,6 +1008,29 @@ def test_a_bare_title_for_a_parent_with_two_key_fields_is_refused_with_a_key_to_
     # Equal names are a guess, so the reply never offers the mapping as a finished call.
     assert "check that your field holds the same thing" in refused["message"]
     assert not {"send_instead", "retry", "retry_with"} & set(refused)
+
+
+@pytest.mark.parametrize(("sent", "proposed"), [
+    ({"batch": "hour"}, '"key": {"fruit": "fruit", "batch": "batch"}'),
+    ({"fruit": "batch"}, '"key": {"fruit": "batch", "batch": "<your field for batch, type string>"}'),
+])
+def test_a_sent_source_that_cannot_stay_is_not_proposed_again(batches, sent, proposed):
+    """Defect: the proposal kept a source of a wrong type, and gave one field to two places."""
+    refused = refused_reading(batches, {"batch": {"collection": BATCHES, "key": sent}})
+
+    assert proposed in refused["message"]
+
+
+@pytest.mark.parametrize(("shape", "proposes"), [("string", True), ("array, items: {type: string}", False)])
+def test_a_new_manifest_whose_link_create_refuses_is_refused_by_validate_too(batches, shape, proposes):
+    """Defect: validate ran outside the store for a new collection and accepted a link that create then refused."""
+    text = SQLITE_MANIFEST.replace("    count: {type: integer}\n", "    count: {type: integer}\n    fruit: {type: string}\n"
+                                   f"    batch: {{type: {shape}, references: {{collection: {id_of(batches, BATCHES)}}}}}\n")
+    sent = {"manifest_path": SQLITE_PATH, "manifest_text": text}
+
+    for refused in (refusal(batches, action="validate", **sent), refusal(batches, action="create", why=WHY, **sent)):
+        assert refused["code"] == "UNSUPPORTED_REFERENCE_TARGET"
+        assert ('"key": {"fruit": "fruit", "batch": "batch"}' in refused["message"]) is proposes
 
 
 def test_a_key_field_of_the_same_name_and_another_type_is_not_proposed(batches):
