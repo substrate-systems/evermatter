@@ -1209,13 +1209,6 @@ def _name(row: dict) -> str:
     return row["public"] if alone else f"{row['public']} ({row['command']})"
 
 
-def _callable_name(tool: str) -> str:
-    """The name, or the names, that an agent calls for `tool`, which a sample keeps under its command's own name."""
-    from .public_surface import public_surface
-
-    return ", ".join(public_surface().tools_for(tool))
-
-
 def _label(row: dict) -> str:
     """A name in words: `_name_key` for a reader, and the target of `close-item`."""
     return _name(row) + (" (deep)" if row["deep"] else "")
@@ -1804,9 +1797,7 @@ def bootstrap_block(
             {"command": _name(row), **{key: row[key] for key in _ITEM_FIELDS}}
             for row in open_items()
         ]
-        rows = [
-            row | {"tool": _callable_name(row["tool"])} for row in _WATCH.breaches(client=client, now=now)
-        ]
+        rows = _WATCH.breaches(client=client, now=now)
     except Exception:  # noqa: BLE001 - a watch failure never breaks a bootstrap
         return None
     if not rows and not items:

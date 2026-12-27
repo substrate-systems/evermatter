@@ -33,6 +33,15 @@ from evermatter import (
     workflow_skills,
 )
 
+
+@pytest.fixture(autouse=True)
+def no_slow_calls_of_other_tests():
+    """A bootstrap reply names the slow calls of its process, and a long test run collects them."""
+    latency_watch.reset()
+    yield
+    latency_watch.reset()
+
+
 #: Core ceiling at maximal on the worst-case surface. Ruled 15,000; measured
 #: 14,407 (claude-code, maximal) when set, i.e. about 590 bytes of margin.
 CORE_BYTE_CEILING = 15_000
@@ -88,8 +97,7 @@ SECTION_BYTE_CEILINGS = {
     # Raised from 2,450 to 3,100 for the open items (judge-core-commands-on-the-installed-service):
     # the oldest one in words with its date and how it closes, a count and four more names, at every
     # command slow.
-    # Raised from 3,100 to 3,110: the slow tools stand there under their public names, which are 4 bytes longer.
-    "diagnostics_reading": 3_110,
+    "diagnostics_reading": 3_100,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface
