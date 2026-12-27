@@ -1,29 +1,31 @@
 ## 1. Prove the provider
 
-- [ ] 1.1 On a disposable bucket created without a lock, with a retention of three days or more (the extender refuses less with its smallest margin and window): turn the lock on; set the default retention; upload a small and a large file with a key that holds only `readFiles` and `writeFiles`; read when their locks end; let the extender lock a file from before; try to delete with a key that holds every capability; hide a name and upload over another; read both by version ID; extend the replaced version's lock by its ID; confirm that the lifecycle rule deletes them after the lock ends. Record the results here. Settle the open points of D1.
-- [ ] 1.2 On the same bucket, confirm that a Terraform plan after the API call shows a change in place, and that a plan before it shows a replacement that `prevent_destroy` refuses.
+- [ ] 1.1 On a disposable bucket created without a lock, with a retention of three days or more (the extender refuses less with its smallest margin and window): turn the lock on; set the default retention; upload a small and a large file with a key that holds only `readFiles` and `writeFiles`; read when their locks end; let the extender lock a file from before; try to delete with a key that holds every capability; hide a name and upload over another; read both by version ID; confirm that the lifecycle rule deletes a hidden version after its lock ends. Then bring a replaced version back as D4 says: hide the name, extend the original by its ID, delete the foreign version and the markers after the foreign lock ends, and see the original current under its old ID. Record the results here. Settle the open points of D1.
+- [ ] 1.2 On the same bucket, confirm that a Terraform plan after the API call shows a change in place.
 
 ## 2. Bucket, keys and job
 
-- [ ] 2.1 Add the lock and default retention to the media bucket, with a check that R equals the backup bucket's. Add the media extender key and the watcher key that reads retentions. Merge after the API call.
+- [ ] 2.1 Add the lock and default retention to the media bucket, with R from the same documented value as the backup bucket's. Add the media extender key and the watcher key that reads retentions. Merge after the API call.
 - [ ] 2.2 Let the chart run the extender for a list of buckets, one CronJob, service account and Secret each. Keep the backup job's rendered output unchanged.
 - [ ] 2.3 Add the new secret destinations and their steps to the runbooks.
 
 ## 3. Watch
 
-- [ ] 3.1 Check media locks with separate alerts, and count replaced versions. Pin the new key and bucket settings.
+- [ ] 3.1 Check media locks with separate alerts, and count replaced versions. Pin the new key and bucket settings. Refuse a pinned set in which the two buckets differ in retention or margin.
 - [ ] 3.2 Test each alert, a key that cannot read retentions, and a deleted cell that raises none.
 
 ## 4. The check of references
 
-- [ ] 4.1 `cellctl`: make the digests from the existing listing, give them to the next backup Job, read the result line, and raise the two alerts. Read an older cell's missing line as no check.
-- [ ] 4.2 Collector: compare the pairs that both manifests reference, before the collection and without its credential. Test hidden, replaced, deleted, never stored, uploaded since the listing, an unknown manifest and an unreadable set.
-- [ ] 4.3 Stopped cells: list once a day, and alert on a hide or second upload newer than the last backup.
-- [ ] 4.4 Write the runbook for a hidden, a replaced and a gone version, and rehearse the first two on the disposable bucket.
+- [ ] 4.1 Chart: admit the second item of the collector volume for a backup Job and the new Secret key, with enforced pod templates and without. Test that a Job of the release before is still admitted, and that no other Job may name the key. Ship it before 4.2 renders the item.
+- [ ] 4.2 `cellctl`: let every cell with a store collect, and replace `collectCells` with the switch `collect`, in the chart's checks too. Update the runbook's steps for collection and for turning the edge off. Make the stamped set from the existing listing, write it to the cell's Secret, read the result line, and raise the two alerts. Read an older cell's missing line as no check. Test the size limit and a failed listing.
+- [ ] 4.3 Collector: compare the pairs that its own manifest and the set's snapshot both reference, before the collection. Test hidden, replaced, deleted, never stored, uploaded since the listing, a failed prune between the two snapshots, an unknown manifest, a snapshot that is gone and an unreadable set.
+- [ ] 4.4 Stopped cells: list once a day against the first listing after the last backup. Test that the hides of the last collection raise nothing.
+- [ ] 4.5 Write the runbook for a hidden, a replaced and a gone version, and rehearse the first two on the disposable bucket.
 
-## 5. The ceiling
+## 5. Eviction per cell
 
-- [ ] 5.1 Refuse a cell's upload above its daily ceiling with its own code. Test that the original stays on the volume and is stored the next day.
+- [ ] 5.1 Apply `eviction_settle_seconds` on Cloud cells, in everyday eviction and in eviction on demand. Record the time when the store confirmed an original. Test an original that nobody has read, before and after the wait. Test one from before this release.
+- [ ] 5.2 `cellctl`: add `evictCells`, and render `eviction_enabled` for a cell only after its own zero. Keep that result across a restart of `cellctl`. Test a new cell, a stopped cell, an older release, a count above zero, a later zero, and that no change restarts a cell.
 
 ## 6. Texts, before the lock goes on
 
@@ -33,4 +35,4 @@
 
 - [ ] 7.1 Apply 2 and 3 in the order of D6. Record the first complete run, and a complete watch without an unknown, missing or short lock.
 - [ ] 7.2 On a test cell, hide the name of a stored original with a separate key. See the alert, bring the original back by the runbook, and see the next check at zero.
-- [ ] 7.3 When every media cell has passed the check, turn eviction on with a minimum idle age of four days or more. Record the outcome check: a delete with the account's own key is refused.
+- [ ] 7.3 Turn eviction on for one named cell with the values of D5. Confirm or change them from its hydration records, and then turn it on for all. Record the outcome check: a delete with the account's own key is refused.
