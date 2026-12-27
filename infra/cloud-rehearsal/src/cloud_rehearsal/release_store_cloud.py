@@ -1,8 +1,7 @@
 """Image-side script for the store-mode-measure mode: release `vault-store-cloud-v1` in a derived image.
 
-The batch under test ships its Cloud store capability dark: cell-init refuses a migration key with
-`CELL_STORE_NOT_RELEASED` until a release adds the capability to `RELEASED`. The measurement needs the
-release that will enable it, so `build.release_store_cloud` copies this file into a derived-image build and
+A build whose `RELEASED` lacks the Cloud store capability refuses a migration key with
+`CELL_STORE_NOT_RELEASED`. The measurement also runs on such a build, so `build.release_store_cloud` copies this file into a derived-image build and
 runs it as root. It appends one rebinding of `RELEASED` to the installed `collection_store/capability.py`,
 which every gate reads at call time, after checking with `ast` that the module defines both names at module
 level. Only the standard library is used, because it runs under the cell image's interpreter.

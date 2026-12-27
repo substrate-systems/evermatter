@@ -28,9 +28,10 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from sqlite3 import Connection
+from typing import TYPE_CHECKING
 
 from .. import access, epistemic_graph, lexstore, registry_history, semantic_index, vault
-from ..governance import page_admission, scope_sets
+from ..governance import page_admission, policy, scope_sets
 from ..kbdir import managed_join
 from . import (
     block_names,
@@ -43,6 +44,9 @@ from . import (
 )
 from .read import lexical_revision, vault_triple
 
+if TYPE_CHECKING:
+    from .relation_additions import Proof
+
 _log = logging.getLogger(__name__)
 
 #: The ``store_meta`` keys: the revision of the last commit that changed an overlay source, the
@@ -51,6 +55,8 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
+#: The last batch can move lineage debt without moving the classes that readers have proved.
+BATCH_REVISION = "vault_store_registry_batch_revision"
 #: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
 SCOPE_PASS = "vault_store_scope_pass"
 #: How many batches the scope-set pass has run. A batch writes scope-set rows and moves no revision, so a memo of what
@@ -110,7 +116,7 @@ PARSER_VERSION = "vault_store_parser_version"
 # An admission change can require new facts without changing parser inputs.
 ADMISSION_VERSION = "vault_store_admission_version"
 KEYS = (
-    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, BATCH_REVISION, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
     ADMISSION_VERSION, name_mention_pass.ENTITY_NAMES,
 )
 
@@ -234,7 +240,9 @@ def changes_overlay(root: Path, paths: Iterable[str]) -> bool:
     return any(is_overlay_source(root, rel, overlays=overlays) for rel in paths)
 
 
-def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes]) -> bool:
+def changes_rows(
+    tx: Connection, root: Path, paths: Iterable[str], puts: Mapping[str, bytes], *, proof: Proof | None = None,
+) -> bool:
     """Whether the overlay sources among ``paths`` can change a derived row, so that the pass must run.
 
     The store derives every row with the shipped semantic-language registry; reads apply the vault's
@@ -242,7 +250,8 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     `semantic_contract.enrich_page_state`). So a put of a semantic-language overlay that changes only
     kind or label heading data (`semantic_language_registry.overlay_heading_change`) leaves every row
     as a full pass would derive it. A put that only registers new keys of label registries
-    (`_registers_labels_only`) changes none either. Any other overlay source, a delete or move of an
+    (`_registers_labels_only`) changes none either. For unused relations, carry the claim digest
+    forward only if the pre-commit proof still holds. Any other overlay source, a delete or move of an
     overlay, unreadable bindings, and a language change beside the headings keep the pass. Call it inside
     the commit's transaction before the puts land: it reads each overlay's stored bytes as the old version.
     """
@@ -252,6 +261,11 @@ def changes_rows(tx: Connection, root: Path, paths: Iterable[str], puts: Mapping
     sources = [rel for rel in dict.fromkeys(paths) if is_overlay_source(root, rel, overlays=overlays)]
     if not sources:
         return False
+    if proof is not None and sources == [proof.path]:
+        try:
+            return not proof.apply(tx, puts.get(proof.path))
+        except sqlite3.Error:
+            return True
     languages = configured_overlays(root, (semantic_language_registry.CATEGORY_SPEC,))
     if languages is None:
         return True
@@ -465,7 +479,9 @@ def settle(
     target = registry.target
     if due != READY or target is None:
         return due
-    with writer.handle.transaction() as tx:
+    # Class scopes read the lineage that this batch can change.
+    current = policy.load(root)
+    with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if registry.owner_schema_behind:
             _create_owner_objects(tx, root)
         cursor = _resumed(tx, registry)
@@ -485,6 +501,7 @@ def settle(
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
+        _set(tx, BATCH_REVISION, str(revision + 1))
         # Only a batch that found fewer pages than its ceiling and derived them all reached the end.
         if derived == len(paths) < limit:
             _set(tx, REGISTRY_REVISION, str(target))

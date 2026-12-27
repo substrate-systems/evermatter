@@ -26,6 +26,7 @@ from evermatter import (
     client_saves,
     commands,
     connected_sources,
+    find,
     foreground_priority,
     foreground_signal,
     listing_cache,
@@ -43,6 +44,7 @@ from evermatter import (
     source_corrections,
     source_refresh,
     source_runs,
+    source_schedule,
     working_set_heat,
     writer_lease,
 )
@@ -88,7 +90,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, sampled=False, intents=()):
+              shadow=False, sampled=False, confirms=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -105,7 +107,8 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
+            attempt = read_door.Attempt(
+                started=time.monotonic() + spare, shadow=shadow, sampled=sampled, confirms=confirms)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -200,6 +203,32 @@ def test_a_served_read_leaves_the_rows_of_the_workers_own(ask, door, vault, tmp_
     assert {k: v for k, v in doors.items() if k not in own_to_each} == {
         k: v for k, v in workers.items() if k not in own_to_each}
     assert noted == [([PAGE], "read")] * 2
+
+
+@pytest.mark.parametrize("stored", (False, True), ids=("files", "store"))
+def test_only_a_read_that_repeats_a_comparison_waits_for_the_titles(vault, monkeypatch, stored):
+    """Catches a page whose links nobody can ever check, because each save makes the worker's table of titles old and the
+    repeat comes before the next one. And a caller who waits for a table, and a repeat that waits for each of its parts."""
+    page, linked = vault / PAGE, vault / OTHER
+    shown = "\nSee [[Knowledge Base/Notes/Insights/deploy]] and ![[Knowledge Base/Evidence/Photos/bay.png]].\n"
+    for path, text in ((page, TEXT + shown), (linked, TEXT)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    if stored:
+        monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+        _enter_store_mode(vault)
+    name = "await_store_title_resolver" if stored else "await_query_resolver_build"
+    waits, wait = [], getattr(find, name)
+    monkeypatch.setattr(find, name, lambda root, seconds: waits.append(seconds) or wait(root, seconds))
+    monkeypatch.setattr(find, "_schedule_query_resolver_rebuild", lambda root, optional=True, schedule=find._schedule_query_resolver_rebuild:
+                        None if optional else schedule(root, optional=False))
+    cold = read_door.mark({"kind": read_door.COLD_TITLES})
+    find._RESOLVER_CACHE.clear()
+    assert cold in _workers_marks(vault, PAGE) and waits == [], "control: there is no table, and the caller does not wait"
+    monkeypatch.setattr(find, name, lambda root, seconds: waits.append(seconds))
+    assert cold in _workers_marks(vault, PAGE, again=True) and waits == [find.COMPARED_TITLES_SECONDS], "one wait for both parts"
+    monkeypatch.setattr(find, name, wait)
+    assert cold not in _workers_marks(vault, PAGE, again=True)
 
 
 def test_a_read_that_only_the_shadow_repeats_leaves_no_sign_of_use(vault, tmp_path, monkeypatch):
@@ -386,6 +415,27 @@ def test_copies_leave_a_slot_to_a_caller(door):
     assert seen[1:] == ["slots", "served"]
 
 
+def test_the_second_look_at_a_wrong_reply_waits_for_a_place_that_no_copy_takes(door):
+    """Catches a busy door that gives the second look no place, so that a command that gave a wrong reply stays on."""
+    seen, ways = [], []
+    # The time that it waited is no time of its read.
+    looking = threading.Thread(target=lambda: ways.append(door(shadow=True, confirms=True, spare=-60)[0]))
+
+    def meanwhile():
+        if not seen:
+            seen.append(None)
+            looking.start()
+            until = time.monotonic() + 10
+            while not read_door_serve._places._waiting and time.monotonic() < until:
+                time.sleep(0.01)
+            seen.extend((door(shadow=True)[0], door()[0], list(ways)))
+
+    assert door(shadow=True, meanwhile=meanwhile)[0] == "served"
+    looking.join(30)
+    assert (seen[1:], ways) == (["slots", "served", []], ["served"])
+    assert door(shadow=True, meanwhile=lambda: seen.append(door()[0]))[0] == seen[-1] == "served", "both are free again"
+
+
 def test_the_steps_of_one_read_share_a_reader_that_closes_with_the_read(ask, door, vault, monkeypatch):
     """Catches a door that opens the store again for each step of a read, which costs more than the read itself, and a
     reader that outlives the read and keeps the store's writer from closing its log."""
@@ -492,19 +542,24 @@ def test_a_rehearsal_is_no_person_at_work(door, vault, monkeypatch):
     assert foreground_signal._path(vault, runtime, create=False).stat().st_mtime_ns == ended
 
 
-@pytest.mark.parametrize(("before", "says", "after"), [
-    ("unfinished", "kept", "warmed"), ("none", "unfinished", "unfinished"), (None, "kept", "warmed"),
-    ("warmed", "none", "warmed"), ("walks", "kept", "walks")])
-def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(door, vault, monkeypatch, before, says, after):
-    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start."""
+@pytest.mark.parametrize(("before", "says", "reads", "after"), [
+    ("unfinished", "kept", 1, "warmed"), ("none", "unfinished", 1, "unfinished"), (None, "kept", 1, "warmed"),
+    ("warmed", "none", 0, "warmed"), ("walks", "walks", 0, "walks"), ("walks", "none", 1, "none")])
+def test_a_rehearsal_goes_on_with_a_listing_that_was_not_finished_at_the_start(
+    door, vault, monkeypatch, before, says, reads, after,
+):
+    """Catches a door that lists the whole vault for each read until it ends, because its engine was late at the start or
+    the system refused it once. Also catches one that keeps callers waiting for read after read of its own."""
     assert door()[0] == "served"
     monkeypatch.setattr(DOOR, "listing", before)
     monkeypatch.setattr(vault_module, "resolve_vault", lambda: vault)
-    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(
-        hard_bound_ms=100, listing=lambda: says,
-        request=lambda *_asked, **_frame: read_engine_client.EngineReply("not_served", "refused")))
+    monkeypatch.setattr(read_engine_client, "client", lambda: SimpleNamespace(listing=lambda: says))
+    asked = []
+    monkeypatch.setattr(read_door_serve, "_rehearse", lambda _name, arguments: (
+        asked.append(arguments), read_door_serve.Pass("deadline")))
     read_door_serve.rehearse_again()
     assert DOOR.listing == after
+    assert sum(arguments is read_door_serve._NO_PAGE for arguments in asked) == reads
 
 
 def test_a_door_that_warms_up_records_no_release(ask, door, vault, monkeypatch):
@@ -697,15 +752,75 @@ def test_a_cut_page_that_the_scrub_changed_is_cut_by_the_worker(ask):
     assert ask("record_memory", {"action": "find_title", "title": "Gannet"}, titled)[0] == "scrubbed"
 
 
+@pytest.mark.parametrize(("listing", "way"), [("warmed", "served"), ("none", "names_unlisted"), (None, "names_unlisted")],
+                         ids=["control: kept", "none", "unknown"])
+def test_rows_whose_text_may_name_files_are_the_workers_where_the_door_lists_the_vault_for_each_read(
+    ask, vault, monkeypatch, listing, way,
+):
+    """Catches a door that makes a table of all files of the vault to release one row. The worker keeps that table, so
+    in a large vault it answers sooner."""
+    monkeypatch.setattr(DOOR, "listing", listing)
+    _deny_unrelated_folder_to_owner(vault)  # Without a rule the release step looks nothing up.
+    walk, tables = artifact_census._walk_census, []
+    monkeypatch.setattr(artifact_census, "_walk_census", lambda *args, **how: (tables.append(args), walk(*args, **how))[1])
+    rows = lambda row: {"collection_id": CID, "rows": [row], "truncated": False}  # noqa: E731
+    assert ask("record_memory", QUERY, rows({"berth": "Terns nest here.", "prompt_text": ""}))[0] == "served"
+    assert tables == [], "control: no text of this row is looked up"
+    assert ask("record_memory", QUERY, rows({"prompt_text": "Terns nest here."}))[0] == way
+    assert len(tables) == (listing == "warmed")
+
+
 def test_a_connected_collection_says_on_which_page_its_coverage_is(ask, vault, monkeypatch):
     """Catches rows of a connected source that leave without word of what is missing."""
     provider = next(row for row in connected_sources.rows() if row.role == "source")
     source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
     reply = {"collection_id": CID, "rows": [], "truncated": False}
-    assert ask("record_memory", QUERY, reply)[0] == "coverage"
-    way, served, _ = ask("record_memory", {**QUERY, "continuation": "next"}, reply)
-    assert way == "served"
-    assert list(served.items()) == [("coverage", source_refresh.ON_FIRST_PAGE), *reply.items()]
+    monkeypatch.setattr(source_refresh, "coverage", lambda *_args, **_how: {"stored": 3})
+    for more, block in ({}, {"stored": 3}), ({"continuation": "next"}, source_refresh.ON_FIRST_PAGE):
+        way, served, _ = ask("record_memory", {**QUERY, **more}, reply)
+        assert way == "served"
+        assert list(served.items()) == [("coverage", block), *reply.items()]
+
+
+@pytest.mark.parametrize(("schedule", "way"), [
+    (None, "served"),
+    ({"state": "on", "next_due": 60}, "served"),
+    ({"state": "on", "next_due": -1}, "coverage_moves"),
+    ({"state": "on", "next_due": 60, "running": 60}, "coverage_moves"),
+    ({"state": "paused", "next_due": -1}, "served"),
+    # The operator turned scheduled refreshes off, so nothing runs that is due.
+    ({"state": "on", "next_due": -1, "disabled": True}, "served"),
+])
+def test_the_worker_answers_while_a_scheduled_refresh_is_due_or_runs(ask, vault, monkeypatch, schedule, way):
+    """Catches a coverage that gives the time of the door's own look as the next run, and rows in between two states."""
+    provider = next(row for row in connected_sources.rows() if row.role == "source")
+    source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
+    if schedule is not None:
+        if schedule.get("disabled"):
+            monkeypatch.setenv(source_schedule.DISABLE_ENV, "1")
+        source_runs.write(vault, provider.key, source_schedule.KIND, {
+            **schedule, "every_seconds": 3600, "next_due": time.time() + schedule["next_due"]})
+    monkeypatch.setattr(source_refresh, "coverage", lambda *_args, **_how: {"stored": 3})
+    assert ask("record_memory", QUERY, {"collection_id": CID, "rows": [], "truncated": False})[0] == way
+
+
+@pytest.mark.parametrize("failing", ["_rows_and_limit", "_whole_release", "_edge"])
+def test_the_worker_answers_when_the_door_cannot_read_a_part_of_the_coverage(ask, vault, monkeypatch, failing):
+    """Catches a coverage that calls something unknown which the worker knows."""
+    provider = next(row for row in connected_sources.rows() if row.role == "source")
+    source_runs.write(vault, provider.key, "run", {"provider": provider.key, "collection_id": CID})
+    reads = {"_rows_and_limit": (12, None), "_whole_release": True, "_edge": 1_772_619_705}
+    for name, found in reads.items():
+        monkeypatch.setattr(source_refresh, name, lambda *_args, found=found: found)
+    reply = {"collection_id": CID, "rows": [], "truncated": False}
+    way, served, _ = ask("record_memory", QUERY, reply)
+    assert way == "served" and served["coverage"]["stored"] == 12
+
+    def fails(*_args):
+        raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "an invented refusal")
+
+    monkeypatch.setattr(source_refresh, failing, fails)
+    assert ask("record_memory", QUERY, reply)[::2] == ("coverage_unread", [])
 
 
 def test_a_query_waits_for_the_saves_of_its_login_and_python_answers_when_they_take_too_long(ask, vault):

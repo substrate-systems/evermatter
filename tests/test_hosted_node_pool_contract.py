@@ -1591,6 +1591,9 @@ def test_the_api_rule_uses_the_netbird_interface_that_the_base_role_admits_ssh_o
         (".", False),
         ("..", False),
         ("a" * 16, False),
+        ("eth0", False),
+        ("eth1", True),
+        ("ens6", False),
     ],
 )
 def test_netbird_api_rule_requires_a_literal_interface(
@@ -1607,13 +1610,23 @@ def test_netbird_api_rule_requires_a_literal_interface(
     playbook = [{
         "hosts": "localhost",
         "gather_facts": False,
-        "vars": {"k3s_api_netbird_interface": interface},
+        # The facts a gathered host carries under the repository's ansible.cfg
+        # (inject_facts_as_vars = False): eth0 carries the default IPv4 route and
+        # ens6 the default IPv6 route. Only ansible_facts[...] exists there.
+        "vars": {
+            "k3s_api_netbird_interface": interface,
+            "ansible_facts": {
+                "default_ipv4": {"interface": "eth0"},
+                "default_ipv6": {"interface": "ens6"},
+            },
+        },
         "tasks": [{"ansible.builtin.assert": check}],
     }]
     play.write_text(yaml.safe_dump(playbook), encoding="utf-8")
     result = subprocess.run(
         [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
+        env={**os.environ, "ANSIBLE_CONFIG": str(ANSIBLE / "ansible.cfg")},
     )
     assert (result.returncode == 0) == accepted, result.stdout + result.stderr
     if not accepted:
@@ -2455,3 +2468,86 @@ def test_the_reader_check_passes_only_on_an_explicit_no(
     assert done.returncode == code, done.stdout + done.stderr
     if message:
         assert message in done.stderr, done.stderr
+
+
+@pytest.mark.reads_repository_docs
+def test_both_reader_check_blocks_switch_off_every_kuberc_form() -> None:
+    # kubectl 1.38 ignores KUBECTL_KUBERC; older versions honour both. A kuberc default
+    # such as --as could otherwise change the identity a check asks as and give a false pass.
+    for block in (_check_reader_block(), _check_reader_cell_block()):
+        assert "export KUBERC=off KUBECTL_KUBERC=false" in block
+
+
+def _check_reader_cell_block() -> str:
+    runbook = (ROOT / "docs/runbooks/cloud-operator-access.md").read_text(encoding="utf-8")
+    match = re.search(r"<!-- rehearsed: check-reader-cell -->\n```bash\n(.*?)\n```", runbook, re.S)
+    assert match, "the check-reader-cell block is missing"
+    return match.group(1)
+
+
+@pytest.mark.reads_repository_docs
+@pytest.mark.parametrize(
+    "mode,code,message,cell",
+    [
+        ("no", 0, "", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("no", 0, "", "exo-cell-aaaaaaaaaaaaaaaa"),
+        ("none", 1, "no cell namespace found", ""),
+        ("yes_secrets", 1, "routine reader can get secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_exec", 1, "routine reader can get pods --subresource=exec in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_watch", 1, "routine reader can watch secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("yes_list", 1, "routine reader can list secrets in a cell namespace", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("dropped", 1, "could not verify the denial for get pods --subresource=exec", "evm-cell-aaaaaaaaaaaaaaaa"),
+        ("error", 1, "could not verify the denial for get pods --subresource=exec", "exo-cell-aaaaaaaaaaaaaaaa"),
+    ],
+)
+def test_the_cell_namespace_check_finds_a_cell_on_a_long_list_and_asks_for_secrets(
+    tmp_path: Path, mode: str, code: int, message: str, cell: str
+) -> None:
+    # A stub kubectl lists many namespaces, then the cell namespace many times, and logs each ask. The block
+    # must not die of SIGPIPE on the long list, must accept either cell prefix, and must
+    # ask about Secrets in the cell namespace.
+    log = tmp_path / "asks.log"
+    stub = tmp_path / "kubectl"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "shift 2\n"
+        'case "$*" in\n'
+        "  'auth whoami -o jsonpath={.status.userInfo.username}') echo system:serviceaccount:exomem-platform:exomem-routine-reader;;\n"
+        "  'get namespaces -o name')\n"
+        "    i=0; while [ $i -lt 4000 ]; do echo namespace/platform-$i; i=$((i+1)); done\n"
+        '    [ -n "$CELL" ] && { i=0; while [ $i -lt 400 ]; do echo "namespace/$CELL"; i=$((i+1)); done; }; exit 0;;\n'
+        "  auth\\ can-i*) echo \"$*\" >> \"$LOG\"\n"
+        '    case "$MODE" in\n'
+        "      yes_secrets) case \"$*\" in *secrets*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_exec) case \"$*\" in *'can-i get pods'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_watch) case \"$*\" in *'watch secrets'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      yes_list) case \"$*\" in *'list secrets'*) echo yes; exit 0;; esac; echo no; exit 1;;\n"
+        "      dropped) exit 1;;\n"
+        "      error) echo 'server error' >&2; exit 2;;\n"
+        "      *) echo no; exit 1;;\n"
+        "    esac;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    kubeconfig = tmp_path / "reader.kubeconfig"
+    kubeconfig.write_text("stub", encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "READER_KUBECONFIG": str(kubeconfig),
+        "MODE": mode,
+        "CELL": cell,
+        "LOG": str(log),
+    }
+    done = subprocess.run(
+        ["bash", "-c", _check_reader_cell_block()], capture_output=True, text=True, env=env, check=False
+    )
+    assert done.returncode == code, done.stdout + done.stderr
+    if message:
+        assert message in done.stderr, done.stderr
+    if code == 0:
+        asks = log.read_text(encoding="utf-8").splitlines()
+        assert len(asks) == 5, asks
+        assert all(ask.endswith(f"-n {cell}") for ask in asks), asks
+        assert all(any(verb in ask for ask in asks) for verb in ("get secrets", "list secrets", "watch secrets")), asks

@@ -128,6 +128,12 @@ class CompanionClassificationError(Exception):
     reason: CompanionReason
 
 
+def scene_video(path: str) -> str | None:
+    """The video whose scene the picture at `path` shows, by its canonical file name, or None for another file."""
+    match = _FRAME_PATH_RE.fullmatch(path)
+    return None if match is None else match.group("parent")
+
+
 def _canonical_relative_path(value: str) -> str:
     normalized = value.replace("\\", "/")
     path = PurePosixPath(normalized)
@@ -180,6 +186,17 @@ def _semantics(value: object) -> dict[str, tuple[str, ...]]:
             raise CompanionClassificationError("descriptor_invalid")
         result[key] = tuple(raw)
     return result
+
+
+def recorded_labels(page: bytes) -> BoundCompanion:
+    """The labels that a page records for its original, without a proof of its bytes: they may only restrict it."""
+    try:
+        descriptor = _descriptor(page)
+    except CompanionClassificationError as error:
+        if error.reason != "descriptor_missing":
+            raise
+        return BoundCompanion((), (), (), ())
+    return BoundCompanion(**_semantics(descriptor.get("semantics")))
 
 
 def _descriptor(raw: bytes) -> dict[str, object]:
