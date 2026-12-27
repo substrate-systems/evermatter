@@ -32,6 +32,7 @@ use crate::held::{self, Root};
 use crate::json::J;
 use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
+use crate::read_parts;
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
 use crate::silence::{self, Silence};
@@ -100,6 +101,8 @@ enum Part {
     Raw,
     /// The frontmatter alone.
     Header,
+    /// The text, its activity log and its retained revisions.
+    History,
     /// The text, and the page's units.
     Units,
     /// The unit at this address alone.
@@ -477,6 +480,9 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     }
     pack()?;
     governance_inert(&state.vault)?;
+    if part == Part::History && request.state.get("history") != Some(&Value::Bool(true)) {
+        return Err(Reason::HistoryUnported);
+    }
     let name = name_of(&page, &state)?;
     let root = Path::new(&state.vault.root);
     // `page_names._named_file`: each path spelling goes first, so a file at one takes the name.
@@ -499,12 +505,22 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
 }
 
 /// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
-/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
+/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`), or with its activity (`part: history`).
 /// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
 /// it showed to whom.
 fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
     let given = |name: &str| args.get(name).filter(|value| !value.is_null());
+    if given("part").and_then(Value::as_str) == Some("history") {
+        let page = given("page").and_then(Value::as_str).ok_or(Reason::HistoryUnported)?;
+        if given("more").is_some()
+            || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options"))
+            || given("options").is_some_and(|options| !options.as_object().is_some_and(Map::is_empty))
+        {
+            return Err(Reason::HistoryUnported);
+        }
+        return Ok((page.to_owned(), Part::History));
+    }
     if given("more").is_some() || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options")) {
         return Err(Reason::ArgsUnported);
     }
@@ -1679,7 +1695,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             }
         }
     };
+    let history = admitted.part == Part::History;
     let page = match resolved {
+        Resolved::MissingRef(_) if history => return Err(Reason::NameUnresolved),
         Resolved::MissingRef(id) => return Ok(missing_ref(request, &id, revision)),
         Resolved::Page(page) => page,
     };
@@ -1699,6 +1717,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     };
     let held = identity(&page.frontmatter, &state.names.identity_keys)?;
     let header_only = admitted.part == Part::Header;
+    if manifest && history {
+        return Err(Reason::HistoryUnported);
+    }
     if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
         return Err(Reason::PageUnported);
     }
@@ -1708,8 +1729,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let whole = admitted.part == Part::Raw;
     let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
     let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
-    if correction.is_some() && (cut.is_some() || admitted.part == Part::Units) {
+    if correction.is_some() && (history || cut.is_some() || admitted.part == Part::Units) {
         return Err(Reason::Replaced);
+    }
+    if history && cut.is_some() {
+        return Err(Reason::HistoryUnported);
     }
     let ocr = state.sources.ocr_told(&page.frontmatter);
     if (cut.is_some() && !matches!(admitted.part, Part::Text(_))) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
@@ -1832,10 +1856,21 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             mtime,
         ]);
         fields.extend(content);
+    }
+    let mut records = shown.records;
+    let history = if history {
+        let history = read_parts::history(&reader, &page.path, memory_ref.as_deref())?;
+        fields.push(("history".to_owned(), history.entries));
+        records.extend(history.log);
+        history.revisions
+    } else {
+        None
+    };
+    if cut.is_none() {
         fields.extend(evidence_version(&page).filter(|_| raw));
     }
+    fields.extend(history.map(|revisions| ("revision_history".to_owned(), revisions)));
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
-    let mut records = shown.records;
     if let Some((reply, citing)) = cited {
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
@@ -2086,19 +2121,20 @@ fn served(
         whole: false,
     }];
     records.extend(others);
+    let include_history = fields.iter().any(|(name, _)| name == "history");
     Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
         reply: J::Obj(fields),
         records,
-        intents: read_intents(&page.path, header_only),
+        intents: read_intents(&page.path, header_only, include_history),
         revision,
         timings: Timings::default(),
     }
 }
 
-fn read_intents(path: &str, header_only: bool) -> Vec<J> {
+fn read_intents(path: &str, header_only: bool, include_history: bool) -> Vec<J> {
     vec![
         // `query_log.log_get_call` and `working_set_heat.note_selection`.
         J::obj([
@@ -2106,7 +2142,7 @@ fn read_intents(path: &str, header_only: bool) -> Vec<J> {
             ("tool", J::str("get")),
             ("read_path", J::str(path)),
             ("frontmatter_only", J::Bool(header_only)),
-            ("include_history", J::Bool(false)),
+            ("include_history", J::Bool(include_history)),
         ]),
         J::obj([
             ("kind", J::str("heat")),

@@ -41,6 +41,8 @@ pub enum Reason {
     Surface,
     /// An argument or option the port does not serve.
     ArgsUnported,
+    /// The history log or a retained snapshot needs the worker's admission.
+    HistoryUnported,
     /// The vault reads from files, not from the store.
     FileMode,
     /// The vault's layout, custody or file tree is one the port does not read.
@@ -150,6 +152,7 @@ impl Reason {
             Reason::ConnectorBoundary => "connector_boundary",
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
+            Reason::HistoryUnported => "history_unported",
             Reason::FileMode => "file_mode",
             Reason::VectorLane => "vector_lane",
             Reason::ImageLane => "image_lane",

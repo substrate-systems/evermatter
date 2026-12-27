@@ -135,7 +135,7 @@ impl Resolution {
             reply.records.push(record);
         }
         // Python logs the originally requested read before following it, and then logs the selected read.
-        reply.intents.splice(..0, read_intents(&requested, header));
+        reply.intents.splice(..0, read_intents(&requested, header, false));
         Ok(())
     }
 }

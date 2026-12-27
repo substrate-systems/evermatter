@@ -567,7 +567,7 @@ def _defaults(name: str) -> dict[str, Any]:
 
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
-    from . import capabilities, public_surface, read_engine_unit_state
+    from . import capabilities, public_surface, read_door_page_parts, read_engine_unit_state
 
     try:
         tool, public = public_surface.public_surface().spell(command.name, given)
@@ -576,9 +576,13 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
     if tool != _tool(command.name):
         raise Pass("args_unported")
     surface = capabilities.current_active_surface()
-    return public, {"read": read_engine_client.read_frame_state(
-        root, surface_kind="mcp" if surface is None else surface.surface,
-        units=read_engine_unit_state.wanted(public))}
+    return public, {
+        "read": read_engine_client.read_frame_state(
+            root, surface_kind="mcp" if surface is None else surface.surface,
+            units=read_engine_unit_state.wanted(public),
+        ),
+        **read_door_page_parts.frame(root, public),
+    }
 
 
 def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:

@@ -39,6 +39,7 @@ from evermatter import (
     operation_entries,
     page_ids,
     procedure_approval,
+    read_door_page_parts,
     read_engine_client,
     read_engine_unit_state,
     read_gate,
@@ -250,6 +251,7 @@ def owner_frame(root: Path, units: bool = False) -> dict:
 
 def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
     request = owner_frame(root, read_engine_unit_state.wanted(args))
+    request["state"].update(read_door_page_parts.frame(root, args))
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -414,7 +416,7 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
-                "history": ({"page": path, "part": "history"}, {}, "args_unported"),
+                "history continuation": ({"page": path, "part": "history", "more": "next"}, {}, "history_unported"),
                 "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
                     **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
@@ -644,5 +646,96 @@ def test_correction_chains_match_python_or_refuse_the_whole_read(vault_root, eng
                     assert [intent["read_path"] for intent in served.intents if intent["kind"] == "query_log"] == (
                         [chain[0][0], chain[-1][0]] if len(chain) > 1 else [chain[0][0]]
                     )
+
+    asyncio.run(scenario())
+
+
+def test_page_history_drawn_against_python(vault_root, engine):  # noqa: F811
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    seed = 752019
+    print(f"history seed={seed}, 240 requests")
+    drawn = random.Random(seed)
+
+    async def scenario():
+        paths = [f"{INSIGHTS}/Nacre dial {index}.md" for index in range(8)]
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            for index, path in enumerate(paths):
+                identity = f"exomem_id: 00000000-0000-4000-8000-{index:012d}\n" if index % 2 == 0 else ""
+                kind = "evidence" if index == 0 else "insight"
+                await asyncio.to_thread(save, vault_root, path,
+                                        f"---\ntype: {kind}\n{identity}---\n\n# Nacre dial {index}\n\nDampened.\n")
+                await derived(vault_root, path)
+            log = "Knowledge Base/log.md"
+            for batch in range(3):
+                entries = []
+                for index in range(24):
+                    target = drawn.randrange(7)
+                    stamp = drawn.choice(["2026-03-04", "2026-03-04T11:12:13Z", "２０２６-０３-０４", "2026-3-4"])
+                    operation = drawn.choice(["edit", "save", "bad op"])
+                    title = paths[target].removeprefix("Knowledge Base/").removesuffix(".md")
+                    if operation == "bad op" or stamp == "2026-3-4":
+                        title = "Loose dial"
+                    entries.append(f"## [{stamp}] {operation} | {title}  \n\nRebalanced dial {index}.\n")
+                save(vault_root, log, ("\r\n" if batch % 2 else "\n").join("".join(entries).split("\n")))
+                await derived(vault_root, log)
+                for _ in range(80):
+                    path = drawn.choice(paths)
+                    args = {"page": path, "part": "history"}
+                    oracle = await python_read(client, args)
+                    reply = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                    same_reply(oracle, reply, str(args))
+                    for key in ("history", "revision_history"):
+                        assert json.dumps(reply.reply.get(key)) == json.dumps(oracle.get(key))
+                    assert [record["path"] for record in reply.records] == [path, *([log] if oracle["history"] else [])]
+                    assert reply.intents[0]["include_history"] is True
+
+    asyncio.run(scenario())
+
+
+def test_page_history_hands_back_withheld_deleted_and_retained_pages(vault_root, engine):  # noqa: F811
+    from evermatter import commands, compiled_history
+
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    path = f"{INSIGHTS}/Vitreous gauge.md"
+    args = {"page": path, "part": "history"}
+    log = "Knowledge Base/log.md"
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            save(vault_root, path, "---\ntype: insight\nexomem_id: 00000000-0000-4000-8000-000000000022\n---\n\nOnce held.\n")
+            save(vault_root, log, "## [2026-03-04] edit | Notes/Insights/Vitreous gauge\n\nRebalanced.\n")
+            await derived(vault_root, path)
+            await derived(vault_root, log)
+            oracle = await python_read(client, args)
+            same_reply(oracle, await asyncio.to_thread(engine_read, engine_client, vault_root, args), path)
+            assert oracle["history"][0]["summary"] == "Rebalanced."
+            assert oracle["revision_history"]["revisions"] == []
+
+            def refused(reason):
+                reply = engine_read(engine_client, vault_root, args)
+                assert (reply.status, reply.reason, reply.reply, reply.records) == ("not_served", reason, None, [])
+
+            rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
+            rules.write_text("excluded: [Notes]\n", encoding="utf-8")
+            try:
+                refused("governance")
+                assert "error" in await python_read(client, args)
+            finally:
+                rules.unlink()
+
+            history = compiled_history.history_dir(oracle["ref"]) + "/20260304T000000000000Z-000000000000.json"
+            save(vault_root, history, "{}\n")
+            refused("history_unported")
+
+            with principal.request_scope(principal.owner_principal(surface="mcp")):
+                await asyncio.to_thread(
+                    store_media.on_store_thread, vault_root,
+                    lambda: commands.op_delete(vault_root, path=path, confirm=True, allow_curated=True),
+                )
+            refused("name_unresolved")
+            assert "error" in await python_read(client, args)
 
     asyncio.run(scenario())

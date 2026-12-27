@@ -246,6 +246,17 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
     assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
 
 
+def test_the_history_of_a_page_passes_through_the_real_door(service):
+    def ask():
+        return service.post_mcp("read_page", {"page": service.page["path"], "part": "history"}, service.owner)
+
+    service.running(**ON)
+    through, way = in_time(service, lambda: answered(ask))
+    assert way == "served", way
+    service.running()
+    assert answered(ask) == through
+
+
 def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(service):
     """Catches a door that hands out a masked copy as the whole file, or the secret itself."""
     service.running()

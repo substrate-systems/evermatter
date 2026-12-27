@@ -357,6 +357,15 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                     "supersedes": oracle["ref"], "expected_hash": oracle["content_hash"], "reason": "the wrong quay"}},
             })
             assert corrected["path"] != path, corrected
+            # At once, while the save's rows are still to be derived: a refusal, or the corrected page as Python shows it.
+            for name in names:
+                for extra in ({}, HEADER):
+                    oracle, early = await both(name, **extra)
+                    if early.status == "served":
+                        for key in ("path", "content_hash", "source_resolution"):
+                            assert early.reply.get(key) == oracle.get(key), (name, extra, key)
+                    else:
+                        assert (early.status, early.reply) == ("not_served", None), (name, extra)
             await derived(vault_root, corrected["path"])
             # A committed row alone cannot prove the guarded file that Python uses to follow the receipt.
             projected = vault_root / corrected["path"]
@@ -376,6 +385,7 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                     same_reply(oracle, served, name)
                     assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
                     assert [record["path"] for record in served.records] == [corrected["path"], path]
+            await refused(path, "replaced", part="history")
             same_reply(*await both(corrected["path"]), "the corrected source")
 
             # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A
