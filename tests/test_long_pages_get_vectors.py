@@ -319,9 +319,12 @@ def test_waiting_chunks_are_charged_for_a_wide_character_in_the_title(tmp_path: 
             "## Decision\n- relations: " + ", ".join(["supports: [[a]]"] * 2_000) + "\n\nWhat we chose.\n",
             id="statement relations",
         ),
+        pytest.param("## Decision\n" * 5_000, id="headings without a text"),
+        pytest.param("- [decision!] a\n" * 5_000, id="malformed labels"),
+        pytest.param("## Decision\n- relations: " + ", ".join(["zzz: [[a]]"] * 2_000) + "\n\nWhat we chose.\n", id="unknown relations"),
     ],
 )
-def test_a_waiting_page_is_charged_for_the_relations_it_keeps(tmp_path: Path, body: str) -> None:
+def test_a_waiting_page_is_charged_for_the_records_it_keeps(tmp_path: Path, body: str) -> None:
     source = HEAD + body
     none = np.zeros((0, WIDTH), dtype=np.float32)
     semantic_index.current_parent_index_state(tmp_path, REL, source=HEAD + "Warm.\n")

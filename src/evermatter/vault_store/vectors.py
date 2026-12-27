@@ -645,8 +645,10 @@ def _carry_out(
 _STATEMENT_RECORD_BYTES = 4096
 #: A relation's candidate and interpreted records, with their shares of the containers.
 _RELATION_RECORD_BYTES = 288
-#: The parser finding and its copy with source coordinates.
-_RELATION_FINDING_BYTES = 256
+#: A parser finding and its copy with source coordinates.
+_FINDING_BYTES = 384
+#: A heading that opens no statement: its record, source position and shares of the containers.
+_HEADING_RECORD_BYTES = 1024
 
 
 def _relation_bytes(row: MarkdownRelationCandidate | SemanticRelationCandidate) -> int:
@@ -664,16 +666,17 @@ def _rows_bytes(rows: ParentRows) -> int:
     held_text = sum(map(getsizeof, chunks)) + sum(getsizeof(unit.content) for unit in occurrences)
     retained = runtime_resources.text_in_memory(state.body) + runtime_resources.sections_in_memory(state.body)
     if (candidates := state.candidates) is not None:
-        relations = sum(_relation_bytes(row) for row in candidates.note_relations.candidates)
+        records = sum(_relation_bytes(row) for row in candidates.note_relations.candidates)
+        records += _HEADING_RECORD_BYTES * len(candidates.rich)
         for item in candidates.rich:
             if item.heading.relations:
                 # The heading keeps the whole metadata value as well as each parsed target.
-                relations += getsizeof(item.heading.metadata.get("relations"))
-                relations += sum(_relation_bytes(row) for row in item.heading.relations)
-        if relations:
-            for findings in (state.document.note_relation_errors, state.document.semantic_block_errors):
-                relations += sum(_RELATION_FINDING_BYTES + getsizeof(finding.message) for finding in findings)
-            retained += relations
+                records += getsizeof(item.heading.metadata.get("relations"))
+                records += sum(_relation_bytes(row) for row in item.heading.relations)
+        for findings in (state.document.note_relation_errors, state.document.semantic_block_errors, candidates.compact_errors):
+            records += sum(_FINDING_BYTES + getsizeof(finding.message) for finding in findings)
+        if records:
+            retained += records
             retained += retained // 6  # Leave room for allocator and parser variation.
     return (
         2 * (vectors.nbytes + unit_vectors.nbytes) + text_bytes + held_text
@@ -733,7 +736,8 @@ def _prepare(
             )
             retained = _rows_bytes(rows)
             # The charge for the rows can be higher than what the preparation reserved. It asks for the rest, but the
-            # rows exist by now, so a page is never refused for it: the page is then published without waiting.
+            # rows exist by now, so a page is never refused for it. One whose reservation is over the small reserve is
+            # published at once; a smaller one waits with what it has.
             with contextlib.suppress(
                 runtime_resources.PreparationBudgetExceeded, runtime_resources.PreparationCapacityBusy
             ):

@@ -699,7 +699,8 @@ class SemanticPreparation:
 
         Taking the lower one means that no page is refused which the general charge admits. Neither is a proof:
         the one for vectors is measured on the kinds of page that `tests/test_long_pages_get_vectors.py` lists,
-        and the general one undercounts a page that is mostly links.
+        and the general one undercounts a page that is mostly links, long rows of relation targets or lines that end
+        in a lone carriage return. Such a page is admitted at the general charge, as it was before the lower one.
         """
         return general if vectors is None else min(general, vectors)
 
@@ -751,7 +752,7 @@ class SemanticPreparation:
         if vectors is not None:
             vectors += titles
             if vector_dim:
-                windows = _source_line_bound(body, lone_cr=True) + 8
+                windows = _source_line_bound(body) + 8
                 vectors += 8 * max(text_in_memory(body), len(body.encode("utf-8")))
                 vectors += windows * (_VECTOR_ROW_BYTES + 3 * vector_dim * 4)
         self.reserve(self._lower(general, vectors) + self.reuse_allowance)
