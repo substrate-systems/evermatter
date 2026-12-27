@@ -317,7 +317,8 @@ def _modes() -> dict[str, tuple[str, dict[str, Any]]]:
 #: The commands that a case of its own asks, so that the shards of a run share the work. The last case asks every other command.
 CASES = {
     "registries": {"schema_memory"},
-    "reviews": {"adoption_studio", "audit", "bootstrap", "connect_memory", "maintain_memory", "review_memory"},
+    # A recall comes before the reviews, because it finds the topics that the review of the vocabulary lists.
+    "reviews": {"activate_context", "adoption_studio", "audit", "bootstrap", "connect_memory", "maintain_memory", "review_memory"},
     "the rest": None,
 }
 
