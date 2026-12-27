@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Observe Memory Reconstruction Preserves Unowned Metadata
-`observe_memory` SHALL reconstruct a rich unit without discarding any authored leading metadata row it does not itself own. Rows for keys the command owns — category, id, tags, context, relations, verdict, and check_by — SHALL be re-emitted from the resolved arguments; every other authored row SHALL be preserved verbatim. The governed metadata arguments SHALL be preserve-by-default on update, where omitting an argument keeps the current value and passing an empty string clears it. The `until_precision` row describes the end date: it SHALL be preserved while `until` is omitted or repeats the stored date, and SHALL be replaced or dropped with an `until` that states another date, a precision of its own, or an empty string. The command's round-trip assertion SHALL cover the preserved rows, so a dropped row fails the write instead of committing silently.
+`observe_memory` SHALL re-emit the rows it owns (category, id, tags, context, relations, verdict, and check_by) from the resolved arguments, and SHALL preserve every other authored leading row of a rich unit verbatim, except that `until_precision` follows a changed `until`. On update, an omitted governed argument SHALL keep the current value and an empty string SHALL clear it. The round-trip assertion SHALL cover the preserved rows, so a dropped row fails the write instead of committing silently.
 
 #### Scenario: An unrelated content edit keeps the verdict
 - **WHEN** a caller updates only the content of a rich unit that carries `- verdict: refuted`

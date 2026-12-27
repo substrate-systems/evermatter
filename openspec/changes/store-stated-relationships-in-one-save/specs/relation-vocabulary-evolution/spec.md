@@ -34,7 +34,7 @@ The listed `add_observation` description SHALL tell the client to send `until` w
 
 ### Requirement: A past end may be known to less than the day
 
-An `until` sent with an added or edited observation SHALL accept, besides a full date, a year (`YYYY`), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, and the `until_precision` that names it. The write SHALL refuse such a form when its history has not begun by the next calendar day, and the refusal SHALL ask for the last day as a full date.
+An `until` sent with an added or edited observation SHALL accept, besides a full date, a year (`YYYY`), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, and the `until_precision` that names it. The write SHALL refuse a period that has not begun, or a bound later than tomorrow, and the refusal SHALL ask for the last day as a full date.
 
 #### Scenario: The relationship ended in the current year
 - **WHEN** a client saves in March 2027 that a person left an organization, with `until` set to `2027`
@@ -44,6 +44,18 @@ An `until` sent with an added or edited observation SHALL accept, besides a full
 - **WHEN** a client saves in March 2027 that a contract runs until the end of 2028, with `until` set to `2028`
 - **THEN** the write is refused, nothing is stored, and the refusal asks for the last day
 - **AND** the same save with `until` set to `2028-12-31` commits and reads as current
+
+### Requirement: An edited end date carries its own precision
+
+The `until_precision` row SHALL stay while an edit omits `until` or repeats the stored date. An edit with another date, a form that names its own precision, or an empty `until` SHALL replace or drop the row, because it described the old end.
+
+#### Scenario: A full date corrects a known year
+- **WHEN** a client updates a claim that ended in a known year and sends a different full date
+- **THEN** the claim holds that date and no `until_precision` row
+
+#### Scenario: A repeated date keeps an upper bound
+- **WHEN** a client updates the text of a claim with `until_precision: on_or_before` and repeats its date
+- **THEN** the claim keeps the row
 
 ### Requirement: The listed observation text keeps the observer
 

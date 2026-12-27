@@ -940,6 +940,8 @@ def test_every_route_a_public_reply_carries_names_a_listed_tool_and_arguments_it
         freshness.clear()
         dreamer_store.clear_reader_memo()
 
+    # A served line that names a tool this surface does not list is dropped whole.
+    assert "<=YYYY-MM-DD" in replies[0]["epistemic_contract"]["vocabulary"]["until"]
     routes = [route for reply in replies for route in _routes(reply)] + [audit_fix]
     faults = [fault for route in routes for fault in _route_faults(route, schemas)]
 

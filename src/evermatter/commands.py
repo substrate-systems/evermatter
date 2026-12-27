@@ -1771,7 +1771,7 @@ def op_bootstrap(
             "as_of": "ISO calendar date (YYYY-MM-DD) dating the unit's view.",
             "until": (
                 "Last current date (YYYY-MM-DD); activation marks it expired afterward "
-                "and omits it from stance. For a past end, observe_memory also takes "
+                "and omits it from stance. For a past end, a save also takes "
                 "YYYY-MM, YYYY or <=YYYY-MM-DD and writes the row and its precision."
             ),
             # The accepted values come from the shipped pack, so this line never drifts from it.
