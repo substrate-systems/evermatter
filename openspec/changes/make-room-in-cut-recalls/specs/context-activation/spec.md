@@ -182,6 +182,41 @@ A reply that is too long SHALL give up its parts in the order of the scenario "T
 - **WHEN** a rules block that holds no rule and the first lead do not both fit, also without the block's text
 - **THEN** the whole block goes and `omitted` names it
 
+### Requirement: The day's items shorten for an owed line
+
+Where a cut reply would lack an owed line, its agenda rows for `today` and `overdue` SHALL keep only `title`, `state` and `id`, if the reply holds more of what follows these dates in "The complete order", the key `durable` apart, compared from its end, with no loss in the first half of the stance or, where that is equal, in the profile entries. Else the rows SHALL stay as released. Freed room SHALL bring dates back first. `limits` SHALL say that dates and plan are missing, or only titles shown.
+
+#### Scenario: The person's wishes and a day with plans
+
+- **WHEN** the packet holds a stance of three lines, three items for today, three overdue ones and ten leads, and the three lines fit beside two leads only without the dates of the items
+- **THEN** the reply holds the three lines, the first two leads and all six items, each with its title, state and id
+- **AND** the agenda's counts stay exact, `omitted` names `agenda`, and `limits` says that the agenda shows only item titles for today or overdue
+
+#### Scenario: A whole profile goes before the third lead
+
+- **WHEN** a reply with the dates of the day's items holds three leads and the whole stance but not the owed Cooking profile, and without these dates that profile fits beside two leads and the first half of the stance
+- **THEN** the reply holds the whole profile, two leads, the first half of the stance and the items without their dates, and as much of the rest of the stance as fits
+
+#### Scenario: The dates would free too little
+
+- **WHEN** an owed line is missing, and without the dates of the day's items the reply would hold no more of the first two leads, the owed lines and the third lead
+- **THEN** the reply holds the items as released, and `limits` counts the missing line
+
+#### Scenario: A second lead does not take the room of the wishes
+
+- **WHEN** a reply with the dates of the day's items holds one lead and two owed lines of the stance's first half, and without the dates it would hold two leads and neither line
+- **THEN** the reply holds the items as released, the one lead and both lines
+
+#### Scenario: Nothing is owed on a day with plans
+
+- **WHEN** the caller holds the stance, asks "What do I have on today?", and the reply is too long
+- **THEN** no item for today or overdue lacks its dates, also where the second or third lead goes for them
+
+#### Scenario: Room comes back to the day
+
+- **WHEN** a long profile entry that did not fit leaves room for the dates of the day's items
+- **THEN** the dates come back before the third lead and the rest of the stance
+
 ### Requirement: Owed lines arrive before the later leads
 
 A default reply SHALL hold the owed stance and profile entries whole when they fit beside its status, the day's agenda rows, the rules block with every rule or with none, the first two leads with the owner's approaches, `anchors`, `ambiguity` and `turn_slice`; all but the stance's first half also beside the key `durable`, and the other stance lines beside the third lead. Only in the shortest status MAY a find or a short block of rows come before them. An owed line SHALL NOT count as a find.

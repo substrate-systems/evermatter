@@ -11,9 +11,9 @@ A recall reply has a fixed size. When it is too long, it is cut, and the person'
 
 ## What Changes
 
-- **Old failures alone take one sentence in a cut recall.** It gives the number, the seven days, the request to mention them only beside a save or if asked, and the call that lists them. It stands in the place of both notices.
-- **In every other state, today's words stay.** That covers a new failure, an unconfirmed save of any age, a landed save whose follow-up failed, and a read that did not end. The shorter forms that exist today now step in for a wish too, not only for a find.
-- **The settle step stands once** before all unconfirmed saves that share it. Its words stay.
+- **Old failures alone take one sentence in a cut recall.** It gives the number, the seven days, the request to mention them only beside a save or if asked, and the call that lists them. It stands in `save_notice`, whose count is the one that keeps to seven days, and `unsettled_writes` keeps its numbers alone. A caller without that notice finds the sentence in `unsettled_writes`.
+- **In every other state, today's words stay.** That covers a new failure, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, and a read that did not end. The shorter forms that exist today now step in for a wish too, not only for a find.
+- **The settle step stands once** before all unconfirmed saves that share it, with a lead-in that it is for each of them. Its words stay.
 - **The key `durable` gets a place in the order of the cut.** It gives way to a wish, a rule in force and the first two leads. It never makes a reply a refusal.
 
 What this costs, on a full day at the default size:

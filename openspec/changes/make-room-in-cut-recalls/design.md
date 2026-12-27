@@ -21,24 +21,27 @@ Non-goals: new words for a state that asks the person or the agent to do somethi
 ### 1. One sentence for old failures, and only for them
 
 ```json
-{"unsettled_writes": {"summary": "3+ saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write", "diagnostics": {"other_logins_failed": 2}}}
+{"save_notice": "4 saves failed in 7 days, maybe in another chat. Tell only beside a save or if asked: inspect_memory review.queued_write",
+ "unsettled_writes": {"failed": 1, "diagnostics": {"other_logins_failed": 3}}}
 ```
 
 A failure past its window has no title, no reference and no refusal in today's texts either. What they still say is a count, a route and the request to leave it out of an answer about something else. The sentence says the same once. So this state can be short without taking away anything that protects against a second copy.
 
-- The seven days are in the sentence because an older failure is no longer counted. That takes the place of the sentence on older saves in the review, which is due only beside saves that the notice names.
-- The plus sign means "at least" and stands there only when the caller's list may leave out saves of older access identifiers. It takes the place of `coverage: partial` and its explaining text; the review gives both.
-- The call has the short spelling that the hooks use already. The whole field has a length limit that the measurement of task 5.3 sets, and this wording meets it with two digits in both numbers.
-- `diagnostics.other_logins_failed` stays as a number, and not in the sentence, because the agent repeats the sentence and no chat can act on another login's save. The next step beside it is left out in this field only: it is a command for the machine that holds the vault, and every reply with today's notices gives it.
-- Each field keeps its own count: the block's per login, the notice's per client registration.
+**Why it stands in `save_notice`.** The two reads count different things. The notice counts the saves of one client registration, across its sign-ins, and leaves out what failed more than seven days ago. The block counts one sign-in. With a save under an older access identifier it also counts saves that are older than seven days or whose age it does not read, and some of these may have landed. Only the notice's number is true in a sentence that says "in 7 days" and "failed". The notice also needs no last login check.
+
+- **The block keeps its numbers**: `failed`, `kept`, `other_logins_failed` and `coverage: partial` with its older saves, where they are not zero. They are for the operator and for the comparison of two processes. They stand beside the sentence and have no words of their own.
+- **A caller without a notice** gets the sentence in the block, with the block's number, where the list is complete: then the block leaves out what is older than seven days, too. With partial coverage it keeps today's whole block.
+- **The call** is spelled for the surface that serves the reply, as today's route is. The whole field has a length limit that the measurement of task 5.3 sets, and this wording meets it with two digits in both numbers.
+- **The next step beside `other_logins_failed` is left out here only.** It is a command for the machine that holds the vault, and every reply with today's notices gives it.
+- **Where the last login check withholds the block**, the unknown block and its sentence in `user_summary` take its place, and both are longer than the numbers. The fit keeps that room free for a login that has such a check. This is the price of a true reply: the sentence frees less room there.
 
 ### 2. Every other state keeps its words
 
-A failure inside its window, an unconfirmed save of any age, a landed save whose follow-up failed, a waiting queued save, a full kept cap, a failure that no login owns yet and a read that did not end keep today's texts and today's shorter forms. One short text for these too was tried on paper. It would drop the words that keep an unconfirmed save from being sent twice, and it would need new rules for each state.
+A failure inside its window, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, a waiting queued save, a full kept cap, a failure that no login owns yet and a read that did not end keep today's texts and today's shorter forms. One short text for these too was tried on paper. It would drop the words that keep an unconfirmed save from being sent twice, and it would need new rules for each state.
 
 ### 3. A wish makes a shorter form step in
 
-`_finds` compares in this order: a find or a rule at all, as today; then the rules in force, the first two leads and the wishes; then today's counts. The longest form with the best result is taken. So:
+`_finds` compares in this order: a find or a rule at all, as today; then the rules in force, then the first two leads, then the wishes, each before the next and never as one sum; then today's counts. The longest form with the best result is taken. So:
 
 - a shorter form steps in for a wish and never costs a rule or one of the first two leads;
 - the form without titles steps in for a wish too. The count, the way to the review and the sentence on unconfirmed saves stay in every form, and "for a find without room, titles yield" holds as before;
@@ -48,7 +51,7 @@ The other choice was to let titles yield only to a find. It keeps more titles an
 
 ### 4. The settle step once
 
-The first two forms give the whole settle step for each unconfirmed save. Now the step stands once, before the lines of the saves that share it, in the words that it has for a save without a title ("its target"). A save with another step has its own group. With one unconfirmed save the text is as before. The words belong to the changes on settling and are not touched here.
+The first two forms give the whole settle step for each unconfirmed save. Now the step stands once, before the lines of the saves that share it, in the words that it has for a save without a title ("its target"). A lead-in says how it is meant: "For each of these 3 saves, one by one:". Without it an agent could check one target and send all three again. In the block, `next_step` stands once beside `saves` with the same lead-in, because a caller on Evermatter Cloud gets only the block. A save with another step has its own group. With one unconfirmed save the text is as before. The words belong to the changes on settling and are not touched here.
 
 ### 5. The place of the key `durable`
 
@@ -62,18 +65,20 @@ The key becomes a step of its own in the order of the cut, after the owed profil
 
 ### 6. Comparing two processes
 
-The comparison reads each notice back into facts. The short field gets a reader of its own beside those of today's forms. Two short fields with different counts differ. When one side is short and the other whole, the counts can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. The native read engine builds neither text and needs no change.
+The comparison reads each notice back into facts. The short sentence gets a reader of its own beside those of today's forms. Two short sentences with different counts differ. When one side is short and the other whole, the counts can prove a difference, and equal counts leave the pair undecided, because the size alone can cause it. The native read engine builds neither text and needs no change.
 
 ## Requirements that this shape touches or leaves
 
 | Requirement | This change |
 |---|---|
 | "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. |
-| "Every owner reply carries a save notice" (`land-every-valid-save`) | Modified: not beside the short field. |
-| "Other owner logins see only a count of failed saves" (`unify-durable-write-receipts`) | Modified: the short field gives the number without the next step. |
-| "The originating login owns connector receipt disclosure" (`settle-unknown-save-outcomes`) | Untouched. The plus sign marks the count as a minimum, and the review marks its list as partial. |
+| "Every owner reply carries a save notice" (`land-every-valid-save`) | Untouched. The short sentence is the notice, with the notice's own count. |
+| "Two states limit the window" (`settle-saves-…`) | Untouched. The block keeps the number and the coverage mark that it demands. Where that number would have to stand in the sentence, the whole block stays. |
+| "The day's items shorten for an owed line" (`keep-owed-lines-longer-than-later-leads`) | Modified: the key `durable` does not count in its comparison. |
+| "Other owner logins see only a count of failed saves" (`unify-durable-write-receipts`) | Modified: beside the short sentence the number stands without the next step. |
+| "The originating login owns connector receipt disclosure" (`settle-unknown-save-outcomes`) | Untouched. The block keeps its coverage mark, and the review marks its list as partial. |
 | "The unsettled block applies the same window as the notice" (`settle-saves-…`) | Untouched. The window and the retirement decide which state it is, and both fields still stop naming a save on the same reply. |
-| "A reply's summary speaks only of saves inside their window" (`settle-saves-…`) | Untouched. Old failures add nothing to `user_summary`, and the block's `summary` still has the count, the route and the words on another conversation. A mixed reply has today's texts. |
+| "A reply's summary speaks only of saves inside their window" (`settle-saves-…`) | Untouched. Old failures add nothing to `user_summary`, and the sentence has the count, the route and the words on another conversation. A mixed reply has today's texts. |
 | "A named failure is withheld when the final login check cannot confirm the login" (`name-every-failed-save`) | Untouched. The reply still has the count line alone; for old failures that line is the short sentence. |
 | "A failed save is named on its sender's next owner reply" and "After the window the unsettled block keeps an exact count" (`settle-saves-…`) | Untouched. The sentence is the one count line with the route, and the block stays with an exact count. |
 
