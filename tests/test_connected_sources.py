@@ -989,12 +989,15 @@ def test_a_collection_with_no_room_left_gains_what_fits_and_still_refreshes(serv
 # --- The pack and the time basis ------------------------------------------------------------------------------------
 
 
-def test_a_source_with_no_credential_cannot_be_on_for_cloud():
+@pytest.mark.parametrize("ownership", [{}, {"ownership": "a promise"}])
+def test_a_source_that_is_on_for_cloud_names_an_ownership_that_the_service_implements(ownership):
     (entry,) = [entry for entry in registry.pack_entries(connected_sources.PACK) if entry.key == "listenbrainz"]
     attributes = {**entry.attributes, "deployments": {"personal": "on", "hosted": "on", "business": "off"}}
+    connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])  # the shipped ownership loads
+    del attributes["ownership"]
 
-    with pytest.raises(registry.RegistryError, match="personal servers"):
-        connected_sources.parse([dataclasses.replace(entry, attributes=attributes)])
+    with pytest.raises(registry.RegistryError, match="ownership"):
+        connected_sources.parse([dataclasses.replace(entry, attributes={**attributes, **ownership})])
 
 
 def test_a_unix_time_basis_takes_no_zone(tmp_path):

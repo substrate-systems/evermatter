@@ -30,15 +30,17 @@ CREDENTIALS = ("none",)
 UNITS = {"seconds": 1, "milliseconds": 1000}
 # nosemgrep: ep-word-set -- the closed states of a deployment column; a provider is reachable or not.
 STATES = ("on", "off")
+# nosemgrep: ep-word-set -- the closed ownership proofs the service implements: a connection that its owner made in Home.
+OWNERSHIPS = ("home_connection",)
 #: The deployment columns that may reach a provider with no ownership proof: a personal server serves its owner only.
 _OWNER_ONLY_COLUMNS = ("personal",)
 _COMMON = {"role", "credential", "url", "deployments", "reason", "max_bytes", "wait_header"}
 #: Only a source paces its requests: it sends several in one call, and a delivery sends one.
 _SOURCE = _COMMON | {"interval_ms", "account", "cursor", "page", "overlap_seconds", "max_pages", "collection", "import",
-                     "count", "export", "duplicate_window_seconds", "duplicate_fields"}
+                     "count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership"}
 #: The source attributes a row may leave out.
 # nosemgrep: ep-word-set -- closed attribute names of the pack's row schema
-_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields"})
+_SOURCE_OPTIONAL = frozenset({"count", "export", "duplicate_window_seconds", "duplicate_fields", "ownership"})
 #: The importer formats whose rows are JSON objects, which the row's own import mapping reads (`export`).
 # nosemgrep: ep-word-set -- a closed subset of the importer's own formats
 _EXPORT_FORMATS = ("ndjson", "json-array")
@@ -121,6 +123,8 @@ class Provider:
     indexes: Mapping[str, Any] | None = None
     rollups: Mapping[str, Any] | None = None
     duplicates: Duplicates | None = None
+    #: How a caller proves on Cloud that the account is theirs (`OWNERSHIPS`); "" for a row that is off there.
+    ownership: str = ""
     # A destination row's attributes.
     request: Mapping[str, str] | None = None
     item_keys: tuple[str, ...] = ()
@@ -147,6 +151,11 @@ class Provider:
                 or not parts.path.startswith(prefix) or parts.query or parts.fragment:
             raise ValueError("the account does not fit the provider's address")
         return built
+
+    def page_url(self, account: str, bound: int | None) -> str:
+        """The URL of one page of `account`: the newest items, or the oldest ones after `bound`. ValueError as `address`."""
+        query = f"{self.page_param}={self.page_size}" + ("" if bound is None else f"&{self.cursor.param}={bound}")
+        return f"{self.address(account)}?{query}"
 
 
 def _invalid(key: str, detail: str) -> registry.RegistryError:
@@ -202,10 +211,12 @@ def _row(entry: registry.Entry) -> Provider:
         _text(key, reason, "reason")
     if reason is None and any(state == "off" for state in states.values()):
         raise _invalid(key, "a row that is off in a column gives its reason")
-    if attributes["credential"] == "none" and role == "source" and any(
-            states[column] == "on" for column in link_providers.COLUMNS if column not in _OWNER_ONLY_COLUMNS):
+    if "ownership" in attributes and attributes["ownership"] not in OWNERSHIPS:
+        raise _invalid(key, f"ownership must be one of {', '.join(OWNERSHIPS)}")
+    if role == "source" and "ownership" not in attributes and any(
+            _state_on_for_cloud(state, column) for column, state in states.items()):
         # A shared service would fetch any account a caller names: a source needs an ownership proof first.
-        raise _invalid(key, "a source with no credential is on only for personal servers")
+        raise _invalid(key, "a source that is on for Cloud names its ownership")
     common = dict(
         key=key, label=entry.label or key, role=role, url=url, host=template.hostname, port=template.port or 443,
         deployments=tuple((column, states[column]) for column in link_providers.COLUMNS), reason=reason,
@@ -261,7 +272,7 @@ def _source(key: str, attributes: Mapping[str, Any], common: dict[str, Any]) -> 
         collection_title=_text(key, collection["title"], "collection.title"),
         item_schema=schema, import_spec=spec, export_spec=export,
         indexes=collection.get("indexes"), rollups=collection.get("rollups"),
-        duplicates=_duplicates(key, attributes, fields),
+        duplicates=_duplicates(key, attributes, fields), ownership=attributes.get("ownership", ""),
     )
 
 

@@ -10,9 +10,9 @@
 
 ## 2. The broker
 
-- [ ] 2.1 Add the source role to the provider route: the row's two addresses only, the account and the cell from Substrate's answer.
-- [ ] 2.2 Test an ended, replaced, expired and unknown connection, a failure of Substrate, an account or a cell in the request, and a refused cell.
-- [ ] 2.3 Add the queue of design D5. Test the turns, the time left and the pace with an injected clock.
+- [x] 2.1 Add the source role to the provider route: the row's two addresses only, the account and the cell from Substrate's answer.
+- [x] 2.2 Test an ended, replaced, expired and unknown connection, a failure of Substrate, an account or a cell in the request, and a refused cell.
+- [x] 2.3 Add the queue of design D5. Test the turns, the time left and the pace with an injected clock.
 
 ## 3. The cell
 

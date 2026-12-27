@@ -597,6 +597,11 @@ artifactBroker:
   # whatever is set here. A change restarts the broker and no cell.
   providers:
     soundiiz: {cellIds: [], allCells: false}
+    listenbrainz: {cellIds: [], allCells: false}
+  # connect-listenbrainz-on-cloud: Substrate's public HTTPS origin, such as https://evermatter.ai, with no path. The
+  # broker asks it whether a person's connection to a source is live. Empty turns every source off for every cell,
+  # whatever `providers` says; lists, files and links keep working.
+  connectionOrigin: ""
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}
