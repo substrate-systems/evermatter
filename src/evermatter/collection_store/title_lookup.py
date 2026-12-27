@@ -624,7 +624,8 @@ def _name_page(session, scopes, request, token, codec, index, keys, unchecked):
             **({"shared": shared} if shared else {})}, cursor
 
 
-def lookup(writer, values, *, private):
+def lookup(writer, values, *, private, until=None):
+    """The reply of one lookup. `until` is the deadline of a first try that met a damaged name index."""
     title, selector = values["title"], values.get("collection")
     limit = ir.Page().limit if values.get("limit") is None else values["limit"]
     if not isinstance(title, str) or not title or len(title.encode()) > _PAGE_WIRE_BYTES:
@@ -636,7 +637,8 @@ def lookup(writer, values, *, private):
         title = by_view([title])[0]
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())
-    query_deadline = deadline()
+    query_deadline = until or deadline()
+    known = row_name_index.damaged(writer.root)
     try:
         collection_ids = ()
         if named:
@@ -690,9 +692,13 @@ def lookup(writer, values, *, private):
     except (QueryError, typed_storage.TypedStorageError, collections.CollectionError, OpError) as error:
         if error.code in ("QUERY_CURSOR_INVALID", "QUERY_CURSOR_STALE", "AMBIGUOUS_COLLECTION", "COLLECTION_NOT_FOUND"):
             raise
-        return unavailable(error.code)
+        failed = unavailable(error.code)
     except (TypeError, ValueError, KeyError, sqlite3.Error):
-        return unavailable()
+        failed = unavailable()
+    if until is None and row_name_index.damaged(writer.root) and not known:
+        # This lookup met the damage. The index is marked now and not read again, so the declared indexes answer.
+        return lookup(writer, values, private=private, until=query_deadline)
+    return failed
 
 
 def revalidate(writer, payload, evidence):

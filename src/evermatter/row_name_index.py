@@ -10,6 +10,7 @@ import threading
 import unicodedata
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from . import bm25, foreground_priority, row_names, state_paths, structured_collections
@@ -21,7 +22,8 @@ SIDECAR_NAME = ".row-names.sqlite"
 SCHEMA_VERSION = 1
 COLLECTION_ROWS = 200_000
 KEY_PART, WHOLE_KEY, TITLE = 1, 2, 4
-_DAMAGED: set[Path] = set()
+#: The damaged files, each as it was when a reader or a pass met the damage. A later write makes it worth another try.
+_DAMAGED: dict[Path, tuple[int, int] | None] = {}
 
 _SCHEMA = (
     shared.COLLECTION_SCHEMA,
@@ -52,6 +54,7 @@ def sidecar_path(root: Path) -> Path:
     return state_paths.vault_state_dir(root) / SIDECAR_NAME
 
 
+@lru_cache(maxsize=16)
 def rules(stops: frozenset[str]) -> str:
     digest = hashlib.sha256(json.dumps(sorted(stops)).encode()).hexdigest()
     return f"1.{bm25.TOKENIZER_VERSION}.{unicodedata.unidata_version}.{digest}"
@@ -68,7 +71,31 @@ def fields(manifest) -> dict[str, int]:
 def reset(root: Path) -> None:
     for suffix in ("", "-wal", "-shm"):
         Path(f"{sidecar_path(root)}{suffix}").unlink(missing_ok=True)
-    _DAMAGED.discard(root)
+    _DAMAGED.pop(root.resolve(), None)
+
+
+def _stamp(root: Path) -> tuple[int, int] | None:
+    try:
+        found = sidecar_path(root).stat()
+    except OSError:
+        return None
+    return found.st_ino, found.st_ctime_ns
+
+
+def damaged(root: Path) -> bool:
+    """Whether the file stands as it was when it was marked, so that nobody has to read it before the next pass."""
+    if not _DAMAGED:
+        return False
+    marked = root.resolve()
+    return marked in _DAMAGED and _DAMAGED[marked] == _stamp(root)
+
+
+def _mark(root: Path, error: Exception) -> bool:
+    """Leave a damaged file to the next pass, which builds a new one. Whether the error is of that kind."""
+    if not isinstance(error, sqlite3.Error) or not shared._is_damage(error):
+        return False
+    _DAMAGED[root.resolve()] = _stamp(root)
+    return True
 
 
 @contextmanager
@@ -153,8 +180,7 @@ def run_pass(vault_root: Path, *, stop: threading.Event | None = None) -> bool:
     except foreground_priority.BulkCancelled:
         return False
     except (sqlite3.Error, OSError, connection.CollectionStoreError, connection.CollectionStoreUnavailable) as error:
-        if isinstance(error, sqlite3.Error) and shared._is_damage(error):
-            _DAMAGED.add(root)
+        _mark(root, error)
         log.warning("could not finish the pass over row names", exc_info=True)
         return False
     return True
@@ -180,19 +206,24 @@ class Snapshot:
 
 @contextmanager
 def snapshot(root: Path, store: sqlite3.Connection):
-    """Pin the index before comparing its states with the caller's store snapshot."""
+    """Pin the index before comparing its states with the caller's store snapshot.
+
+    The caller reads the index after this has opened it, so a damaged page can show up there first. That error marks the
+    file, asks for a pass and goes on to the caller. A marked file is not read again: all its collections are behind. An
+    error of that kind from the caller's store marks the index too, which costs one new build of a derived file.
+    """
     stops = row_names.stopwords(root)
     version = rules(stops)
     db, held = None, {}
     try:
-        try:
-            db = sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0, isolation_level=None)
-            db.execute("BEGIN")
-            if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
-                held = shared._held(db)
-        except sqlite3.Error as error:
-            if shared._is_damage(error):
-                _DAMAGED.add(root.resolve())
+        if not damaged(root):
+            try:
+                db = sqlite3.connect(f"{sidecar_path(root).as_uri()}?mode=ro", uri=True, timeout=0, isolation_level=None)
+                db.execute("BEGIN")
+                if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
+                    held = shared._held(db)
+            except sqlite3.Error as error:
+                _mark(root, error)
         standing, derived = shared._standing(store)
         current, behind, uncovered = set(), set(), set(derived)
         for now in standing:
@@ -205,7 +236,12 @@ def snapshot(root: Path, store: sqlite3.Connection):
                 current.add(now.collection)
         if behind or held.keys() - current - uncovered:
             request_pass(root)
-        yield Snapshot(db, stops, current, behind, uncovered, {s.collection: s.generation for s in standing})
+        try:
+            yield Snapshot(db, stops, current, behind, uncovered, {s.collection: s.generation for s in standing})
+        except sqlite3.Error as error:
+            if _mark(root, error):
+                request_pass(root)
+            raise
     finally:
         if db is not None:
             db.close()
