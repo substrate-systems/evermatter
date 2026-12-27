@@ -79,7 +79,6 @@ _MUTATION_ID = re.compile(r"^[0-9a-f]{24}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _RECEIPT_TAG = re.compile(r"^[0-9a-f]{16}$")
-_WINDOWS_DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "con",
@@ -227,26 +226,48 @@ def _reject_duplicate_json_keys(pairs: list[tuple[str, object]]) -> dict[str, ob
     return value
 
 
-def _is_canonical_relative_path(value: object) -> bool:
-    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        return False
-    if unicodedata.normalize("NFC", value) != value:
-        return False
-    if value.startswith("/") or value.endswith("/") or _WINDOWS_DRIVE_PREFIX.match(value):
-        return False
+@dataclass(frozen=True, slots=True)
+class PathFault:
+    """The first part of a relative path that a portable path cannot hold, and the character at fault, if one is."""
+
+    part: str
+    reason: str
+    character: str | None = None
+
+    def sentence(self) -> str:
+        """The part, the character and the reason, for a person; a control character shows as its escape."""
+        # A name can be longer than a bounded diagnostic, so a long one shows its start.
+        shown = self.part if len(self.part) <= 40 else self.part[:40] + "..."
+        at = f" (character {self.character!r})" if self.character else ""
+        return f"in {shown!r}{at}, {self.reason}"
+
+
+def relative_path_fault(value: str) -> PathFault | None:
+    """What keeps ``value`` from being a canonical portable relative path, or None when nothing does."""
+    if not value:
+        return PathFault(value, "the path is empty")
     for part in value.split("/"):
-        if (
-            part in {"", ".", ".."}
-            or part.endswith((".", " "))
-            or any(character in '<>:"|?*\x00' or ord(character) < 32 for character in part)
-        ):
-            return False
+        if part in {"", ".", ".."}:
+            return PathFault(part, "a path part cannot be empty, '.' or '..'")
+        for character in part:
+            if character in '<>:"|?*\\' or ord(character) < 32:
+                return PathFault(part, "a file or folder name cannot hold this character", character)
+        if part.endswith((".", " ")):
+            return PathFault(part, "a file or folder name cannot end with this character", part[-1])
         # Windows strips spaces/dots from the basename before resolving a
         # device name; make the portable parser reject that alias too.
         stem = part.split(".", 1)[0].rstrip(" .").casefold()
         if stem in _WINDOWS_RESERVED_NAMES:
-            return False
-    return True
+            return PathFault(part, "Windows reserves this name")
+        composed = unicodedata.normalize("NFC", part)
+        if composed != part:
+            changed = next((a for a, b in zip(part, composed, strict=False) if a != b), part[len(composed):][:1])
+            return PathFault(part, "the name must be in composed Unicode form (NFC)", changed)
+    return None
+
+
+def _is_canonical_relative_path(value: object) -> bool:
+    return isinstance(value, str) and relative_path_fault(value) is None
 
 
 def _is_digest(value: object) -> bool:
