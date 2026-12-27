@@ -33,6 +33,15 @@ from evermatter import (
     workflow_skills,
 )
 
+
+@pytest.fixture(autouse=True)
+def no_slow_calls_of_other_tests():
+    """A bootstrap reply names the slow calls of its process, and a long test run collects them."""
+    latency_watch.reset()
+    yield
+    latency_watch.reset()
+
+
 #: Core ceiling at maximal on the worst-case surface. Ruled 15,000; measured
 #: 14,407 (claude-code, maximal) when set, i.e. about 590 bytes of margin.
 CORE_BYTE_CEILING = 15_000

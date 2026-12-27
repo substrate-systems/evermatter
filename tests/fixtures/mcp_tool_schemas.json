@@ -165,9 +165,6 @@
               "type": "array"
             },
             "references": {
-              "additionalProperties": {
-                "type": "string"
-              },
               "type": "object",
               "description": "Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}."
             }

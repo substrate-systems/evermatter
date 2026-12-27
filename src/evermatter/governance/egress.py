@@ -1430,10 +1430,15 @@ def direct_text_references_verdict(
         if lookup.state != working_set_runtime.LOOKUP_CURRENT:
             # A refusal on staleness owes the stamped build that ends it; this only schedules one.
             working_set_runtime.request_lookup_refresh(root, lookup)
-            # With no live registry or index no build can help, so that refusal is permanent.
             if lookup.state == working_set_runtime.LOOKUP_STALE:
                 return TEXT_LOOKUP_STALE
-            return TEXT_REFUSED
+            # With no live registry or index, as in every stored vault, no build can help, so that refusal is
+            # permanent. A name that nothing can place withholds nothing from an owner whom no rule names.
+            if (caller_restricted(root, principal=who)
+                    or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)):
+                return TEXT_REFUSED
+            names.clear()
+    if names:
         checkpoint = lookup.checkpoint
         try:
             resolved = _resolved_prose_names(root, names)
@@ -2491,11 +2496,15 @@ def _access_withholds_filter(vault_root: Path, who: RequestPrincipal) -> Callabl
 
 
 def _access_identity(vault_root: Path, who: RequestPrincipal) -> tuple:
-    """What the key of a kept verdict names of `_access.yaml`: nothing while it hides no page."""
-    fingerprint, indexable = access.request_indexable_filter(vault_root)
-    if indexable is None or not caller_restricted(vault_root, principal=who):
+    """What the key of a kept verdict names for a caller that something can be withheld from; nothing for another.
+
+    That caller shares no kept verdict with one that nothing can be withheld from: `_access.yaml`, which the key
+    names while it hides a page, and the page beside a captured file decide for the first alone.
+    """
+    if not caller_restricted(vault_root, principal=who):
         return ()
-    return (("access", fingerprint),)
+    fingerprint, indexable = access.request_indexable_filter(vault_root)
+    return ("restricted",) if indexable is None else ("restricted", ("access", fingerprint))
 
 
 def _named_as_absent(vault_root: Path, path: str, who: RequestPrincipal, policy: Policy) -> bool:
@@ -2772,11 +2781,15 @@ def content_permits_filter(
     return permits
 
 
-def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool:
+def _page_local_path(
+    vault_root: Path, rel_path: str, *, withheld: bool, who: RequestPrincipal | None = None,
+) -> bool:
     """Whether a verdict for this path can depend on the page's own bytes alone.
 
     Markdown only: a binary is classified from companions, which are other pages.
-    So is a captured Markdown file that has a page beside it.
+    So is a captured Markdown file that has a page beside it, except for a caller `who`
+    that nothing can be withheld from: that page says nothing about its answer, and
+    the key of a kept verdict names such a caller apart (`_access_identity`).
     A RAW-marked path reads a live authorization session and its companion. A
     bound collection writer decides from its own operation. A path in a
     collection's placement layer is decided from the store's database while a
@@ -2787,8 +2800,11 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     read error the same way they refuse a restricted page, and a refusal that a
     retry could lift must not outlast the retry.
     """
-    if (not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path)
-            or membership_module.has_page_beside(vault_root, rel_path)):
+    if not _is_markdown_path(rel_path) or not _receipt_ordinary_path(vault_root, rel_path):
+        return False
+    if (membership_module.is_captured_text(rel_path)
+            and (who is None or caller_restricted(vault_root, principal=who))
+            and membership_module.has_page_beside(vault_root, rel_path)):
         return False
     if withheld:
         from ..vault_store import read
@@ -2884,7 +2900,7 @@ def content_admission(vault_root: Path, who: RequestPrincipal) -> AdmittedPredic
 
     def decide(rel_path: str, publish: bool) -> tuple[bool, bool]:
         allowed = content_permits(root, rel_path, who)
-        return allowed, publish and _page_local_path(root, rel_path, withheld=not allowed)
+        return allowed, publish and _page_local_path(root, rel_path, withheld=not allowed, who=who)
 
     return AdmittedPredicate(Admission(identity, decide, lambda paths, publish: _stored_admission_many(
         root, paths, publish, policy=compiled, who=who, identity=identity, scalar=decide, content_only=True,
@@ -3148,7 +3164,9 @@ def _stored_admission_many(
         named, publish = within_request(), False
     collector = _collector()
     recording = record_outcomes and collector is not None and not collector.sink
-    scope_sets = {} if named is None else page_admission.scopes_many(root, paths, policy, described=True)
+    # The name of a floored page decides who may know of it, and no scope says so: the scalar chain asks it.
+    ordinary = [path for path in paths if not raw_protection.floored(path)]
+    scope_sets = {} if named is None else page_admission.scopes_many(root, ordinary, policy, described=True)
     classes = memo.setdefault(("scope-admission", named, content_only, minimum_level), {})
     bound = connector_boundary.admission_identity(root, who, policy)[0] if scope_sets else connector_boundary.Ceiling()
     check_tombstones = bool(tombstones) and not content_only
@@ -5114,7 +5132,7 @@ class _HeldRead:
         )
         if identity is None:
             return None
-        # The restriction of the caller changes the unit that is decided (`_unit_verdict`), and no part of the identity names it.
+        # The restriction of the caller changes the unit that is decided (`_unit_verdict`).
         named = f"{_frozen_release_identity(identity)}\0{int(caller_restricted(root, principal=who))}"
         return cls(root, units, held, hashlib.sha256(named.encode()).hexdigest(), membership_module.subject_inputs(root, policy))
 
@@ -5228,7 +5246,7 @@ def page_release_filter(
 
     def released(rel_path: str, publish: bool) -> tuple[bool, bool]:
         if not content_permits(root, rel_path, who):
-            return False, publish and _page_local_path(root, rel_path, withheld=True)
+            return False, publish and _page_local_path(root, rel_path, withheld=True, who=who)
         boundary_key = connector_boundary.cache_identity(root, who)
         key = (rel_path, boundary_key)
         if key not in memo:
@@ -5248,7 +5266,7 @@ def page_release_filter(
         decision = memo[key]
         allowed = decision is not None and decision.level >= RELEASE_FLOOR
         return allowed, (publish and decision is not None and _decision_is_page_local(decision)
-                         and _page_local_path(root, rel_path, withheld=not allowed))
+                         and _page_local_path(root, rel_path, withheld=not allowed, who=who))
 
     return AdmittedPredicate(Admission(
         lambda: _release_admission_identity(
@@ -9607,8 +9625,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "add": "mutation",
         "insert": "mutation",
         "update": "mutation",
-        "remove": "mutation",
-        # A claim correction or a relocation with `validate_only` is its preview, which writes nothing.
+        # A removal, a claim correction or a relocation with `validate_only` is its preview, which writes nothing.
+        "remove": "validation",
         "embed": "validation",
         "move": "validation",
         # "structure-preview": a read that only validates a write; a read-only vault refuses it as it refuses the write.
@@ -13004,7 +13022,7 @@ def release_walk_filter(
         allowed, local = verdict(rel_path)
         # The path proof opens a withheld page, so only a walk that publishes pays it.
         return allowed, publish and local and _page_local_path(
-            vault_root, rel_path, withheld=not allowed
+            vault_root, rel_path, withheld=not allowed, who=who
         )
 
     def identity() -> tuple | None:
@@ -13189,6 +13207,31 @@ def _marker_owned_paths(vault_root: Path, policy: Policy) -> Callable[[str], boo
         return None
     # Each candidate joins the consumer's complete proof; no marker predicate escapes its capture.
     return lambda rel_path: ownership.owned(vault_root, rel_path) is not None
+
+
+def due_list_filter(
+    vault_root: Path, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+) -> Any:
+    """`stored_row_filter` for a due list: never a page of an `excluded` folder, also one closed after the row was made.
+
+    It keeps the strict walk where a rule, a tombstone or a blocked policy withholds a page even from the owner.
+    An owner without limits then also sees listed what only a check of each page finds: a bridge note whose release is
+    not valid, a page or a page's original that can no longer be read or does not match, a record page that does not
+    match its stored rows, a page whose scopes cannot be resolved, and a page of a collection whose store is away.
+    Those are faults of a page, not limits of the reader. The pages that it keeps for such an owner are not recorded as
+    released one by one. Every other reader gets the strict walk."""
+    from ..vault_store import read
+
+    who = principal if principal is not None else effective_principal()
+    policy = policy_module.load(vault_root)
+    if (policy.blocked or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)
+            or lifecycle.tombstoned_paths(vault_root)):
+        return stored_row_filter(vault_root, principal=who, purpose=purpose)
+    keep = restricted_release_filter(vault_root, principal=who, purpose=purpose)
+    if keep is None and not policy.empty:
+        # The governed walk also drops missing dependencies of findings that span several pages.
+        keep = lambda path: read.page_exists(vault_root, path)  # noqa: E731
+    return access.outside_excluded(vault_root, keep)
 
 
 def restricted_release_filter(
