@@ -11644,6 +11644,7 @@ def op_read_agenda(vault_root: Path) -> dict:
     return agenda_census.census(vault_root)
 
 
+@build_record_module.warming_scoped
 def op_session_profile(
     vault_root: Path,
     repositories: _TouchedRepositories = None,
@@ -11688,7 +11689,8 @@ def op_session_profile(
                     store_read.request_snapshot(Path(vault_root)),
                     store_read.serving_answers(),
                 ):
-                    reply = unread
+                    # What stands when neither the compile nor an exception says more: the read ran out of time.
+                    reply, cause = unread, "the time ran out"
                     with request_budget_module.optional_read("session_profile") as run:
                         if run:
                             try:
@@ -11698,8 +11700,15 @@ def op_session_profile(
                                     repositories=touched,
                                 )
                                 reply = egress_module.guard_session_profile(vault_root, compiled, caller)
+                                cause = compiled.cause or "its release was refused"
                             except Exception:  # noqa: BLE001 - said as `unavailable`, never as `none`
+                                cause = "an error"
                                 log.warning("session profile unavailable", exc_info=True)
+                    if reply["state"] == domain_profiles.SESSION_UNAVAILABLE:
+                        # Which kind of wait or failure, never a page, a domain or a folder.
+                        log.warning(
+                            "session profile unread: %s; waiting on %s", cause, build_record_module.warming_cause(),
+                        )
                     return _in_emitted_scheme(reply)
             finally:
                 egress_module.emit_boundary_receipt(collector)

@@ -145,7 +145,7 @@ _INSPECTION_INVALID = object()
 
 #: Where the first Planning collection goes when a vault has none. A path, not a vocabulary: the agent may
 #: name its own collection, and this is only the ready default it can call without guessing the layout.
-_FIRST_PLANNING_FOLDER = "Planning/Inbox"
+FIRST_PLANNING_FOLDER = "Planning/Inbox"
 
 
 def _first_planning_collection_route() -> dict[str, Any]:
@@ -154,7 +154,7 @@ def _first_planning_collection_route() -> dict[str, Any]:
     Without it an empty inventory left the agent to guess a manifest path; real-model runs on 2026-12-15 sent
     `Planning/Tasks`, were refused as outside the vault, and saved a stated commitment as a plain note.
     """
-    path = managed_join(f"{_FIRST_PLANNING_FOLDER}/_collection.md")
+    path = managed_join(f"{FIRST_PLANNING_FOLDER}/_collection.md")
     describe = capabilities.active_call_text("record_memory", {"action": "describe"})
     create = capabilities.active_tools_text("plan_memory", "write")
     return {
