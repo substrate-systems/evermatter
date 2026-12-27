@@ -12,11 +12,12 @@ from __future__ import annotations
 import datetime as dt
 import logging
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import access, held_fs, reserved_paths
 from .vault import (
     VaultPathError,
+    barred_folder_reason,
     folder_split_warnings,
     in_curated_tree,
     kept_name_refusal,
@@ -79,7 +80,7 @@ def create_directory(
     # _access.yaml is a hard refusal (no override). create_directory does a
     # raw mkdir (no batch_atomic_write), so no later check repeats this one;
     # it replaces the old hardcoded curated-tree list (now empty).
-    access_reason = access.writable_reason(vault_root, rel_path)
+    access_reason = access.writable_reason_among(vault_root, (rel_path,))
     if access_reason is not None:
         raise CreateDirectoryError(code="READONLY_PROTECTED", reason=access_reason)
     # Reads open such a name as written, so a folder created under one would hold pages no writer reaches. It
@@ -164,9 +165,10 @@ def create_directory(
                         if created.error is not None and created.error.code == "PATH_VARIANT_EXISTS":
                             raise CreateDirectoryError(
                                 code="PATH_VARIANT_EXISTS",
-                                reason=(
-                                    f"folder already exists as '{created.error.existing_leaf}'; "
-                                    "use that spelling"
+                                reason=barred_folder_reason(
+                                    vault_root,
+                                    current_rel,
+                                    str(PurePosixPath(current_rel).with_name(created.error.existing_leaf)),
                                 ),
                             )
                         raise CreateDirectoryError(

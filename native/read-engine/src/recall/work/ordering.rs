@@ -57,7 +57,7 @@ impl Ordering<'_> {
             return Ok(paths);
         }
         let among: HashSet<&str> = paths.iter().map(String::as_str).collect();
-        let links = Links::new(self.reader, self.states.pages.silence()?, self.states.pages.behind()?, self.states.pages.passages);
+        let links = Links::new(self.reader, self.states.pages.silence()?, self.states.pages.behind()?, self.states.pages.passages).with_files();
         let mut pages: HashMap<String, Option<Properties>> = HashMap::new();
         let mut ordered: Vec<String> = Vec::new();
         for path in &paths {

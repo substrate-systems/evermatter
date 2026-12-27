@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -399,6 +400,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
     from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence, mode
 
+    _finish_pending_import(vault_root)
     if (key and key.strip()) or _may_hold_store(vault_root):
         with _cell_owner("cell-init"):
             if key and key.strip():
@@ -408,6 +410,7 @@ def run_in_cell(vault_root: Path, *, host_root: Path, key: str | None) -> dict[s
         # Nothing acts and no store opens, so the start needs no owner identity (nor the cell id it names).
         run(vault_root, host_root=host_root, key=key)
     if not mode.store_mode_active(vault_root):
+        _finish_pending_import(vault_root)  # what this start's own move left, when it failed after its first try
         open_collections_of_files(vault_root, "init", operator=True)
         return readiness_block(vault_root)
     cell_lease.embed("init", vault_root, operator=True)
@@ -459,22 +462,65 @@ def _open_store(vault_root: Path, surface: str, *, operator: bool) -> None:
         cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
 
 
+def _finish_pending_import(vault_root: Path) -> None:
+    """Finish the collections step of a move that ended or failed after its store was in place.
+
+    Until then the vault refuses every collection, and neither the serving process nor a rollback can end that. A
+    failure here leaves the pages served and the next start tries again.
+    """
+    from . import cell_lease, writer_lease
+    from .vault_store import default_migration
+
+    try:
+        if not default_migration.collections_unfinished(vault_root):
+            return
+    except Exception:  # noqa: BLE001 - a store that cannot be read is named where it is opened
+        return
+    try:
+        with _cell_owner("cell-init"):
+            cell_lease.embed("init", vault_root, operator=True)
+            # A step of this process that failed can still hold the lease, for one TTL at most.
+            cell_lease.wait_for_predecessor(writer_lease.LeaseConfig.from_env())
+            default_migration.finish_collections(vault_root)
+    except Exception as error:  # noqa: BLE001 - see above
+        _log_store_event(logging.ERROR, "cell_store_import_unfinished", error)
+
+
 def _finish_pending_create(vault_root: Path) -> None:
     """Finish a create that an ended process left, so that the key's move does not refuse over it.
 
-    Any failure is left to the move and to the opening after it, which name it.
+    An interrupted move leaves a pending entry too, which `_finish_pending_import` finishes. Any failure is left to
+    the move and to the opening after it, which name it.
     """
     from . import cell_lease
     from .collection_store import authority, connection
 
     try:
-        with closing(connection.open_head_reader(connection.store_path(vault_root))) as reader:
-            if authority.pending_create(reader) is None:
+        store = connection.store_path(vault_root)
+        if not store.exists():
+            return
+        with closing(connection.open_head_reader(store)) as reader:
+            if not authority.routine_create(authority.pending_create(reader)):
                 return
         cell_lease.embed("init", vault_root, operator=True)
         _open_store(vault_root, "cell-init", operator=True)
     except Exception as error:  # noqa: BLE001 - see above
         _log_store_event(logging.WARNING, "cell_store_create_unfinished", error)
+
+
+def _lease_outlasts_a_holder() -> bool:
+    """Whether the writer lease ends later than any live process can have set it.
+
+    A holder renews for one TTL at a time. Only a clock that ran ahead and was set back leaves a later end, and a
+    process that waited for it would refuse every page save until then."""
+    from . import writer_lease
+
+    try:
+        config = writer_lease.LeaseConfig.from_env()
+        ends = writer_lease.LeaseCoordinatorClient(config).status().expires_at
+        return ends is not None and ends > time.time() + config.ttl_seconds
+    except Exception:  # noqa: BLE001 - an unreadable lease proves nothing, so the store's own answer stands
+        return False
 
 
 def _log_store_event(level: int, event: str, error: Exception) -> str:
@@ -489,7 +535,8 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
 
     The pages are in files. So whatever is wrong with the store, its marker, its lease database or the volume, this
     logs it and leaves the process without a coordinator: pages are read and saved, and the store's collections
-    stay refused. A store that another process of the cell holds is not broken, so its coordinator stays.
+    stay refused. A store that another process of the cell holds is not broken, so its coordinator stays, unless its
+    lease ends later than a live holder's can.
     """
     from . import cell_lease
 
@@ -498,7 +545,7 @@ def open_collections_of_files(vault_root: Path, role: str, *, operator: bool = F
             cell_lease.embed(role, vault_root, operator=operator)
             _open_store(vault_root, f"cell-{role}", operator=operator)
     except Exception as error:  # noqa: BLE001 - a file-mode cell serves its pages whatever its store does
-        if getattr(error, "code", None) in STORE_HELD:
+        if getattr(error, "code", None) in STORE_HELD and not _lease_outlasts_a_holder():
             _log_store_event(logging.WARNING, "cell_store_held", error)
             return
         _log_store_event(logging.ERROR, "cell_store_not_opened", error)

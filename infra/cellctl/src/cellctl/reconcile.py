@@ -2799,9 +2799,11 @@ async def reconcile_once(
                 upgrading_per_node[node] = upgrading_per_node.get(node, 0) + 1
         # hosted-tenant-cell: a store move runs alone. It goes before an upgrade that is due in the same pass, and no
         # upgrade starts while a hold with a store action runs. No cell starts its action while another named cell's
-        # attempt runs, failed or cannot be read, so one fault cannot take the named cells away one after another.
+        # attempt runs, failed or cannot be read, so one fault cannot take the named cells away one after another. A
+        # cell named since the last pass has no record yet, so its state is not known either.
         unsettled = {row.cell_id for row in non_deleted_rows if row.cell_id in named_moves
-                     and (_recorded_move(row) or {}).get("state") in cell_readiness.MOVE_UNSETTLED}
+                     and (_recorded_move(row) or {"state": cell_readiness.MOVE_UNCLEAR})["state"]
+                     in cell_readiness.MOVE_UNSETTLED}
         holds = {_active_hold(row, observations[row.cell_id]) for row in non_deleted_rows}
         beside_another = bool(holds & _EXCLUSIVE_HOLDS or relocation_candidates)
         movable = select_store_moves(
@@ -3960,8 +3962,17 @@ _EXCLUSIVE_HOLDS = frozenset({"upgrade", "restore", MOVE})
 
 
 def _recorded_move(row: CellRow) -> dict | None:
-    """The store move record on the row, or None."""
-    return json.loads(row.custody_observation or "{}").get("store_move")
+    """The store move record on the row, or None.
+
+    The pass reads every row's record before any row's own error boundary. A malformed record says nothing about its
+    cell, so the cell counts as unclear and starts nothing; its own turn then reports the fault."""
+    try:
+        move = json.loads(row.custody_observation or "{}").get("store_move")
+        if move is None or isinstance(move["state"], str):
+            return move
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    return {"state": cell_readiness.MOVE_UNCLEAR, "error": "the row's store move is malformed"}
 
 
 def _store_move_record(

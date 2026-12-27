@@ -1455,8 +1455,10 @@ move then starts outside its window. To keep a move in the window, name the cell
    chart refuses such a cell.
 4. In the private values, set `cellctl.storeBackupChecks` to `true` and add the cell to
    `cellctl.storeMigrationCellIds`. Give its page count and time budget in `cellctl.storeMigrationEstimates`, so that
-   the readiness deadline allows for the move.
-5. Upgrade the release. The change restarts cellctl and no cell.
+   the readiness deadline allows for the move. Name one cell for each release: when you name two at once while an image
+   update is due, the update runs first and the cell stops a second time for its move.
+5. Upgrade the release. The change restarts cellctl and no cell. Change no list of cells while a cell is `moving`: its
+   hold finishes what it started, also when the new list no longer permits it.
 6. Read each named cell's action, its state and the time of its last change:
 
    ```bash
@@ -1479,6 +1481,14 @@ window) in `cellctl.storeMigrationRetryAfter` and upgrade the release. Remove th
 `last_outcome` is `CELL_STORE_MIGRATED` although the cell serves files, a restore undid the move because the cell was not ready in time:
 the cause is in the log of the cell's start.
 
+| `last_outcome` or log event | Cause | Step |
+|---|---|---|
+| `VAULT_STORE_SIDECAR_NOT_READY` | The move ran inside an update to a release with another word-index version | None on the cell: it rebuilds the index while it serves. Then permit one more attempt |
+| `COLLECTION_STORE_SYNC_PENDING`, or the event `cell_store_import_unfinished` | The Records and Planning are in the store, but their copy or marker is not finished, often for want of disk room | Make room on the volume and restart the cell. Its start finishes the step. Until then the cell serves its pages and refuses its Records and Planning |
+
+A cell can be `moved` while its Records and Planning stay in files, because one of them could not be imported. They still
+answer and save. `vault_store.collections_in_files` of the cell's readiness answer gives their number.
+
 When the rollout is paused with `UPGRADE_READINESS_TIMEOUT` and the cell still has its `upgrade` hold, the cell served
 after its move and then lost its pod. cellctl restores nothing, because the restore point is older than the saves made
 since. The hold keeps its image, so a new release does not reach the cell, and every other update waits. Take the first
@@ -1499,14 +1509,15 @@ way out that works:
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" get statefulset cell -o json | jq -r '.metadata.annotations["exomem.io/upgrade-target"], .spec.template.spec.containers[0].image'
    ```
 
-   Then delete the broken pod. Kubernetes does not replace a pod that never became Ready:
+   Then delete the broken pod. Kubernetes does not replace a pod that is not Ready:
 
    ```bash
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" delete pod cell-0
    ```
 
 3. Go on only when the new pod runs the repaired image and also fails. Then return to the restore point. The cell loses
-   every save made since the move. Remove the mark, read that it is gone, and the next pass restores the point:
+   every save made since the move. Remove the mark and read that it is gone. When it is back, a pass wrote it again: remove
+   it again. The next pass then restores the point:
 
    ```bash
    kubectl --namespace "${CELL_NAMESPACE:?set CELL_NAMESPACE}" annotate statefulset cell exomem.io/store-served-

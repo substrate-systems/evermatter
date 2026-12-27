@@ -2,13 +2,35 @@
 
 ### Requirement: A store-mode cell coordinates its writers on its own volume
 
-Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration and an import's claim release. A file-mode cell's serving process SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
+Every cell process that writes the vault store SHALL run an embedded writer-lease coordinator over a database on the cell's volume, including cell-init's migration, an import's claim release and a file-mode cell whose store still holds collections. A cell without a store SHALL run no coordinator. Two processes on one volume SHALL NOT both hold the writer lease: the second SHALL be refused with `WRITER_LEASE_REQUIRED`.
 
 #### Scenario: A second writer on the same volume is refused
 
 - **WHEN** a process on a store-mode cell's volume holds the writer lease and a second process on that volume asks for it
 - **THEN** the second process is refused with `WRITER_LEASE_REQUIRED`
 - **AND** the holder keeps its lease and its writes
+
+#### Scenario: A move stops between the collections and the pages
+
+- **WHEN** a move put the cell's collections in the store and then refused or was killed before the pages moved
+- **THEN** the cell serves its pages from files and answers and saves Records and Planning rows from the store
+
+#### Scenario: The collection store of a file-mode cell does not open
+
+- **WHEN** a file-mode cell starts and its collection store, its lease database or its marker is damaged
+- **THEN** the cell starts, serves its pages from files and saves them as a cell without a store does
+- **AND** it logs the cause, and Records and Planning in that store stay refused
+
+#### Scenario: A process ends while it creates a collection
+
+- **WHEN** a serving process ends after a collection's create committed and before the vault's marker names the collection
+- **THEN** the next start finishes the create, or serves the cell with the create still pending
+- **AND** the cell answers every row that it answered before
+
+#### Scenario: A rolled back cell keeps its records
+
+- **WHEN** a cell with Records collections moved and an operator's rollback returned its pages to files
+- **THEN** the cell answers every Records row, those saved in store mode included
 
 #### Scenario: A restarted process waits out its predecessor
 
@@ -184,6 +206,21 @@ cell-init SHALL record each key's restore-point id before it acts, in a record o
 - **THEN** cell-init returns the vault to plain file mode before it serves, and the strict backup check passes
 - **AND** a retry that the operator names can record its restore point and migrate
 
+### Requirement: A cell finishes a move's collections step before it serves
+
+When a file-mode cell starts and the collections step of an earlier move put its store in place without finishing, cell-init SHALL finish that step before the cell serves, also without a key. A failure to finish it SHALL be logged by its code, SHALL keep the pages served, and SHALL be tried again at the next start. A move SHALL NOT go on to the pages while that step is unfinished.
+
+#### Scenario: A move is killed inside its collections step
+
+- **WHEN** cell-init is killed after the store holds the collections and before its fence, copy or marker is finished, and the cell starts again
+- **THEN** the cell serves its pages from files and its Records and Planning from the store, with every row
+- **AND** a retry that the operator names moves the cell
+
+#### Scenario: The copy of the store fails once
+
+- **WHEN** the disk is full while a move writes the store's copy, and has room again when the same start tries once more
+- **THEN** the move counts as failed and the cell serves its Records and Planning
+
 ### Requirement: Readiness says when a move left collections in files
 
 When a cell's move succeeded but left Records or Planning collections in files, the `vault_store` block SHALL carry `collections_in_files`: their number at the end of the move, or `unknown` when it could not be read. The block SHALL omit it when every collection moved.
@@ -192,6 +229,15 @@ When a cell's move succeeded but left Records or Planning collections in files, 
 
 - **WHEN** a cell moves and one of its collections cannot be imported
 - **THEN** its pages are in the store, every collection stays in files, and readiness carries their number
+
+### Requirement: An import does not take a store-mode cell back to files
+
+An import that replaces a cell's whole vault SHALL refuse with `IMPORT_REPLACES_STORE_VAULT` while the vault is in store mode, before it moves anything. An import into a folder of the vault SHALL keep working.
+
+#### Scenario: An owner restores an archive over a moved cell
+
+- **WHEN** an import of kind `restore` runs on a cell whose vault is in store mode
+- **THEN** it refuses, names the folder import as the way, and leaves the vault and its state as they were
 
 ### Requirement: Readiness reports the vault mode and the last store outcome
 

@@ -18,13 +18,14 @@ import re
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import (
+    access,
     cloud_cell,
     held_fs,
     media_brakes,
@@ -3962,9 +3963,10 @@ class MediaJobStore:
 
 
 def _read_status_rows(
-    conn: sqlite3.Connection, *, binary_rel: str | None = None,
+    conn: sqlite3.Connection, *, binary_rel: str | None = None, open_job: str = "",
 ) -> tuple[list[Any], Any, list[Any], list[Any], int, int, dict[str, Any]]:
-    selector = f" WHERE {_ORDINARY_JOB}" + (" AND binary_rel = ?" if binary_rel is not None else "")
+    selector = (f" WHERE {_ORDINARY_JOB}" + (" AND binary_rel = ?" if binary_rel is not None else "")
+                + (f" AND {open_job}" if open_job else ""))
     parameters = (binary_rel,) if binary_rel is not None else ()
     # PRAGMA table_info rows are (cid, name, ...); read by position on any row factory.
     columns = {str(row[1]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
@@ -3983,7 +3985,7 @@ def _read_status_rows(
     waiting = ",".join(f"'{value}'" for value in sorted(_WAITING_REASONS))
     # Waiting rows are not errors to the tenant; doctor reports their reasons.
     errors = conn.execute(
-        f"SELECT state, last_error FROM (SELECT state, last_error, updated_at, {reason} FROM jobs{selector}) "
+        f"SELECT binary_rel, state, last_error FROM (SELECT binary_rel, state, last_error, updated_at, {reason} FROM jobs{selector}) "
         "WHERE state IN ('blocked', 'failed') AND NOT (state = 'blocked' AND "
         f"coalesce(blocked_reason, '') IN ({waiting})) ORDER BY updated_at DESC LIMIT 5",
         parameters
@@ -4009,7 +4011,7 @@ def _read_status_rows(
             parameters,
         )
     )
-    facts = _read_runtime_facts(conn, selector, parameters)
+    facts = _read_runtime_facts(conn, selector, parameters, open_job)
     return rows, runtime, errors, jobs, reconciliation_required_count, compute_runtime_count, facts
 
 
@@ -4046,14 +4048,17 @@ def _pending_speech_count(conn: sqlite3.Connection, selector: str = "", paramete
     )
 
 
-def _read_publication_facts(conn: sqlite3.Connection) -> tuple[int | None, float | None]:
+def _read_publication_facts(conn: sqlite3.Connection, open_job: str = "") -> tuple[int | None, float | None]:
     """The count and oldest `created_at` of the results that wait to publish.
 
     A store from before the table existed holds no result. A read that failed for another reason
     knows nothing, and answers None, never 0.
     """
     try:
-        count, oldest = conn.execute("SELECT count(*), min(created_at) FROM media_job_results").fetchone()
+        count, oldest = conn.execute(
+            "SELECT count(*), min(created_at) FROM media_job_results"
+            + (f" WHERE job_id IN (SELECT id FROM jobs WHERE {open_job})" if open_job else "")
+        ).fetchone()
     except sqlite3.OperationalError:
         try:
             table = conn.execute(
@@ -4065,16 +4070,18 @@ def _read_publication_facts(conn: sqlite3.Connection) -> tuple[int | None, float
     return int(count), None if oldest is None else float(oldest)
 
 
-def _publication_status(conn: sqlite3.Connection) -> dict[str, Any]:
+def _publication_status(conn: sqlite3.Connection, open_job: str = "") -> dict[str, Any]:
     """Finished results waiting for a quiet gap in foreground writes: how many, and how long the oldest has."""
-    count, oldest = _read_publication_facts(conn)
+    count, oldest = _read_publication_facts(conn, open_job)
     return {
         "pending_count": count,
         "oldest_age_seconds": None if oldest is None else round(max(0.0, time.time() - oldest), 1),
     }
 
 
-def _read_runtime_facts(conn: sqlite3.Connection, selector: str, parameters: tuple[object, ...]) -> dict[str, Any]:
+def _read_runtime_facts(
+    conn: sqlite3.Connection, selector: str, parameters: tuple[object, ...], open_job: str = "",
+) -> dict[str, Any]:
     """The facts of `status` that jobs do not show: a busy GPU, the preflight, hidden CUDA, repeated child deaths."""
     wait = _read_meta_json(conn, GPU_WAIT_KEY)
     waiting = 0 if wait is None else _pending_speech_count(conn, selector, parameters)
@@ -4082,7 +4089,7 @@ def _read_runtime_facts(conn: sqlite3.Connection, selector: str, parameters: tup
     hidden = _read_meta_json(conn, SERVING_CUDA_HIDDEN_KEY)
     crashes = _read_meta_json(conn, CHILD_CRASHES_KEY)
     return {
-        "result_publication": _publication_status(conn),
+        "result_publication": _publication_status(conn, open_job),
         "waiting_count": waiting,
         "wait": None
         if wait is None or not waiting
@@ -4218,9 +4225,15 @@ def status(
             store = MediaJobStore(vault_root, create=False)
             conn = store._connect(readonly=True)
             try:
-                rows, runtime, errors, jobs, reconciliation_required_count, compute_runtime_count, facts = _read_status_rows(conn, binary_rel=path)
+                # Nothing tells or counts an original in an `excluded` folder. The snapshot of `doctor` counts the whole
+                # store, because the worker still owes that work.
+                open_job = access.open_rows(conn, Path(vault_root), "binary_rel")
+                rows, runtime, errors, jobs, reconciliation_required_count, compute_runtime_count, facts = _read_status_rows(
+                    conn, binary_rel=path, open_job=open_job,
+                )
             finally:
                 conn.close()
+        jobs, errors = (_outside_closed(vault_root, part, "binary_rel") for part in (jobs, errors))
         counts = {state: 0 for state in STATES}
         reasons = {MEMORY_BLOCKED: 0, OVER_BUDGET: 0, ENGINE_DISABLED: 0, DECODER_WITHHELD: 0}
         for row in rows:
@@ -4298,6 +4311,12 @@ def _renamed(value: Any, old: str, new: str) -> Any:
     return value.replace(old, new) if isinstance(value, str) else value
 
 
+def _outside_closed(vault_root: Path, rows: Iterable[Any], field: str) -> list[Any]:
+    """The rows whose original lies outside each folder that `_access.yaml` excludes."""
+    open_place = access.indexable_filter(Path(vault_root))[1]
+    return [row for row in rows if open_place is None or open_place(str(row[field]))]
+
+
 def _tool_status(vault_root: Path | None, path: str | None) -> dict[str, Any]:
     full = status(vault_root, path=path)
     fields = TOOL_STATUS_FIELDS if cloud_cell.cloud_mode_enabled() else TOOL_STATUS_FIELDS + MACHINE_STATUS_FIELDS
@@ -4309,6 +4328,8 @@ def _tool_status(vault_root: Path | None, path: str | None) -> dict[str, Any]:
         if originals.binding_for(vault_root) is not None:
             result["stored_originals"], stored_coverage = media_store.processing_status(vault_root, path=path)
             result["offload_refusals"], refusal_coverage = media_store.offload_refusals(vault_root, path=path)
+            for part in ("stored_originals", "offload_refusals"):
+                result[part] = _outside_closed(vault_root, result[part], "path")
             result["media_inventory"] = {"stored_originals": stored_coverage, "offload_refusals": refusal_coverage}
             _add_replica_status(vault_root, result, path)
     if vault_root is not None and path is not None:
