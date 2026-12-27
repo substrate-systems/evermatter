@@ -465,6 +465,58 @@ def test_a_row_found_by_its_name_decides_before_a_wish_and_its_call_before_the_f
     assert call > first_lead > second_lead > row > wishes > ()
 
 
+def _named_rows(*collections: str, said: str) -> dict[str, Any]:
+    """A block with one row in each of these collections, found by its name."""
+    return {"about": "Rows.", "omitted": 0, "entries": [
+        {"state": "ready", "collection": {"title": title, "ref": f"evermatter://memory/{title.lower()}"},
+         "rows": [{"item": "rice", "note": said}], "matched": {"title": "rice"}, "reached_by": records_digest.ROW_NAME}
+        for title in collections]}
+
+
+def test_a_row_found_by_its_name_keeps_its_call_where_the_first_lead_does_not_fit_beside_it() -> None:
+    """Beside the same row without its name, each size at which the lead fits alone and not together with the call."""
+    rows = _named_rows("Pantry", said="Long notes. " * 100)
+    unnamed = {**rows, "entries": [{key: value for key, value in entry.items() if key not in ("matched", "reached_by")}
+                                   for entry in rows["entries"]]}
+    named, plain = (_packet(task_context=_leads(1, said="Long notes. " * 60), records=block) for block in (rows, unnamed))
+
+    crossed = both = 0
+    for size, reply in _cuts(named, range(600, 3500, 25)):
+        entry, = reply["records"]["entries"]
+        assert entry["collection"]["title"] == "Pantry", size
+        if "rows" not in entry:
+            assert reply["next_action"]["args"]["title"] == "rice", size
+        if _leads_of(reply):
+            both += "rows" not in entry
+            continue
+        assert "task_context" in _omitted(reply), size
+        alone = _fit(plain, size)
+        crossed += "rows" not in entry and alone is not None and bool(_leads_of(alone.reply))
+
+    assert crossed and both
+
+
+def test_the_collections_with_a_row_found_by_its_name_go_one_at_a_time_from_the_end() -> None:
+    """The second goes while the first keeps its rows, and no wish stands in a reply that lacks one of the two."""
+    rows = _named_rows("Pantry", "Cellar", said="Long notes. " * 100)
+    packet = _whole_packet(rules=2) | {"records": rows}
+    work = _cutting(packet, half=2)
+    assert work.full["records"] == 3
+    neither, first, wishes = (work._lacks({**work.full, part: level}, packet) for part, level in (
+        ("records", 1), ("records", 2), ("stance", 0)))
+    assert neither > first > wishes > ()
+
+    packet = _packet(task_context=None, records=rows, stance=_stance("Never uses exclamation marks. " * 80))
+    seen = set()
+    for size, reply in _cuts(packet, range(600, 7000, 50)):
+        held = reply["records"]["entries"]
+        assert [entry["collection"]["title"] for entry in held] == ["Pantry", "Cellar"][:len(held)], size
+        assert reply["records"]["omitted"] == 2 - len(held), size
+        assert len(held) == 2 or not _stance_of(reply), size
+        seen.add((len(held), "rows" in held[0]))
+    assert seen == {(1, False), (1, True), (2, True)}, seen
+
+
 #: One wish in plain words, and one that needs escapes and takes more bytes than characters.
 SPOKEN = (
     pytest.param("Wish number {n} for every single chat of this person.", id="plain"),

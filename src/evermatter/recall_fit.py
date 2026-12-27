@@ -401,7 +401,7 @@ class _Cutting:
         if how == _HALF:
             return self.half
         if how == _NAMED:
-            return min(2, self.full[part])
+            return 1 + len(_found_by_name(self.packet[part]))
         if how == _OWN:
             return max(len(self.own), 1)
         return int(part == _POLICY or how in (_LEAD, _BRIEF))
@@ -721,16 +721,15 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
     `durable`, which has a step of its own.
     """
     if name == "records":
-        entries = block.get("entries", [])
-        named = [entry for entry in entries if (entry.get("matched") or {}).get("title")]
-        if named:
-            entry = named[0]
+        if named := _found_by_name(block):
+            entries, entry = block["entries"], named[0]
             header = {key: entry[key] for key in ("collection", "matched", "reached_by")}
             args = {"action": "find_title", "collection": entry["collection"]["ref"], "title": entry["matched"]["title"]}
             header.update(state="header", summary=f"Read the matches with {capabilities.active_call_text('record_memory', args)}.")
-            short, shown = ({"entries": held, "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - len(held)}
-                            for held in ([header], named))
-            return [short, *([shown] if len(named) < len(entries) else []), block]
+            # One collection more in each form, so they go one at a time from the end. The block itself is the last form.
+            shorter = [[header], *(named[:count] for count in range(1, len(named) + 1) if count < len(entries))]
+            return [*({"entries": held, "state": "partial", "omitted": block.get("omitted", 0) + len(entries) - len(held)}
+                      for held in shorter), block]
     if name == _POLICY:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):
@@ -745,6 +744,11 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
         short = {key: value for key, value in block.items() if key != "about"}
         return [short, block] if short != block else [block]
     return []
+
+
+def _found_by_name(block: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The collections of a block of rows whose rows hold a name from the turn."""
+    return [entry for entry in block.get("entries", []) if (entry.get("matched") or {}).get("title")]
 
 
 def _items(block: Any, name: str) -> list[tuple[str, int]]:
