@@ -33,7 +33,8 @@ _NEVER_EMPTY = re.compile(
     rf"|\b(?:rows|range|groups)\s+{_BOUND}\s+preceding\b")
 #: What the reply says beside the rows of a statement whose totals the look could not read.
 UNCHECKED = ("The totals of this statement were not checked for text that is not a number, which SQLite reads wrongly. "
-             "Before you use them, look for such text: SELECT DISTINCT <column> ... WHERE <column> GLOB '*[^-0-9.]*'.")
+             "Before you use them, look for such text: SELECT DISTINCT <column> ... WHERE <column> GLOB '*[^-0-9.]*' "
+             "OR <column> GLOB '*?-*' OR <column> GLOB '*.*.*' OR <column> NOT GLOB '*[0-9]*'.")
 
 
 def names_a_total(texts: list[str]) -> bool:

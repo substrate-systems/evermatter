@@ -381,9 +381,10 @@ def test_amounts_that_balance_to_zero_need_no_note(table, statement):
 
 def test_the_note_names_a_search_that_finds_the_text(table):
     """The distinct values of a long column stop at the row limit, so the text could stay out of sight."""
-    path = table([*(f"{n / 100:.2f}" for n in range(6000)), -3, 0.5, None, "45 min", "1:30:00", "unknown", "<5"])
+    found = ["45 min", "1:30:00", "unknown", "<5", "8-10", "2026-01-02", "1.234.567", "5-", "-", " "]
+    path = table([*(f"{n / 100:.2f}" for n in range(6000)), -3, 0.5, None, "-7", *found])
     search = sql_totals.UNCHECKED.partition("SELECT DISTINCT <column> ... ")[2].rstrip(".").replace("<column>", "x")
-    assert run(path, f"SELECT DISTINCT x FROM t {search}")[1] == [["45 min"], ["1:30:00"], ["unknown"], ["<5"]]
+    assert run(path, f"SELECT DISTINCT x FROM t {search}")[1] == [[text] for text in found]
 
 
 def test_a_total_over_no_row_needs_no_note(table):

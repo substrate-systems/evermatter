@@ -18,3 +18,12 @@ A bulk row whose derived identity belongs to an item with another complete natur
 
 - **WHEN** nobody corrected the item, and a bulk save brings its row again
 - **THEN** the row is `unchanged`, or `updated` when another field differs
+
+### Requirement: The refusal of a former key is the exception to an update
+
+The refusal of a row under the former key SHALL take precedence over the sentences in "Records accept a governed bulk upsert under one guard" and "Describe teaches bulk upsert" that a changed payload for a held identity is `updated`. `describe` SHALL state the exception.
+
+#### Scenario: An agent reads the contract first
+
+- **WHEN** an agent reads the `bulk_upsert` part of `describe`
+- **THEN** it learns that a row under the former key of a corrected item is rejected with a next step
