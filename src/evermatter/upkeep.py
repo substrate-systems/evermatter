@@ -37,6 +37,7 @@ from . import (
     context_refs,
     dreamer_families,
     dreamer_store,
+    recall_delivery,
     review_lookup,
     review_state,
     source_corrections,
@@ -1107,7 +1108,9 @@ def _attach(
     def finish(released: dict[str, Any]) -> None:
         _finish_packet(released, key, vault, opened_from, row, charge)
 
-    if after_release is None:
+    if (queue := recall_delivery.holding()) is not None:
+        queue.hold("upkeep", finish)
+    elif after_release is None:
         finish(packet)
     else:
         after_release.append(finish)

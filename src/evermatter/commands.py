@@ -170,6 +170,7 @@ from . import query_data as query_data_module
 from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
+from . import recall_delivery as recall_delivery_module
 from . import recall_request as recall_request_module
 from . import recall_timing as recall_timing_module
 from . import reconcile as reconcile_module
@@ -8306,7 +8307,7 @@ def op_activate_context(
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding, read_next_action
+    from . import late_recall, project_binding, read_next_action
     from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
@@ -8334,6 +8335,10 @@ def op_activate_context(
     activation_scope = ExitStack()
     # What the final guard kept of the task context compile found, read for the activation log below.
     from . import context_task as context_task_module
+
+    if (queue := recall_delivery_module.holding()) is not None:
+        # The dispatcher may compile a recall again, and only the last packet is given out.
+        queue.clear()
 
     guard_counts: dict[str, object] = {}
     activation_scope.callback(context_task_module.GUARD_COUNTS.reset, context_task_module.GUARD_COUNTS.set(guard_counts))
@@ -8378,6 +8383,10 @@ def op_activate_context(
                                 request_budget_module.RequestBudget(
                                     seconds=request_budget_module.ACTIVATION_DOOR_BUDGET_SECONDS
                                 )
+                            )
+                            # An MCP recall is watched from its middleware (`late_recall.ended_or_left`).
+                            activation_scope.callback(
+                                late_recall.WATCH.start(request_budget_module.current().deadline)
                             )
                         elif (
                             request_budget_module.current() is not None
@@ -8586,6 +8595,10 @@ def op_activate_context(
         outcome = "refused" if isinstance(error, ValueError) else "error"
         error_code = type(error).__name__
         raise
+    except request_budget_module.ReadBudgetExhausted as error:
+        # No `Exception`, and without this the log would call the recall served.
+        outcome, error_code = "error", type(error).__name__
+        raise
     finally:
         try:
             record = partial(
@@ -8669,14 +8682,30 @@ def _attach_episode_advice(vault_root: Path, packet: dict[str, Any]) -> None:
     # After the guard and never cached: advice to this caller about recording
     # its conversation, not material about the vault, and it names no page.
     # Both packet modes carry it, so a mode switch never silences the nudge.
+    if read_door_module.asked_again():
+        # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
+        return
+
+    def offer(released: dict[str, Any]) -> None:
+        episode_due = episode_nudge_module.before_activation(vault_root)
+        if episode_due is not None:
+            released["episode_due"] = episode_due
+
+    def count(released: dict[str, Any]) -> None:
+        if episode_nudge_module.on_activation(vault_root) is None:
+            # Another reply of this moment carried it.
+            released.pop("episode_due", None)
+        elif "episode_due" not in released:
+            episode_nudge_module.undelivered(vault_root)
+
     def attach(released: dict[str, Any]) -> None:
-        if read_door_module.asked_again():
-            # Nobody but the read door's shadow gets this reply, so it is no recall of the caller's.
-            return
         episode_due = episode_nudge_module.on_activation(vault_root)
         if episode_due is not None:
             released["episode_due"] = episode_due
 
+    if (queue := recall_delivery_module.holding()) is not None:
+        queue.hold("episode_due", count, attach=offer)
+        return
     deliveries = egress_module.profile_fit_deliveries(vault_root)
     if deliveries is None:
         attach(packet)
@@ -9409,7 +9438,7 @@ def _op_activate_context_body(
                         native_skills=native_skills, known_skills=(held_map or {}).get("skills_generation"),
                         known_stance=(held_map or {}).get("stance_generation"),
                         known_profiles=(held_map or {}).get("profile_generations"),
-                        turn=turn, snapshot=snapshot,
+                        turn=turn, focus=task_conversation.focus, snapshot=snapshot,
                         repository=repository, repositories=repositories, workspace=workspace,
                         task_context=task_context,
                         positions=recorded_positions,
@@ -9441,7 +9470,10 @@ def _op_activate_context_body(
             # Compiled from the profiles block that egress released, so a register follows only a served profile. Its
             # own bound neither reduces `max_chars` nor counts in `used_chars`.
             with find_types.timing_span(timings, "working_set.registers"):
-                if working_set_module.budget_exhausted("working_set.registers"):
+                # Not `budget_exhausted`: that never lets a stage start in the last second.
+                if request_budget_module.skipped_at_deadline(
+                    "working_set.registers", reserve=request_budget_module.registers_reserve(),
+                ):
                     # The request cannot afford the registry reads: the registers are unknown, not absent.
                     packet["domain_registers"] = domain_registers.unavailable()
                 else:
@@ -9625,7 +9657,8 @@ def _op_activate_context_body(
         # after the guard, so a compacted or resumed conversation that lost its
         # token still continues its own work. Never an event in the ring:
         # serving is not heat for anyone else's ranking.
-        working_set_heat_module.note_session(
+        mark_served = partial(
+            working_set_heat_module.note_session,
             vault_root,
             working_set_heat_module.SessionMark(
                 session=recording.session,
@@ -9647,6 +9680,10 @@ def _op_activate_context_body(
                 seen_ns=time.time_ns(),
             ),
         )
+        if (queue := recall_delivery_module.holding()) is not None:
+            queue.hold("served_thread", lambda _: mark_served())
+        else:
+            mark_served()
     _attach_episode_advice(vault_root, packet)
     if include_timings and timings is not None:
         packet["timings"] = timings.as_dict()

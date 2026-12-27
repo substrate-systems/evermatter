@@ -5936,8 +5936,8 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
     """Defect, as for the Evidence ticket above: a save-bound ticket's `capture_source` committed on
     the store thread and its reply came back `{request_id, withheld, committed: true}`. The reply
     carries no `files` row, so an empty lookup read the committed save as `failed` and the person
-    heard "Not saved". The commit is the outcome: the send answers saved, and the status reads the
-    receipt from the save's own replay record, never from a lookup that could name another page."""
+    heard "Not saved". The commit is the outcome: the send answers saved, and both it and the status
+    read the page from the save's own replay record, never from a lookup that could name another page."""
     from exomem.governance import principal
 
     from evermatter import schema as schema_module
@@ -5964,14 +5964,18 @@ def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_rea
             status = upload_handoff.read_status(root, reply["diagnostics"]["status"])
 
     assert arrived.status_code == 201, arrived.text
-    # The saved answer names the status and, with the receipt pending, no page; the committed save spent its
-    # hold, so it carries no file handle to redeem.
-    assert arrived.json() == {
-        "outcome": "Saved Withheld reply recording.",
-        "diagnostics": {"status": reply["diagnostics"]["status"], "receipt": "pending"},
-    }, arrived.json()
     assert status["state"] == "saved", status
     assert status["receipt"]["hash"] == hashlib.sha256(LABEL).hexdigest(), status
+    # The saved answer names the page of the save's own replay record, as the status does. The committed save
+    # spent its hold, so the answer carries no file handle to redeem.
+    answer = arrived.json()
+    (step,) = answer.pop("next")  # the step for a kept picture, which links that same page
+    assert step["step"] == "meaning" and f"[[{status['receipt']['path']}]]" in step["text"], step
+    assert answer == {
+        "outcome": "Saved Withheld reply recording.",
+        "diagnostics": {
+            "status": reply["diagnostics"]["status"], "page": status["receipt"]["path"] + ".md", "ref": status["receipt"]["ref"]},
+    }, answer
 
 
 @pytest.mark.parametrize(
