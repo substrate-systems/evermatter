@@ -1405,6 +1405,8 @@ class FileWatcher:
         self._reconcile_stopped_cleanly = False
         self._census_thread: threading.Thread | None = None
         self._census_wake: threading.Event | None = None
+        # Until a pass finds no row that a release before the hidden-folder rule left.
+        self._hidden_rows_may_remain = True
         self._seed_published = threading.Event()
         self._seed_complete = threading.Event()
         self._seed_succeeded = False
@@ -2049,6 +2051,7 @@ class FileWatcher:
         )
         drain_limit = _background_deferred_limit(policy, remaining)
         foreground_priority.give_way(budget)
+        self._drop_hidden_folder_rows()
         try:
             index_sync.drain_deferred_work(self._vault_root, limit=drain_limit)
         except Exception:  # noqa: BLE001 - queued work remains retryable
@@ -2108,9 +2111,19 @@ class FileWatcher:
             comparison.finish()
         if self._census_thread is None or not self._census_thread.is_alive():
             self._publish_census_if_needed()
+        self._drop_hidden_folder_rows()
         if self._seed_published.is_set():
             self._recover_bindings()
         return True
+
+    def _drop_hidden_folder_rows(self) -> None:
+        """Drop the index rows below hidden folders that an earlier release left, until a pass finds none."""
+        if not self._hidden_rows_may_remain:
+            return
+        try:
+            self._hidden_rows_may_remain = not index_sync.drop_hidden_folder_rows(self._vault_root)
+        except Exception:  # noqa: BLE001 - the rows are no answer in the meantime, and the next pass tries again
+            log.exception("file watcher: the index rows below hidden folders could not be dropped")
 
     def _recover_bindings(self) -> None:
         """Follow, check or rebuild the media binding projection after a store sweep (count-media-allowance D4)."""

@@ -32,6 +32,7 @@ from . import embeddings, index_sync, prior_claims, semantic_contract
 from .governance import projected_retrieval
 from .preserve import _render_sidecar
 from .vault import (
+    FRAME_FOLDER_SUFFIX,
     MISSING_CONTENT_HASH,
     DeferredGraphCompletion,
     PathGuard,
@@ -48,7 +49,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-FRAMES_DIR_SUFFIX = ".frames"
+FRAMES_DIR_SUFFIX = FRAME_FOLDER_SUFFIX
 JPEG_MAX_SIDE = 1280  # downscale bound — keeps slide/terminal text legible for OCR
 JPEG_QUALITY = 80
 

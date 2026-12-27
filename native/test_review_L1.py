@@ -292,8 +292,8 @@ def world(tmp_path, monkeypatch, coordinator_url, built_engine):  # noqa: F811
             shutil.rmtree(short)
 
 
-#: Folders of loose files: outside the managed root, and below a dot-named folder in it.
-GROUNDS = ("Outside", "Knowledge Base/Notes/.drafts")
+#: Folders of loose files: outside the managed root, and a part folder in it.
+GROUNDS = ("Outside", "Knowledge Base/Notes/.talk.parts")
 #: The names that a writer gives a folder: visible, hidden, skipped by each scan, and in two spellings.
 FOLDERS = ("quay", "Quay", "a b", ".kept", ".git", "node_modules", "Höhe", "Ho\u0308he", "x.md", "y" * 200)
 AT_FDCWD, AT_EMPTY_PATH, RENAME_NOREPLACE, RENAME_EXCHANGE = -100, 0x1000, 1, 2

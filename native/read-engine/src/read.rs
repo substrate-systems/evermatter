@@ -430,6 +430,7 @@ impl State {
             managed: self.vault.managed_prefix.trim_end_matches('/'),
             layers: &self.vault.layer_roots,
             skipped: &self.scan_skip.names,
+            own: [&self.sources.parts, &self.sources.frames],
             append_only: &self.vault.append_only,
         }
     }

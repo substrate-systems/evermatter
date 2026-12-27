@@ -1403,8 +1403,7 @@ class Importer:
 
         The store does not hold such a file's bytes, so nothing is imported: ``_refresh_noted``
         rederives the page's rows from the file. A file with no row is noted only when a walk that
-        gives it rows reaches it: the managed root or vault corpus walk, as the sweep's corpus is
-        both, or the reference scan, which gives a raw Records item its identity row.
+        gives it rows reaches it (`_walk_reaches`).
         """
         if not ownership.is_markdown(rel):
             return
@@ -1415,10 +1414,7 @@ class Importer:
             (recorded,) = view.connection.execute(
                 _RECORDED_HASH.format(pages=lexstore.lexical_source(view.connection, "pages")), (rel,)
             ).fetchone()
-        if recorded is None and not (
-            memory_refs.is_scanned_page(rel)
-            or any(read.corpus_member(rel, scope) for scope in ("kb", "vault"))
-        ):
+        if recorded is None and not _walk_reaches(rel):
             return
         self._check_unowned(rel, disk, recorded, report)
 
@@ -1517,12 +1513,13 @@ class Importer:
     def _check_unowned(
         self, rel: str, disk: OnDisk | None, content_hash: str | None, report: ImportReport
     ) -> None:
-        """Note ``rel`` for a refresh when its row differs from the file; else it is unchanged."""
+        """Note ``rel`` for a refresh when its row differs from the file, or when no walk reaches the
+        file any more, so that the refresh drops its rows; else it is unchanged."""
         rowless_sha256 = None
         if disk is None:
             stale = content_hash is not None  # the rows of a file that is gone
         elif content_hash is not None:
-            stale = disk.sha256 != content_hash
+            stale = disk.sha256 != content_hash or not _walk_reaches(rel)
         else:
             # No row for these bytes: a new file, or one whose rows the recall policy withholds.
             # The second kind stays rowless after a refresh: refresh its bytes once, not each sweep.
@@ -1536,6 +1533,13 @@ class Importer:
     def _note_refresh(self, rel: str, rowless_sha256: str | None = None) -> None:
         with self._refresh_lock:
             self._refresh[rel] = rowless_sha256
+
+
+def _walk_reaches(rel: str) -> bool:
+    """Whether a walk that gives rows to the files that the store does not own reaches this path: the
+    managed root or vault corpus walk, as the sweep's corpus is both, or the reference scan, which
+    gives a raw Records item its identity row."""
+    return memory_refs.is_scanned_page(rel) or any(read.corpus_member(rel, scope) for scope in ("kb", "vault"))
 
 
 def _held_rows(*facts: Facts) -> tuple[write.HeldRow, ...]:

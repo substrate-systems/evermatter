@@ -79,6 +79,8 @@ from .vault import (
     batch_atomic_write,
     content_hash,
     document_newline,
+    in_hidden_folder,
+    is_hidden_folder_name,
     iter_wikilinks,
     kb_root,
     normalize_body_wikilinks,
@@ -193,6 +195,7 @@ def _walk_compiled_pages(vault_root: Path, kb: Path):
         stored = [
             root / meta.path for meta in view.pages(prefix)
             if Path(meta.path).suffix.lower() == ".md"
+            and not in_hidden_folder(meta.path)
             and not _SKIP_KB_SUBDIRS.intersection(meta.path[len(prefix):].split("/")[:-1])
         ]
 
@@ -218,7 +221,7 @@ def _walk_compiled(d: Path, skip: Callable[[Path], bool] | None = None):
         if skip is not None and skip(child):
             continue  # a stored page's file: the store decides the page, unstatted
         if child.is_dir():
-            if child.name in _SKIP_KB_SUBDIRS:
+            if child.name in _SKIP_KB_SUBDIRS or is_hidden_folder_name(child.name):
                 continue
             yield from _walk_compiled(child, skip)
         elif child.is_file() and child.suffix.lower() == ".md":

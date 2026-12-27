@@ -26,7 +26,7 @@ Many other modules call `walk_md` or `walk_vault_md` directly, not through `corp
 
 ### Three walks, three entry rules
 
-- `find_corpus.walk_md` (`find_corpus.py:775-831`) walks the managed root. Its entry rule is `_classify_walk_entry` (`find_corpus.py:733-761`): the outside-the-managed-root test, the reserved registry, one `lstat` per entry, then `entry_kind` (`find_corpus.py:694-709`) and the name rule `walk_name_admits` (`find_corpus.py:764-772`). The name rule skips `EXCLUDED_DIR_NAMES`, the excluded prefixes and conflict copies. It enters a dot-named folder. `entry_kind` detects a junction with `os.path.isjunction`, which exists from Python 3.12, so on 3.11 `walk_md` enters a junction today.
+- `find_corpus.walk_md` (`find_corpus.py:775-831`) walks the managed root. Its entry rule is `_classify_walk_entry` (`find_corpus.py:733-761`): the outside-the-managed-root test, the reserved registry, one `lstat` per entry, then `entry_kind` (`find_corpus.py:694-709`) and the name rule `walk_name_admits` (`find_corpus.py:764-772`). The name rule skips `EXCLUDED_DIR_NAMES`, the excluded prefixes, conflict copies and hidden folders (`keep-hidden-folders-out-of-search`). It enters a dot-named folder only when Evermatter wrote it: `.<page>.parts` and `.<video>.frames`. `entry_kind` detects a junction with `os.path.isjunction`, which exists from Python 3.12, so on 3.11 `walk_md` enters a junction today.
 - `vault.walk_vault_md` (`src/evermatter/vault.py:9256-9286`) walks the whole vault. Its entry rule is `_walk_vault_md_entry` (`vault.py:9206-9230`). It refuses a symlink and, on Windows, every reparse point (`vault._is_reparse`, `vault.py:1763-1765`, which reads `st_file_attributes` from the `lstat`), on every Python version.
 - `working_set_index._walk_kb` (`src/evermatter/working_set_index.py:1080-1113`) walks the managed root for the activation index and the context catalogue. It skips dot-named entries and the convention's skip folders. It applies no entry kind: `entry.is_dir()` follows a symlinked folder, and it yields symlinks, hard-linked files, conflict copies and reserved files.
 
@@ -36,7 +36,7 @@ On Windows, `os.lstat` and `DirEntry.stat(follow_symlinks=False)` report `st_fil
 
 ### Unowned Markdown below an owned folder
 
-Inside an owned folder, only rule 2 leaves Markdown that a walk yields. Conflict copies (rule 3) fail every walk's name rule, and reserved families (rule 5) fail every walk's reserved test. The rule-2 class holds a dot-named Markdown file in an owned folder, and the Markdown below a dot-named folder in an owned folder. The extraction part writer makes most of the latter: `extraction_parts.folder_for` (`src/evermatter/extraction_parts.py:62-71`) puts parts 2 and on of a Source page `X.md` in `.X.parts/`. `make-vault-store-canonical` (tasks.md:33) treats these files as corpus inputs, and they stay corpus inputs. The walk reaches them only through their owned folder's listing, which is why a pruned read must still know each owned folder's entries.
+Inside an owned folder, only rule 2 leaves Markdown that a walk yields. Conflict copies (rule 3) fail every walk's name rule, and reserved families (rule 5) fail every walk's reserved test. The rule-2 class holds a dot-named Markdown file in an owned folder, and the Markdown below a part folder or a dot-named video's frame folder; no walk enters any other dot-named folder (`keep-hidden-folders-out-of-search`). The extraction part writer makes most of the latter: `extraction_parts.folder_for` (`src/evermatter/extraction_parts.py:62-71`) puts parts 2 and on of a Source page `X.md` in `.X.parts/`. `make-vault-store-canonical` (tasks.md:33) treats these files as corpus inputs, and they stay corpus inputs. The walk reaches them only through their owned folder's listing, which is why a pruned read must still know each owned folder's entries.
 
 ### Part folders after a page move
 
@@ -200,7 +200,7 @@ An entry rule is three parts, which each caller composes:
 - the reserved test;
 - the kind test. `walk_md` and `_walk_kb` take `entry_kind`'s answer. `walk_vault_md` keeps its reparse-point rule. Each census keeps its own alias rule.
 
-No caller adopts `_classify_walk_entry` whole, because it carries `walk_md`'s name rule, which enters dot-named folders.
+No caller adopts `_classify_walk_entry` whole, because it carries `walk_md`'s name rule, which enters part folders and a dot-named video's frame folder.
 
 **Walk order.** Each caller keeps its own walk order, and the walker yields a folder's entries in that order whether they come from a listing or from a cached entry. `_walk_kb` sorts each folder's entries by name and walks depth-first from a stack. Its order reaches its readers: `working_set_index` keeps an anchor's first `MAX_LINKS_PER_ANCHOR` links in walk order (`working_set_index.py:2053`). The parity tests (D7) compare order for such a caller and sets of paths for the others.
 

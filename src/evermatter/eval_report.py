@@ -40,9 +40,9 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .find import EXCLUDED_DIR_NAMES
-from .kbdir import outside_managed_root
+from .kbdir import is_managed_root_name, outside_managed_root
 from .media_types import AUDIO_EXTS, IMAGE_EXTS, PDF_EXTS, VIDEO_EXTS
-from .vault import VAULT_SCAN_SKIP_DIRS, kb_root
+from .vault import VAULT_SCAN_SKIP_DIRS, is_hidden_folder_name, kb_root
 
 _MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS | IMAGE_EXTS | PDF_EXTS
 
@@ -55,7 +55,8 @@ def _round_down(n: int) -> int:
 
 
 def _iter_files(root: Path, skip_dirs: frozenset[str], *, managed: bool = False) -> Iterable[Path]:
-    """Yield every file under `root`, pruning any directory named in `skip_dirs`.
+    """Yield every file under `root`, pruning any directory named in `skip_dirs` and any hidden one
+    but the managed folder itself.
 
     `managed` says `root` is the managed root, whose own entries then skip the ones that sit outside it
     in a `root` vault (`kbdir.outside_managed_root`).
@@ -63,10 +64,14 @@ def _iter_files(root: Path, skip_dirs: frozenset[str], *, managed: bool = False)
     if not root.is_dir():
         return
     for dirpath, dirnames, filenames in os.walk(root):
-        top = managed and dirpath == str(root)
+        at_root = dirpath == str(root)
+        top = managed and at_root
         # Prune in place so os.walk does not descend into skipped subtrees.
         dirnames[:] = [
-            d for d in dirnames if d not in skip_dirs and not (top and outside_managed_root(d))
+            d for d in dirnames
+            if d not in skip_dirs
+            and (not is_hidden_folder_name(d) or (at_root and not managed and is_managed_root_name(d)))
+            and not (top and outside_managed_root(d))
         ]
         for name in filenames:
             if not (top and outside_managed_root(name)):

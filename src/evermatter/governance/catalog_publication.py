@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 
-from .. import find_corpus, find_types, ocr_facts, recall_space, reserved_paths, vault
+from .. import find_corpus, find_types, kbdir, ocr_facts, recall_space, reserved_paths, vault
 from . import (
     authorization_custody,
     membership,
@@ -256,10 +256,10 @@ def _is_catalog_markdown_path(path: str) -> bool:
         and ".sync-conflict-" not in candidate.name
         # A part page is more of its Source's text, governed as the Source, never an item of its own.
         and extraction_parts.source_page_for(Path(path)) is None
-        and not any(
-            part in find_corpus.EXCLUDED_DIR_NAMES
-            or part.startswith(find_corpus.EXCLUDED_DIR_PREFIXES)
-            for part in candidate.parts[:-1]
+        # The rule judges the folders below the managed root, never the managed folder's own name.
+        and all(
+            find_corpus.walk_name_admits(part, directory=True)
+            for part in kbdir.managed_relative(path).split("/")[:-1]
         )
         and not reserved_paths.classify_logical(path).blocked
     ):

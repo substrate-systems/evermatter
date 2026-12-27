@@ -66,6 +66,7 @@ from evermatter.governance import (
     store,
 )
 from evermatter.governance.principal import library_scope, owner_principal
+from evermatter.kbdir import managed_root
 
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
@@ -202,7 +203,7 @@ def _migration_seed(*, now: int) -> schema_v4.MigrationSeed:
 
 
 def _write_workspace(vault: Path, documents: tuple[tuple[str, bytes], ...]) -> None:
-    root = vault / "Knowledge Base" / "_Governance"
+    root = managed_root(vault) / "_Governance"
     for relative, content in documents:
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -5368,17 +5369,20 @@ def test_catalog_publication_keeps_the_reviewed_policy_and_advances_one_tuple(
         connection.close()
 
 
+@pytest.mark.parametrize("managed", ["Knowledge Base", ".brain"])
 def test_semantic_edit_publishes_the_next_v4_catalog_before_returning(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    managed: str,
 ) -> None:
     now = int(time.time())
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", managed)
     monkeypatch.setenv(
         "EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path / "writer-state")
     )
     writer_lease.reset_managers_for_tests()
     vault = tmp_path / "vault"
-    relative = "Knowledge Base/Notes/private.md"
+    relative = f"{managed}/Notes/private.md"
     before = "---\ntitle: Private\nstatus: draft\n---\n\nbefore\n"
     after = before.replace("before", "after")
     target = vault / relative

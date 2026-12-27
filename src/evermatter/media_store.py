@@ -46,6 +46,7 @@ from . import (
     trash_metadata,
 )
 from .kbdir import managed_root
+from .vault import in_hidden_folder
 from .media_jobs import (
     OFFLOAD_MEDIA_TYPE,
     REARMABLE_OFFLOAD_STATES,
@@ -4591,6 +4592,9 @@ def _personal_unlink_fence(
 def _evict_one(vault: Path, path: Path, *, daily: _DailyEviction | None = None) -> str:
     from . import media_protection, media_replicas
 
+    # Eviction takes the local file away, so it stays out of a hidden folder; the copy in the store is made as anywhere.
+    if path.is_relative_to(vault) and in_hidden_folder(path.relative_to(vault).as_posix()):
+        return KEPT
     if daily is not None:
         if originals.configuration(vault) != daily.config:
             return POLICY_CHANGED

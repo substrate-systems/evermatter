@@ -4,6 +4,9 @@
 //! alone decides: a receipt that nobody can read still silences its Source. Page reads, searches and recalls all ask
 //! here. It is no admission check. It asks which page speaks, whoever reads, and the indexes keep and count the silent
 //! pages, so a lane that is cut to a size reads past them (`Silence::refill`).
+//!
+//! A row below a folder that no scan enters is silent too (`vault.in_hidden_folder`): an earlier release took such a copy
+//! for a page, and its row stands until the next sweep of the vault drops it.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -14,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use crate::fold;
+use crate::loose;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader, Sources};
 use crate::yaml::{self, Mode};
@@ -97,27 +101,28 @@ fn marked(name: &str, prefix: &str) -> bool {
     parts.any(|part| part.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix)))
 }
 
-/// The replaced Sources of the vault that one request reads.
+/// The silent pages of the vault that one request reads.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Silence {
     identities: Identities,
     pages: BTreeSet<String>,
     /// The folders beside those pages that hold further parts and frames of the same original.
     folders: HashSet<String>,
+    /// How the names of a part folder and a frame folder end. A page below any other dot-named folder is silent.
+    own: [String; 2],
+    managed: String,
 }
 
 impl Silence {
     pub fn read(reader: &Reader) -> Result<Silence, Reason> {
         let state = reader.state;
         let identities = identities(&state.sources.corrections, &state.vault.managed)?;
-        if identities.is_empty() {
-            return Ok(Silence::default());
-        }
-        Ok(Silence::of(reader.holding(&identities)?, identities, &state.sources))
+        let pages = if identities.is_empty() { BTreeSet::new() } else { reader.holding(&identities)? };
+        Ok(Silence::of(pages, identities, &state.sources, state.vault.managed_prefix.trim_end_matches('/')))
     }
 
     /// `source_corrections._folders_of`.
-    fn of(pages: BTreeSet<String>, identities: Identities, sources: &Sources) -> Silence {
+    fn of(pages: BTreeSet<String>, identities: Identities, sources: &Sources, managed: &str) -> Silence {
         let mut folders = HashSet::new();
         for page in &pages {
             let (above, name) = page.split_at(page.rfind('/').map_or(0, |at| at + 1));
@@ -130,12 +135,15 @@ impl Silence {
             let bare = name.rfind('.').filter(|&at| at > 0 && at + 1 < name.len()).map_or(name, |at| &name[..at]);
             folders.insert(format!("{above}{bare}{}", sources.frames));
         }
-        Silence { identities, pages, folders }
+        let own = [sources.parts.clone(), sources.frames.clone()];
+        Silence { identities, pages, folders, own, managed: managed.to_owned() }
     }
 
-    /// Whether the page at `path` is a replaced Source, or a part or a frame of one.
+    /// Whether the page at `path` is a replaced Source, or a part or a frame of one, or lies below a hidden folder.
     pub fn covers(&self, path: &str) -> bool {
-        self.pages.contains(path) || path.rsplit_once('/').is_some_and(|(folder, _)| self.folders.contains(folder))
+        self.pages.contains(path)
+            || path.rsplit_once('/').is_some_and(|(folder, _)| self.folders.contains(folder))
+            || loose::in_hidden(path, self.own.each_ref().map(String::as_str), &self.managed)
     }
 
     /// Refuses a page whose own front matter holds a replaced identity. The rows that name a page by its identity can
@@ -179,14 +187,18 @@ mod tests {
 
     const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 
-    fn silent(page: &str) -> Silence {
-        let sources = serde_json::from_value(serde_json::json!({
+    fn sources() -> Sources {
+        serde_json::from_value(serde_json::json!({
             "corrections": "/none", "parts": ".parts", "frames": ".frames", "protected_prefix": "__raw__",
             "extracted": "## Extracted text", "window": 5, "passage": 3, "ends": [], "withheld": "", "ocr_text": "",
             "video_hosts": [],
             "readings": {"open": "", "close": "", "note": ""},
-        }));
-        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources.unwrap())
+        }))
+        .unwrap()
+    }
+
+    fn silent(page: &str) -> Silence {
+        Silence::of([page.to_owned()].into(), Arc::new([OLD.to_owned()].into()), &sources(), "")
     }
 
     /// A person takes words back, and the receipt says so. One that is damaged, spelled in another way or hidden by a
@@ -265,6 +277,35 @@ mod tests {
         ] {
             assert_eq!(silent(page).covers(&format!("{folder}/one.md")), is_silent, "{page}: {folder}");
         }
+    }
+
+    /// An earlier release took the copy that a tool keeps in a folder of its own for a page. Its row stands until a sweep,
+    /// and must neither answer nor take the place of the real page. The folders of an extraction's parts
+    /// and of a dot-named video's frames are dot-named as well.
+    #[test]
+    fn an_old_row_below_a_hidden_folder_is_silent_and_a_part_page_speaks() {
+        let old = ["Base/Skills/.tool-backups/tides/SKILL.md", "Base/Notes/.parts/odd.md", ".tool-backups/tides.md"];
+        let pages = [
+            "Base/Skills/tides/SKILL.md",
+            "Base/Sources/.scan.pdf.parts/part-02.md",
+            "Base/Notes/.talk.mp4.frames/one.jpg.md",
+            "Base/Notes/.draft.md",
+        ];
+        for silence in [silent("a/talk.md"), Silence::of(BTreeSet::new(), Identities::default(), &sources(), "Base")] {
+            assert!(old.iter().all(|path| silence.covers(path)));
+            assert!(!pages.iter().any(|path| silence.covers(path)));
+            let ranked =
+                |depth: usize| Ok(old.iter().chain(&pages).take(depth).map(|path| (*path).to_owned()).collect());
+            assert_eq!(silence.refill(1, ranked), Ok(vec![pages[0].to_owned()]));
+        }
+    }
+
+    #[test]
+    fn the_managed_wrapper_is_not_a_hidden_folder() {
+        let silence = Silence::of(BTreeSet::new(), Identities::default(), &sources(), ".brain");
+        assert!(!silence.covers(".brain/Notes/Plan.md"));
+        assert!(silence.covers(".brain/Notes/.brain/Copy.md"));
+        assert!(silence.covers(".backup/Notes/Copy.md"));
     }
 
     /// The successor names the old identity in its own front matter, and it is the page that must answer.

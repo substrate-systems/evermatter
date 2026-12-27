@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from . import access, dreamer_store, freshness
-from .find_corpus import EXCLUDED_DIR_NAMES, EXCLUDED_DIR_PREFIXES, NAVIGATION_BASENAMES
+from .find_corpus import NAVIGATION_BASENAMES, walk_name_admits
 from .kbdir import managed_split_parts
 
 SCOPE = "vault"
@@ -82,9 +82,8 @@ def eligible(vault_root: Path, rel_path: str) -> bool:
         return False
     if rel.name.casefold() in NAVIGATION_BASENAMES:
         return False
-    for part in rel.parts[1:-1]:
-        if part in EXCLUDED_DIR_NAMES or part.startswith(EXCLUDED_DIR_PREFIXES):
-            return False
+    if not all(walk_name_admits(part, directory=True) for part in rel.parts[1:-1]):
+        return False
     return access.is_indexable(vault_root, rel_path)
 
 

@@ -1470,11 +1470,11 @@ def scopes_for(vault_root: Path, path: Path) -> tuple[bool, bool]:
     """`(in_kb, in_vault)` — does `path` belong in each scope's freshness map?
 
     Mirrors the two walks exactly: `.md` only, sync-conflict duplicates
-    excluded, and no ancestor directory (relative to the scope root) in that
-    scope's skip set. Stat-free, so it works for already-deleted paths.
+    excluded, and no ancestor directory (relative to the scope root) that the
+    scope's walk leaves out. Stat-free, so it works for already-deleted paths.
     """
-    from .find import EXCLUDED_DIR_NAMES
-    from .vault import VAULT_SCAN_SKIP_DIRS, in_import_stage
+    from .find_corpus import walk_name_admits
+    from .vault import in_excluded_scan_dir
 
     if path.suffix.lower() != ".md" or ".sync-conflict-" in path.name:
         return (False, False)
@@ -1483,14 +1483,12 @@ def scopes_for(vault_root: Path, path: Path) -> tuple[bool, bool]:
         vault_parts = path.relative_to(vault_root).parts
     except ValueError:
         return (False, False)
-    in_vault = not any(d in VAULT_SCAN_SKIP_DIRS for d in vault_parts[:-1]) and not in_import_stage(
-        "/".join(vault_parts[:-1])
-    )
+    in_vault = not in_excluded_scan_dir("/".join(vault_parts[:-1]), folder=True)
 
     in_kb = False
     try:
         kb_parts = path.relative_to(managed_root(vault_root)).parts
-        in_kb = not any(d in EXCLUDED_DIR_NAMES for d in kb_parts[:-1]) and not (
+        in_kb = all(walk_name_admits(d, directory=True) for d in kb_parts[:-1]) and not (
             kb_parts and outside_managed_root(kb_parts[0])
         )
     except ValueError:

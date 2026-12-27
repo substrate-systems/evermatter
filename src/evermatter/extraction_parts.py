@@ -35,6 +35,7 @@ from .governance import raw_protection
 from .kbdir import managed_root
 from .vault import (
     MISSING_CONTENT_HASH,
+    PART_FOLDER_SUFFIX,
     PathGuard,
     PathGuardError,
     PathIdentity,
@@ -53,7 +54,7 @@ from .vault import (
 if TYPE_CHECKING:
     from .collection_store.writer import CollectionWriter
 
-FOLDER_SUFFIX = ".parts"
+FOLDER_SUFFIX = PART_FOLDER_SUFFIX
 _PART_PREFIX = "part-"
 #: Front matter of the Source page that describes its parts: how many there are (itself included)
 #: and the first further part. A closed set of the page schema's own field names.

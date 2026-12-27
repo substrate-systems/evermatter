@@ -99,6 +99,7 @@ from .vault import (
     PlannedWrite,
     batch_atomic_write,
     content_hash,
+    in_hidden_folder,
     parse_frontmatter,
     post_commit_batch_fanout,
     read_guarded_text,
@@ -4073,6 +4074,10 @@ class MediaWorker:
         _drain(self._vault_root)
         return queued
 
+    def _in_hidden_folder(self, path: Path) -> bool:
+        """Whether a start-up scan leaves `path` alone. A job that somebody's save asks for does not ask this."""
+        return path.is_relative_to(self._vault_root) and in_hidden_folder(path.relative_to(self._vault_root).as_posix())
+
     def _scan_pending_ocr(self) -> int:
         """Re-enqueue every `extracted_by: pending` sidecar under the KB. Returns count."""
         from . import media_processing, originals
@@ -4085,7 +4090,7 @@ class MediaWorker:
         pending_parents: dict[str, bool] = {}  # insertion-ordered dedup
         # A request runs ahead of each file when the start-up scan runs as a bulk pass.
         for sidecar in foreground_priority.yielding_in_bulk(iter_kb_files(kb)):
-            if sidecar.suffix.lower() != ".md":
+            if sidecar.suffix.lower() != ".md" or self._in_hidden_folder(sidecar):
                 continue
             if not self._is_automatic_media_sidecar(sidecar):
                 continue
@@ -4182,7 +4187,7 @@ class MediaWorker:
         unplaced = (item.path for item in media_processing.unplaced_originals(self._vault_root))
         for f in foreground_priority.yielding_in_bulk(chain(iter_kb_files(kb), unplaced)):
             mt = extract.media_type_for(f)
-            if mt not in media_types.VISUAL_KINDS:
+            if mt not in media_types.VISUAL_KINDS or self._in_hidden_folder(f):
                 continue
             sidecar = f.with_name(f.name + ".md")
             if not self._is_automatic_media_sidecar(sidecar):

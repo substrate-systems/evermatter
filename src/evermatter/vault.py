@@ -385,6 +385,72 @@ def is_scan_skipped_runtime_name(name: str) -> bool:
     managed root. `reserved_paths` refuses writes under the probe's names.
     """
     return name.startswith(VAULT_SCAN_SKIP_DIR_PREFIXES) or held_fs.is_probe_entry(name)
+
+
+#: How the name of an extraction's part folder ends (`extraction_parts.folder_for`).
+PART_FOLDER_SUFFIX = ".parts"
+#: How the name of a video's frame folder ends (`scene_frames.frames_dir_for`).
+FRAME_FOLDER_SUFFIX = ".frames"
+
+
+def is_part_folder_name(name: str) -> bool:
+    """Whether a dot-named folder is one that holds the further parts of an extraction: ``.<page>.parts``.
+
+    The name alone decides, so a path whose files are gone is judged as it was before.
+    """
+    return _is_named_after_a_file(name, PART_FOLDER_SUFFIX)
+
+
+def _is_named_after_a_file(name: str, suffix: str) -> bool:
+    """Whether a folder is named ``.<file><suffix>``."""
+    return name.startswith(".") and name.endswith(suffix) and len(name) > len(suffix) + 1
+
+
+def is_hidden_folder_name(name: str) -> bool:
+    """Whether no content walk enters a folder of this name: it is dot-named and none of Evermatter's own.
+
+    Evermatter writes searchable text into two dot-named folders: ``.<page>.parts`` for the further parts of an
+    extraction, and ``.<video>.frames`` for the pictures of a video whose own name starts with a dot. A dot in front marks a folder as another tool's, or as Evermatter's own working state. A copy of a page in
+    there is no knowledge, and can hold the identity of the page that it copies.
+    """
+    return name.startswith(".") and not any(
+        _is_named_after_a_file(name, suffix) for suffix in (PART_FOLDER_SUFFIX, FRAME_FOLDER_SUFFIX)
+    )
+
+
+def _below_scan_root(segments: list[str]) -> list[str]:
+    return segments[1:] if is_managed_root_name(segments[0]) else segments
+
+
+def in_hidden_folder(rel_path: str, *, folder: bool = False) -> bool:
+    """Whether a vault-relative path enters a hidden folder below the scan root."""
+    segments = _below_scan_root(rel_path.replace("\\", "/").split("/"))
+    return any(is_hidden_folder_name(name) for name in (segments if folder else segments[:-1]))
+
+
+#: What a reply says about a page that it saved below a hidden folder: the save holds, and no search finds the page.
+HIDDEN_FOLDER_NOTICE = (
+    "Search does not find pages in a hidden folder, whose name starts with a dot. "
+    "To have it found, move it with `move_file` to a folder without the dot."
+)
+#: The same in store mode, where `move_file` refuses a page that the store does not hold (`targets.refuse_crossing`).
+HIDDEN_FOLDER_NOTICE_IN_STORE = (
+    "Search does not find pages in a hidden folder, whose name starts with a dot. No tool moves this page out: "
+    "to have it found, move the file in the file system to a folder without the dot, or, without that access, "
+    "save its text as a new page."
+)
+
+
+def hidden_folder_notices(vault_root: Path, rel_path: str) -> tuple[str, ...]:
+    """What a reply adds about a page at `rel_path` that no search finds because of its folder; else nothing."""
+    from .vault_store import mode
+
+    if not rel_path.casefold().endswith(".md") or not in_hidden_folder(rel_path):
+        return ()
+    in_store, _unreadable = mode.store_mode_or_unreadable(vault_root)  # the save holds, so this never raises
+    return (HIDDEN_FOLDER_NOTICE_IN_STORE if in_store else HIDDEN_FOLDER_NOTICE,)
+
+
 _GRAPH_RESET_RUNTIME_DIR_NAME = re.compile(r"^\.graph-reset-[0-9a-f]{24}$", re.ASCII)
 _GRAPH_REBUILD_RUNTIME_FILE_NAME = re.compile(
     r"^\.graph-rebuild-[0-9a-f]{64}-[0-9a-f]{24}\.sqlite"
@@ -480,8 +546,9 @@ def in_import_stage(rel_path: str) -> bool:
     return len(segments) >= 2 and segments[0] == IMPORT_STAGE_DIRNAME and is_import_id(segments[1])
 
 
-def in_excluded_scan_dir(rel_path: str) -> bool:
-    """True when any segment of `rel_path` is a reserved scan directory.
+def in_excluded_scan_dir(rel_path: str, *, folder: bool = False) -> bool:
+    """True when any segment of `rel_path` is a reserved scan directory, or any folder of it is hidden
+    (`is_hidden_folder_name`). `folder` says that the path names a folder, so its last name is one too.
 
     The incremental-path counterpart of the exclusion every FULL walk applies
     (walk_vault_md, find's walker, the inbound scan): event-driven patchers
@@ -502,10 +569,11 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
         and is_graph_reset_runtime_dir_name(segments[1])
     ):
         return True
-    for segment in segments:
+    below = _below_scan_root(segments)
+    for segment in below:
         if segment in VAULT_SCAN_SKIP_DIRS or is_scan_skipped_runtime_name(segment):
             return True
-    return False
+    return any(is_hidden_folder_name(name) for name in (below if folder else below[:-1]))
 
 
 # `[[Target]]` or `[[Target|Alias]]`. Scan a page with `iter_wikilinks`, never `finditer`.
@@ -9800,7 +9868,7 @@ def is_markdown_name(name: str) -> bool:
 def _vault_walk_name(folder, name: str, directory: bool) -> bool:
     """`walk_vault_md`'s name rule: a folder that no scan skips, or a Markdown file that is no sync conflict copy."""
     if directory:
-        return not in_excluded_scan_dir(folder.below + name)
+        return not in_excluded_scan_dir(folder.below + name, folder=True)
     # Markdown extensions and Obsidian sync-conflict names are scanner protocol.
     return is_markdown_name(name) and ".sync-conflict-" not in name
 
@@ -12620,6 +12688,23 @@ def wikilink_candidate_paths(target: str, vault_root: Path, resolver: WikilinkRe
     return frozenset(found)
 
 
+def linked_hidden_page(vault_root: Path, page: str, visible: Callable[[str], bool] | None) -> str | None:
+    """The page in a hidden folder that a link's path names, or None.
+
+    No index holds such a page, in store mode either, but its path still opens it. So this asks the disk about that
+    one path, and lists no folder. `page` is keyed by `wikilink_page_key`. A page that `visible` leaves out is none.
+    """
+    from . import recall_policy
+
+    rel = (page if managed_split(page) is not None else managed_join(page)) + ".md"
+    parts = rel.split("/")
+    if not in_hidden_folder(rel) or "\0" in rel or "\\" in rel or not {"", ".", ".."}.isdisjoint(parts):
+        return None
+    if _is_registered_internal_state_artifact(rel) or (visible is not None and not visible(rel)):
+        return None
+    return rel if recall_policy._safe_regular_file(vault_root, parts) else None
+
+
 def _normalize_wikilink(
     target: str,
     vault_root: Path,
@@ -12757,6 +12842,10 @@ def _normalize_wikilink(
         found_candidate = resolver.obsidian_match(cleaned, visible=visible)
         if found_candidate is not None:
             return _selected([found_candidate], "obsidian rule")
+
+    # 7. A page in a hidden folder is in no index, so only its own path names it.
+    if "/" in cleaned and (hidden := linked_hidden_page(vault_root, cleaned, visible)) is not None:
+        return _selected([WikilinkCandidate(hidden, None)], "path")
 
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result
