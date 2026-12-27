@@ -749,3 +749,27 @@ def test_resuming_a_held_append_on_a_served_store_vault_adds_the_field_the_held_
     stored = served_call(service.root, "record_memory", action="query", collection=CID)["rows"]
     assert receipt["operation"] == "append" and receipt["added_fields"] == {"outside_claim": "string"}
     assert {row["title"]: row.get("outside_claim") for row in stored} == {"Canonical": None, "second": "the maker says 40 g"}
+
+
+@pytest.mark.parametrize(("sent", "value", "names", "kept"), [
+    (["price"], 5, ["price"], 5),
+    (["price"], {"value": 5}, ["price"], 5),
+    (["price"], {"value": 5, "unit": None}, ["price"], 5),
+    ({"price": {"type": "number"}}, 5, ["price"], 5),
+    ({"price": "number"}, {"value": 5}, ["price"], 5),
+    ({"price": {"type": "number", "unit": "g"}}, {"value": 5, "unit": "g"}, ["price"], {"value": 5, "unit": "g"}),
+    # What the row's value does not say stays as sent, so the write refuses it and drops nothing in silence.
+    ({"price": {"type": "number", "unit": "g"}}, 5, None, 5),
+    ({"price": {"type": "number", "unit": "kg"}}, {"value": 5, "unit": "g"}, None, {"value": 5, "unit": "g"}),
+    ({"price": {"type": "number"}}, "about 5", None, "about 5"),
+    ({"price": {"type": "number", "required": True}}, 5, None, 5),
+    (["price"], {"value": "5"}, ["price"], {"value": "5"}),
+    (["price"], {"value": True}, ["price"], {"value": True}),
+    ({}, 5, None, 5),
+    ("price", 5, None, 5),
+])
+def test_new_fields_are_read_from_the_forms_that_agents_send(sent, value, names, kept) -> None:
+    read, row = automatic_collection.read_new_fields(sent, {"job": "Shelf", "price": value})
+
+    assert read == (sent if names is None else names)
+    assert row == {"job": "Shelf", "price": kept}

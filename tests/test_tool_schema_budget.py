@@ -204,7 +204,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # and save_source 3,012. Round both up to the next 10 bytes.
 # The plan tools name the shipped kinds and statuses (land-first-saves): an agent guesses `task` and `done` without
 # them, and the help that the fields pointed at goes unread. With the reason of an unlinked note the merged wire is 43,458 B.
-# `records.restructure` and `plans.restructure` joined the write door, and `add_record` says how to report a row and how to
+# `records.restructure` and `plans.restructure` joined the write door, and `add_record` says how to keep a repeat and how to
 # mark a list that the user designed (let-agents-manage-structure). Other words got shorter, so no ceiling moved.
 TOTAL_BUDGET = 43_460
 
@@ -214,7 +214,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "add_plan_item": 770,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
-    "add_record": 2200,
+    # Its first sentence names an everyday example, so that a fact the user mentions in passing reads as one to keep.
+    # `occurrence_by` joined its options (let-agents-manage-structure): 2,240 B; the total stays fixed.
+    "add_record": 2240,
     "cancel_uploads": 600,
     "create_note": 2630,
     "decide_review_item": 1200,

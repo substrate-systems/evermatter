@@ -495,6 +495,41 @@ def _refuse_fields(bound: str, reason: str, **details: Any) -> Never:
     raise collections.CollectionError("AUTOMATIC_FIELDS_REFUSED", f"{reason}; {way}", {"bound": bound, **details})
 
 
+def read_new_fields(new_fields: Any, row: Mapping[str, Any]) -> tuple[Any, Mapping[str, Any]]:
+    """`new_fields` as a list of names and the row it goes with, from the forms that agents send.
+
+    An agent often gives each new field its type, `{"price": {"type": "number"}}`, and a number whose unit nobody
+    stated as `{"value": 5}`. The first is read as the names alone when every type is the one that the row's value gives, and
+    the second as its number. Any other form comes back as it was sent, for the write to refuse.
+    """
+    typed = isinstance(new_fields, Mapping)
+    if not typed and not (isinstance(new_fields, list) and all(isinstance(name, str) for name in new_fields)):
+        return new_fields, row
+    row = {**row, **{name: row[name]["value"] for name in new_fields if _is_number_without_unit(row.get(name))}}
+    if typed and new_fields and all(name in row and _gives(spec, row[name]) for name, spec in new_fields.items()):
+        return list(new_fields), row
+    return new_fields, row
+
+
+def _is_number_without_unit(value: Any) -> bool:
+    return (
+        isinstance(value, Mapping) and not set(value) - {"value", "unit"} and value.get("unit") is None
+        and isinstance(value.get("value"), int | float) and not isinstance(value["value"], bool)
+    )
+
+
+def _gives(spec: Any, value: Any) -> bool:
+    """Whether `spec`, a type name or `{type, unit}`, says no more than the declaration that `value` gives its field."""
+    spec = {"type": spec} if isinstance(spec, str) else spec
+    if not isinstance(spec, Mapping) or set(spec) - {"type", "unit"}:
+        return False
+    if measurement_units.is_measured(value):
+        given = {"type": "number", "unit": value["unit"]}
+    else:
+        given = {"type": _field_type(value)}
+    return all(spec[key] == given.get(key) for key in spec)
+
+
 def fields_to_add(
     manifest: collections.CollectionManifest, values: Mapping[str, Any], vault_root: Path | None = None,
     references: Mapping[str, str] | None = None,

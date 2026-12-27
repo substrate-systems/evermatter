@@ -139,7 +139,7 @@
     }
   },
   "add_record": {
-    "description": "Add what happened or is tracked. Plans: add_plan_item. If no collection fits, use new_collection. Keep the user's words, proposals and outside claims in separate fields. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. Report what you kept in the user's words. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
+    "description": "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. Keep each measured number in its own number field, as {value, unit} where the field declares a unit or is new; if the collection lacks the field, list it in new_fields. Never in prose or an open object. If no connector is chosen or default and writable connectors show different store.vault_id values, ask which to use before writing.",
     "inputSchema": {
       "properties": {
         "collection": {

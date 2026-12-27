@@ -1333,7 +1333,19 @@ def _row_item(wire: dict[str, Any]) -> dict[str, Any]:
     return {**item, "sensitivity": [*(held if isinstance(held, list) else []), *wire["sensitivity"]]}
 
 
+def _reading_new_fields(wire: dict[str, Any], row: str) -> dict[str, Any]:
+    """`wire` with `new_fields` and its row in the forms that the write takes (`automatic_collection.read_new_fields`)."""
+    options = wire.get("options")
+    if not options or options.get("new_fields") is None:
+        return wire
+    from .automatic_collection import read_new_fields
+
+    names, values = read_new_fields(options["new_fields"], wire[row])
+    return {**wire, row: values, "options": {**options, "new_fields": names}}
+
+
 def _add_record(wire: dict[str, Any], ctx: Context) -> Translated:
+    wire = _reading_new_fields(wire, "item")
     leaf = {
         "action": "append", "collection": wire["collection"], "item": _row_item(wire), "why": wire["why"],
         "body": wire.get("body"), "hold": wire.get("hold"), "held": wire.get("held"),
@@ -1363,6 +1375,7 @@ class EditRecord(Wire):
 
 
 def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
+    wire = _reading_new_fields(wire, "changes")
     leaf = {
         "action": "update", "collection": wire["collection"], "item_id": wire["record"], "changes": wire["changes"],
         "why": wire["why"], "body": wire.get("body"), "held": wire.get("held"),
@@ -1744,9 +1757,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           example={"collection": "Workouts", "filters": [{"column": "type", "op": "eq", "value": "run"}], "sort_by": "date", "descending": True, "limit": 20},
           claims=(("record_memory", "query"), ("record_memory", "find_title"))),
     _tool("add_record", "Add record",
-          "Add what happened or is tracked. Plans: add_plan_item. If no collection fits, use new_collection. "
-          "Keep the user's words, proposals and outside claims in separate fields. "
-          + MEASURED_NUMBER_RULE + " Report what you kept in the user's words.",
+          "Add a row to a Records collection: something that happened or is tracked, such as a purchase. Plans go to add_plan_item. With no fitting collection, new_collection makes one. Keep what the user stated, your proposals and outside claims in separate fields. " + MEASURED_NUMBER_RULE,
           AddRecord, "write", _add_record,
           [Route("record_memory", when={"action": "append"}, inverse={"response_detail": "detail"}, bag="options")],
           claims=(("record_memory", "append"),),
