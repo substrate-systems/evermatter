@@ -56,7 +56,7 @@ At the start of a call the intake SHALL begin a bounded reading, without a vault
 - **WHEN** a create or a rename that gives another page the name is queued, and then a save that names its page by it
 - **THEN** the later save reads the name after the earlier one has run
 - **AND** it is refused as ambiguous when two pages hold the name by then
-- **AND** a save ahead that wrote no page with that name changes nothing
+- **AND** a save ahead that did not write that name itself changes nothing, also when it edited the page that has the name by then
 
 #### Scenario: The page is gone at the replay
 

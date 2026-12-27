@@ -451,6 +451,44 @@ def test_an_unrelated_edit_ahead_leaves_a_queued_edit_on_the_page_it_named(
     _landed_on_the_moved_page(vault)
 
 
+def test_an_edit_ahead_of_the_page_that_takes_the_name_from_outside_does_not_give_it_the_name(
+    vault, corpus_cache_on, managers, paused_replay,
+):
+    other = (vault / _PAGE).with_name("moss-care.md")
+    other.write_text(_note("Moss care", _SECOND_ID), encoding="utf-8")
+    _initial_page(vault)
+    first = {**_EDIT, "path": other.relative_to(vault).as_posix(), "operation": {
+        "kind": "patch_frontmatter", "field": "summary", "value": "Mist the moss."}}
+    with _Hold(managers[1], vault):
+        refs = [_send(_command("edit_memory"), vault, call)["queued_write"]["ref"] for call in (first, _EDIT)]
+        (vault / _PAGE).write_text(_note("Fern watering", _FIRST_ID), encoding="utf-8")
+        other.write_text(_note(_TITLE, _SECOND_ID), encoding="utf-8")
+        _publish_file_changes(vault)
+    paused_replay.set()
+    assert [_terminal(vault, ref)["state"] for ref in refs] == ["applied", "applied"]
+    assert _TAG in (vault / _PAGE).read_text(encoding="utf-8")
+    text = other.read_text(encoding="utf-8")
+    assert "Mist the moss." in text and _TAG not in text
+
+
+@pytest.mark.parametrize("command, call, gives", [
+    ("remember", {"title": "Fern care", "content": "Keep ferns moist."}, True),
+    ("remember", {"title": "Ferns", "slug": "fern-care", "content": "Keep ferns moist."}, True),
+    ("edit_memory", {"path": "Moss care", "operation": {"kind": "patch_frontmatter", "field": "title", "value": "Fern care"}}, True),
+    ("edit_memory", {"path": "Moss care", "operation": {
+        "kind": "replace_string", "old_string": "title: Moss care", "new_string": "title: Fern care"}}, True),
+    ("edit_memory", {"path": "Moss care", "operation": {
+        "kind": "replace_string", "old_string": "# Moss care", "new_string": "# Fern care"}}, True),
+    ("edit_memory", {"path": "Fern care", "operation": {"kind": "patch_frontmatter", "field": "summary", "value": "Moist."}}, False),
+    ("edit_memory", {"path": "Moss care", "operation": {"kind": "patch_frontmatter", "field": "tags", "value": ["Fern care"]}}, False),
+    ("remember", {"title": "Ferns", "content": "See [[Fern care]] first."}, False),
+], ids=["title", "slug", "new title", "title line", "heading", "own target", "tag", "link in the text"])
+def test_the_names_that_a_save_can_give_come_from_its_own_words(command, call, gives):
+    names = set(write_intake_bound_target.names_written(_command(command), call))
+    for name in ("Fern care", "Knowledge Base/Notes/Insights/fern-care.md"):
+        assert bool(names & write_intake_bound_target._name_keys(name)) is gives, sorted(names)
+
+
 def test_a_copy_with_the_same_id_does_not_stop_a_queued_edit_by_path(vault, corpus_cache_on, managers, paused_replay):
     _initial_page(vault)
     with _Hold(managers[1], vault):

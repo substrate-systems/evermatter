@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -11,7 +12,7 @@ from collections.abc import Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from itertools import count
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from threading import BoundedSemaphore
 from typing import Any
 
@@ -39,6 +40,8 @@ _READERS = ThreadPoolExecutor(4, thread_name_prefix="evermatter-intake-page-bind
 _READINGS = BoundedSemaphore(32)
 _UNKNOWN_ROWS = count(1)
 _log = logging.getLogger(__name__)
+#: The longest one-line value that can be a page name: a title, or a path.
+_NAME_CHARS = 1024
 #: The stored answer for a name that several pages held when the call started.
 _SEVERAL = "several"
 #: How a page that is gone, withheld or not named by one path answers a read.
@@ -144,13 +147,56 @@ class PageLookup:
             self._reading.cancel()
 
 
-def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float) -> None:
-    if not keys:
+def names_written(command: Any, arguments: Mapping[str, Any]) -> list[str]:
+    """The title and file-name keys that a save's own arguments can give to a page.
+
+    A name of its own field, the title that a text carries, and the slug of each. Not the fields that name its target,
+    and not a plain value in a list, which is a link or a tag. A value that names no page is a key that nobody asks for.
+    """
+    try:
+        targets = {field.name for field, _ in _named_values(command, arguments)}
+    except Exception:  # noqa: BLE001 - the call itself refuses arguments that select no operation
+        targets = set()
+    keys: set[str] = set()
+
+    def give(name: str) -> None:
+        keys.update(_name_keys(name))
+        keys.add(vault.slugify_title(name))
+
+    def walk(value: Any, at: str, *, listed: bool) -> None:
+        if isinstance(value, Mapping):
+            for key, inner in value.items():
+                walk(inner, f"{at}.{key}" if at else str(key), listed=listed)
+        elif isinstance(value, list | tuple):
+            for inner in value:
+                walk(inner, at, listed=True)
+        elif isinstance(value, str) and value.strip() and at not in targets:
+            if not listed and len(value) <= _NAME_CHARS and len(value.strip().splitlines()) == 1:
+                give(value)
+            # An edit can carry the title's line alone, outside a whole frontmatter block.
+            for text in (value, f"---\n{value.strip()}\n---\n") if "title:" in value else (value,):
+                with contextlib.suppress(ValueError):
+                    fields, body, _ = vault.parse_frontmatter(vault.markdown_lf(text))
+                    if (title := vault.authored_title(fields, body)) is not None:
+                        give(title)
+
+    walk(arguments, "", listed=False)
+    return sorted(keys)
+
+
+def _name_keys(name: str) -> set[str]:
+    """The keys that a page answers to under `name`: a title as written, and a path by its file name too."""
+    return {vault.title_key(name), vault.title_key(PurePosixPath(name.strip().replace("\\", "/")).name.removesuffix(".md"))}
+
+
+def keep(conn: sqlite3.Connection, intake_id: str, keys: Mapping[str, str | None], sent_at: float | None,
+         names: list[str]) -> None:
+    if not keys and not names:
         return
     if "page_keys" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN page_keys TEXT")
     conn.execute("UPDATE intake SET page_keys = ? WHERE id = ?", (
-        json.dumps({"keys": keys, "sent_at": sent_at}), intake_id))
+        json.dumps({"keys": keys, "sent_at": sent_at, "names": names}), intake_id))
 
 
 def note_accepted(keys: Mapping[str, str | None]) -> None:
@@ -176,7 +222,7 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
     a save ahead of `intake_id` gave to another page stays as written: its caller means the page as that save leaves it.
     """
     bound: dict[str, Any] = {}
-    given: frozenset[str] | None = None
+    ahead: list[tuple[frozenset[str], frozenset[str]]] | None = None
     if not any(keys.values()):
         return bound
     for field, name in _named_values(command, arguments):
@@ -189,9 +235,11 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
                 "Name the page by its path or id, and send the save again.",
                 details={"committed": False, "status": "terminal"},
             )
-        if given := _written_ahead(root, intake_id) if given is None else given:
-            if _names_one_of(root, field, name, given, ref):
-                continue
+        if ahead is None:
+            ahead = _named_ahead(root, intake_id)
+        # A save of the bound page itself moves the name to no other page, except to its replacement, handled below.
+        if any(ref not in pages and names & _name_keys(name) for names, pages in ahead):
+            continue
         if _seen(root, ref) is None:
             if page_key(root, field, name, shared=True) == ref:
                 continue  # Its folder is not scanned, or a copy repeats its id: the name still leads to it.
@@ -211,37 +259,25 @@ def rebind(root: Path, command: Any, arguments: Mapping[str, Any], keys: Mapping
     return bound
 
 
-def _written_ahead(root: Path, intake_id: str | None) -> frozenset[str]:
-    """The pages that saves queued ahead of `intake_id` wrote after it was sent."""
+def _named_ahead(root: Path, intake_id: str | None) -> list[tuple[frozenset[str], frozenset[str]]]:
+    """For each save queued ahead of `intake_id` that landed after it was sent: the names it wrote, the pages it named.
+
+    Its own arguments say this, so neither its answer nor a page is read. A page file can lag behind its commit.
+    """
     from . import write_intake
 
     rows = () if intake_id is None else write_intake._declaration_query(  # noqa: SLF001
         root, _READ_SECONDS,
-        "SELECT ahead.outcome FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
-        "AND ahead.state = ? AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at')",
+        "SELECT ahead.page_keys FROM intake mine JOIN intake ahead ON ahead.seq < mine.seq WHERE mine.id = ? "
+        "AND ahead.state = ? AND ahead.finished_at >= json_extract(mine.page_keys, '$.sent_at') "
+        "AND ahead.page_keys IS NOT NULL",
         (intake_id, write_intake.APPLIED), empty=(), all_rows=True,
     )
     if rows is None:
         raise OpError("MUTATION_BUSY", "the saves ahead of this one could not be read",
                       details={"committed": False, "status": "retryable"})
-    outcomes = [json.loads(outcome) for outcome, in rows if outcome]
-    return frozenset(path for outcome in outcomes
-                     for path in (outcome.get("path"), outcome.get("new_path"), *(outcome.get("paths") or ()))
-                     if isinstance(path, str))
-
-
-def _names_one_of(root: Path, field: operation_entries.PageTarget, name: str, paths: frozenset[str], ref: str) -> bool:
-    """Whether `name` now means one of `paths` and not the page at `ref`, alone or among several pages."""
-    try:
-        page = _page(root, _holder(root, field, name))
-    except page_names.AmbiguousTitle:
-        key = vault.title_key(name)
-        pages = [(page, page_names.read_identity(root, path)) for path in paths if (page := _seen(root, path))]
-        return any(_ref_of(page) != ref and key in (vault.title_key(named.title), vault.title_key(Path(named.path).stem))
-                   for page, named in pages if named is not None)
-    except _UNREAD:
-        return False
-    return page is not None and page.path in paths and _ref_of(page) != ref
+    kept = [json.loads(row) for row, in rows]
+    return [(frozenset(row.get("names") or ()), frozenset(ref for ref in row["keys"].values() if ref)) for row in kept]
 
 
 def _holder(root: Path, field: operation_entries.PageTarget, name: str, *, resident_only: bool = False) -> str:
