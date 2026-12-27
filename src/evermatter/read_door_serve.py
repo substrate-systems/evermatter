@@ -253,6 +253,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         published_admission,
         read_door_recall,
         read_door_search,
+        save_rebuild,
         source_corrections,
     )
     from .collection_store import ownership
@@ -297,13 +298,22 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
+                if asks is not None and save_rebuild.notice(root) is not None:
+                    # Only Python's search and recall say that a rebuild is open. A records reply says it at its release.
+                    raise Pass("saves_rebuilding")
                 reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
                 if asks is None and not records:
                     # The first record is the page that was asked for. It bears the page's path when the page has no ref.
                     collector.refs = {page["path"]: page["unit"] for page in answer.records[:1]
                                       if page.get("unit", page["path"]) != page["path"]}
+                # A header names its page by title and id alone. The filter decides and receipts a page by its path, which the
+                # worker's reply still has when it is filtered. A unit names its page as its parent, and the filter reads that.
+                unnamed = asks is None and not records and not {"path", "unit_ref"} & reply.keys() and bool(answer.records)
+                shown_to_filter = {"path": answer.records[0]["path"], **reply} if unnamed else reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
-                    result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
+                    result = egress.postfilter(command.name, shown_to_filter, root, request_kwargs=arguments)
+                if unnamed and isinstance(result, dict):
+                    result = {name: value for name, value in result.items() if name != "path"}
             coverage = _coverage(root, reply, arguments) if records else {}
             owners.finish()
             if attempt.shadow or attempt.sampled:

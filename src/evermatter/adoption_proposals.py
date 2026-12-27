@@ -35,6 +35,7 @@ from . import (
     knowledge_packs,
     lifecycle_statuses,
     note_types,
+    review_lookup,
 )
 from . import get_page as get_page_module
 from . import relation_registry as relation_registry_module
@@ -995,6 +996,7 @@ def build_queue(
         proposals = (store.load_proposals(rid).get("proposals")) or []
         items: list[dict] = []
         for proposal in proposals:
+            review_lookup.checkpoint()
             if not shows(proposal):
                 continue
             status = proposal.get("status")

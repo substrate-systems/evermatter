@@ -88,6 +88,7 @@ from . import (
     note_types,
     operation_entries,
     query_log,
+    request_side,
     retrieval_models,
     semantic_census,
     serving_vault,
@@ -6172,63 +6173,71 @@ def op_preserve(
         exists — Evidence is append-only, pick a new filename).
     """
     preserve_module = _preserve_module()
-    text = _evidence_text(
-        vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
-        raw_protection=raw_protection, sensitivity=sensitivity,
-    )
-    content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
-    digest, redaction_warnings = text.digest, text.warnings
-    # A text save is one file: the title is the caller's, else the caption's first sentence.
-    page_title = evidence_title_module.capture_title(title, description)
-    # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
-    # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
-    # already there, with the requested family added to its page, beats adding a second copy that no later
-    # reader can tell apart.
     from . import evidence_reuse
+    from .writer_lease import active_manager, active_mutation_request_id
 
-    held = evidence_reuse.reuse(
-        vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
-    )
-    duplicate = held.duplicate
-    if duplicate is not None:
-        from .mutation_terminal import as_reused
-        from .writer_lease import mark_active_mutation_committed
+    # One hold of the mutation boundary for the checks, the lookup and the write, which a caller that already holds the
+    # boundary re-enters. A vault that is busy says so before anything of the call is read.
+    with active_manager().mutation_guard(
+        vault_root, request_id=active_mutation_request_id(), operation="preserve_evidence", holder_kind="command",
+    ):
+        text = _evidence_text(
+            vault_root, scope=scope, category=category, filename=filename, content=content, description=description,
+            raw_protection=raw_protection, sensitivity=sensitivity,
+        )
+        content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
+        digest, redaction_warnings = text.digest, text.warnings
+        # A text save is one file: the title is the caller's, else the caption's first sentence.
+        page_title = evidence_title_module.capture_title(title, description)
+        # The same lookup the batch command uses. Evidence is append-only, so the same bytes in any family are one fact,
+        # and reporting the copy that is already there, with the requested family added to its page, beats adding a
+        # second copy that no later reader can tell apart.
+        try:
+            held = evidence_reuse.reuse(
+                vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
+                filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        duplicate = held.duplicate
+        if duplicate is not None:
+            from .mutation_terminal import as_reused
+            from .writer_lease import mark_active_mutation_committed
 
-        # Nothing is handed to the ledger: this call committed nothing, and the
-        # path it resolved to was recorded by the call that did.
-        receipt = duplicate.receipt(
-            size=len(content.encode("utf-8")) if isinstance(content, str) else None,
-            # The same derivation the stored branch uses, from the sanitized
-            # filename: a name whose sanitized form has a different extension
-            # must not yield two content types for one set of bytes.
-            content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
-        )
-        receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
-        # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
-        if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
-            receipt["sensitivity"] = kept
-        if duplicate.family_added:
-            # The page gained a family: that edit is a committed write.
-            mark_active_mutation_committed()
-            return receipt
-        # Nothing was written, so the call settles with the request identity and no commit.
-        return as_reused(receipt)
-    try:
-        result = preserve_module.preserve(
-            vault_root,
-            scope=scope,
-            category=category,
-            filename=filename,
-            content=content,
-            description=description,
-            raw_protection=raw_protection,
-            sensitivity=sensitivity,
-            title=page_title,
-            domain=domain,
-        )
-    except preserve_module.PreserveError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+            # Nothing is handed to the ledger: this call committed nothing, and the
+            # path it resolved to was recorded by the call that did.
+            receipt = duplicate.receipt(
+                size=len(content.encode("utf-8")) if isinstance(content, str) else None,
+                # The same derivation the stored branch uses, from the sanitized
+                # filename: a name whose sanitized form has a different extension
+                # must not yield two content types for one set of bytes.
+                content_type=mimetypes.guess_type(preserve_module._sanitize_filename(filename))[0],
+            )
+            receipt["warnings"] = [*redaction_warnings, *receipt.get("warnings", ())]
+            # The kept page's own classes, not the declaration this call made: `fields_not_applied` names a difference.
+            if (kept := sensitivity_classes_module.stored_report(vault_root, duplicate.sidecar_path)) is not None:
+                receipt["sensitivity"] = kept
+            if duplicate.family_added:
+                # The page gained a family: that edit is a committed write.
+                mark_active_mutation_committed()
+                return receipt
+            # Nothing was written, so the call settles with the request identity and no commit.
+            return as_reused(receipt)
+        try:
+            result = preserve_module.preserve(
+                vault_root,
+                scope=scope,
+                category=category,
+                filename=filename,
+                content=content,
+                description=description,
+                raw_protection=raw_protection,
+                sensitivity=sensitivity,
+                title=page_title,
+                domain=domain,
+            )
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
     payload = result.as_dict()
     payload["warnings"] = [*redaction_warnings, *payload.get("warnings", ())]
     if not held.available:
@@ -7354,7 +7363,8 @@ def op_list_inbound_links(
     """Tier 2: find files whose wikilinks resolve to `target`. Read-only.
 
     Useful before `move_file` (preview what update_wikilinks will touch)
-    or `delete_file` (preview what would break). Matches three forms:
+    or `delete_file` (preview what would break). Matches three forms,
+    the two paths also in another letter case:
     - Full path: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped: `[[Notes/Insights/foo]]`
     - Bare basename (only when unique vault-wide): `[[foo]]`
@@ -11283,6 +11293,9 @@ def op_capture_source(
                 out[key] = source.pop(key)
         source_paths = [source["path"]]
         source_refs = {source["path"]: (source["ref"],)}
+    from . import write_intake
+
+    write_intake.refuse_redeem_without_a_file(files, out)
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
@@ -14286,9 +14299,13 @@ def _effect_block(
 
 def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Resolve a review handle without writer admission; commit keeps its fingerprint guard."""
+    def read(**kw: Any) -> Any:
+        return op_review_memory(vault_root, **kw)
+
     item_id = arguments.get("item_id")
     if item_id is None:
-        return arguments
+        # The leaf decides on the store thread, so what this reference names is looked up here.
+        return review_ids_module.bind_reference(vault_root, arguments)
     # The command schema fixes these mutually exclusive selector fields.
     if any(arguments.get(key) is not None for key in ("ref", "expected_fingerprint", "source_path")):
         raise ValueError(
@@ -14299,9 +14316,6 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
 
     if isinstance(item_id, str) and context_refs.parse_ref(item_id, write_intake.NAMESPACE):
         return arguments  # a kept save is on no review queue; the leaf takes its decision itself
-    if review_ids_module.is_item_ref(item_id):
-        # A ref states no version, so the leaf decides the item that the review surface lists.
-        return {**arguments, "item_id": None, "ref": item_id}
     if context_refs.parse_ref(item_id, attention_module.HOLD_REVIEW_NAMESPACE) is not None:
         # A hold can be on a later page. The keyed triage path rechecks both the reference and its signal.
         ref, sep, version = item_id.rpartition("#")
@@ -14315,26 +14329,12 @@ def _bind_triage_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]
         if fingerprint is None:
             raise OpError("ITEM_NOT_FOUND", f"write advisory {item_id} has not surfaced in this vault.")
         bound = {"ref": item_id, "expected_fingerprint": fingerprint}
+    elif (str(arguments.get("action") or "").strip().lower() == "reopen"
+          and context_refs.parse_ref(item_id, review_state_module.REVIEW_NAMESPACE) is not None):
+        # The ref of a pair that left every queue still clears its stance, so only the leaf can say that it names nothing.
+        return review_ids_module.bind_reference(vault_root, {**arguments, "item_id": None, "ref": item_id})
     else:
-        from . import due_state as due_state_module
-
-        def read(**kw: Any) -> Any:
-            return op_review_memory(vault_root, **kw)
-
-        # A restricted audience is served fingerprints recomposed over what it may see, and the
-        # stored entries are the owner's. Its ids bind only from the queues it can read.
-        stored = (
-            [] if egress_module.caller_restricted(vault_root)
-            else due_state_module.stored_by_head(vault_root, review_ids_module.head_of(item_id))
-        )
-        try:
-            bound = review_ids_module.bind_decision(read, item=item_id, stored=stored)
-        except OpError as refusal:
-            budget = request_budget_module.current()
-            if refusal.code == "ITEM_NOT_FOUND" and budget is not None and budget.yielded():
-                # The search did not see every queue, so it cannot say that the item is on none.
-                raise attention_module.queues_warming(vault_root) from None
-            raise
+        bound = review_ids_module.bind_decision(vault_root, read, item=item_id)
     return {**arguments, "item_id": None, **bound}
 
 
@@ -14408,12 +14408,15 @@ def op_triage_memory(
         raise ValueError("INVALID_REVIEW_ACTION: outcome applies to settle on a kept save only")
     if item_id is not None:
         # Direct Python callers share the resolver; dispatched calls already carry bound arguments.
-        bound = _bind_triage_arguments(
-            vault_root, item_id=item_id, ref=ref,
-            expected_fingerprint=expected_fingerprint, source_path=source_path,
-        )
-        ref, expected_fingerprint = bound["ref"], bound["expected_fingerprint"]
-        source_path = bound.get("source_path")
+        with request_side.binding():
+            bound = _bind_triage_arguments(
+                vault_root, item_id=item_id, ref=ref,
+                expected_fingerprint=expected_fingerprint, source_path=source_path,
+            )
+            if bound["item_id"] is None:
+                return op_triage_memory(
+                    vault_root, action=action, until=until, why=why, decision=decision, **bound
+                )
     if ref is None:
         raise ValueError("INVALID_REVIEW_ACTION: a triage decision requires `ref` or `item_id`")
     normalized_action = str(action or "").strip().lower()
@@ -14542,7 +14545,7 @@ def op_triage_memory(
         )
     normalized = str(action or "").strip().lower()
     try:
-        item = attention_module.item_by_ref(
+        item = review_ids_module.item_to_decide(
             vault_root, ref, expected_fingerprint=expected_fingerprint
         )
     except ValueError:
@@ -14653,17 +14656,51 @@ def _with_ownership_question(vault_root: Path, previewed: dict[str, Any]) -> dic
     return {**previewed, "ownership_question": asked} if asked else previewed
 
 
+def _look_up_suggestion(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the page of an accepted suggestion (`Command.look_up_first`)."""
+    return review_ids_module.suggestion_look_up(
+        vault_root, lambda **kw: op_review_memory(vault_root, **kw), arguments
+    )
+
+
+def _look_up_plan_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a proposed plan accepts."""
+    plan = arguments.get("plan")
+    if arguments.get("curation_action") != "propose" or not isinstance(plan, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, plan.get("steps"))
+
+
+def _look_up_leaf_suggestions(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the pages of the suggestions that a prepared episode change accepts."""
+    proposal = arguments.get("proposal")
+    if arguments.get("action") != "prepare" or not isinstance(proposal, Mapping):
+        return None
+    return review_ids_module.plan_look_up(vault_root, proposal.get("leaves"))
+
+
+def _look_up_declarations(vault_root: Path, arguments: Mapping[str, Any]) -> Any:
+    """The read that finds the file collections that a new store collection must not overlap."""
+    from .collection_store import runtime as store_runtime
+
+    return store_runtime.create_look_up(vault_root, arguments)
+
+
 def _bind_connect_arguments(vault_root: Path, **arguments: Any) -> dict[str, Any]:
     """Bind accept-by-id before admission, including the source page's exact version."""
     item_id = arguments.get("item_id")
-    if arguments.get("operation") != "accept-relation" or item_id is None:
+    if arguments.get("operation") != "accept-relation":
+        return arguments
+    if item_id is None:
+        if not arguments.get("path"):
+            page = review_ids_module.suggestion_page(vault_root, arguments.get("ref"))
+            return {**arguments, "path": page} if page is not None else arguments
         return arguments
     # The command schema fixes the explicit guards that item_id replaces.
     if any(arguments.get(key) is not None for key in ("ref", "expected_hash", "expected_fingerprint")):
         raise ValueError("INVALID_MODE: item_id replaces ref, expected_hash and expected_fingerprint")
-    bound = review_ids_module.bind(
-        lambda **kw: op_review_memory(vault_root, **kw), item=item_id,
-        modes=review_ids_module.RELATION_QUEUE_MODES,
+    bound = review_ids_module.bind_suggestion(
+        vault_root, lambda **kw: op_review_memory(vault_root, **kw), item_id
     )
     source_path = bound.get("source_path")
     path = arguments.get("path") or source_path
@@ -19861,6 +19898,13 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
         from . import collection_refs, save_answer, write_intake
 
         collection = arguments.get("collection")
+        if isinstance(collection, str) and collection_refs.awaits_create(vault_root, collection, queued=False):
+            # Queued, it would run before the create, which is not queued itself, and fail. A collection that
+            # already has this name takes the row.
+            judge = (collection_refs.unknown_title_refusal if collection_refs.names_a_title(collection)
+                     else collection_refs.unmanifested_path_refusal)
+            if judge(vault_root, collection, budget, profile=profile) is not None or budget.remaining() <= 0:
+                return collection_refs.create_running()
         if not isinstance(collection, str) or any(arguments.get(name) is not None for name in _OWN_ROUTE_FIELDS):
             return None
         titled = collection_refs.names_a_title(collection)
@@ -20449,7 +20493,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("episode_memory",),
-        {"public_title": "Save or manage a session recap", "surface": "primary", "actions": ("save",), "first_run_safe": False},
+        {
+            "public_title": "Save or manage a session recap",
+            "surface": "primary",
+            "actions": ("save",),
+            "first_run_safe": False,
+            "look_up_first": _look_up_leaf_suggestions,
+        },
     ),
     (
         "compile_source",
@@ -20576,7 +20626,15 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("suggest_links", "graph_context", "suggest_relations", "link", "list_inbound_links"),
-        {"public_title": "Find or create knowledge connections", "surface": "primary", "actions": ("connect", "ask", "save"), "first_run_safe": True, "restricted_refusal_floor": True, "prepare_arguments": _bind_connect_arguments},
+        {
+            "public_title": "Find or create knowledge connections",
+            "surface": "primary",
+            "actions": ("connect", "ask", "save"),
+            "first_run_safe": True,
+            "restricted_refusal_floor": True,
+            "prepare_arguments": _bind_connect_arguments,
+            "look_up_first": _look_up_suggestion,
+        },
     ),
     (
         "adopt_vault",
@@ -20609,7 +20667,13 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         None,
         _MCRC,
         ("audit", "audit_fix", "reconcile"),
-        {"public_title": "Check or repair the knowledge base", "surface": "advanced", "actions": ("review", "update"), "first_run_safe": True},
+        {
+            "public_title": "Check or repair the knowledge base",
+            "surface": "advanced",
+            "actions": ("review", "update"),
+            "first_run_safe": True,
+            "look_up_first": _look_up_plan_suggestions,
+        },
     ),
     (
         "schema_memory",
@@ -20721,6 +20785,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update", "record"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (
@@ -20737,6 +20802,7 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
             "surface": "primary",
             "actions": ("ask", "review", "save", "update"),
             "first_run_safe": False,
+            "look_up_first": _look_up_declarations,
         },
     ),
     (
@@ -21059,6 +21125,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 creates_no_page=bool(meta.get("creates_no_page", False)),
                 takes_upload=bool(meta.get("takes_upload", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
+                look_up_first=meta.get("look_up_first"),
                 admit_before_replay=meta.get("admit_before_replay"),
                 leaf_reply=fixed_reply,
                 recover_reply=meta.get("recover_reply"),
