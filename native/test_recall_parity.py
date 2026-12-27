@@ -1052,3 +1052,33 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
     same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
                steps=fixtures.steps("open", fixtures.NESTED))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_row_names_hand_the_turn_to_python_even_when_only_a_count_is_due(
+    vault_root, engine, tmp_path, packets, register,  # noqa: F811
+):
+    manifest = ledger("Visits", "", "a4").replace("[night]", "[keeper, night]").replace(
+        "keeper: {type: string}", "keeper: {type: string, required: true}")
+    register(f"{LEDGER}/_collection.md", manifest, [
+        {"night": f"2026-09-{day:02d}", "keeper": "North Quay Inn"} for day in range(1, 13)
+    ] + [{"night": "2026-10-01", "keeper": "Quillmere"}])
+    turns = ["what about North Quay Inn?", "have we watched Quillmere?"]
+
+    async def misses(client, engine_client):
+        turn = "have we watched quillmere?"
+        packets.clear()
+        await client.call_tool(*public_call("recall_context", {"turn": turn}))
+        weak = await answered(engine_client, vault_root, turn)
+        assert weak.status == "served", weak.reason
+        assert weak.reply["next_action"]["args"]["title"] == "quillmere"
+        assert weak.reply["next_action"] == packets[-1]["packet"]["next_action"]
+        ordinary = await answered(engine_client, vault_root, "unrelated")
+        assert ordinary.status == "served", ordinary.reason
+        assert "title" not in ordinary.reply.get("next_action", {}).get("args", {})
+
+    shared, single = same_parts(vault_root, engine, tmp_path, packets, {}, turns, carried=turns, then=misses)
+    entry, = shared["records"]["entries"]
+    assert entry["matched"]["rows"] == 12 and not entry.get("rows")
+    assert shared["next_action"]["args"]["title"] == "North Quay Inn"
+    assert "Quillmere" in single["records"]["entries"][0]["rows"][0]["key"]

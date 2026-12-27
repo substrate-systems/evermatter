@@ -79,6 +79,13 @@ impl Part for Packet {
                 None => generation.push((key, value)),
             }
         }
+        if let Some(names) = &recall.names {
+            let status = if names.uncovered || recall.filed { "uncovered" } else { "complete" };
+            generation.push(("row_names".to_owned(), J::str(status)));
+            if let Some(title) = &names.weak {
+                generation.push(("weak_row_name".to_owned(), J::str(title)));
+            }
+        }
         draft.put("generation", J::Obj(generation))?;
         draft.put("abstained", J::Bool(false))?;
         if self.refresh {

@@ -61,8 +61,8 @@ fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 }
 
 impl Part for Next {
-    fn attach(&self, _: &Recall, draft: &mut Draft) -> Result<(), Reason> {
-        let hold = draft.held::<Linked>()?.strongly;
+    fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+        let hold = draft.held::<Linked>()?.strongly || recall.names.is_some();
         let state = self.state(draft);
         let action = match state {
             None => None,

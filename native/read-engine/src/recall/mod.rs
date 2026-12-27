@@ -25,6 +25,7 @@ mod parts;
 mod pyjson;
 mod reach;
 mod resolve;
+mod row_names;
 mod short_name;
 mod slice;
 mod state;
@@ -79,6 +80,7 @@ pub struct Frame {
     /// The setting of the worker that leaves every recall to Python (`read_engine_settings.leaves_recall`).
     left_by: Option<String>,
     files: Files,
+    row_names: Option<row_names::Rules>,
     stamp: Stamp,
     /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
     language: String,
@@ -138,6 +140,7 @@ impl Schema {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Files {
+    names: Option<String>,
     activation: String,
     catalogue: String,
 }
@@ -188,6 +191,7 @@ struct Recall<'a> {
     world: Arc<World>,
     /// Whether files hold a Records collection: such a collection gives a state, and only Python queries it.
     filed: bool,
+    names: Option<row_names::Checked>,
     /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
     stamp: String,
     /// What the anchors and the world are behind by. None when they are current.
@@ -388,12 +392,25 @@ pub fn serve(
         }
         window.read(name)?;
     }
+    if let Some(name) = frame.files.names.as_deref().map(Path::new) {
+        if !window.granted(name) {
+            return Err(Reason::IndexMissing);
+        }
+        window.read(name)?;
+    }
     read::recall_settled(window, state, &control)?;
     window.read(Path::new(STORE_FILE))?;
     let window = &*window;
     let [activation, catalogue] = sidecars.map(|name| window.opened(name));
     let (activation, catalogue) = (activation?, catalogue?);
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
+    let names = match (&frame.row_names, &frame.files.names) {
+        (Some(rules), Some(name)) => Some(rules.read(
+            window.opened(Path::new(name))?, &reader, &[&frame.conversation.focus, &asked.turn],
+        )?),
+        (None, None) => None,
+        _ => return Err(Reason::BadFrame),
+    };
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
@@ -454,6 +471,7 @@ pub fn serve(
         catalogue,
         language: turn::language(&frame.language)?,
         filed: filed(&reader, &world.records)?,
+        names,
         world,
         stamp,
         trail,

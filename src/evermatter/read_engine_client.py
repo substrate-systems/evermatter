@@ -1029,6 +1029,8 @@ def records_frame_state(
         record_currency,
         record_governance,
         record_page,
+        records_rows,
+        row_names,
         vault,
     )
     from . import structured_collections as collections
@@ -1063,6 +1065,7 @@ def records_frame_state(
         "browse_hint": record_governance._BROWSE_HINT,  # noqa: SLF001
         "list": None if members is None else {"members": members, "unreflected": unreflected},
         "titles": {
+            "row_names": row_names.enabled() and records_rows.edits_whole(root),
             "default_rows": ir.Page().limit,
             "max_rows": title_lookup._MAX_PAGE,  # noqa: SLF001
             "max_collections": collections._MAX_DISCOVERY_CANDIDATES,  # noqa: SLF001

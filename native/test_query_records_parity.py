@@ -846,6 +846,8 @@ def test_a_number_shows_with_its_unit_and_a_unit_the_vocabulary_lost_is_not_show
 def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask, monkeypatch):
     """A miss that does not say so reads as "you do not have it", and a namesake without its details as the wrong row."""
     async def scenario(client, asker):
+        assert await asker.agree({"title": "Quay"}) == "not_ported"
+        monkeypatch.setenv("EVERMATTER_RECALL_ROW_NAMES", "off")
         assert (await asker.compare({"title": "Quay"}, "no collection"))["coverage"] == "complete"
         await collection(client, PILOTS, LINKS, [{"pilot": "Quay"}])
         assert (await asker.compare({"title": "Quay"}, "none is set up"))["coverage"] == "unavailable"

@@ -67,11 +67,13 @@ enum Cause {
     CollectionsReached,
     PlanningReached,
     IncompleteRecords,
+    NamesUnchecked,
 }
 
 /// The causes that a sentence of another cause makes room for: the ways to a collection's rows, and that the rows of the
 /// index or the catalogue can be older than the vault.
-const HELD: [Cause; 5] = [
+const HELD: [Cause; 6] = [
+    Cause::NamesUnchecked,
     Cause::CollectionsUnavailable,
     Cause::Stale,
     Cause::CollectionsReached,
@@ -90,7 +92,13 @@ impl Part for Summary {
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         // The person said nothing yet that a recall could leave unanswered.
         let asked = !recall.asked.turn.is_empty();
-        let mut fired = self.causes(draft)?;
+        let mut fired = self.causes(draft, recall.names.is_some())?;
+        let empty = leads(draft).is_empty() && !self.unchanged(draft);
+        let unchecked = empty && recall.names.as_ref().is_some_and(|names| names.uncovered || recall.filed);
+        let weak = recall.names.as_ref().and_then(|names| names.weak.as_ref()).filter(|_| empty);
+        if unchecked {
+            fired.push((Cause::NamesUnchecked, self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()));
+        }
         fired.retain(|(cause, _)| asked || *cause != Cause::ProfilesUnread);
         let agenda = match draft.held::<AgendaLine>()?.0.as_str() {
             "" => String::new(),
@@ -98,7 +106,23 @@ impl Part for Summary {
         };
         let cut = fired.iter().any(|(cause, _)| matches!(cause, Cause::OutOfTime | Cause::Unavailable));
         let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
-        let summary = if unfinished {
+        let summary = if let Some(title) = weak {
+            let previous = draft.get("next_action").map(|action| text(action, "state"));
+            if !matches!(previous, Some("method_reset" | "review_due" | "records_query")) {
+                if let Some(mut action) = recall.frame.row_names.as_ref().and_then(|rules| rules.title_move.clone()) {
+                    let J::Obj(fields) = &mut action else { return Err(Reason::BadFrame) };
+                    let Some((_, J::Obj(args))) = fields.iter_mut().find(|(name, _)| name == "args") else {
+                        return Err(Reason::BadFrame);
+                    };
+                    args.retain(|(name, _)| name != "title");
+                    args.push(("title".to_owned(), J::str(title)));
+                    replace_action(draft, action)?;
+                }
+            }
+            self.say("_SUMMARY_WEAK_NAME")?.to_owned()
+        } else if unchecked {
+            self.say("_LIMIT_NAMES_UNCHECKED")?.to_owned()
+        } else if unfinished {
             self.say("_SUMMARY_UNFINISHED")?.to_owned()
         } else {
             self.found(draft, !fired.is_empty())?
@@ -121,7 +145,7 @@ impl Summary {
     }
 
     /// `_limits`: each cause that holds, with its sentence.
-    fn causes(&self, draft: &Draft) -> Result<Vec<(Cause, String)>, Reason> {
+    fn causes(&self, draft: &Draft, names_checked: bool) -> Result<Vec<(Cause, String)>, Reason> {
         let block = |name: &str| draft.get(name);
         let missing: Vec<&J> =
             items_of(block("missing")).iter().chain(draft.values().flat_map(|value| items(Some(value), "missing"))).collect();
@@ -197,7 +221,7 @@ impl Summary {
         if reached.is_empty() && (listed || records_missing) && fired.iter().any(|(cause, _)| INCOMPLETE.contains(cause)) {
             let whole = if records_missing { Vec::new() } else { whole(draft) };
             let sentence = if whole.is_empty() {
-                self.say("_LIMIT_INCOMPLETE_RECORDS")?.to_owned()
+                self.say(if names_checked { "_LIMIT_INCOMPLETE_RECORDS_WORDS" } else { "_LIMIT_INCOMPLETE_RECORDS" })?.to_owned()
             } else {
                 self.say("_LIMIT_INCOMPLETE_BEYOND_RECORDS")?.replace("<names>", &joined(&whole))
             };
@@ -289,15 +313,19 @@ impl Summary {
             return Ok(());
         }
         let Some(search) = &self.unfinished else { return Ok(()) };
-        let used = draft.used + length(&search.0) - earlier.map_or(0, |action| length(text(action, "say")));
-        if used > draft.limit {
-            draft.diagnose("next_action_unavailable");
-            return Ok(());
-        }
-        draft.used = used;
-        // `recall_summary.attach` runs once the turn's keys are set, and before it writes its own two.
-        draft.put_at("next_action", "initiator", search.written("unfinished"))
+        replace_action(draft, search.written("unfinished"))
     }
+}
+
+fn replace_action(draft: &mut Draft, action: J) -> Result<(), Reason> {
+    let earlier = draft.get("next_action").map_or(0, |move_| length(text(move_, "say")));
+    let used = draft.used + length(text(&action, "say")) - earlier;
+    if used > draft.limit {
+        draft.diagnose("next_action_unavailable");
+        return Ok(());
+    }
+    draft.used = used;
+    draft.put_at("next_action", "initiator", action)
 }
 
 /// The first sentences of the causes that hold. One of `HELD` takes the place of the last other one.
@@ -305,7 +333,15 @@ fn capped(fired: Vec<(Cause, String)>, most: usize) -> Vec<(Cause, String)> {
     let mut kept = fired;
     let rest = kept.split_off(kept.len().min(most));
     for one in rest.into_iter().filter(|(cause, _)| HELD.contains(cause)) {
-        let Some(at) = kept.iter().rposition(|(cause, _)| !HELD.contains(cause)) else { break };
+        let Some(at) = kept.iter().rposition(|(cause, _)| !HELD.contains(cause)) else {
+            if one.0 == Cause::NamesUnchecked {
+                if let Some((_, sentence)) = kept.last_mut() {
+                    sentence.push(' ');
+                    sentence.push_str(&one.1);
+                }
+            }
+            continue;
+        };
         kept.remove(at);
         kept.push(one);
     }
