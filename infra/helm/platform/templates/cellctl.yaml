@@ -657,6 +657,12 @@ spec:
             - name: CELLCTL_ARTIFACT_BROKER_ALL_CELLS
               value: "true"
             {{- end }}
+            - name: CELLCTL_PAGE_READ_CELL_IDS
+              value: {{ .Values.artifactBroker.pageReads.cellIds | toJson | quote }}
+            {{- if .Values.artifactBroker.pageReads.allCells }}
+            - name: CELLCTL_PAGE_READ_ALL_CELLS
+              value: "true"
+            {{- end }}
             {{- end }}
             {{- if .Values.mediaEdge.enabled }}
             - name: CELLCTL_MEDIA_EDGE_URL
@@ -1307,14 +1313,15 @@ spec:
          variables.settingPrefix + 'CLOUD_ARTIFACT_BROKER_URL', variables.settingPrefix + 'CLOUD_MEDIA_SLOT_URL', variables.settingPrefix + 'MEDIA_STORE_CONFIG',
          variables.settingPrefix + 'MEDIA_EDGE_URL', variables.settingPrefix + 'MEDIA_EDGE_CREDENTIAL_FILE', variables.settingPrefix + 'MEDIA_ENGINES',
          variables.settingPrefix + 'VAULT_PATH', 'TMPDIR', variables.settingPrefix + 'LOG_DIR', variables.settingPrefix + 'PASSAGE_MATRIX_BYTES',
-         variables.settingPrefix + 'SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION',
+         variables.settingPrefix + 'SOURCE_ERASURE_POLICY', 'EVERMATTER_LINK_ACQUISITION', 'EVERMATTER_CLOUD_PAGE_READS',
          variables.settingPrefix + 'VAULT_LABEL', variables.settingPrefix + 'PRIMARY_VAULT_LABEL',
          variables.settingPrefix + 'PRIMARY_VAULT_ADDRESS', variables.settingPrefix + 'PRIMARY_VAULT_ID'{{ if $allowImportRegistration }}, variables.settingPrefix + 'CLOUD_IMPORT_REGISTRATION_URL'{{ end }}] + variables.anchorNames
     - name: servingPaths
       expression: >-
         {variables.settingPrefix + 'VAULT_PATH': '/data/vault', 'TMPDIR': '/data/scratch/tmp', variables.settingPrefix + 'LOG_DIR': '/tmp/exomem-logs',
          variables.settingPrefix + 'MEDIA_STORE_CONFIG': '/run/exomem/media/store.json',
-         variables.settingPrefix + 'MEDIA_EDGE_CREDENTIAL_FILE': '/run/exomem/media/edge-credential'}
+         variables.settingPrefix + 'MEDIA_EDGE_CREDENTIAL_FILE': '/run/exomem/media/edge-credential',
+         'EVERMATTER_CLOUD_PAGE_READS': '1'}
     - name: cloudCellEnvironment
       expression: >-
         {variables.settingPrefix + 'CLOUD_CELL': '1', variables.settingPrefix + 'CLOUD_CELL_ID': variables.namespaceName.substring(9)}

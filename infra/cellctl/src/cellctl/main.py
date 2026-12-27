@@ -408,6 +408,12 @@ def build_cluster_config() -> ClusterConfig:
     faces_raw = json.loads(os.environ.get("CELLCTL_FACES_HOSTED_CELL_IDS", "[]"))
     if not isinstance(faces_raw, list):
         raise ValueError("face search cell IDs must be a JSON array of cell IDs")
+    page_read_raw = json.loads(os.environ.get("CELLCTL_PAGE_READ_CELL_IDS", "[]"))
+    if not isinstance(page_read_raw, list):
+        raise ValueError("page read cell IDs must be a JSON array of cell IDs")
+    page_read_all_cells = json.loads(os.environ.get("CELLCTL_PAGE_READ_ALL_CELLS", "false"))
+    if not isinstance(page_read_all_cells, bool):
+        raise ValueError("page read all-cells switch must be a JSON boolean")
     creation_images = json.loads(os.environ.get("CELLCTL_STORE_CREATION_IMAGES", "[]"))
     if not isinstance(creation_images, list):
         raise ValueError("store creation images must be a list")
@@ -462,6 +468,8 @@ def build_cluster_config() -> ClusterConfig:
         artifact_broker_url=os.environ.get("CELLCTL_ARTIFACT_BROKER_URL", ""),
         artifact_broker_cell_ids=tuple(artifact_cell_ids),
         artifact_broker_all_cells=artifact_all_cells,
+        page_read_cell_ids=tuple(page_read_raw),
+        page_read_all_cells=page_read_all_cells,
         media_edge=build_media_edge_config(),
         media_slot_url=os.environ.get("CELLCTL_MEDIA_SLOT_URL", ""),
         media_slot_cell_ids=tuple(media_slot_cell_ids),

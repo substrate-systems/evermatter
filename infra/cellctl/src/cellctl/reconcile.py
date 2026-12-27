@@ -736,6 +736,9 @@ class ClusterConfig:
     # serve-cloud-artifact-handles: one switch for every cell, so a cell created
     # later needs no edit. The list stays as the canary that precedes it.
     artifact_broker_all_cells: bool = False
+    # read-public-pages-through-one-door D7: the cells of the broker that may ask it for public pages.
+    page_read_cell_ids: tuple[str, ...] = ()
+    page_read_all_cells: bool = False
     # cloud-multimodal-processing D10: the node media-slot lease, selected like the broker.
     media_slot_url: str = ""
     media_slot_cell_ids: tuple[str, ...] = ()
@@ -844,6 +847,14 @@ class ClusterConfig:
             or ((cell_ids or self.artifact_broker_all_cells) and not self.artifact_broker_url)
         ):
             raise ValueError("artifact broker activation requires a literal endpoint and unique base32 cell IDs")
+        reads = self.page_read_cell_ids
+        if (
+            len(set(reads)) != len(reads)
+            or (self.page_read_all_cells and not self.artifact_broker_all_cells)
+            or not (self.artifact_broker_all_cells or set(reads) <= set(cell_ids))
+            or any(not isinstance(cell_id, str) or not db.CELL_ID_RE.fullmatch(cell_id) for cell_id in reads)
+        ):
+            raise ValueError("a page read selection names unique base32 cell IDs that have the artifact broker")
         check_media_slot_url(self.media_slot_url)
         cell_ids = self.media_slot_cell_ids
         if (
@@ -999,6 +1010,10 @@ class ClusterConfig:
     def artifact_broker_for_cell(self, cell_id: str) -> str:
         selected = self.artifact_broker_all_cells or cell_id in self.artifact_broker_cell_ids
         return self.artifact_broker_url if selected else ""
+
+    def page_reads_for_cell(self, cell_id: str) -> bool:
+        """Whether the operator lets this cell ask the broker for public pages. Each such cell has the broker."""
+        return self.page_read_all_cells or cell_id in self.page_read_cell_ids
 
     def import_registration_for(self, observation: ClusterObservation) -> str:
         return self.import_registration_url if observation.namespace_import_registration else ""
@@ -1433,6 +1448,9 @@ def _compute_render_digest(
     endpoint = cluster_config.artifact_broker_for_cell(row.cell_id)
     if endpoint:
         material["artifact_broker_url"] = endpoint
+    if cluster_config.page_reads_for_cell(row.cell_id):
+        # Only the cells that are listed restart.
+        material["page_reads"] = "1"
     slot_url = cluster_config.media_slot_for_cell(row.cell_id)
     if slot_url:
         material["media_slot_url"] = slot_url
@@ -4845,6 +4863,7 @@ async def _reconcile_row(
             liveness_timing=observation.statefulset_liveness_timing if keeps_pod else None,
             job_egress_except=cluster_config.job_egress_except,
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
+            page_reads=cluster_config.page_reads_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),
             upload_public_key=cluster_config.upload_public_key_for_cell(row.cell_id),
             upload_session_max_bytes=cluster_config.upload_session_max_bytes_for_cell(row.cell_id),

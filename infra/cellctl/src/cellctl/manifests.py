@@ -524,6 +524,8 @@ class CellManifestSpec:
     media_engines: str = ""
     # acquire-sources-from-links: the cell's link-acquisition setting JSON, or "" to keep the cell's own column.
     link_acquisition: str = ""
+    # read-public-pages-through-one-door D7: whether the cell may ask the artifact broker for public pages.
+    page_reads: bool = False
     # name-the-serving-vault D4: the cell's serving-vault settings as (EXOMEM_ name, value) pairs, and the
     # operator's read-only switch, which holds the cell read-only whatever its desired_state says.
     serving_vault: tuple[tuple[str, str], ...] = ()
@@ -1044,6 +1046,8 @@ def _container_security_context() -> dict:
 MEDIA_ENGINES_ENV = "EXOMEM_MEDIA_ENGINES"
 # The per-cell link-acquisition setting, the variable the runtime's acquisition_policy module reads.
 LINK_ACQUISITION_ENV = "EVERMATTER_LINK_ACQUISITION"
+# The per-cell switch for reads of public pages, the variable the runtime's cloud_artifact_transport module reads.
+PAGE_READS_ENV = "EVERMATTER_CLOUD_PAGE_READS"
 # The per-cell Source erasure policy, the variable the runtime's source_erasure module reads.
 SOURCE_ERASURE_POLICY_ENV = "EXOMEM_SOURCE_ERASURE_POLICY"
 # The per-cell face search switch, the variable the runtime's face_store module reads.
@@ -1207,6 +1211,8 @@ def _runtime_env(spec: CellManifestSpec) -> list[dict]:
     if spec.link_acquisition:
         # Written as is, like DISABLE_CLIP_ENV: the cell reads this setting only under its Evermatter name.
         env.append({"name": LINK_ACQUISITION_ENV, "value": spec.link_acquisition})
+    if spec.page_reads:
+        env.append({"name": PAGE_READS_ENV, "value": "1"})
     if spec.source_erasure_policy:
         env.append({"name": spec.env_name(SOURCE_ERASURE_POLICY_ENV), "value": spec.source_erasure_policy})
     if spec.faces_hosted:

@@ -619,6 +619,24 @@
             "scratchMiB": {"type": "integer", "minimum": 256, "maximum": 65536}
           }
         },
+        "pageReads": {
+          "type": "object", "additionalProperties": false, "required": ["cellIds", "allCells", "limits", "keySecretName", "keySecretKey", "state"],
+          "properties": {
+            "cellIds": {"type": "array", "uniqueItems": true, "maxItems": 1024, "items": {"type": "string", "pattern": "^[a-z2-7]{16}$"}},
+            "allCells": {"type": "boolean"},
+            "limits": {
+              "type": "object",
+              "propertyNames": {"pattern": "^[a-z][a-z_]*$"},
+              "additionalProperties": {"type": "integer", "minimum": 0}
+            },
+            "keySecretName": {"type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+            "keySecretKey": {"type": "string", "pattern": "^[A-Za-z0-9._-]+$"},
+            "state": {
+              "type": "object", "additionalProperties": false, "required": ["size", "storageClassName"],
+              "properties": {"size": {"type": "string", "pattern": "^[1-9][0-9]*(Gi|Ti)$"}, "storageClassName": {"type": "string"}}
+            }
+          }
+        },
         "resources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
