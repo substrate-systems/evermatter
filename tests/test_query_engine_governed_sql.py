@@ -229,6 +229,19 @@ def test_a_misspelled_column_names_the_close_one(world):
     assert error["code"] == "QUERY_SQL_INVALID" and "hours" in error["allowed"]
 
 
+@pytest.mark.parametrize("first, second", [("Diary", "Sites"), ("Sites", "Diary")])
+def test_a_column_that_one_relation_lacks_names_that_relation_and_a_statement_that_works(world, first, second):
+    """SQLite stops at the first missing name, so the relation without the column can be the only one it knows."""
+    error = refused(world, f"SELECT hours FROM {first} UNION ALL SELECT hours FROM {second}")
+    assert (error["code"], error["expected"]) == ("QUERY_SQL_INVALID", "no such column: hours")
+    repair = json.dumps(error)
+    assert "Sites" in repair and "Diary" not in repair and "NULL AS" in repair, error
+    assert "hours" not in error["allowed"], "the refusal must not suggest the name that it refuses"
+    branch = {"Diary": "SELECT hours FROM Diary", "Sites": 'SELECT NULL AS "hours" FROM Sites'}
+    both = sql(world, f"{branch[first]} UNION ALL {branch[second]}")["rows"]
+    assert len(both) == sum(sql(world, f"SELECT count(*) FROM {name}")["rows"][0][0] for name in branch)
+
+
 def test_a_misspelled_double_quoted_column_is_refused_not_read_as_text(world):
     """SQLite by default reads an unknown double-quoted name as a string, and this statement would then count 0."""
     error = refused(world, 'SELECT count(*) FROM Diary WHERE "huors" > 2')

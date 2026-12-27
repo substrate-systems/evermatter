@@ -50,6 +50,8 @@ DESCRIBE_PAGE = 25
 _DESCRIBE_SHARE = 0.5
 #: SQLite reports an unresolved function before it calls the authorizer.
 _NO_SUCH_FUNCTION = "no such function: "
+#: SQLite's words for a column name that no relation in reach has.
+_NO_SUCH_COLUMN = "no such column: "
 #: Slack for what the sized parts leave out: the digits ``returned`` grows by and the separators that join them.
 _RESULT_RESERVE = 256
 #: Refusals of a lookup that a later call can pass, as the JSON grammar reports them; any other refusal is final.
@@ -733,6 +735,20 @@ def _reads_readable(found: Catalogue, key: str, columns) -> bool:
     return all(column in released for column in columns) or found.reads_whole(built.cid)
 
 
+def _lacking(message: str, wanted: str, found: Catalogue) -> list[str]:
+    """The relations discovery holds without the column ``wanted``, at most five, for a column SQLite cannot find.
+
+    It reads only the columns released to the caller, so a withheld column is told like one never declared.
+    """
+    if not message.startswith(_NO_SUCH_COLUMN):
+        return []
+    named = {alias: name for name, alias in found.titled.items()}
+    without = dict.fromkeys(
+        relation.alias for relation, _ in found.tables.values()
+        if wanted.casefold() not in {column.name.casefold() for column in relation.columns})
+    return [sql_policy.quote(named.get(alias, alias)) for alias in list(without)[:5]]
+
+
 def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None) -> Refusal:
     """QUERY_SQL_INVALID with SQLite's message and the closest relation or column names.
 
@@ -741,6 +757,7 @@ def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None)
     the candidates, so a message of another form just finds none. ``saved_on`` is the collection a save puts the
     view on: a saved statement names it only by its alias, so that alias leads and the repair names its title. A
     syntax error at a token that starts with a colon is an alias written without quotes: the repair quotes it.
+    A column that a relation simply lacks is no misspelling: the repair names that relation.
     """
     message = str(error)
     detail = message.rpartition(": ")[2]
@@ -750,6 +767,14 @@ def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None)
     pool = sorted({*found.tables, *found.near(wanted), *(column.name for relation, _ in found.tables.values()
                                                          for column in (*relation.columns, *relation.text_columns))})
     candidates = difflib.get_close_matches(wanted, pool, n=5, cutoff=0.6) if wanted else []
+    others = [name for name in candidates if name.casefold() != wanted.casefold()]
+    # Discovery stops at the first name it misses, so a relation named later in the statement is not known here. A
+    # close name is a misspelling, unless a relation has the very column.
+    if (len(others) < len(candidates) or not others) and (lacking := _lacking(message, wanted, found)):
+        return sql_copy.refusal_at_sql(
+            "QUERY_SQL_INVALID", message,
+            f"No column {wanted} in {', '.join(lacking)}. To combine it with a relation that has the column, select "
+            f"NULL AS {sql_policy.quote(wanted)} there. {_SQL_REPAIR}", others)
     # SQLite names the token it stopped at (`near "<token>": syntax error`) and reads an unquoted alias's `:<id>`
     # as a parameter there, so the aliases whose id starts with that token are the ones the statement meant.
     token, _, tail = message.removeprefix('near "').rpartition('": ')
