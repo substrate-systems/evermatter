@@ -34,7 +34,8 @@ from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
-_HEADING = re.compile(rb"^(#{1,6})\s+(.+?)\s*(?:\r?\n|$)")
+# A title is words with spaces between them, or one space character when the line has nothing else.
+_HEADING = re.compile(rb"^(#{1,6})\s+(\S+(?:[^\S\n]+\S+)*|[^\S\n])\s*(?:\r?\n|$)")
 _FENCE_OPEN = re.compile(rb"^ {0,3}((?:`{3,}|~{3,}))[^\r\n]*(?:\r?\n|$)")
 _MAX_LOG_BYTES = 2 * 1024 * 1024
 _MAX_ITEM_FILES = 2_000

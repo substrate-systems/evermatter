@@ -17113,8 +17113,8 @@ def _names_a_heading(source: str, fragment: str) -> bool:
         if re.match(r"^\s*(?:```|~~~)", line):
             in_fence = not in_fence
         elif not in_fence:
-            heading = re.match(r"^#{1,6}\s+(.*?)\s*#*\s*$", line)
-            if heading and normal(heading.group(1)) == wanted:
+            heading = markdown_regions.heading_line(line)
+            if heading is not None and normal(heading[1]) == wanted:
                 return True
     return False
 
