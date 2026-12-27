@@ -58,7 +58,7 @@ def test_a_breaching_client_receives_the_profiles_latency_detail(
     _breach(watch, "openai-mcp/1.0.0")
     out = commands.op_bootstrap(vault, profile=profile, section=section)
     [row] = out["latency"]
-    assert row["tool"] == "ask_memory" and row["deep"] is False
+    assert row["tool"] == "search_memory" and row["deep"] is False
     assert row["samples"] == 25 and row["p90_ms"] == 3000 and row["ceiling_ms"] == 1000
     assert row["p50_ms"] == 3000
     assert row["bar_id"] == "watch-ordinary" and row["source"] == "live-ring"
@@ -109,4 +109,17 @@ def test_the_core_carries_only_a_pointer_while_breaching_and_its_section_the_blo
     assert commands.op_bootstrap(vault)["latency"] == "breach; section=diagnostics_reading"
     assert "latency" not in commands.op_bootstrap(vault, section="authoring")
     served = commands.op_bootstrap(vault, section="diagnostics_reading")
-    assert served["latency"][0]["tool"] == "ask_memory"
+    assert served["latency"][0]["tool"] == "search_memory"
+
+
+@pytest.mark.parametrize("profile", ["full", "compact"])
+def test_a_slow_recall_is_named_as_an_agent_calls_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, watch, profile: str
+) -> None:
+    """The watch keeps a call under its command's name, which no agent can call."""
+    _identity(monkeypatch, "claude-code")
+    for _ in range(25):
+        watch.observe(tool="activate_context", surface="activation", client="claude-code", deep=False, total_ms=3000,
+                      spans=None)
+    out = commands.op_bootstrap(vault, profile=profile, section="all" if profile == "compact" else None)
+    assert [row["tool"] for row in out["latency"]] == ["recall_context"]
