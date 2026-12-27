@@ -2453,3 +2453,39 @@ def test_an_assessment_keeps_every_category_of_the_claim_it_rewrites(tmp_path: P
     assert assessed.category_keys == ("rule", "preference")
     assert any(edge.kind == "supports" for edge in assessed.relations)
     assert "- category: rule, preference\n" in page.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("until", ["2020", ""])
+def test_an_update_keeps_what_it_omits_only_when_it_asks_to(tmp_path: Path, until: str, keep: bool) -> None:
+    """A client that replaces a claim with its end, as it always could, must not keep the old claim's link by surprise."""
+    _write_source_page(tmp_path)
+    _write_page(tmp_path, source=_page_source(
+        "## Claim\n- category: rule\n- id: claim-one\n- tags: staffing\n- context: night shift\n- until: 2019-12-31\n"
+        "- relations: derived_from: [[Knowledge Base/Sources/applied-export]]\n\nCurrent claim.\n\n"
+        "## Relations\n- derived_from [[Knowledge Base/Sources/applied-export]]\n"
+    ))
+    unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint,
+        expected_hash=_page_hash(tmp_path / PAGE), content="Another claim.", until=until, keep_omitted=keep,
+    )
+
+    after = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+    assert (list(after.tags), after.context, len(after.relations)) == ((["staffing"], "night shift", 1) if keep else ([], None, 0))
+    assert after.until == ("2020-12-31" if until else None)
+
+
+def test_an_emptied_context_stays_empty_when_the_category_changes_too(tmp_path: Path) -> None:
+    _write_page(tmp_path, source=_page_source(
+        "## Claim\n- category: rule\n- id: claim-one\n- context: night shift\n\nCurrent claim.\n"
+    ))
+    unit = semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0]
+
+    commands.op_observe_memory(
+        tmp_path, path=PAGE, operation="update", unit_ref=unit.unit_ref, expected_fingerprint=unit.fingerprint,
+        expected_hash=_page_hash(tmp_path / PAGE), category="finding", content="Current claim.", context="",
+    )
+
+    assert semantic_index.current_parent_index_state(tmp_path, PAGE).document.units[0].context is None

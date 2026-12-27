@@ -209,6 +209,7 @@ def observe_memory(
     target_fingerprints: dict[str, str] | None = None,
     today: dt.date | None = None,
     validate_only: bool = False,
+    keep_omitted: bool = False,
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
@@ -680,24 +681,18 @@ def observe_memory(
             if category_edit is not None and normalized_content == category_edit.content
             else None
         )
-        # An edit that ends a unit changes only what it sends. What it omits is still what was said.
-        ended_unit = base_unit if until is not None and str(until).strip() else None
-        if ended_unit is not None and tags is None:
-            tags = list(ended_unit.tags)
-        if ended_unit is not None and context is None:
-            context = ended_unit.context
+        # With `keep_omitted` an edit changes only what it sends, so what it omits is still what was said.
+        kept_unit = reclassified if reclassified is not None else base_unit if keep_omitted else None
+        if kept_unit is not None and context is None:
+            context = kept_unit.context
         elif base_unit is not None and context is not None and not str(context).strip():
             context = None
         normalized_tags = (
-            tuple(reclassified.tags)
-            if reclassified is not None and tags is None
+            tuple(kept_unit.tags)
+            if kept_unit is not None and tags is None
             else _canonical_tags(tags or [])
         )
-        normalized_context = (
-            reclassified.context
-            if reclassified is not None and context is None
-            else _canonical_context(context)
-        )
+        normalized_context = _canonical_context(context)
         normalized_verdict = _resolve_verdict(
             verdict, base_unit, language,
         )
@@ -729,7 +724,7 @@ def observe_memory(
         explicit_rich_kind = dated_default_kind is not None or bool(
             kind is not None
             and semantic_language_registry.normalize_label(kind) not in compact_kinds
-        )
+        ) or (keep_omitted and base_unit is not None and selected_kind not in compact_kinds)
         if normalized_relations and not explicit_rich_kind:
             sent_metadata = _governed_names(
                 verdict=normalized_verdict, check_by=normalized_check_by,
@@ -779,7 +774,6 @@ def observe_memory(
             # keeps any other set of links as stored rows of the unit, below.
             if lifted_frontmatter is not None:
                 normalized_relations = ()
-        kept_unit = reclassified if reclassified is not None else ended_unit
         if kept_unit is not None and relations is None:
             normalized_relations = tuple(
                 (edge.kind, edge.target) for edge in kept_unit.relations

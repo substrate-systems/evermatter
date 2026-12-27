@@ -714,6 +714,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
                 "kind": wire.get("kind"), "as_of": wire.get("as_of"), "until": wire.get("until"), "verdict": wire.get("verdict"),
                 "expected_revision": wire.get("expected_revision"),
             }),
+            # An edit that sets or clears an end keeps what it omits; any other edit replaces it, as before.
+            **({"keep_omitted": True} if wire.get("until") is not None else {}),
             **_given(_unlinked(wire)), **_edit_review(wire), **previewed_removal, **guard, **detail,
         }
         return "observe_memory", leaf
@@ -1646,8 +1648,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "'claim'; and links to [{relation: key, page: target}]. Make one call per relationship. If it "
           "has ended, set until to the stated date, month or year ('2015-03-31', '2015-03' or '2015'), or with none "
           "stated to <= and the day the person said so ('<=2015-03-31'); until ends the whole text and every link, "
-          "so save what is still true in its own call. If a claim on the page still states it, end that one instead: edit_note it "
-          "with the new text and until, which keeps what you omit. An end still to come needs its last day. If the person names "
+          "so save what is still true in its own call. If a claim on either page still states it, end that one instead: edit_note it "
+          "with the new text and until, which keeps what you omit; if only some of its links ended, send just those. An end still to come needs its last day. If the person names "
           "another page for the text, save it there too, without this link. Keep denied or uncertain ties in text only.",
           AddObservation, "write", _add_observation,
           [Route("observe_memory", when={"operation": "add"},
@@ -1664,11 +1666,11 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           [Route("edit_memory", reverse=_spell_edit, spelled=_EDIT_SPELLING),
            Route("observe_memory", when={"operation": "update"}, add={"action": "edit_observation"},
                  inverse=_OBSERVATION_EDIT_INVERSE,
-                 derived=frozenset({"expected_hash"})),
+                 derived=frozenset({"expected_hash", "keep_omitted"})),
            Route("observe_memory", when={"operation": "validate"},
                  add={"action": "edit_observation", "preview": True},
                  inverse=_OBSERVATION_EDIT_INVERSE,
-                 derived=frozenset({"expected_hash"})),
+                 derived=frozenset({"expected_hash", "keep_omitted"})),
            Route("observe_memory", when={"operation": "remove"}, add={"action": "remove_observation"},
                  inverse={"path": "note", "unit": "observation", "unit_ref": "observation", "reason": "why", **_NOTE_INVERSE},
                  derived=frozenset({"expected_hash"})),

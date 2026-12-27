@@ -482,12 +482,20 @@ The listed `add_observation` description SHALL tell the client to send `until` w
 
 ### Requirement: A saved relationship is ended where it stands
 
-The listed `edit_note` tool SHALL take `until` with the action `edit_observation`, in every form that `add_observation` takes, and pass it to the same write. The listed `add_observation` description SHALL tell the client to end a claim that already says the relationship still holds with that action, instead of adding a second claim. An edit that sends an end SHALL keep the claim's tags, context and links that it omits, and an empty value SHALL clear them.
+The listed `edit_note` tool SHALL take `until` with the action `edit_observation`, in every form that `add_observation` takes, and pass it to the same write. The listed `add_observation` description SHALL tell the client to end a claim that already says the relationship still holds with that action, instead of adding a second claim. An `edit_note` call that sends or clears an end SHALL keep the tags, context and links that it omits, and an empty value SHALL clear them.
 
 #### Scenario: Someone leaves an employer that is on record
 - **WHEN** a page holds a current claim that a person works at a company, and the user says that the person left in 2024
 - **THEN** the description leads the client to edit that claim with `until` set to `2024`
 - **AND** the page then holds one claim with its link, tags and context, which readers mark as history, and no current claim of the same relationship
+
+#### Scenario: A saved claim holds an ended and a current relationship
+- **WHEN** one claim links a person to two companies, and the user says that the person left only the first
+- **THEN** the descriptions lead the client to end that claim with only the first link, and to save the second relationship in its own call
+
+#### Scenario: An older client replaces a claim
+- **WHEN** a client sends `observe_memory` an update with new text and `until`, and without `keep_omitted`
+- **THEN** the omitted tags, context and relations are replaced by nothing, as before
 
 ### Requirement: A past end may be known to less than the day
 

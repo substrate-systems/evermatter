@@ -256,6 +256,34 @@ def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, va
     assert ("- until: 2020-12-31" in text and "- until_precision: year" in text) is not preview
 
 
+@pytest.mark.parametrize("until,links,current,gone", [
+    ("2020", [{"relation": "works_at", "page": "Harbour Bakery"}], "harbour-bakery", "corner-shop"),
+    ("", None, "corner-shop", None),
+])
+def test_an_end_is_set_for_one_of_two_links_or_cleared_without_losing_the_rest(build, vault, until, links, current, gone) -> None:
+    """A claim ends as a whole, so a client sends only the links that ended. Taking an end back loses nothing either."""
+    async def scenario(client):
+        for title in ("Ida Berg", "Harbour Bakery", "Corner Shop"):
+            await _new_note(client, title)
+        added = await _call(client, "add_observation", {
+            "note": "Ida Berg", "category": "fact", "kind": "claim", "tags": ["staffing"], "context": "night shift",
+            "text": "Ida Berg works at the bakery and the shop", **({} if until else {"until": "2020"}),
+            "links": [{"relation": "works_at", "page": page} for page in ("Harbour Bakery", "Corner Shop")],
+        })
+        assert "unit_id" in added, added
+        return await _call(client, "edit_note", {
+            "note": "Ida Berg", "why": "Corrected", "action": "edit_observation", "observation": added["unit_id"],
+            "text": "Ida Berg and the bakery", "until": until, **({"links": links} if links else {}),
+        })
+
+    edited = _session(build(), scenario)
+
+    assert "error" not in edited, edited
+    claim = _vault_text(vault, "Ida Berg").split("## Claim", 1)[1].split("Ida Berg and the bakery", 1)[0]
+    assert "night shift" in claim and "staffing" in claim and current in claim.lower().replace(" ", "-"), claim
+    assert ("- until: 2020-12-31" in claim) is bool(until) and (gone is None or gone not in claim.lower().replace(" ", "-")), claim
+
+
 def test_an_agent_adds_an_observation_then_edits_it_by_unit_id(build, vault) -> None:
     async def scenario(client):
         await _new_note(client, "Jitter policy")
