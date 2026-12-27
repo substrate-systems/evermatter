@@ -60,28 +60,15 @@ fn prove(file: &Path) -> Result<Proof> {
 
 /// Check every table that has an index over one of the functions, a folded one by its recorded version.
 fn indexes(connection: &Connection, proof: &mut Proof) -> Result<()> {
-    let tables: Vec<(String, u32, bool)> = connection
+    let tables: Vec<(String, u32)> = connection
         .prepare(
-            "SELECT tbl_name, count(*), max(instr(sql, ?1) > 0) FROM sqlite_schema \
+            "SELECT tbl_name, count(*) FROM sqlite_schema \
              WHERE type = 'index' AND (instr(sql, ?1) > 0 OR instr(sql, ?2) > 0) GROUP BY tbl_name",
         )?
-        .query_map([operand::TITLE_FOLD, operand::OPERAND], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })?
+        .query_map([operand::TITLE_FOLD, operand::OPERAND], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<_>>()?;
-    for (table, count, folded) in tables {
-        let unicode: Option<String> = if folded {
-            connection.query_row(
-                "SELECT max(tree.atom) FROM query_projection_mappings plan, json_tree(plan.plan_json) tree \
-                 WHERE tree.key = 'unicode' AND tree.path LIKE '$.indexes[%].keys[%]' \
-                 AND ? LIKE '%' || replace(plan.collection_id, '-', '') || '~_' || plan.generation ESCAPE '~'",
-                [&table],
-                |row| row.get(0),
-            )?
-        } else {
-            None
-        };
-        operand::register(connection, unicode.as_deref().and_then(Unicode::named))?;
+    for (table, count) in tables {
+        operand::register_for(connection, &table)?;
         proof.tables += 1;
         proof.indexes += count as usize;
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));

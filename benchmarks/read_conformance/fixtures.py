@@ -305,6 +305,10 @@ def steps(name: str, layout: str | None = None) -> Sequence[Step]:
 # Never add `MUTATION_ACKNOWLEDGEMENT_PENDING`: that write may have landed, and a resend would save it twice.
 _NOT_YET = ("MUTATION_WARMING", "COLLECTION_STORE_BUSY")
 _READ = "query_records"
+# A proposal of rules records the files that the rules would cover, and its commit is refused when these have changed since.
+# The store writes a saved page's file after it has answered, so the file of a page that an earlier step saved can come in
+# between. The refusal says that nothing was saved, and the person then reviews a new proposal, as the build does.
+_REVIEW_AGAIN = "STALE_GOVERNANCE_POLICY"
 _WAIT_SECONDS = 120
 
 
@@ -313,25 +317,29 @@ async def build(call: Call, name: str, layout: str | None = None) -> list[dict[s
 
     A step the door refuses stops the build: a case would otherwise run against a vault the
     fixture did not describe. A save that the store could not take yet, and a refused read, are resent after the wait that
-    the refusal names, within a bound.
+    the refusal names, within a bound, and a commit whose review is out of date is sent again with a new proposal.
     """
+    planned = steps(name, layout)
     replies: list[Any] = []
-    for number, (tool, arguments) in enumerate(steps(name, layout), 1):
+    waited = [0] * len(planned)
+    while (number := len(replies)) < len(planned):
+        tool, arguments = planned[number]
         resolved = arguments(replies) if callable(arguments) else arguments
-        waited = 0
-        while True:
-            outcome = await call(tool, resolved)
-            refusal = outcome.reply.get("error") if isinstance(outcome.reply, dict) else None
-            if not outcome.error and refusal is None:
-                break
-            refusal = refusal if isinstance(refusal, dict) else {}
-            wait = (refusal.get("retry") or {}).get("after_s") or 1
-            if (refusal.get("code") not in _NOT_YET and tool != _READ) or waited + wait > _WAIT_SECONDS:
-                raise RuntimeError(f"fixture {name}: step {number}, {tool}, was refused after {waited}s of retries: "
-                                   f"{outcome.reply!r:.900}")
-            print(f"fixture {name}: {tool} was refused with {refusal.get('code')}, resending in {wait}s: {refusal.get('diagnostics')}",
-                  file=sys.stderr, flush=True)
-            await asyncio.sleep(wait)
-            waited += wait
-        replies.append(outcome.reply)
+        outcome = await call(tool, resolved)
+        refusal = outcome.reply.get("error") if isinstance(outcome.reply, dict) else None
+        if not outcome.error and refusal is None:
+            replies.append(outcome.reply)
+            continue
+        refusal = refusal if isinstance(refusal, dict) else {}
+        code, wait = refusal.get("code"), (refusal.get("retry") or {}).get("after_s") or 1
+        is_outdated = code == _REVIEW_AGAIN and resolved.get("operation") == "governance.commit"
+        if not (code in _NOT_YET or is_outdated or tool == _READ) or waited[number] + wait > _WAIT_SECONDS:
+            raise RuntimeError(f"fixture {name}: step {number + 1}, {tool}, was refused after {waited[number]}s of retries: "
+                               f"{outcome.reply!r:.900}")
+        print(f"fixture {name}: {tool} was refused with {code}, resending in {wait}s: {refusal.get('diagnostics')}",
+              file=sys.stderr, flush=True)
+        await asyncio.sleep(wait)
+        waited[number] += wait
+        if is_outdated:
+            replies.pop()  # the proposal, which is the step before its commit
     return replies
