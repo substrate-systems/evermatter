@@ -389,24 +389,33 @@ def is_scan_skipped_runtime_name(name: str) -> bool:
 
 #: How the name of an extraction's part folder ends (`extraction_parts.folder_for`).
 PART_FOLDER_SUFFIX = ".parts"
+#: How the name of a video's frame folder ends (`scene_frames.frames_dir_for`).
+FRAME_FOLDER_SUFFIX = ".frames"
 
 
 def is_part_folder_name(name: str) -> bool:
     """Whether a dot-named folder is one that holds the further parts of an extraction: ``.<page>.parts``.
 
-    It is the one dot-named folder that Evermatter writes searchable text into. The name alone decides, so a
-    path whose files are gone is judged as it was before.
+    The name alone decides, so a path whose files are gone is judged as it was before.
     """
-    return name.startswith(".") and name.endswith(PART_FOLDER_SUFFIX) and len(name) > len(PART_FOLDER_SUFFIX) + 1
+    return _is_named_after_a_file(name, PART_FOLDER_SUFFIX)
+
+
+def _is_named_after_a_file(name: str, suffix: str) -> bool:
+    """Whether a folder is named ``.<file><suffix>``."""
+    return name.startswith(".") and name.endswith(suffix) and len(name) > len(suffix) + 1
 
 
 def is_hidden_folder_name(name: str) -> bool:
-    """Whether no content walk enters a folder of this name: it is dot-named and no part folder.
+    """Whether no content walk enters a folder of this name: it is dot-named and none of Evermatter's own.
 
-    A dot in front marks a folder as another tool's, or as Evermatter's own working state. A copy of a page in
+    Evermatter writes searchable text into two dot-named folders: ``.<page>.parts`` for the further parts of an
+    extraction, and ``.<video>.frames`` for the pictures of a video whose own name starts with a dot. A dot in front marks a folder as another tool's, or as Evermatter's own working state. A copy of a page in
     there is no knowledge, and can hold the identity of the page that it copies.
     """
-    return name.startswith(".") and not is_part_folder_name(name)
+    return name.startswith(".") and not any(
+        _is_named_after_a_file(name, suffix) for suffix in (PART_FOLDER_SUFFIX, FRAME_FOLDER_SUFFIX)
+    )
 
 
 def _below_scan_root(segments: list[str]) -> list[str]:
@@ -421,15 +430,25 @@ def in_hidden_folder(rel_path: str, *, folder: bool = False) -> bool:
 
 #: What a reply says about a page that it saved below a hidden folder: the save holds, and no search finds the page.
 HIDDEN_FOLDER_NOTICE = (
-    "Search does not find pages in a hidden folder, whose name starts with a dot; "
-    "it finds this page in a folder without the dot."
+    "Search does not find pages in a hidden folder, whose name starts with a dot. "
+    "To have it found, move it with `move_file` to a folder without the dot."
+)
+#: The same in store mode, where `move_file` refuses a page that the store does not hold (`targets.refuse_crossing`).
+HIDDEN_FOLDER_NOTICE_IN_STORE = (
+    "Search does not find pages in a hidden folder, whose name starts with a dot. No tool moves this page out: "
+    "to have it found, move the file in the file system to a folder without the dot, or, without that access, "
+    "save its text as a new page."
 )
 
 
-def hidden_folder_notices(rel_path: str) -> tuple[str, ...]:
-    """`HIDDEN_FOLDER_NOTICE` for a page at `rel_path` that no search finds because of its folder; else nothing."""
-    hidden = rel_path.casefold().endswith(".md") and in_hidden_folder(rel_path)
-    return (HIDDEN_FOLDER_NOTICE,) if hidden else ()
+def hidden_folder_notices(vault_root: Path, rel_path: str) -> tuple[str, ...]:
+    """What a reply adds about a page at `rel_path` that no search finds because of its folder; else nothing."""
+    from .vault_store import mode
+
+    if not rel_path.casefold().endswith(".md") or not in_hidden_folder(rel_path):
+        return ()
+    in_store, _unreadable = mode.store_mode_or_unreadable(vault_root)  # the save holds, so this never raises
+    return (HIDDEN_FOLDER_NOTICE_IN_STORE if in_store else HIDDEN_FOLDER_NOTICE,)
 
 
 _GRAPH_RESET_RUNTIME_DIR_NAME = re.compile(r"^\.graph-reset-[0-9a-f]{24}$", re.ASCII)

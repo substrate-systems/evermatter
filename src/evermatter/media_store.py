@@ -1330,8 +1330,6 @@ def _queueable_original(
     `seen` is the snapshot that the scan's walk just resolved. Only a verdict that the hold checks again takes
     it; an admission passes none and reads the original itself.
     """
-    if path.is_relative_to(vault) and in_hidden_folder(path.relative_to(vault).as_posix()):
-        return None
     config = originals.configuration(vault)
     if config is None:
         return None
@@ -2909,8 +2907,6 @@ def _offload_member(vault: Path, path: Path, batch: OffloadBatch, *,
                     direct: bool, job: MediaJob | None = None) -> StoredObject | None:
     from . import media_bindings, media_replicas
 
-    if job is not None and path.is_relative_to(vault) and in_hidden_folder(path.relative_to(vault).as_posix()):
-        return None
     config = _settings(vault)
     if config.get("enabled") is not True:
         raise MediaStoreError("MEDIA_STORE_UNAVAILABLE", "offload is disabled")
@@ -4596,6 +4592,7 @@ def _personal_unlink_fence(
 def _evict_one(vault: Path, path: Path, *, daily: _DailyEviction | None = None) -> str:
     from . import media_protection, media_replicas
 
+    # Eviction takes the local file away, so it stays out of a hidden folder; the copy in the store is made as anywhere.
     if path.is_relative_to(vault) and in_hidden_folder(path.relative_to(vault).as_posix()):
         return KEPT
     if daily is not None:

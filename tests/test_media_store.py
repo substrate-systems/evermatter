@@ -5635,3 +5635,15 @@ def test_an_unreadable_pool_marker_admits_a_suffixless_upload_as_unknown(vault: 
     monkeypatch.setattr(original_pool, "enabled", unreadable)
 
     assert media_store.upload_refusal(vault, 5_000, "LICENSE", "source") is None
+
+
+def test_an_original_in_a_hidden_folder_is_copied_and_never_evicted(vault, selected_store):
+    from evermatter import media_jobs, media_store
+
+    for category in ("samples", ".private"):
+        path = _preserved(vault, category=category)
+        assert media_jobs.MediaJobStore(vault).get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE)
+        assert _offload(vault, path) is not None
+        hidden = category == ".private"
+        assert media_store.evict(vault, path) is not hidden
+        assert path.is_file() is hidden

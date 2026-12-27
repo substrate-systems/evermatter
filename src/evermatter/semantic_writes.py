@@ -1406,10 +1406,10 @@ class MovePreflight:
         }
 
 
-def _page_notices(state: Any) -> tuple[str, ...]:
+def _page_notices(vault_root: Path, state: Any) -> tuple[str, ...]:
     """What a receipt says about the page `state` describes: a `SKILL.md` page that is no skill, a page no search finds."""
     no_skill = vault_skills.is_skill_file(state.path) and vault_skills.recognise(state.path, state.frontmatter) is None
-    return (*((vault_skills.NOT_A_SKILL,) if no_skill else ()), *vault.hidden_folder_notices(state.path))
+    return (*((vault_skills.NOT_A_SKILL,) if no_skill else ()), *vault.hidden_folder_notices(vault_root, state.path))
 
 
 @dataclass(frozen=True, slots=True)
@@ -3936,7 +3936,7 @@ def commit_existing(
         return replace(
             committed,
             ignored_review_fields=preflight.ignored_review_fields,
-            page_notices=_page_notices(preflight.after),
+            page_notices=_page_notices(vault_root, preflight.after),
             relation_advisory_context=_relation_advisory_context(vault_root, preflight.after),
             advice_slot=collector.defer(advice),
         )
@@ -3973,7 +3973,7 @@ def commit_existing(
     return replace(
         committed,
         ignored_review_fields=preflight.ignored_review_fields,
-        page_notices=_page_notices(preflight.after),
+        page_notices=_page_notices(vault_root, preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,
@@ -6588,7 +6588,7 @@ def _creation_post_commit(
         return replace(
             committed,
             after_hash=vault.content_hash(preflight.source),
-            page_notices=_page_notices(preflight.semantic_state),
+            page_notices=_page_notices(vault_root, preflight.semantic_state),
             relation_advisory_context=_relation_advisory_context(vault_root, preflight.semantic_state),
             vocabulary_resolution=(
                 preflight.vocabulary_binding.as_dict()
@@ -6630,7 +6630,7 @@ def _creation_post_commit(
     return replace(
         committed,
         after_hash=vault.content_hash(preflight.source),
-        page_notices=_page_notices(preflight.semantic_state),
+        page_notices=_page_notices(vault_root, preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
         due_state=due,

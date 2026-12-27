@@ -14,6 +14,7 @@ import test_vault_store_write_path as write_path
 from test_hidden_folders_stay_out_of_search import (
     COPY,
     FOREIGN,
+    KB,
     NOTE_COPY,
     PART,
     add_vectors,
@@ -26,7 +27,9 @@ from test_hidden_folders_stay_out_of_search import (
 )
 from test_managed_collections_migration import coordinator_url as coordinator_url
 
-from evermatter import file_watcher, memory_refs, reconcile
+from evermatter import file_watcher, memory_refs, move_file, reconcile
+from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
 from evermatter.vault_store import importer
 
 TABLES = (
@@ -153,5 +156,18 @@ def test_the_store_mode_watcher_drops_the_rows_of_the_release_before(
     assert all((copied / rel).is_file() for rel in FOREIGN), "the files stay"
 
 
-def test_a_store_mode_save_below_a_hidden_folder_says_that_search_leaves_it_out(served: Path) -> None:
-    assert_a_save_says_that_search_leaves_the_page_out(served)
+def test_a_store_mode_save_below_a_hidden_folder_says_that_search_leaves_it_out(
+    served: Path, writer
+) -> None:
+    """The reply names no tool, because `move_file` refuses the page; the way that it names works."""
+    notice = vault_module.HIDDEN_FOLDER_NOTICE_IN_STORE
+    assert "move_file" not in notice
+    assert_a_save_says_that_search_leaves_the_page_out(served, notice)
+    hidden, out = KB + "Notes/.tool-backups/Splice.md", KB + "Notes/Insights/Splice again.md"
+
+    with pytest.raises(OpError, match="holds no record"):
+        move_file.move_file(served, old_path=hidden, new_path=out)
+    (served / hidden).rename(served / out)
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+
+    assert out in found(served, "strand")

@@ -6,19 +6,22 @@ import pytest
 import conftest
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
-from test_hidden_folders_stay_out_of_search import found, save_page
+from test_hidden_folders_stay_out_of_search import before_the_rule, found, save_page
 from test_managed_collections_migration import coordinator_url as coordinator_url
-from test_original_fixity import DAMAGED, _offer, _stored
+from test_media_deletion_propagation import _FakeImg, _scene
+from test_original_fixity import DAMAGED, TRANSCRIPT, _offer, _stored
 from test_vault_store_mode import _record_id, _set_mode, _store
 
 from evermatter import (
-    audit_fix, backfill, lexstore, media_store, media_worker, move_file, original_fixity, reconcile,
-    scene_frames,
+    audit, audit_fix, backfill, create_file, delete_file, eval_report, get_page, index_sync, lexstore,
+    media_worker, memory_refs, move_file, original_fixity, page_names, reconcile, scene_frames,
 )
 from evermatter.collection_store import preview
 from evermatter.collection_store.writer import CollectionWriter
+from evermatter.governance import catalog_publication
 from evermatter.kbdir import managed_join, managed_root
-from evermatter.vault_store import migrate, read, rederive
+from evermatter.vault import PlannedWrite
+from evermatter.vault_store import importer, migrate, read, rederive
 
 vault, stored, writer, served = read_write.vault, read_write.stored, read_write.writer, write_path.served
 plain_vault = conftest.vault
@@ -136,16 +139,76 @@ def test_dot_named_wrapper_search(request, fixture):
         assert found(root, "strand", scope) == {page}
 
 
-def test_scene_cleanup_keeps_a_hidden_frame_directory(plain_vault):
-    video = managed_root(plain_vault) / "Notes/.clip.mp4"
-    frames = scene_frames.frames_dir_for(video)
-    frames.mkdir()
-    picture = frames / "scene-001-t1000ms.jpg"
-    picture.write_bytes(b"frame")
+def _pictured(root: Path, rel: str, *seconds: float) -> tuple[Path, Path]:
+    """A video at `rel` with a picture and its page for each of `seconds`, and the folder that holds them."""
+    video = managed_root(root) / rel
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"video")
+    scene_frames.write_scene_frames(root, video, [(_scene(at), _FakeImg()) for at in seconds])
+    return video, scene_frames.frames_dir_for(video)
 
-    scene_frames.clear_scene_frames(plain_vault, video)
 
-    assert picture.read_bytes() == b"frame"
+HIDDEN_VIDEOS = ("Notes/.private/clip.mp4", "Notes/Clips/.clip.mp4")
+
+
+@pytest.mark.parametrize("rel", HIDDEN_VIDEOS)
+def test_deleting_a_video_takes_its_pictures(plain_vault, rel):
+    video, frames = _pictured(plain_vault, rel, 5.0, 75.0)
+    assert len(list(frames.iterdir())) == 4
+
+    delete_file.delete_file(plain_vault, path=managed_join(rel), confirm=True, allow_curated=True, force_orphan=True)
+
+    assert not video.exists()
+    assert not frames.exists() or not list(frames.iterdir())
+
+
+@pytest.mark.parametrize("rel", HIDDEN_VIDEOS)
+def test_processing_a_video_again_replaces_its_pictures(upkeep_vault, rel):
+    _video, frames = _pictured(upkeep_vault, rel, 5.0, 75.0)
+
+    _pictured(upkeep_vault, rel, 9.0)
+
+    assert [picture.name for picture in frames.glob("*.jpg")] == ["scene-000-t9000ms.jpg"]
+
+
+def test_a_dot_named_videos_frame_pages_are_searched(upkeep_vault, request):
+    """`.clip.mp4.frames` is Evermatter's own folder, like a part folder: its pages stay in search."""
+    root = upkeep_vault
+    pages = [
+        managed_root(root) / "Notes/Clips" / folder / "scene-001-t5000ms.jpg.md"
+        for folder in (".clip.mp4.frames", ".tool-backups/clip.mp4.frames")
+    ]
+    for page in pages:
+        page.parent.mkdir(parents=True)
+        page.write_text("---\ntitle: Frame\n---\n# Frame\n\nA quernstone.\n", encoding="utf-8")
+    if read.serves(root, managed_join("Notes/x.md")):
+        writer = request.getfixturevalue("writer")
+        importer.Importer(root, run=lambda work: work(writer)).sweep()
+    else:
+        index_sync.upsert_after_write(root, pages)
+
+    assert found(root, "quernstone") == {pages[0].relative_to(root).as_posix()}
+
+
+def test_a_dot_named_videos_orphan_pictures_leave_at_a_reconcile(plain_vault):
+    video, frames = _pictured(plain_vault, "Notes/Clips/.clip.mp4", 5.0)
+    video.unlink()
+
+    reconcile.reconcile(plain_vault)
+
+    assert not frames.exists() or not list(frames.iterdir())
+
+
+def test_a_medium_that_somebody_saves_in_a_hidden_folder_is_processed(plain_vault, monkeypatch):
+    """The start-up scans stay out of a hidden folder; a job that a save asks for does not."""
+    worker = media_worker.MediaWorker(plain_vault, execution_mode="inline")
+    picture = managed_root(plain_vault) / "Evidence/.private/picture.png"
+    queued = []
+    monkeypatch.setattr(worker._q, "put", queued.append)
+
+    worker.enqueue(binary_path=picture, sidecar_path=picture.with_name("picture.png.md"), media_type="image")
+
+    assert [job.binary_path for job in queued] == [picture]
 
 
 def test_startup_media_scan_skips_hidden_sidecars(plain_vault, monkeypatch):
@@ -165,48 +228,79 @@ def test_startup_media_scan_skips_hidden_sidecars(plain_vault, monkeypatch):
     assert queued == [evidence / "picture.png"]
 
 
-def test_original_fixity_checks_hidden_bytes_without_repairing_them(plain_vault):
+@pytest.mark.parametrize("harm", ["damaged", "damaged and offered", "missing and offered"])
+def test_original_fixity_restores_an_original_in_a_hidden_folder(plain_vault, monkeypatch, tmp_path, harm):
+    """The product files an original there itself, and a restore puts back the person's own bytes."""
     root = plain_vault
-    original = _stored(root, "Recordings")
-    _stored(root, "Spares")
-    hidden = original.parent / ".backup" / original.name
-    hidden.parent.mkdir()
-    companion = original.with_name(original.name + ".md")
-    hidden_companion = hidden.with_name(companion.name)
-    hidden_companion.write_text(
-        companion.read_text(encoding="utf-8").replace(
-            original.relative_to(root).as_posix(), hidden.relative_to(root).as_posix()
-        ),
-        encoding="utf-8",
-    )
-    companion.unlink()
-    original.rename(hidden)
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda name: tmp_path / "user-state")
+    original = _stored(root, ".private")
+    assert original.parent.name == ".private"
+    if "offered" not in harm:
+        _stored(root, "Spares")
     original_fixity.walk(root)
-    assert original_fixity.run_pass(root).outcomes == {"verified": 2}
+    original_fixity.run_pass(root)
 
-    hidden.write_bytes(DAMAGED)
+    if harm.startswith("missing"):
+        original.unlink()
+    else:
+        original.write_bytes(DAMAGED)
+    if "offered" in harm:
+        original_fixity.run_pass(root, budget=0)
+        _offer(root)
     original_fixity.run_pass(root, budget=0)
 
-    assert hidden.read_bytes() == DAMAGED
-    hidden.unlink()
-    _offer(root)
-    original_fixity.run_pass(root, budget=0)
-    assert not hidden.exists()
+    assert original.read_bytes() == TRANSCRIPT
 
 
-def test_media_storage_does_not_queue_or_evict_a_hidden_original(plain_vault, monkeypatch):
-    root = plain_vault
-    path = managed_root(root) / "Evidence/.backup/picture.png"
-    path.parent.mkdir(parents=True)
-    path.write_bytes(b"picture")
+@pytest.mark.parametrize("fixture", ["dot_named_wrapper", "dot_named_store"], ids=["file", "store"])
+def test_the_managed_folders_own_name_is_not_judged(request, fixture):
+    root = request.getfixturevalue(fixture)
+    page, hidden = managed_join("Notes/Insights/Splice.md"), managed_join("Notes/.brain/Copy.md")
 
-    def outside_custody(*args, **kwargs):
-        pytest.fail("hidden originals must stay on disk without offload or eviction")
+    def published(rel: str) -> bool:
+        write = PlannedWrite(path=root / rel, content="# Splice\n", create_only=True)
+        return catalog_publication.mutation_from_planned_write(root, write) is not None
 
-    monkeypatch.setattr(media_store.originals, "configuration", outside_custody)
-    monkeypatch.setattr(media_store, "_settings", outside_custody)
+    assert (published(page), published(hidden)) == (True, False)
+    (root / hidden).parent.mkdir(parents=True)
+    for name in range(10):
+        (root / page).with_name(f"{name}.md").write_text("# Page\n", encoding="utf-8")
+        (root / hidden).with_name(f"{name}.md").write_text("# Copy\n", encoding="utf-8")
+    counts = eval_report.count_corpus_stats(root)
+    assert counts["files"] >= counts["notes"] >= 10
 
-    assert media_store._queueable_original(root, path) is None
-    assert media_store._offload_member(root, path, None, direct=False, job=object()) is None
-    assert not media_store.evict(root, path)
-    assert path.read_bytes() == b"picture"
+
+def test_only_its_path_opens_a_page_in_a_hidden_folder(upkeep_vault, request):
+    """Its id and its title opened it in the release before the rule, and a link to it counted as resolved."""
+    root = upkeep_vault
+    hidden = managed_join("Notes/.backup/Splice.md")
+    link = managed_join("Notes/Insights/Knots.md")
+
+    def opened(name: str) -> str | None:
+        try:
+            return get_page.get_page(root, path=page_names.resolve_page(root, name)).path
+        except (ValueError, get_page.GetError):
+            return None
+
+    def unresolved() -> list[str]:
+        report = audit.audit(root, categories=["broken_wikilink", "forward_reference"])
+        return [finding.category for finding in report.findings if finding.path == link]
+
+    with before_the_rule(root):
+        save_page(root, hidden)
+        create_file.create_file(
+            root, path=link, content="# Knots\n\n## Observations\n\n- [constraint] As in [[Splice]].\n",
+            frontmatter={"type": "insight", "title": "Knots", "status": "active"},
+            relation_disposition="reviewed_none", relation_review_reason="A standalone test page.",
+        )
+        ref = memory_refs.ref_from_markdown((root / hidden).read_text(encoding="utf-8"))
+        assert ref
+        before = [opened(name) for name in (hidden, "Splice", ref)], unresolved()
+    if read.serves(root, link):
+        writer = request.getfixturevalue("writer")
+        importer.Importer(root, run=lambda work: work(writer)).sweep()  # it drops the row of the release before
+    after = [opened(name) for name in (hidden, "Splice", ref)], unresolved()
+
+    assert before == ([hidden, hidden, hidden], [])
+    assert after[0] == [hidden, None, None] and len(after[1]) == 1

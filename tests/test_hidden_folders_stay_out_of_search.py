@@ -130,15 +130,15 @@ def save_page(root: Path, path: str):
     )
 
 
-def assert_a_save_says_that_search_leaves_the_page_out(root: Path) -> None:
+def assert_a_save_says_that_search_leaves_the_page_out(root: Path, notice: str) -> None:
     hidden, plain = KB + "Notes/.tool-backups/Splice.md", KB + "Notes/Insights/Splice.md"
 
     result = save_page(root, hidden)
 
     assert (root / hidden).is_file(), "the save succeeds"
-    assert result.warnings.count(vault_module.HIDDEN_FOLDER_NOTICE) == 1
+    assert result.warnings.count(notice) == 1
     assert found(root, "strand") == set()
-    assert vault_module.HIDDEN_FOLDER_NOTICE not in save_page(root, plain).warnings
+    assert not any("hidden folder" in warning for warning in save_page(root, plain).warnings)
 
 
 @pytest.fixture
@@ -160,10 +160,12 @@ def filed(vault: Path) -> Path:
         (".Report.parts.old", True),
         (".Report.parts", False),
         ("Report.parts", False),
+        (".frames", True),
+        (".clip.mp4.frames", False),
         ("Notes", False),
     ],
 )
-def test_only_a_part_folder_may_be_dot_named(name: str, hidden: bool) -> None:
+def test_only_a_part_or_a_frame_folder_may_be_dot_named(name: str, hidden: bool) -> None:
     assert vault_module.is_hidden_folder_name(name) is hidden
 
 
@@ -291,7 +293,9 @@ def test_the_file_mode_watcher_drops_the_rows_of_the_release_before(filed: Path)
 
 
 def test_a_save_below_a_hidden_folder_says_that_search_leaves_it_out(filed: Path) -> None:
-    assert_a_save_says_that_search_leaves_the_page_out(filed)
+    """In file mode the reply names `move_file`, which moves the page out (`test_move_out_of_hidden_folder`)."""
+    assert "`move_file`" in vault_module.HIDDEN_FOLDER_NOTICE
+    assert_a_save_says_that_search_leaves_the_page_out(filed, vault_module.HIDDEN_FOLDER_NOTICE)
 
 
 def test_a_move_below_a_hidden_folder_says_that_search_leaves_it_out(filed: Path) -> None:

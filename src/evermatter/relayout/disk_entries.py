@@ -369,7 +369,9 @@ def vacated_folders(root: Path, source: kbdir.Layout, old_paths: Iterable[str]) 
     if managed:
         for folder, directories, _files in os.walk(root / managed):
             # A dot-named folder belongs to another tool, such as an editor or git; a part folder is the product's own.
-            directories[:] = [name for name in directories if not vault.is_hidden_folder_name(name)]
+            directories[:] = [
+                name for name in directories if not name.startswith(".") or vault.is_part_folder_name(name)
+            ]
             folders.add(Path(folder).relative_to(root).as_posix())
     for path in old_paths:
         folder = path.rpartition("/")[0]
