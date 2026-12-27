@@ -16,6 +16,7 @@ from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is 
 from test_link_acquisition import (  # noqa: F401 - the fixture is used by name
     PAID,
     _call,
+    _needs_trafilatura,
     _save,
     origin,
 )
@@ -23,6 +24,7 @@ from test_link_acquisition import (  # noqa: F401 - the fixture is used by name
 from evermatter import (
     acquisition_fetch,
     call_ledger,
+    client_artifacts,
     commands,
     link_acquisition,
     link_providers,
@@ -264,7 +266,7 @@ def test_a_comment_that_gives_orders_arrives_between_the_marks_as_material(vault
     ({"read": COMMENTS, "options": {"url": POST, "order": "new"}}, "no option `order`; it has url, sort, cursor"),
     ({"read": COMMENTS, "options": {"url": POST, "sort": "a private word"}}, "`sort` takes one of confidence, top,"),
     ({"read": COMMENTS, "options": {"url": [POST]}}, "`url` takes one text"),
-    ({"read": "/v1/instagram/media/transcript", "options": {"url": POST, "allow_long_transcription": True}},
+    ({"read": "/v2/instagram/media/transcript", "options": {"url": POST, "allow_long_transcription": True}},
      "`allow_long_transcription` is closed: "),
     ({"read": COMMENTS, "options": {"url": POST}, "part": 2}, "Read the page again"),
     ({"read": COMMENTS, "options": {"url": POST}, "item": 1}, "That counts as one read"),
@@ -513,6 +515,7 @@ def test_a_save_from_a_site_that_no_read_covers_names_no_read(upload_env, origin
 
 SHARED = ("https://www.reddit.com/r/lamps/comments/1abc/a_lamp/", "https://www.linkedin.com/posts/ann-lamp_lamps-activity-7100000000000000000-abcd",
           "https://www.threads.com/@ann.lamps/post/CabcdEFghij")
+PINNED_CONNECTION = client_artifacts._PinnedHTTPSConnection
 LOGIN = b"<!doctype html><html><head><title>Log in</title></head><body><form><input name='who'><input type='password'></form></body></html>"
 ARTICLE = b"<!doctype html><html><head><title>A lamp</title></head><body><article><h1>A lamp</h1>" + b"".join(
     b"<p>Sentence %d says how the brass lamp on the desk was cleaned, wired and lit again.</p>" % number for number in range(40)
@@ -525,6 +528,15 @@ def shared(origin, site, monkeypatch):  # noqa: F811
     fetch = acquisition_fetch.fetch_item
     monkeypatch.setattr(acquisition_fetch, "site_policy", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(acquisition_fetch, "fetch_item", lambda _url, *args, **kwargs: fetch(origin.url("/page"), *args, **kwargs))
+    # `site` sends every connection to the invented supplier. The page has to come from the origin.
+    supplier = client_artifacts._PinnedHTTPSConnection
+
+    def connect(address, port, *, server_hostname, timeout):
+        if server_hostname == "localhost":
+            return PINNED_CONNECTION("127.0.0.1", port, server_hostname=server_hostname, timeout=timeout)
+        return supplier(address, port, server_hostname=server_hostname, timeout=timeout)
+
+    monkeypatch.setattr(client_artifacts, "_PinnedHTTPSConnection", connect)
     return origin
 
 
@@ -536,13 +548,14 @@ def test_a_save_that_got_no_text_of_a_shared_page_names_the_call_that_reads_it(
     shared.serve("/page", page, status=status)
     saved = _save(upload_env, monkeypatch, tmp_path, {"title": "A lamp", "url": url})
 
-    assert saved.get("text") != "ready"
+    assert shared.requests and saved.get("text") != "ready"
     assert f"read_public_page(looking_for={json.dumps(url)})" in saved["next_step"]
     assert site.asked == []
 
 
+@_needs_trafilatura
 def test_a_page_saved_with_its_text_names_no_read(upload_env, shared, site, monkeypatch, tmp_path):  # noqa: F811
     shared.serve("/page", ARTICLE)
     saved = _save(upload_env, monkeypatch, tmp_path, {"title": "A lamp", "url": SHARED[0]})
 
-    assert saved["outcome"] == "saved" and "read_public_page" not in json.dumps(saved)
+    assert shared.requests and saved["outcome"] == "saved" and "read_public_page" not in json.dumps(saved), saved
