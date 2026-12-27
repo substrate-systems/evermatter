@@ -1124,8 +1124,11 @@ loaded, and 0.42 in the model-free M1 run. Something keeps about one core busy
 for each request while the encoder is loaded. The likely cause is ONNX
 Runtime's intra-op pool spinning between runs, because
 `configure_onnx_session_options` did not disable `allow_spinning`, or OpenBLAS
-spinning while idle. The first is confirmed, and #4415 turned that spin off for
-both pools. The second is not verified.
+spinning while idle. The code confirms the missing option, and #4415 turned
+spinning off in ONNX Runtime's intra-op and inter-op pools for text sessions. No
+run has shown yet how much of the extra CPU of a request it caused. OpenBLAS
+spinning is not verified. Slice 6.10 still owes both measurements, against a base
+from before #4415, because v0.259.0 and later already have the spin off.
 
 Every span therefore records CPU time (`cpu_ms`) beside its wall time. While
 no stage on another thread overlaps a span, its `cpu_ms` is the process CPU
@@ -1135,8 +1138,8 @@ slice 6.13, outside query encode and the
 matrix products of dense and unit search, the request path runs on one thread.
 Another stage whose `cpu_ms` exceeds its wall time therefore
 shows a second thread at work: a spinning pool, or a background rebuild such as
-the recall resolver's (`find.py:5703`). Slice 6.10 attributes and removes the spin before
-the other slices are measured.
+the recall resolver's (`find.py:5703`). Slice 6.10 attributes the spin, and removes
+what remains of it, before the other slices are measured.
 
 The cell thread policy is in scope: intra- and inter-op thread counts,
 spinning, and `session.disable_prepacking=1`, which cells that share weights
