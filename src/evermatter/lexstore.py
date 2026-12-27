@@ -15773,9 +15773,8 @@ class LexicalStore:
                 conn.execute("BEGIN")
             _admitted, released = self._caller_parents(conn, scope, None, None)
             if released is None:
-                paths = self._snapshot_recall_rows(conn, scope, self._snapshot_generation(conn)).paths
-                released = egress.counted_pages(
-                    self.vault_root, paths, egress.page_release_filter(self.vault_root, pages=paths))
+                released = egress.counted_pages(self.vault_root, lambda: self._snapshot_recall_rows(
+                    conn, scope, self._snapshot_generation(conn)).paths)
             # Closing a folder moves no store revision, so the access rules are part of the identity.
             rules = access.indexable_filter(self.vault_root)
             identity = (self._snapshot_generation(conn), scope, released, rules[0])

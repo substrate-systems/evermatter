@@ -5175,20 +5175,32 @@ def _frozen_release_identity(identity: tuple | None) -> str | None:
     )
 
 
-def counted_pages(
-    vault_root: Path, pages: Iterable[str], keep: Callable[[str], bool] | None,
-) -> frozenset[str] | None:
-    """The pages of `pages` whose text a count may cover, or None when it may cover them all.
+def counted_pages(vault_root: Path, pages: Callable[[], Iterable[str]]) -> frozenset[str] | None:
+    """The pages of `pages` whose text a count may cover for the request's caller, or None when it may cover them all.
 
-    For a count or a list of names that no later check of a hit corrects, where the store gave no released set.
-    `keep` is the caller's `page_release_filter`. A store that proves the caller unfiltered needs no decision per
-    page; any other reader, such as one under a policy that does not compile, decides each page here.
+    For a count or a list of names that no later check of a hit corrects, where the reader has no released set. The
+    policy answers first: it withholds nothing from the unrestricted owner while it compiles and no rule names the
+    owner. The store's own answer is no proof, because it releases every page to the owner under any policy. Another
+    caller, or an owner whom a rule names, gets a decision for each page, within the request's time.
     """
-    from ..vault_store import read as store_read
-
-    if keep is None or store_read.caller_unfiltered(vault_root):
+    root = Path(vault_root)
+    who = effective_principal()
+    policy, _release_gate_active = gate_state(root, principal=who)
+    gone = lifecycle.tombstoned_paths(root)
+    if (not caller_restricted(root, principal=who) and not policy.blocked
+            and all(rule.audience != who.audience_id for rule in policy.rules)
+            and (not gone or not any(lifecycle.is_tombstoned_in(gone, path) for path in pages()))):
         return None
-    return frozenset(filter(keep, pages))
+    wanted = tuple(pages())
+    keep = page_release_filter(root, principal=who, pages=wanted)
+    if keep is None:
+        return None
+    counted = set()
+    for path in wanted:
+        request_budget.checkpoint()
+        if keep(path):
+            counted.add(path)
+    return frozenset(counted)
 
 
 def page_release_filter(

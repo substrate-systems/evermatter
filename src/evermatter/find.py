@@ -2474,8 +2474,7 @@ def find(
                 prefer_active,
                 resolved_config,
                 _origin_view(vault_root),
-                # A rule can hold for one declared purpose only, so the pages behind an answer follow it.
-                governance_principal.effective_principal().purpose,
+                _release_identity(vault_root),
                 source_corrections.silence(vault_root),
                 None if listing is None else listing.cache_key(),
             )
@@ -2721,7 +2720,7 @@ def find(
             snapshot.projection_is_lagging("vault") if widen_outside_kb else False,
             resolved_config,
             _origin_view(vault_root),
-            governance_principal.effective_principal().purpose,
+            _release_identity(vault_root),
             source_corrections.silence(vault_root),
         )
         with _span(timings, "freshness"):
@@ -3642,6 +3641,14 @@ def _read_by_view(vault_root: Path, plan: structured_filters.FilterPlan) -> stru
 
     by_view = None if plan.root is None else egress.stored_values_by_view(vault_root)
     return plan if by_view is None else plan.with_view(by_view)
+
+
+def _release_identity(vault_root: Path) -> tuple[str | None, str]:
+    """What decides the pages behind a kept answer beside the store: the declared purpose and the policy.
+
+    A rule can hold for one purpose only, and saving a rule moves no revision of the pages.
+    """
+    return governance_principal.effective_principal().purpose, governance_policy.load(vault_root).fingerprint
 
 
 def _origin_view(vault_root: Path) -> bool:
@@ -4739,7 +4746,7 @@ def _find_semantic_units(
     if listing is not None:
         if released_parent_paths is None:
             # A list tells its total and its categories, which the check of each hit does not correct.
-            counted_pages = egress.counted_pages(vault_root, parents, keep)
+            counted_pages = egress.counted_pages(vault_root, lambda: parents)
             released_parent_paths = None if counted_pages is None else set(counted_pages)
         listing.observe(unit_listing_module.revision(snapshot.for_scope(scope)))
         if _count_plan is not None and not query.strip() and (counting := category_counts_module.current()):
