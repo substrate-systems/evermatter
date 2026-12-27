@@ -344,7 +344,8 @@ This route needs no second copy of the models. The child receives no service cre
 The worker offers page reads and row queries after Cloud authentication. It keeps the verified origin and principal throughout D10's release checks.
 The process switch alone serves nothing natively. Each command follows its own switch,
 `EVERMATTER_READ_DOOR_READ_MEMORY` or `EVERMATTER_READ_DOOR_RECORD_MEMORY`, default `off`.
-In `shadow` Python answers. Only `on` may release a native reply. A rollback can withdraw either command independently.
+In `shadow` Python answers, and nothing is compared until the comparison inside a cell exists. No cell goes to `on` before that.
+Only `on` may release a native reply. A rollback can withdraw either command independently.
 The gate and the pending-custody mark live beside the private socket. A lost mark never proves that custody is settled.
 It reads pending writes directly from the store queue. A restricted caller, a bearer without a verified origin,
 an unsupported read, a timeout or a change of authority leaves the whole command to Python.
