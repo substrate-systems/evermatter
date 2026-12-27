@@ -7,7 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-/// The open root of a vault.
+/// The open root of a vault, or an open folder below it.
 pub struct Root(File);
 
 impl Root {
@@ -49,6 +49,15 @@ impl Root {
     #[cfg(target_os = "linux")]
     pub fn look(&self, path: &str) -> io::Result<fs::Metadata> {
         self.file(path, libc::O_PATH)?.metadata()
+    }
+
+    /// The folder at `path`, to open what is in it. The empty path is the root itself.
+    pub fn folder(&self, path: &str) -> io::Result<Root> {
+        self.file(if path.is_empty() { "." } else { path }, libc::O_DIRECTORY).map(Root)
+    }
+
+    pub fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
     }
 
     /// Python has no held files on the other systems.
@@ -119,6 +128,14 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a.txt", "inner"]);
         assert_eq!(root.list("gone").unwrap_err().kind(), io::ErrorKind::NotFound);
+        let kit = root.folder("kit").unwrap();
+        assert!(kit.metadata().unwrap().is_dir());
+        assert_eq!(kit.look("a.txt").unwrap().len(), 1);
+        assert_eq!(kit.list(".").unwrap().count(), 2);
+        assert!(root.look("link").unwrap().is_symlink(), "a look tells of the link itself");
+        assert_eq!(code(root.folder("link").and_then(|folder| folder.metadata())), Some(libc::ENOTDIR));
+        assert_eq!(code(kit.look("../link")), Some(libc::EXDEV), "outside the folder");
+        assert_eq!(root.folder("").unwrap().list(".").unwrap().count(), 2);
         fs::remove_dir_all(&folder).unwrap();
     }
 
