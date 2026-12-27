@@ -20,7 +20,7 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 #### Scenario: Somebody holds only the mailbox
 
-- **WHEN** a request comes from the account's mail address and the account has no request note
+- **WHEN** a new request comes from the account's mail address and the account has no request note
 - **THEN** the plan stops, and nothing about the account is answered
 
 #### Scenario: An assistant writes the note
@@ -37,6 +37,11 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 - **WHEN** a new copy shares the phrases of a group that the owner answered
 - **THEN** the next plan shows the group as open, with the new place marked
+
+#### Scenario: A mail with a forged sender
+
+- **WHEN** an approval names the account's address and its sender authentication did not pass
+- **THEN** it does not count, and the operator writes only to the address in the control database
 
 ### Requirement: An approval waits before the item goes
 
@@ -59,7 +64,7 @@ Apply SHALL wait once in a case, from the first approval: 24 hours with a second
 
 ### Requirement: Only the account holder can read the words of the plan
 
-The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
+The titles, paths and words of the plan SHALL be encrypted inside the pod to the recipients in the request note, or for a replay to those in the case record, and only to those. The operator SHALL get line ids, kinds, counts, codes, digests and dates. The request, the pod logs and the termination message SHALL hold no title, path or word of the account.
 
 #### Scenario: The operator opens everything that a plan leaves
 
@@ -222,6 +227,11 @@ The run SHALL build the state without the item on a new volume and only read the
 - **WHEN** the run is over and somebody reads every block of the serving volume
 - **THEN** the item is found only in the places that the plan recorded as staying
 
+#### Scenario: Remains of the run on a node's disk
+
+- **WHEN** a volume of the run on local storage held a word of the item
+- **THEN** it is overwritten and read back before it is deleted, also after a stop or a way back
+
 #### Scenario: A large cell
 
 - **WHEN** the plan computes that the cell would be away for longer than the limit
@@ -301,9 +311,14 @@ Acceptance SHALL be the time at which apply starts, after the wait. The account 
 
 ### Requirement: Restores honour the private case record
 
-The operator SHALL retain the opaque item reference, a keyed digest, reason code, requester, dates and outcome in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
+The operator SHALL retain the opaque item reference, a keyed digest, the public recipients, reason code, requester, dates and outcome in a private case record outside the cell, with an encrypted copy outside the cluster. The record SHALL exclude item titles, paths and text. A managed restore SHALL replay recorded removals, or prove them already applied, before reopening the cell.
 
 #### Scenario: An older recovery image contains the item
 
 - **WHEN** a managed recovery would bring back a removed item
 - **THEN** the restore stays closed until replay and verification succeed
+
+#### Scenario: A replay has no request note
+
+- **WHEN** the older copy has no request note, and nobody can save one because it is closed
+- **THEN** the item and the recipients come from the case record, the owner answers by mail with line ids, and the replay runs without a second wait
