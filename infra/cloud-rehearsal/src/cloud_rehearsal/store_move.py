@@ -13,7 +13,8 @@ this build. A is the canary. The cells keep the P3 storage domain, so each hold 
   The fourth attempt moves it on the image it runs.
 - A moves inside its own update.
 - C is named while it waits for the update: it moves inside that update, with one stop and no failed attempt. Later it
-  goes back to files with everything it saved in the store, and moves once more on the image it runs.
+  goes back to files with everything it saved in the store, and moves once more on the image it runs. At the end it is
+  backed up as it was in the middle of a save. It and a restore of that backup must start with everything.
 
 Every cell also holds what a used cell holds. Two pages have front matter that does not parse, one of them in the trash.
 Each move and the way back must keep their bytes. The first move of A and of C and the fourth attempt of B also find a
@@ -65,6 +66,7 @@ from .scenarios import (
     activate_subscription,
     first_session,
     redeem_invite,
+    restore_into_scratch,
 )
 from .shell import run
 from .store_measure import retried
@@ -236,6 +238,140 @@ print(json.dumps({
     "broken_headers": {name: (vault / name).read_bytes().hex() for name in asked["broken"]},
 }))
 """
+
+FIND_STORE = """
+from pathlib import Path
+from evermatter.collection_store import connection
+print(connection.store_path(Path("/data/vault")).resolve())
+"""
+# Run by root on the runner. A save publishes a copy of the collection store into the vault, and moves the copy before it
+# aside for a moment. Freeze the server in that moment, copy what a backup reads, and let the server go on.
+COPY_DURING_A_SAVE = """
+import glob, json, os, shutil, signal, sqlite3, subprocess, sys, tempfile, time
+from contextlib import closing
+from pathlib import Path
+asked = json.loads(sys.argv[1])
+volume, copy = Path(asked["volume"]), Path(asked["volume"], asked["copy"])
+place = os.stat(volume / "vault")
+def servers():
+    found = []
+    for directory in glob.glob("/proc/[0-9]*"):
+        try:
+            seen = os.stat(directory + "/root/data/vault")
+        except OSError:
+            continue
+        if (seen.st_dev, seen.st_ino) == (place.st_dev, place.st_ino) and int(directory[6:]) != os.getpid():
+            found.append(int(directory[6:]))
+    return found
+def aside():
+    for (folder, _, names) in os.walk(volume / asked["replicas"]):
+        if ".exomem-collection-replica-work-" in folder and any("replica-aside" in name for name in names):
+            return True
+    return False
+def phase():
+    with tempfile.TemporaryDirectory() as scratch:
+        for name in glob.glob(str(copy / asked["store"]) + "*"):
+            shutil.copy(name, scratch)
+        with closing(sqlite3.connect(Path(scratch, Path(asked["store"]).name))) as db:
+            row = db.execute("SELECT value FROM store_meta WHERE key = ?", (asked["pending"],)).fetchone()
+    return json.loads(row[0])["phase"] if row else None
+def signal_all(pids, what):
+    for pid in pids:
+        try:
+            os.kill(pid, what)
+        except ProcessLookupError:
+            pass
+pids, tries, deadline = servers(), 0, time.monotonic() + asked["seconds"]
+assert pids, "no process serves this volume"
+while time.monotonic() < deadline:
+    if not aside():
+        continue
+    frozen = time.time()
+    signal_all(pids, signal.SIGSTOP)
+    try:
+        time.sleep(0.05)
+        caught = aside()
+        if caught:
+            tries += 1
+            shutil.rmtree(copy, ignore_errors=True)
+            copy.mkdir()
+            subprocess.run(["cp", "-a", *(str(volume / name) for name in asked["roots"]), str(copy)], check=True)
+    finally:
+        signal_all(pids, signal.SIGCONT)
+    if caught and phase() == "ready":
+        print(json.dumps({"frozen_at": frozen, "tries": tries, "phase": "ready"}))
+        sys.exit(0)
+sys.exit("no save was caught before the deadline")
+"""
+# Run by root on the runner while the server still runs. Once its last process is gone, the copy takes the place of what
+# the backup reads, by renames alone, so that it is there before the backup's own pod starts.
+PUT_THE_COPY_IN_PLACE = """
+import glob, json, os, shutil, sys, time
+from pathlib import Path
+asked = json.loads(sys.argv[1])
+volume, copy = Path(asked["volume"]), Path(asked["volume"], asked["copy"])
+place = os.stat(volume / "vault")
+def served():
+    for directory in glob.glob("/proc/[0-9]*"):
+        try:
+            seen = os.stat(directory + "/root/data/vault")
+        except OSError:
+            continue
+        if (seen.st_dev, seen.st_ino) == (place.st_dev, place.st_ino) and int(directory[6:]) != os.getpid():
+            return True
+    return False
+assert served(), "the server was gone before this script watched it"
+print("watching", file=sys.stderr, flush=True)
+deadline = time.monotonic() + asked["seconds"]
+while served() or served():
+    if time.monotonic() > deadline:
+        sys.exit("the server did not stop before the deadline")
+    time.sleep(0.01)
+replaced = volume / (asked["copy"] + "-replaced")
+replaced.mkdir()
+for name in asked["roots"]:
+    (volume / name).rename(replaced / name)
+    (copy / name).rename(volume / name)
+placed = time.time()
+again = served()
+copy.rmdir()
+shutil.rmtree(replaced)
+print(json.dumps({"placed_at": placed, "another_pod_was_there": again}))
+"""
+# In the pod of a restored cell, which no gateway reaches: read back every page, row and plan item.
+READ_A_RESTORED_CELL = """
+import asyncio, json, os, sys, time
+import httpx
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+asked = json.loads(sys.argv[1])
+
+async def main():
+    headers = {"Authorization": "Bearer " + (os.environ.get("EVERMATTER_CLOUD_CELL_TOKEN") or os.environ["EXOMEM_CLOUD_CELL_TOKEN"])}
+    async with httpx.AsyncClient(headers=headers, timeout=120) as http, streamable_http_client(
+        "http://127.0.0.1:8765/mcp", http_client=http) as streams:
+        async with ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            async def answer(tool, arguments):
+                result = await session.call_tool(tool, arguments)
+                return getattr(result, "structuredContent", None) or getattr(result, "structured_content", None) or {}
+            deadline = time.monotonic() + asked["seconds"]
+            while True:
+                pages = [title for title, marker in asked["pages"].items()
+                         if marker not in json.dumps(await answer("read_page", {"page": title}))]
+                items = {}
+                for tool, collection, column in asked["collections"]:
+                    rows = (await answer(tool, {"collection": collection, "limit": 100})).get("rows") or []
+                    items[collection] = len(set(asked["items"]) - {row.get(column) for row in rows})
+                if not (pages or any(items.values())) or time.monotonic() > deadline:
+                    break
+                await asyncio.sleep(3)
+            print(json.dumps({"lost_pages": len(pages), "lost_items": items}))
+
+asyncio.run(main())
+"""
+BACKED_UP_ROOTS = ("vault", "host")
+CATCH_A_SAVE_SECONDS = 180
 
 READINESS_PROBE = """
 import json, urllib.error, urllib.request
@@ -513,14 +649,16 @@ class StoreMove:
         """The cell's volume on the runner, and its word index on that volume. Only a serving pod can tell the second."""
 
         index = (await self.run_in(tenant, FIND_INDEX)).strip()
+        volume = await asyncio.to_thread(self.volume_of, namespace_name(tenant.cell_id))
+        return {"volume": volume, "index": index.removeprefix("/data/")}
 
-        def volume() -> str:
-            claim = self.ctx.kube_json("get", "pvc", "cell-data", "--namespace", namespace_name(tenant.cell_id))
-            spec = self.ctx.kube_json("get", "pv", claim["spec"]["volumeName"])["spec"]
-            mounts = run(["docker", "inspect", "--format", "{{json .Mounts}}", self.ctx.stack.k3s.container]).stdout
-            return host_path(json.loads(mounts), (spec.get("hostPath") or spec["local"])["path"])
+    def volume_of(self, namespace: str) -> str:
+        """Where the volume of the cell in this namespace is on the runner."""
 
-        return {"volume": await asyncio.to_thread(volume), "index": index.removeprefix("/data/")}
+        claim = self.ctx.kube_json("get", "pvc", "cell-data", "--namespace", namespace)
+        spec = self.ctx.kube_json("get", "pv", claim["spec"]["volumeName"])["spec"]
+        mounts = run(["docker", "inspect", "--format", "{{json .Mounts}}", self.ctx.stack.k3s.container]).stdout
+        return host_path(json.loads(mounts), (spec.get("hostPath") or spec["local"])["path"])
 
     async def leave_the_index_behind(self, record: StepRecord, tenant: Tenant, place: dict[str, str]) -> None:
         """In a hold, once the server is gone: a page that the word index missed and a change that it missed, as a
@@ -833,6 +971,89 @@ class StoreMove:
         if counts != {"A": 1, "B": 5, "C": 3}:
             raise StepFailure(f"the cells went through {counts} upgrade holds, not A 1, B 5 and C 3")
 
+    # 25
+    async def a_backup_from_the_middle_of_a_save_starts_twice(self, record: StepRecord) -> None:
+        """A backup can read a cell at any moment of a save. Here it reads the one in which the collection store's copy
+        in the vault is between two versions. The cell itself and a restore of that backup must both start."""
+
+        ctx, c = self.ctx, self.ctx.c
+        await self.close_windows()
+        store = (await self.run_in(c, FIND_STORE)).strip().removeprefix("/data/")
+        asked = {"volume": await asyncio.to_thread(self.volume_of, namespace_name(c.cell_id)), "store": store,
+                 "replicas": "vault/Knowledge Base/_Collections", "pending": "pending_replica_publication",
+                 "copy": ".rehearsal-copy", "roots": BACKED_UP_ROOTS, "seconds": CATCH_A_SAVE_SECONDS}
+
+        def on_the_runner(script: str) -> dict[str, Any]:
+            ran = run(["sudo", "python3", "-I", "-c", script, json.dumps(asked)], check=False, timeout=asked["seconds"] + 60)
+            if ran.returncode:
+                raise StepFailure(f"cell C's volume could not be prepared: {ran.stderr.strip()[-200:]}")
+            return json.loads(ran.stdout)
+
+        copying = asyncio.create_task(asyncio.to_thread(on_the_runner, COPY_DURING_A_SAVE))
+        accepted: dict[str, float] = {}
+        async with self.session(c) as session:
+            while not copying.done():
+                marker = f"during a copy {secrets.token_hex(6)}"
+                await self.settled(c, session, "add_record", {
+                    "collection": ROWS, "item": {"marker": marker}, "why": "A row that a backup may catch."})
+                accepted[marker] = time.time()
+                await asyncio.sleep(PAGE_PACE_SECONDS)
+        caught = await copying
+        record.evidence["copy_during_a_save"] = {"tries": caught["tries"], "publication": caught["phase"], "rows_saved": len(accepted)}
+        # The cell goes on from the copy, so only the rows that it had accepted by then must be there.
+        rows = self.items["C"] + [marker for marker, at in accepted.items() if at < caught["frozen_at"]]
+
+        asked["seconds"] = MOVE_TIMEOUT
+        placing = asyncio.create_task(asyncio.to_thread(on_the_runner, PUT_THE_COPY_IN_PLACE))
+        snapshot = await self.back_up(c)
+        if (await placing)["another_pod_was_there"]:
+            raise StepFailure("the backup's pod started before the copy was in place")
+        await self.close_windows()
+        await self.expect(record, c, mode="store", outcome="CELL_STORE_MIGRATED", stage="after a backup from a save")
+        await self.rows_are_there(c, rows)
+
+        scratch = f"exo-scratch-{c.cell_id[:8]}"
+        await asyncio.to_thread(restore_into_scratch, ctx, c.cell_id, snapshot, scratch, label="step 25")
+        try:
+            restored = await asyncio.to_thread(self.volume_of, scratch)
+            left = await asyncio.to_thread(run, ["sudo", "find", f"{restored}/{asked['replicas']}", "-name", "*replica-aside*"])
+            record.evidence["the_backup_holds_the_half_publication"] = bool(left.stdout.strip())
+            if not left.stdout.strip():
+                raise StepFailure("the backup does not hold the publication that the copy was taken in")
+            await asyncio.to_thread(ctx.kubectl, "scale", "statefulset/cell", "--namespace", scratch, "--replicas=1")
+            # The pages and plan items of the last stage were saved after this backup.
+            pages = {title: marker for title, marker in self.pages["C"].items() if "after a backup from a save" not in title}
+            for start in ("first", "second"):
+                if start == "second":
+                    await asyncio.to_thread(ctx.kubectl, "delete", "pod", "cell-0", "--namespace", scratch, "--wait=true")
+
+                async def there() -> bool:
+                    return (await asyncio.to_thread(ctx.kubectl, "get", "pod", "cell-0", "--namespace", scratch, check=False)).returncode == 0
+
+                await wait_until(f"the restored cell's pod for its {start} start", 120, there)
+                await asyncio.to_thread(ctx.kubectl, "wait", "--namespace", scratch, "--for=condition=Ready", "pod/cell-0", "--timeout=600s")
+                read = {}
+                for name, items, collection in (("rows", rows, ("query_records", ROWS, "marker")),
+                                                ("plan", self.plan_before_the_copy(), ("query_plan_items", PLAN, "title"))):
+                    question = {"pages": pages if name == "rows" else {}, "items": items, "collections": [collection], "seconds": SETTLE_SECONDS}
+                    ran = await asyncio.to_thread(ctx.exec_in, scratch, "cell-0", "python3", "-c", READ_A_RESTORED_CELL, json.dumps(question))
+                    read[name] = json.loads(ran.stdout.strip().splitlines()[-1])
+                record.evidence[f"restored_cell_{start}_start"] = {**read, "pages": len(pages), "rows": len(rows)}
+                if any(part["lost_pages"] or any(part["lost_items"].values()) for part in read.values()):
+                    raise StepFailure(f"the restored cell lacks saved content after its {start} start: {read}")
+        finally:
+            await asyncio.to_thread(ctx.kubectl, "delete", "namespace", scratch, "--wait=false", check=False)
+
+    def plan_before_the_copy(self) -> list[str]:
+        return [item for item in self.items["C"] if not item.startswith("after a backup from a save")]
+
+    async def rows_are_there(self, tenant: Tenant, markers: list[str]) -> None:
+        async with self.session(tenant) as session:
+            found = (await self.settled(tenant, session, "query_records", {"collection": ROWS, "limit": 100})).get("rows") or []
+        missing = set(markers) - {row.get("marker") for row in found}
+        if missing:
+            raise StepFailure(f"cell {tenant.label} lacks {len(missing)} of {len(markers)} row(s) that it had accepted before the copy")
+
 
 # (number, the proof, the proofs it needs). A step record takes its name from the method.
 PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tuple[int, ...]]] = [
@@ -848,6 +1069,7 @@ PROOFS: list[tuple[int, Callable[[StoreMove, StepRecord], Awaitable[None]], tupl
     (22, StoreMove.the_way_back_keeps_every_later_save, (21,)),
     (23, StoreMove.the_same_cell_moves_again, (22,)),
     (24, StoreMove.the_rows_say_moved_and_nothing_else_ran, (20, 23)),
+    (25, StoreMove.a_backup_from_the_middle_of_a_save_starts_twice, (23,)),
 ]
 
 

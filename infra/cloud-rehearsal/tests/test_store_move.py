@@ -195,3 +195,62 @@ def test_the_cell_is_prepared_after_its_ending_pod_is_gone(monkeypatch, stopped_
 def test_a_cell_that_started_meanwhile_was_not_prepared(monkeypatch, stopped_cell) -> None:
     with pytest.raises(StepFailure, match="started again"):
         prepare(monkeypatch, stopped_cell, [[], ["next"]])
+
+
+# Stands in for a cell's server: it publishes again and again, with the copy before it set aside for a moment.
+PUBLISHER = """
+import sqlite3, sys, time
+from pathlib import Path
+vault, store = Path.cwd(), Path(sys.argv[1])
+db = sqlite3.connect(store)
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT)")
+work = vault / "replicas/.exomem-collection-replica-work-1"
+while True:
+    with db:
+        db.execute("INSERT OR REPLACE INTO store_meta VALUES ('pending', ?)", ('{"phase": "ready"}',))
+    work.mkdir(parents=True)
+    (work / ".exomem-collection-replica-aside-1").touch()
+    print("published", flush=True)
+    time.sleep(0.02)
+    (work / ".exomem-collection-replica-aside-1").unlink()
+    work.rmdir()
+    with db:
+        db.execute("DELETE FROM store_meta")
+    time.sleep(0.02)
+"""
+
+
+def test_a_copy_from_the_middle_of_a_save_takes_the_place_of_a_stopped_cell(tmp_path) -> None:
+    (tmp_path / "vault").mkdir()
+    (tmp_path / "host").mkdir()
+    asked = {"volume": str(tmp_path), "store": "host/store.sqlite", "replicas": "vault/replicas", "pending": "pending",
+             "copy": ".copy", "roots": store_move.BACKED_UP_ROOTS, "seconds": 20}
+
+    def script(text: str) -> list[str]:
+        # The scripts know a server by the volume that its container mounts. This one has it as its working folder.
+        return [sys.executable, "-I", "-c", text.replace("/root/data/vault", "/cwd"), json.dumps(asked)]
+
+    server = subprocess.Popen([sys.executable, "-c", PUBLISHER, str(tmp_path / asked["store"])], cwd=tmp_path / "vault",
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        server.stdout.readline()
+        copied = subprocess.run(script(store_move.COPY_DURING_A_SAVE), capture_output=True, text=True, check=False)
+        assert copied.returncode == 0, copied.stderr
+        assert json.loads(copied.stdout)["phase"] == "ready"
+        assert server.stdout.readline(), "the server went on after the copy"
+        before = (tmp_path / "vault").stat().st_ino
+        placing = subprocess.Popen(script(store_move.PUT_THE_COPY_IN_PLACE), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        assert placing.stderr.readline() == "watching\n"
+        with pytest.raises(subprocess.TimeoutExpired):
+            placing.wait(1)
+        assert (tmp_path / "vault").stat().st_ino == before
+    finally:
+        server.kill()
+        server.wait()
+    answer, _ = placing.communicate(timeout=20)
+    assert json.loads(answer)["another_pod_was_there"] is False
+    assert (tmp_path / "vault").stat().st_ino != before
+    assert len(list((tmp_path / "vault").rglob("*replica-aside*"))) == 1
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["host", "vault"]
