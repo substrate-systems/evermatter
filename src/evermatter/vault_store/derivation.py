@@ -36,7 +36,7 @@ from pathlib import Path
 from sqlite3 import Connection, OperationalError
 from typing import TYPE_CHECKING, TypeVar
 
-from .. import find, foreground_priority, media_capacity, writer_lease
+from .. import find, foreground_priority, media_capacity, save_door, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
 from ..governance import trusted_views
@@ -61,6 +61,9 @@ ATTEMPTS = 3
 #: The most pages that one drain transaction derives; a drain with a deadline runs a revision with
 #: more than a slice holds in pieces, unless it keeps revisions whole (``drain``).
 BATCH_PAGES = 32
+#: How long a drain that made way for the save core stays away from the store's write lock: the core
+#: gives up after as long, and its commit needs far less.
+CORE_TURN_SECONDS = 0.25
 #: The seconds before the first retry; each later one waits twice as long, up to the most.
 RETRY_SECONDS = 1.0
 MAX_RETRY_SECONDS = 300.0
@@ -564,8 +567,12 @@ def holds_back(conn: Connection, revision: int) -> bool:
     return bool(rows)
 
 
-def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
+def holds_back_file(
+    conn: Connection, revision: int, file_name: str, seen: Callable[[str], bool] | None = None,
+) -> bool:
     """Whether an intent at or below ``revision`` for a page named ``file_name`` is still pending, failed or not.
+
+    ``seen``, when given, leaves out each page that it refuses.
 
     A failed one counts: its page's rows are as missing as a waiting one's. The queue is scanned, which a reader
     pays only after it stopped waiting for derivation (``read.request_held_back_file``); a request that waited for
@@ -574,10 +581,10 @@ def holds_back_file(conn: Connection, revision: int, file_name: str) -> bool:
     suffix = "/" + file_name
     rows = _queue_rows(
         conn,
-        "SELECT 1 FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?) LIMIT 1",
+        "SELECT path FROM store_derivation_queue WHERE revision <= ? AND (path = ? OR substr(path, -?) = ?)",
         (revision, file_name, len(suffix), suffix),
     )
-    return bool(rows)
+    return any(seen is None or seen(path) for (path,) in rows or ())
 
 
 def caught_up(
@@ -789,6 +796,14 @@ def figures(conn: Connection) -> dict:
     }
 
 
+class TurnWanted(BaseException):
+    """The save core waits for the write lock that this derivation holds, so its transaction rolls back.
+
+    It is no failure of a page: every intent stays due and counts no attempt. It is a BaseException, as
+    `mutation_lock.WaitEnded` is, so that no handler of a failed step takes it for one.
+    """
+
+
 @dataclass(slots=True)
 class Drained:
     """What one drain call did: the batches it committed, the intents that reached ``ATTEMPTS`` in it,
@@ -835,6 +850,10 @@ def drain(
     a revision that it keeps whole, and by a first batch whose revision fits a slice but not the time
     left. ``_note_long`` logs each step that outlasts a slice.
 
+    A store-thread turn also makes way for the save core (`TurnWanted`): it rolls back between two pages,
+    or starts no batch, and is owed again once the core had its turn. Waiting instead, as it does for a
+    request of this process, would hold the write lock that the core waits for.
+
     A refusal to start a transaction (lease lost, store handed off) stops the drain and leaves every
     intent as it was. A batch that raises is rolled back and each of its intents is marked
     (``_record_failure``), so that none is taken in a batch again; its paths then run one by one, so
@@ -842,7 +861,7 @@ def drain(
     """
     root = Path(root)
     result = Drained()
-    yielded = taken = False
+    yielded = taken = made_way = False
     started = time.monotonic()
     kept = math.inf if deadline is None else -math.inf if whole_through is None else whole_through
     with _UNADVANCED_LOCK:
@@ -863,6 +882,8 @@ def drain(
                 # A turn that would yield before its first page would let a slow page starve.
                 limit = 1
             try:
+                if waits is not None:
+                    _make_way(root)
                 began = time.monotonic()
                 batch = _next_batch(writer, from_revision, limit, whole_through=kept, wait=taken)
                 if batch is None:
@@ -898,7 +919,14 @@ def drain(
                     _derive_measured(root, writer, [intent], result, time.monotonic(), deadline, waits)
             except connection.CollectionStoreError:
                 result.stopped = True
-    due_now = _owe_remaining(root, writer, stopped=result.stopped)
+            except TurnWanted:
+                made_way = True
+                break
+    if made_way:
+        owe(root, time.monotonic() + CORE_TURN_SECONDS)
+        due_now = False
+    else:
+        due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
     if result.batches or result.catalogue_seconds:  # A turn that found nothing to do says nothing.
         log.info("a derivation drain of %d batches took %.2f s, %.2f s of it in the catalogue fold",
@@ -1086,14 +1114,15 @@ def _derive(
 ) -> bool:
     """Derive ``batch`` in one transaction; on failure record it against each intent and return False.
 
-    With ``waits``, the derivation waits for a request in flight between two of its pages, transaction open.
-    A batch with a metered intent never does: its room reservation holds the allocation lock that an
-    upload waits on, and a wait there would stall the upload behind the recall it gave way to.
+    With ``waits``, the derivation makes way for the save core and waits for a request in flight between
+    two of its pages, transaction open. A batch with a metered intent never waits: its room reservation
+    holds the allocation lock that an upload waits on, and a wait there would stall the upload behind the
+    recall it gave way to.
     """
     from . import relationships, write
 
     metered = {intent.path for intent in batch if intent.metered}
-    give_way = _give_way(root, waits) if waits is not None and not metered else None
+    give_way = None if waits is None else _give_way(root, None if metered else waits)
     if len(batch) == 1 and batch[0].cursor is not None:
         return _derive_dependency_pass(root, writer, batch[0], batch[0].cursor, result, give_way)
     started = False
@@ -1131,7 +1160,7 @@ def _derive(
             )
             settle()
             completed = [intent.path for intent in batch if intent.path not in delta.pending_dependencies]
-            _fold_skills(root, (*written, *removed, *refreshed), result)
+            fold_skills(root, (*written, *removed, *refreshed), result)
             dependency_pass.discard(tx, completed)
             tx.executemany(
                 "DELETE FROM store_derivation_queue WHERE path = ?", [(path,) for path in completed]
@@ -1156,19 +1185,39 @@ def _derive(
     return True
 
 
-def _give_way(root: Path, waits: foreground_priority.PassBudget) -> Callable[[], None]:
-    """The wait for a request in flight that a store-thread turn takes between two pages.
+def _make_way(root: Path) -> None:
+    if save_door.turn_wanted(root):
+        raise TurnWanted()
+
+
+def _give_way(root: Path, waits: foreground_priority.PassBudget | None) -> Callable[[], None]:
+    """What a store-thread turn does between two pages: make way for the save core, then, with ``waits``,
+    wait for a request in flight.
 
     The turn is a pass of the store thread, so a request that waits on that thread releases it alone.
     """
-    return partial(foreground_priority.give_way, waits, owner=foreground_priority.store_thread_owner(root))
+    if waits is None:
+        return partial(_make_way, root)
+    wait = partial(foreground_priority.give_way, waits, owner=foreground_priority.store_thread_owner(root))
+
+    def between_pages() -> None:
+        if not save_door.serving(root):
+            wait()
+            return
+        _make_way(root)
+        # A request that needs the core would otherwise wait for this wait to end.
+        wait(until=partial(save_door.turn_wanted, root))
+        _make_way(root)
+
+    return between_pages
 
 
-def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
-    """Fold the batch's skill pages into the context catalogue before the batch commits.
+def fold_skills(root: Path, paths: Iterable[str], result: Drained | None = None) -> None:
+    """Fold a batch's skill pages into the context catalogue, before the batch of ``result`` commits.
 
     A recall answers from the catalogue and only schedules its whole fold, so a skill would otherwise
-    reach the recall after next. A failed fold raises: the batch fails, and the queue retries it.
+    reach the recall after next. A failed fold raises: the batch fails, and the queue retries it. The save
+    core derives its own pages, so their skills fold with no batch.
     """
     from .. import context_catalogue, vault_skills
 
@@ -1180,7 +1229,8 @@ def _fold_skills(root: Path, paths: Iterable[str], result: Drained) -> None:
         context_catalogue.fold_paths(root, skills)
     finally:
         seconds = time.monotonic() - began
-        result.catalogue_seconds += seconds
+        if result is not None:
+            result.catalogue_seconds += seconds
         _note_long("catalogue fold", len(skills), "pages", seconds)
 
 
@@ -1190,8 +1240,7 @@ def _derive_dependency_pass(
 ) -> bool:
     """Commit a cursor and its graph rows together. The page's receipt covers both phases.
 
-    ``give_way`` waits for a request in flight between two pages, transaction open, as in `_derive`;
-    a metered continuation holds the allocation lock, so it gets none.
+    ``give_way`` runs between two pages, transaction open, as in `_derive`.
     """
     from . import write
 
