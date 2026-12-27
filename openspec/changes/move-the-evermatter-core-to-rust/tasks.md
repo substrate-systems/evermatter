@@ -116,6 +116,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] C4 Before rollout, wire the setting through the platform and qualify both commands on the serving image under D10.
   - Bound the engine's memory with a limit that the kernel enforces, such as `RLIMIT_AS` with room for its mapped files. Today the supervisor only compares the resident memory with the grant at each probe.
   - The engine's temporary SQLite files share the cell's in-memory `/tmp` with the gate. `PRAGMA temp_store=MEMORY` is left out: a sort would then hold all its rows in the engine's memory, and nothing keeps that within the grant. Decide it together with the limit above, or give those files a small volume of their own.
+  - Before `record_memory` is `on` in any cell, measure it at saturation with overlapping queries and saves, and measure there what a native try costs when Python answers in the end.
 
 ## 6. Closure
 
