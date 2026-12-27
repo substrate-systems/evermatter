@@ -5,6 +5,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -16,15 +19,21 @@ for entry in (REPOSITORY, REPOSITORY / "native"):
 
 from test_recall_parity import (  # noqa: E402
     LOOSE,
+    at_one_time,
     built_engine,  # noqa: F401
+    call,
     coordinator_url,  # noqa: F401
+    difference,
     engine,  # noqa: F401
+    engine_recall,
     packets,  # noqa: F401
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     same_parts,
     vault_root,  # noqa: F401
 )
+
+from evermatter import episode_nudge, read_engine_recall_state, working_set_anaphora, working_set_currency  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -81,3 +90,57 @@ def test_a_conversation_leads_where_python_says(vault_root, engine, tmp_path, pa
     assert {packet["generation"]["conversation"] for packet in served} == {"absent", "applied", "truncated"}
     intents = {packet["intent_resolution"]["status"] for packet in served if "intent_resolution" in packet}
     assert {"resolved", "unresolved"} <= intents, intents
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_warm_engine_follows_a_changed_grammar_word(vault_root, engine, tmp_path, packets, monkeypatch):  # noqa: F811
+    args = said("What time is it?", "u Tell me about the Cargo Sled.")
+
+    async def changed(client, engine_client):
+        before = working_set_anaphora._FRONTED_TIME_CLAUSES
+        monkeypatch.setattr(working_set_anaphora, "_FRONTED_TIME_CLAUSES",
+                            before - {("what", "time")} | {("what", "zibble")})
+        episode_nudge.reset_state()
+        await call(client, "recall_context", args)
+        theirs = packets[-1]["packet"]
+        assert {item.get("origin") for item in theirs["turn_slice"]["items"]} == {"conversation"}, theirs
+        ours = await asyncio.to_thread(engine_recall, engine_client, vault_root, args)
+        assert ours.status == "served", ours
+        assert not (wrong := difference(theirs, at_one_time(theirs, ours.reply))), wrong
+
+    _, before = same_parts(vault_root, engine, tmp_path, packets, LOOSE, ["Cargo Sled", args], then=changed)
+    assert not before["turn_slice"]["items"], before
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize(("change", "reason"), [
+    ("missing-class", "recall_language_unavailable"),
+    ("unsupported-pattern", "recall_deadline_unported"),
+    ("unsupported-flags", "recall_deadline_unported"),
+])
+def test_an_engine_hands_back_a_recall_without_usable_language(
+    vault_root, engine, tmp_path, packets, monkeypatch, change, reason,  # noqa: F811
+):
+    args = {"turn": "Cargo Sled"}
+
+    async def refused(_client, engine_client):
+        if change == "missing-class":
+            language = read_engine_recall_state._language
+
+            def incomplete(root):
+                payload = json.loads(language(root))
+                del payload["grammar"]["personal_anaphors"]
+                return json.dumps(payload)
+
+            monkeypatch.setattr(read_engine_recall_state, "_language", incomplete)
+        else:
+            cue = working_set_currency._DEADLINE_CUE
+            if change == "unsupported-pattern":
+                cue = re.compile(cue.pattern.replace(r"\bdue", r"\bdue(?=\s)"), cue.flags)
+            else:
+                cue = re.compile(cue.pattern, re.IGNORECASE | re.ASCII)
+            monkeypatch.setattr(working_set_currency, "_DEADLINE_CUE", cue)
+        reply = await asyncio.to_thread(engine_recall, engine_client, vault_root, args)
+        assert (reply.status, reply.reason) == ("not_served", reason), reply
+
+    same_parts(vault_root, engine, tmp_path, packets, LOOSE, [args], then=refused)

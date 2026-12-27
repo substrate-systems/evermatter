@@ -80,8 +80,8 @@ pub struct Frame {
     left_by: Option<String>,
     files: Files,
     stamp: Stamp,
-    /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
-    language: String,
+    /// The worker's turn grammar and deadline cue as JSON text, compiled and held by digest.
+    language: Option<String>,
     placement: catalogue::Placement,
     map: map::Spelling,
     slice: slice::Spelling,
@@ -334,6 +334,7 @@ pub struct Admitted {
     frame: Frame,
     asked: Asked,
     parts: Parts,
+    language: Arc<Language>,
 }
 
 /// The decisions that read no store. They run before the window opens.
@@ -350,7 +351,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     }
     let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
     let parts = parts::admit(&asked, &frame.parts)?;
-    Ok(Admitted { read, search, frame, asked, parts })
+    let language = turn::language(frame.language.as_deref().ok_or(Reason::RecallLanguageUnavailable)?)?;
+    Ok(Admitted { read, search, frame, asked, parts, language })
 }
 
 /// Whether the store does not hold one of these collections.
@@ -377,7 +379,7 @@ pub fn serve(
     resident: &Arc<Resident>,
     client: &Client,
 ) -> Result<Reply, Reason> {
-    let Admitted { read: state, search, frame, asked, parts } = admitted;
+    let Admitted { read: state, search, frame, asked, parts, language } = admitted;
     let control = window.control();
     let vectors = search.vectors.as_ref().map(|vectors| (vectors, Path::new(&vectors.sidecar.file)));
     let sidecars = [Path::new(&frame.files.activation), Path::new(&frame.files.catalogue)];
@@ -452,7 +454,7 @@ pub fn serve(
         search,
         activation,
         catalogue,
-        language: turn::language(&frame.language)?,
+        language: language.clone(),
         filed: filed(&reader, &world.records)?,
         world,
         stamp,
