@@ -45,6 +45,7 @@ from evermatter.governance.principal import (
     request_scope,
 )
 from evermatter.vault_store import mode, projector
+from evermatter.vault_store import read as store_read
 
 pytestmark = pytest.mark.timeout(900)
 IMPORT_ID = "3f0e7c1a-6f0b-4f0e-9a57-0c7a51c0de01"
@@ -540,7 +541,10 @@ def test_a_filed_file_whose_page_was_removed_by_hand_stays_in_the_import_only_wh
     (vault / page).unlink()
     _reset()
     told = json.dumps(_studio(vault, READER, "status", run_id=first, view="full"))
-    assert "birch" in told and ("alder" in told) is not ruled
+    # A store holds the page until it takes in the removal, and the guest may read it for as long.
+    still_held = store_read.holds_file(vault, page)
+    assert "birch" in told and ("alder" in told) is (still_held or not ruled)
+    assert ("__error__" not in _call(vault, READER, "read_memory", path=page)) is still_held
     assert "alder" in json.dumps(_studio(vault, OWNER, "status", run_id=first, view="full"))
 
 
