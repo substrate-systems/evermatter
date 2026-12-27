@@ -26,7 +26,7 @@
 
 ### Requirement: The refusal of a total names what to repair
 
-The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. Where SQLite needs totals of one function to stay alike, in a compound SELECT that orders by a total, the refusal MAY give each of them. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
+The refusal SHALL give the total that failed as the caller wrote it, with a long one cut. In a compound SELECT that orders by a total, it MAY give each total of that function. For a total in the caller's own statement, the repair SHALL start with reading the distinct values of the column. A total inside a saved view SHALL be named by the name of the view that holds it, also when another view reads that one, and nothing else of a view's statement SHALL show.
 
 #### Scenario: Several totals in one statement
 
@@ -40,7 +40,7 @@ The refusal SHALL give the total that failed as the caller wrote it, with a long
 
 ### Requirement: The check on totals never shows
 
-A statement that runs without the check and whose totals read no text that is not a number and that stays within its time limit SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception. Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`, and a save and a dry run of that statement SHALL return the same.
+A statement that runs without the check, whose totals read no text that is not a number and that stays within its time limit SHALL give the same names and values with it, unless its answer hangs on a row order that it leaves open. The check SHALL NOT show in a result, a plan or a message, and no name SHALL cause an exception.
 
 #### Scenario: A collection whose title reads like a total
 
@@ -51,3 +51,12 @@ A statement that runs without the check and whose totals read no text that is no
 
 - **WHEN** a statement reads `"sum(minutes)"` from a subquery that has `sum(minutes)` without an alias
 - **THEN** it reads that column
+
+### Requirement: A name that the check could change is refused
+
+Where the check could change what a name means, the call SHALL return `QUERY_SQL_INVALID` with the repair to name the total with `AS`. A save and a dry run of that statement SHALL return the same.
+
+#### Scenario: A compound that orders by the name of a later SELECT
+
+- **WHEN** a caller saves a UNION that is ordered by `"sum(minutes)"`, a name that only its second SELECT gives, while its first SELECT has `sum(minutes)` without an alias
+- **THEN** nothing is saved, and the refusal says to name that total with `AS`
