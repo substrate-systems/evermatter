@@ -10308,7 +10308,7 @@ class EpistemicGraphIndex:
             for match in vault_module.find_body_wikilinks(raw):
                 try:
                     canonical, warning = vault_module.normalize_wikilink(
-                        _page_target(match.group(1).strip()),
+                        link_target_page(match.group(1).strip()),
                         self.vault_root,
                         resolver=resolver,
                         strict=False,
@@ -16852,7 +16852,7 @@ def linked_page(
         return None
     try:
         canonical, warning = vault_module.normalize_wikilink(
-            _page_target(target), vault_root, resolver=resolver, strict=False, visible=visible,
+            link_target_page(target), vault_root, resolver=resolver, strict=False, visible=visible,
         )
     except Exception:  # noqa: BLE001 - malformed links are ignored
         return None
@@ -17139,10 +17139,10 @@ def _page_rel(path: str) -> str:
 
 def _with_md(target: str) -> str:
     """The page path a link target names, its brackets, alias and fragment dropped."""
-    return _page_rel(_page_target(target))
+    return _page_rel(link_target_page(target))
 
 
-def _page_target(raw_target: str) -> str:
+def link_target_page(raw_target: str) -> str:
     """The page part of a link target, so a resolver's answer is an exact page path.
 
     `|` and `#` are wikilink syntax, so they end the page name in a target.
@@ -19045,7 +19045,7 @@ class GraphView:
                 (source, UnitLink(*record)) for source, *record in batch if self.allowed(source)
             ]
             addresses = [
-                (source, link, _page_target(link.raw_target) or source)
+                (source, link, link_target_page(link.raw_target) or source)
                 for source, link in visible_rows
             ]
             if not self._land_unit_addresses(
@@ -20018,7 +20018,7 @@ def _wikilink_candidates(vault_root: Path, body: str, rel_path: str) -> list[dic
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
+                link_target_page(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
@@ -20992,7 +20992,7 @@ def _draft_wikilink_candidates(
         target = match.group(1).strip()
         try:
             canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
+                link_target_page(target), vault_root, strict=False, resolver_factory=resolver_factory, visible=indexable,
             )
         except Exception:  # noqa: BLE001 - malformed links are ignored
             continue
