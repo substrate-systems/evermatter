@@ -71,6 +71,20 @@ For a stopped cell that makes no backups, `cellctl` SHALL list the prefix once a
 - **WHEN** a later listing shows a new hide under the cell's prefix
 - **THEN** `cellctl` raises the alert
 
+### Requirement: A finding is mailed again when it grows, and a recorded loss leaves it
+
+`cellctl` SHALL close and raise the alert of a cell's check again when its count rises. The operator SHALL be able to record a lost original by the digest of its name and version, and the check SHALL then leave it out.
+
+#### Scenario: More originals are hidden after the first mail
+
+- **WHEN** a cell's count rises from one to three while its alert is active
+- **THEN** the operator gets a second mail
+
+#### Scenario: An original is lost for good
+
+- **WHEN** the operator records the loss
+- **THEN** the next check counts zero when nothing else is missing, and the cell may evict again
+
 ### Requirement: An incomplete check is unknown, never zero
 
 A missing or oversized set, a missing manifest, a set whose snapshot is gone or a missing result SHALL make the check unknown. Three unknown results in a row SHALL raise their own alert. The check SHALL NOT fail a backup and SHALL report no name.
@@ -105,17 +119,27 @@ The operator SHALL keep eviction off until the lock, one complete extender run a
 
 ### Requirement: Every cell can bring its evicted originals back
 
-`cellctl` SHALL give the hydration capacity to every cell that has a store or still holds evicted originals, whatever its selection for eviction, its image or its store switch.
+`cellctl` SHALL give the hydration capacity and the upload floor to every cell that has a store or still holds evicted originals, whatever its selection for eviction, its image or its store switch. The cell SHALL refuse a read-back or an upload as busy when it would leave less than the floor free, and SHALL still save notes. The cell SHALL limit the capacity to a quarter of its volume plus 0.25 GiB.
 
 #### Scenario: A cell is taken off the selection
 
-- **WHEN** an owner opens an evicted original on a cell that no longer evicts
+- **WHEN** an owner opens an evicted original on a cell that no longer evicts, and the volume has room
 - **THEN** the cell brings the original back and serves it
 
 #### Scenario: A cell with evicted originals is rolled back
 
-- **WHEN** an owner opens an evicted original after the cell returned to an older release
+- **WHEN** an owner opens an evicted original after the cell returned to an older release, and the volume has room
 - **THEN** the cell brings the original back and serves it
+
+#### Scenario: The volume has no room for a read-back
+
+- **WHEN** a read-back would leave less than the floor free
+- **THEN** the cell answers busy, the original stays in the store, and a note still saves
+
+#### Scenario: A small volume takes an import
+
+- **WHEN** a folder import starts on an empty volume of 10 GiB
+- **THEN** the cell offers room for a window
 
 ### Requirement: A cell evicts only originals that a check has covered
 
@@ -149,4 +173,4 @@ When a check counts zero, `cellctl` SHALL give the cell the capture time of the 
 #### Scenario: An import waits for a check
 
 - **WHEN** an import series needs room that only unchecked originals hold
-- **THEN** the cell reports their bytes with the job-pinned bytes, and the sender waits
+- **THEN** the cell reports their bytes with the job-pinned bytes, and the sender waits without counting that time towards its limit

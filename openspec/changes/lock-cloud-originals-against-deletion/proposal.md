@@ -32,7 +32,7 @@ The active changes `add-cloud-media-store` and `automate-cell-storage-deletion` 
 - `infra/scripts/b2_key_watcher.py` and its pinned set, which also holds the check that both buckets keep the same retention.
 - `cellctl` and the backup Job's collector: the set, the check and the checked time for each cell.
 - The chart's admission policy for `cellctl`: a second item in the backup Job's collector volume and one more key in the cell's Secret. The rights of `cellctl` do not change.
-- One chart switch, `mediaEdge.collect`, replaces the list `mediaEdge.collectCells`. Two values, `evictCells` and `evictAllCells`, select the cells that evict.
+- One chart switch, `mediaEdge.collect`, replaces the list `mediaEdge.collectCells`. Two values, `evictCells` and `evictAllCells`, select the cells that evict. `recordedLosses` lists the originals that an operator recorded as lost.
 - The cell's media store: it records when the store confirmed an original, and evicts only originals from before the checked time.
 - `add-cloud-media-store` and `add-original-retention-choice`: their texts on eviction and on the list of collecting cells.
 - The runbooks for key custody, the media edge and cell deletion.

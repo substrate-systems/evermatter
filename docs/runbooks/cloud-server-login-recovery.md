@@ -28,15 +28,18 @@ The steps fit the servers that Terraform creates at the cloud provider. A dedica
    ```bash
    lsblk -o NAME,SIZE,FSTYPE,LABEL
    mount /dev/<system partition> /mnt
-   ls /mnt/home/exomem-admin/.ssh/authorized_keys
+   ls -l /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/.ssh/authorized_keys
    ```
 
-6. Save a copy of the file, then replace the lost key's line with the new public line. Check the owner and the mode, then unmount:
+   The second file matters too. The provider puts its SSH key entry there when it creates the server, and `root` can log in with that key. It can be missing.
+6. Save a copy of both files. In the administrator's file, replace the lost key's line with the new public line. In `root`'s file, remove every lost key. Check the owner and the mode, then unmount:
 
    ```bash
-   cp -p /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/authorized_keys.before
+   cp -p /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/administrator-keys.before
+   cp -p /mnt/root/.ssh/authorized_keys /mnt/root/root-keys.before
    nano /mnt/home/exomem-admin/.ssh/authorized_keys
-   stat -c '%U %a' /mnt/home/exomem-admin/.ssh/authorized_keys
+   nano /mnt/root/.ssh/authorized_keys
+   stat -c '%U %a %n' /mnt/home/exomem-admin/.ssh/authorized_keys /mnt/root/.ssh/authorized_keys
    umount /mnt
    ```
 
@@ -44,11 +47,13 @@ The steps fit the servers that Terraform creates at the cloud provider. A dedica
 7. Restart the server from the website. It starts its own system again, because the rescue system applies to one start.
 8. Log in over the private network with the new key. Touch it when it asks.
 9. Check that every cell pod is ready and that cellctl reports no error. Use the routine reader of [Cloud operator access](cloud-operator-access.md).
-10. In the Ansible inventory, replace the lost key with the new public line in `base_administrator_authorized_keys`. Otherwise the next run of the base role writes the lost key back.
-    Then run the base role on every other server. Read `authorized_keys` on each, and remove the lost key's line by hand where it is still there: the role may only add keys. Delete `/root/authorized_keys.before`.
-    Leave the provider's SSH key entry in Terraform alone. It serves only new servers, and a changed key can make Terraform plan a new server.
+10. In the Ansible inventory, replace the lost key with the new public line in `base_administrator_authorized_keys`. Do this before any run of the base role. The role writes the whole administrator file from that list, so a run with the old list locks you out again.
+11. All servers take the same list, so the lost key is still on the others. Repeat steps 2 to 9 on each server that no key of yours opens. Take one server at a time.
+12. Run the base role on every server. It does not touch `root`'s file. Read both files on each server, and remove the lost key where it is still there.
+13. If the lost key is the one in the provider's SSH key entry, every new server would get it for `root`. Do not change that entry in Terraform alone: a changed key can make Terraform plan new servers. Plan it first, and stop if the plan replaces a server. Until it is changed, remove the key from `root`'s file on each new server.
+14. When every server is checked, delete the two copies of step 6.
 
 ## Undo
 
 Steps 2 to 5 change nothing on the disk. To stop before step 6, unmount the disk and restart the server.
-If the server does not start after step 7, turn the rescue system on again and compare the file with `/mnt/root/authorized_keys.before`.
+If the server does not start after step 7, turn the rescue system on again and compare both files with their copies in `/mnt/root/`.

@@ -18,6 +18,7 @@
 **Not covered**
 - **Closure of the storage account, or the loss of the provider.** A person who can sign in as the account owner can close the account, and that deletes locked files too. The backups have the same limit. `add-cloud-media-store` D7 lists what reopens a copy at another provider.
 - **An edge that stores other bytes under the right name.** The check of D4 compares names and versions. The checksum beside a version is written by the edge itself, so only a read by the cell finds wrong bytes. An original that such an edge received and that was then evicted is lost.
+- **A captured `cellctl` that hides slowly.** It holds the key that signs the edge's credentials, so it can ask the edge to hide a name, and it can withhold the alert of D4. The locks still hold. The watcher runs outside the cluster and counts every hide, but it alerts only above its budget.
 - **References outside the check.** The check covers what the newest backups reference. It does not cover a version that only an older snapshot names, or a name that the collection keeps back.
 - **The media key.** Without its content key an original is unreadable. A database role that can overwrite the key bundle in the cell's row can destroy that key, and only a backup of the control database brings it back. A lock on the bucket does not help. `cloud-cell-key-custody` owns that risk.
 - **Confidentiality.** Cells encrypt originals before upload.
@@ -32,7 +33,7 @@ The bucket gets Object Lock with a default retention of R days in compliance mod
 R, M and W have one value each for both buckets. The buckets live in separate Terraform roots, so neither root can check the other. The watcher's pinned set holds both, and the watcher refuses a set in which the two retentions or margins differ. A deleted cell's media then leaves no later than its backups, and the dates that a deletion states stay true.
 
 An installation can have a media bucket from before this change. The Terraform provider replaces a bucket when its lock flag changes (`ForceNew`, in the pinned version 0.12.1 and in 0.15.0). The storage API turns the lock on in place. So the order on such an installation is:
-1. The operator calls `b2_update_bucket` once with `fileLockEnabled`, using a key that lives for this step only and holds `writeBuckets` and `writeBucketRetentions`.
+1. The operator calls `b2_update_bucket` once with `fileLockEnabled`, using a key that lives for this step only and holds `writeBuckets` and `writeBucketRetentions`. The provider does not limit such a key to one bucket. So the operator compares the bucket ID with the pinned one before the call, and deletes the key after it.
 2. The configuration then states the lock as enabled and adds the default retention, which Terraform changes in place.
 
 The call comes before the merge of the configuration. Between the two, every plan of the durability stack fails, because `prevent_destroy` refuses the replacement, whichever of them comes first. So the merge follows the call on the same day, and no other change of that stack is planned between them.
@@ -51,7 +52,7 @@ Open until task 1.1:
 - Whether the default applies to an upload by a key without retention rights.
 - When the lock of a large file starts.
 
-If an existing bucket refuses the default retention, the extender alone sets every lock. A new version then has no lock until the next daily run, and the watcher's budget for missing locks must allow that day. If this happens, D1 and D3 change before the Terraform step.
+If an existing bucket refuses the default retention, the extender alone sets every lock. A new version then has no lock until the next daily run, and the watcher's budget for missing locks must allow that day. The checked time of D5 must then also wait for an extender run after the upload, or a cell could evict an original before its first lock. If this happens, D1, D3 and D5 change before the Terraform step.
 
 Rejected:
 - **A new bucket with the lock, for an installation that has one already.** Every key and pin that names the bucket would change with it.
@@ -94,7 +95,7 @@ Two facts are needed: what the bucket shows, and what the cell references. `cell
 **The comparison.** It runs in every backup, before a collection. The Job writes its own manifest each time, so the check adds one read of an older manifest.
 - The Job reads the manifest of the snapshot that the set names. It takes the pairs that both this manifest and its own manifest reference. Those uploads are older than the listing, so the listing must show them.
 - It counts the pairs whose digest is not in the set. Such an original is hidden, replaced, deleted or was never stored. The Job reports the count in its own result line, without a name.
-- `cellctl` raises an alert when the count is above zero. A failed check never fails a backup.
+- `cellctl` raises an alert when the count is above zero. The alert receiver mails only a change of state, so `cellctl` closes the alert and raises it again when the count rises. A failed check never fails a backup.
 - When the set, either manifest or the result line is missing, or the set names a snapshot that is gone, the result is unknown. Three unknown results in a row raise their own alert.
 
 **A stopped cell** makes no backups. Its last collection ends no later than the deadline of its last backup Job. `cellctl` lists its prefix once a day and raises the same alert for a hide or a second upload that is later than that. The markers and uploads carry their own time, so the rule needs no stored state.
@@ -103,9 +104,9 @@ The listing is up to one backup old, so the alert comes at the second backup aft
 
 **Bringing an original back.** M is the time to react. While the lock holds, the cell still reads the version by its ID, so its owner sees no difference.
 - *Hidden name.* The operator removes the hide marker with the rescue key (`collect-released-media` D4). The version is current again under the same ID, so every snapshot stays right.
-- *Replaced version.* The operator hides the name, so the extender stops renewing the foreign version. The operator extends the original by its ID past the end of the foreign lock. When that lock has ended, the operator deletes the foreign version, if the lifecycle rule has not, and the hide markers. The original is then current again under its old ID, with no step in the cell. The key for this lives for the repair only and holds `listFiles`, `writeFiles`, `writeFileRetentions` and `deleteFiles`. Task 1.1 proves each step.
-- *Gone version.* The runbook looks for the bytes in the volume and in older backups, and otherwise records the loss. Nothing removes the page or the reference.
-- The operator also replaces the edge's key, because only that key can hide or replace.
+- *Replaced version.* The operator hides the name, so the extender stops renewing the foreign version. The operator extends the original by its ID past the end of the foreign lock. When that lock has ended, the operator deletes the foreign version, if the lifecycle rule has not, and the hide markers. The original is then current again under its old ID, with no step in the cell. The key for this is limited to the media bucket, lives for the repair only and holds `listFiles`, `writeFiles`, `readFileRetentions`, `writeFileRetentions` and `deleteFiles`. The operator reads the end of the foreign lock before setting a date, because nobody can shorten it. Task 1.1 proves each step.
+- *Gone version.* The runbook looks for the bytes in the volume and in older backups, and otherwise records the loss. Nothing removes the page or the reference. The operator adds the digest of the lost name and version to `mediaEdge.recordedLosses`, and `cellctl` adds it to the cell's set. The count can then return to zero, and one lost original does not stop the cell's eviction for ever.
+- *The key to replace.* The edge logs each hide that it was asked for. A hide in that log came with a credential that the signing key made, so the operator replaces the signing key and looks at `cellctl`. An upload over a name in that log came from the cell's credential, so the operator raises the cell's credential number. Anything that the log does not show came with the provider key, so the operator replaces that key. When the log is missing, the operator replaces all three.
 
 Rejected:
 - **The cell asks the edge for its evicted originals.** A compromised edge answers that all is well.
@@ -122,13 +123,14 @@ Rejected:
 - A count above zero removes the time until a later check counts zero.
 - A restore from an older snapshot removes it too.
 - No result changes `eviction_enabled`, because the drain needs that key on (`add-cloud-media-store` D12), and an operator wants the drain most after an attack. `cellctl` therefore renders it on for every such cell whose store is turned off, selected or not. The drain itself needs no checked time.
-- The other five values below go to every cell that has a store or still holds evicted originals, whatever its selection or image. A read and a drain bring an original back only within the hydration capacity, and without those values both fail.
+- The other six values below go to every cell that has a store or still holds evicted originals, whatever its selection or image. A read and a drain bring an original back only within the hydration capacity, and without those values both fail.
+- They get a floor too, `upload_floor_bytes`. A Cloud cell has none today, so originals that come back to stay could fill the volume, and then no note can be saved. Below the floor the cell refuses an upload or a read-back as busy, and notes still save.
 
 The cell records when its store confirmed each original. An original from before this release has no such time and counts as confirmed at the start that finds it.
 
 This wait also covers what the minimum idle age does not. That age counts from the last owner read, and an original that nobody has opened has none.
 
-**Imports in windows.** An original that waits for its check cannot make room yet. The cell reports its bytes with the job-pinned bytes (`add-cloud-media-store` D12), so the sender waits and does not stop. One window therefore takes at least the time of two backups. On an empty 20 GiB volume with hourly backups, windows reach about 5.5 GiB and 100 GB takes about two days. Notes and indexes on the volume make the windows smaller, and with one backup a day the same import takes a month or more.
+**Imports in windows.** An original that waits for its check cannot make room yet. The cell reports its bytes with the job-pinned bytes (`add-cloud-media-store` D12), so the sender waits. Today the sender stops after two hours without a new window, and a rerun goes on from there. The time that it waits for a check must not count towards that limit, because a check can take longer. One window therefore takes at least the time of two backups. On an empty 20 GiB volume with hourly backups, windows reach about 5.5 GiB and 100 GB takes about two days. Notes and indexes on the volume make the windows smaller, and with one backup a day the same import takes a month or more.
 
 **Which cells.** `evictCells` lists the cells that evict, and `evictAllCells` selects every cell. The list is empty and the switch is off by default, so no cell evicts. One cell evicts first. Its hydration records confirm or change the values before the others follow.
 
@@ -140,8 +142,11 @@ This wait also covers what the minimum idle age does not. That age counts from t
 | `minimum_idle_seconds` | 1,209,600 (14 days) |
 | `max_temporary_bytes` | 5,637,144,576 (5.25 GiB), as confirmed in `add-cloud-media-store` |
 | `max_hydrations` | 1, as confirmed there |
+| `upload_floor_bytes` | 536,870,912 (0.5 GiB) |
 
-The digest holds the policy that `cellctl` renders for that cell. So changing the selection restarts only the cells that it adds or removes, in their windows. Setting or changing one of the other five values restarts every cell that gets them once, in its window. The checked time is not part of the digest. It moves with each backup and restarts no cell.
+**Small volumes.** The largest file that a store accepts is a quarter of the volume. The hydration capacity is taken out of the room for an import, and 5.25 GiB leaves a 10 GiB volume none. So `max_temporary_bytes` is an upper limit. The cell uses a quarter of its volume plus 0.25 GiB when that is smaller. The cell works it out from its volume, so a grown volume needs no new policy. An older release uses the full value, as today.
+
+The digest holds the policy that `cellctl` renders for that cell. So changing the selection restarts only the cells that it adds or removes, in their windows. Setting or changing one of the other six values restarts every cell that gets them once, in its window. The checked time is not part of the digest. It moves with each backup and restarts no cell.
 
 Rejected:
 - **A fixed wait of some days after the upload.** Unknown results could outlast it, and an import would wait days for each window.
@@ -159,13 +164,13 @@ Rejected:
 
 Storing originals does not wait for this order. While eviction is off, every original also stays on its volume. So the fleet switch of `add-cloud-media-store` task 6.3 may come at any point, with eviction off. Imports larger than the volume wait for step 7, because they need eviction to make room (`add-cloud-media-store` D12).
 
-**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, taking a cell off the selection stops further eviction while its store is on, and reads bring evicted originals back to stay. Turning its store off starts the drain, also for a cell that is off the selection. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
+**Going back.** Object Lock cannot be turned off again. Before step 7, going back means leaving the lock in place. After it, taking a cell off the selection stops further eviction while its store is on, and reads bring evicted originals back to stay while the volume has room above the floor. Turning its store off starts the drain, also for a cell that is off the selection. On an image without the rule of D5 the drain waits for the update, because eviction is off there. Its originals stay readable. For a cell that stores more than its volume holds, this is a one-way door: its originals do not fit any more, and only a larger volume brings them all back.
 
 ## Risks / Trade-offs
 
-- **[Nobody reacts within M]** → The alert repeats with each backup, and the watcher counts the same hides from outside the cluster.
+- **[Nobody reacts within M]** → The alert comes again when the count rises, not with each backup. The watcher counts the same hides from outside the cluster and alerts above its budget. A single hide that nobody answers is lost after M, so the runbook asks for an answer on the day of the mail.
 - **[The extender stops for weeks]** → The watcher reports a short lock while at least M minus one day remains.
-- **[A captured `cellctl` hides an alert]** → It holds no key that hides or deletes in the media bucket. The watcher does not depend on it.
+- **[A captured `cellctl` hides names and withholds the alert]** → It cannot shorten a lock or delete a version. It can ask the edge to hide a name (see "Not covered"). The watcher does not depend on it and alerts above the budget.
 - **[A released original stays longer]** → It stays until its lock ends, at most R plus one day. Its name is hidden at once. The deletion runbook states the time.
 - **[A broken or captured cell fills the bucket, and the lock keeps the bytes]** → The extender renews current uploads until somebody hides them, so the cost runs on until then and at most R days after. The physical meter alerts when a cell's stored bytes pass its headroom, and raising the cell's credential number at the edge shuts it out. The price of the bytes is small beside a lost original, so no daily limit is added.
 - **[The admission policy and `cellctl` disagree on the new item]** → The backup Job is refused. The policy ships first, and a test renders the Job against it.
