@@ -186,7 +186,7 @@ def _over_rest() -> bool:
 
 def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, Any]) -> None:
     """Pass everything but a read that the owner asks of a command this door answers, in the way it answers it."""
-    from . import commands
+    from . import commands, read_door_records
     from .governance import raw_protection
     from .governance.principal import effective_principal
 
@@ -200,8 +200,11 @@ def _owners_read(attempt: read_door.Attempt, command: Any, arguments: dict[str, 
     if not raw_protection.is_owner(effective_principal()):
         raise Pass("not_owner")
     attempt.owners = True
-    asks = _asks(command.name)
-    if asks is not None and (known := asks.known_refusal(arguments)):
+    if command.name == read_door_records.COMMAND:
+        known = read_door_records.known_refusal(_given(command.name, arguments))
+    else:
+        known = None if (asks := _asks(command.name)) is None else asks.known_refusal(arguments)
+    if known:
         raise Pass(known)
 
 
@@ -497,8 +500,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
         raise Pass("engine_off")
     more: list[str] = []
     operation, _ = _OPERATIONS[command.name]
-    defaults = _defaults(command.name)
-    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    given = _given(command.name, arguments)
     release_ms, late_ms = _PARTS_MS.get(attempt.command or "", (RELEASE_MS, engine.hard_bound_ms))
     reserved_ms = release_ms + late_ms
     digests = {"connector_boundary": held.boundary, "governance": held.governance}
@@ -520,7 +522,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             more, answers = [*more, *files], read_engine_recall_day.answers(root, args.get("purpose"))
     else:
         waits_until = time.monotonic() + (attempt.remaining_ms() - reserved_ms - ENGINE_MS) / 1000
-        args, state = _records_frame(root, given, waits_until)
+        args, state = _records_frame(root, given, waits_until, compared=attempt.shadow)
     store = connection.store_path(root)
     files = {path.name: read_engine_client.file_identity(path)
              for path in (store, deferred_index.store_path(root), *(store.parent / name for name in more))
@@ -559,6 +561,12 @@ def _defaults(name: str) -> dict[str, Any]:
     return command_surface.mcp_call_arguments(command, 1, {})
 
 
+def _given(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a command that say more than its defaults: what the engine is asked with."""
+    defaults = _defaults(name)
+    return {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+
+
 def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads a page by."""
     from . import capabilities, public_surface, read_engine_unit_state
@@ -575,16 +583,14 @@ def _page_frame(command: Any, root: Path, given: dict[str, Any]) -> tuple[dict[s
         units=read_engine_unit_state.wanted(public))}
 
 
-def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tuple[dict[str, Any], dict[str, Any]]:
+def _records_frame(
+    root: Path, given: dict[str, Any], waits_until: float, *, compared: bool,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """The arguments and the state that the engine reads records by. ``waits_until`` ends every wait, and Python then
     answers: the engine gives a whole answer or none."""
     from .collection_store import runtime
     from .command_surface import serves_no_rendered
 
-    if given == {"action": "inspect"}:
-        # The worker counts the notes that wait for a row from what it keeps in memory, and says null when that missed a
-        # save. The door sees only the last state on disk, which looks whole.
-        raise Pass("full_list")
     while saves := runtime.owed_to_request(root, given.get("collection")):
         if time.monotonic() >= waits_until:
             raise Pass("saves_pending")
@@ -592,7 +598,7 @@ def _records_frame(root: Path, given: dict[str, Any], waits_until: float) -> tup
     if saves is None:
         raise Pass("saves_unknown")
     return given, {"records": read_engine_client.records_frame_state(
-        root, given, flat=serves_no_rendered(), pending_saves=saves)}
+        root, given, flat=serves_no_rendered(), pending_saves=saves, compared=compared)}
 
 
 @contextmanager
