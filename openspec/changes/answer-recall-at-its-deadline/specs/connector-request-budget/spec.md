@@ -29,6 +29,11 @@ An MCP recall SHALL give out once-only notices and record its packet as served o
 - **WHEN** an upkeep notice is due and the recall that would carry it is answered late
 - **THEN** the next recall carries the notice
 
+#### Scenario: The reply has no room for a notice
+
+- **WHEN** a recall ends in time and its reply leaves a notice out for want of room
+- **THEN** the notice is still owed
+
 #### Scenario: The remaining work fails
 
 - **WHEN** the work goes on after the answer and raises an error
@@ -52,7 +57,7 @@ In a managed service, a recall on any door that still runs five seconds after it
 
 ### Requirement: Positions follow task context
 
-On a turn with words, recall SHALL build positions directly after task context and before topic profiles and the turn's part of the skills catalogue. An empty turn reaches no task page, and there the profiles SHALL come first.
+On a turn with words or a focus, recall SHALL build positions directly after task context and before topic profiles and the turn's part of the skills catalogue. On an empty turn without a focus no task page is reached, and the profiles SHALL come first.
 
 #### Scenario: Profiles run out of time
 

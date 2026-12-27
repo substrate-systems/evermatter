@@ -29,6 +29,6 @@ Nobody can say today where such a recall waited, because no record of it exists.
 
 ## Impact
 
-`server.py` gets one middleware, `request_budget.py` the state of a call that its caller left, and `thread_dump.py` a second kind of dump. `context_views.py`, `skills_context.py` and `commands.py` change for the listing, the profiles and the registers. No stored data, tool schema or setting changes. A recall that ends before its deadline is not affected.
+`server.py` gets one middleware, `command_surface.py` one queue for what is given once, which `egress.py`, `upkeep.py` and the read door hand over to, `authorization_transport.py` its own threads for the check of a late reply, `request_budget.py` the state of a call that its caller left, and `thread_dump.py` a second kind of dump. `context_views.py`, `skills_context.py` and `commands.py` change for the listing, the profiles and the registers. No stored data, tool schema or setting changes. A recall that ends before its deadline is not affected.
 
 Out of scope: the cause of each long wait, which the record is meant to show; other tools than recall; and the REST and CLI doors, whose hook clients already stop waiting by themselves.

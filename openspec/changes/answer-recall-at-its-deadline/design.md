@@ -15,7 +15,12 @@ The budget's request, which every child budget shares, gets one lock and two mar
 - The middleware asks to leave. When the call is already releasing, it waits for at most three more seconds. Otherwise the call is marked as left. A client that disconnects marks it too.
 - The call asks to release once, at the MCP seam (`command_surface`), after the dispatcher has returned: the terminal filter, the fresh proofs and the disclosure receipt are then done, and what is left is to fit the reply. When the caller has left, it stops there with `ReadBudgetExhausted`.
 
-Today the things that are given once are spent in different places, some of them while the packet is compiled. The seam already holds back the record of the vocabulary notice for a compact recall (`vocabulary_delta.held`). That hold becomes the one queue for every MCP recall, compact or full, by either engine: the upkeep item, the vocabulary notice, the advice to save the conversation, the record of what the packet served, and the outcome in the activation log. The seam runs the queue after the release, in today's order, on the packet that it then fits. The update notice and the notice of failed saves are read after that already. A door without the seam gives them out where it does today.
+Today the things that are given once are spent in different places, some of them while the packet is compiled. The seam already holds back the record of the vocabulary notice for a compact recall (`vocabulary_delta.held`). That hold becomes the one queue for every MCP recall, compact or full, by either engine. It has two steps, because the fit may leave a notice out:
+
+1. After the release and before the fit, the seam puts into the packet what must be in it to be fitted: the advice to save the conversation and the id of what the packet served.
+2. After the fit, it records only what the reply still holds: the upkeep item, the vocabulary notice, the advice, the correction advice of the older packet form, what was served, and the recall itself, which opens a session for upkeep. What the fit left out stays owed, and a recall that is refused for its size delivers nothing, as today.
+
+The outcome for the activation log waits for the same place. When the dispatcher fails before the seam, the queue is dropped and the log still gets its error line. The update notice and the notice of failed saves are read after that already. A door without the seam gives them out where it does today.
 
 When a releasing call needs more than the three seconds, its caller gets the late reply, and what that one recall gave out is lost for the conversation: an upkeep item, a notice or an advice, never stored content. The alternative is a recall that hangs.
 
@@ -50,7 +55,7 @@ The watch is one daemon thread that starts with the first recall and sleeps unti
 
 ## 6. The order on an empty turn
 
-On an empty turn the profiles run before the listing. They cost little, because an empty turn selects nothing and reads only the pages of the subjects that the caller named. It reaches no task page either, so no position is lost by the order. With words in the turn the order stays: the listing does not depend on the turn, so it must not wait for stages that do.
+A turn is empty here when it has no words and the caller names no focus. On an empty turn the profiles run before the listing. They cost little, because an empty turn selects nothing and reads only the pages of the subjects that the caller named. It reaches no task page either, so no position is lost by the order. With words in the turn the order stays: the listing does not depend on the turn, so it must not wait for stages that do.
 
 The registers compile after the guard. Every stage asks for one full second before it starts, and the registers come last among the stages, so a recall that served a profile late never served its register. They cost a small part of that second. They now start when half a second is left, or a twelfth of a smaller budget. The rest stays for the terminal filter, which comes after them and refuses pages of the store once the deadline has passed.
 
