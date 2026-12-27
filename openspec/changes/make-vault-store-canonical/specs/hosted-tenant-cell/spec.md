@@ -75,6 +75,34 @@ With store creation enabled, cellctl SHALL record first provisioning durably bef
 - **THEN** cellctl does not call the cell ready, and the row reports `STORE_CREATION_WRONG_MODE`, or `STORE_CREATION_UNCONFIRMED` until a mode is read
 - **AND** the cell becomes ready when it reports a store, or when the operator names no creation image any more
 
+### Requirement: A new cell can start in the store
+
+On the first initialization of an empty volume with `EVERMATTER_CLOUD_STORE_CREATE=1`, cell-init SHALL create the vault in store mode, and SHALL record the creation on the volume outside the backup roots before it publishes the vault. A later start SHALL finish an unfinished creation, also without the signal. The signal SHALL NOT change a vault that already exists.
+
+#### Scenario: A new cell starts in the store
+
+- **WHEN** cell-init runs on an empty volume with the creation signal
+- **THEN** the vault is in store mode before the cell first serves
+
+#### Scenario: A first start is killed
+
+- **WHEN** the process dies at any point of the creation and the cell starts again without the signal
+- **THEN** the creation finishes, or starts again where nothing was published, and the cell never serves files
+
+#### Scenario: The signal meets an existing vault
+
+- **WHEN** the signal is present and the volume already holds a file-mode vault
+- **THEN** cell-init leaves that vault in file mode
+
+### Requirement: A cell created in the store never falls back to files
+
+A cell whose creation finished SHALL NOT serve files in place of a missing store: cell-init and the serving process SHALL refuse with `CELL_STORE_LOST`, and a whole-vault import SHALL refuse too. Only a rollback that the operator keyed SHALL end that rule.
+
+#### Scenario: The store of a created cell is missing
+
+- **WHEN** a cell that was created in the store starts and its store is gone
+- **THEN** it refuses with `CELL_STORE_LOST` and does not open an empty or a file-mode vault
+
 ### Requirement: cell-init changes an existing vault's store mode only on a key rendered inside an admitted upgrade hold
 
 cell-init SHALL migrate a vault to store mode, or roll it back to file mode, only on a key that cellctl renders inside an admitted upgrade hold. cellctl SHALL render the key only after a recorded, tagged, off-node restore point exists for that hold, keep that restore point for 14 days, and render the key to cell-init's container alone. A hold exit SHALL drop the key from the rendered Secret. A restore or a relocation SHALL leave the vault in the mode that the restored data holds.

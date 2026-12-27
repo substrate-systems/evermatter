@@ -84,7 +84,9 @@ EVENT_CATALOG: dict[str, EventSpec] = {
     "cell_store_create_unfinished": EventSpec(),
     "cell_store_held": EventSpec(),
     "cell_store_import_unfinished": EventSpec(),
+    "cell_store_interrupted_change_kept": EventSpec(),
     "cell_store_not_opened": EventSpec(),
+    "cell_store_step_failed": EventSpec(),
 }
 
 

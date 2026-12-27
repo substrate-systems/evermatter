@@ -472,6 +472,28 @@ def test_a_file_mode_cell_logs_why_its_collection_store_did_not_open(cell, monke
     assert logged and logged[-1].fields["code"]
 
 
+@pytest.mark.parametrize("event", ["cell_store_step_failed", "cell_store_interrupted_change_kept"])
+def test_a_cell_logs_why_its_store_step_stopped(cell, monkeypatch, caplog, event):
+    """Defect: a Cloud log dropped the cause of a move, or of a clean-up, that ended in an unexpected error."""
+    root, host = cell
+
+    def fail(*_args, **_kwargs):
+        raise OSError("a private path")
+
+    if event == "cell_store_step_failed":
+        monkeypatch.setattr(cell_store, "_migrate", fail)
+    else:
+        monkeypatch.setattr(cell_store, "_unfinished", lambda _root: "unpublished")
+        monkeypatch.setattr(admission, "store_mode_route", fail)
+
+    step(root, host, f"migrate:{FIRST}" if event == "cell_store_step_failed" else None, monkeypatch)
+
+    logged = [record for record in caplog.records if getattr(record, "event", None) == event]
+    assert [record.fields for record in logged] == [{"code": "OSError"}]
+    assert "private" not in caplog.text
+    assert not mode.store_mode_active(root)
+
+
 def test_the_cells_start_prints_the_code_of_a_store_event():
     """Defect: the start's own output named the event and not its cause."""
     run = subprocess.run([sys.executable, "-c", (
