@@ -242,6 +242,10 @@ def test_a_column_that_one_relation_lacks_names_that_relation_and_a_statement_th
     assert len(both) == sum(sql(world, f"SELECT count(*) FROM {name}")["rows"][0][0] for name in branch)
 
 
+def test_a_text_in_double_quotes_is_not_told_to_select_null(world):
+    assert "NULL AS" not in json.dumps(refused(world, 'SELECT title FROM Diary WHERE title = "Zebra"'))
+
+
 def test_a_misspelled_double_quoted_column_is_refused_not_read_as_text(world):
     """SQLite by default reads an unknown double-quoted name as a string, and this statement would then count 0."""
     error = refused(world, 'SELECT count(*) FROM Diary WHERE "huors" > 2')
@@ -1809,9 +1813,7 @@ def test_a_foreign_derived_file_reads_as_absent_at_release_as_at_attach(derived)
 def test_the_settings_tool_refuses_an_unreadable_config_with_its_own_code_and_no_path(world, sql_config):
     """Defect: the settings tool cut the config refusal at its first colon, so an agent got an argument error that
     named the owner's absolute config path, or on Windows only its drive letter."""
-    from evermatter import memory_settings
-
-    from evermatter import prominence_preferences
+    from evermatter import memory_settings, prominence_preferences
 
     sql_config.write_text('{"collections": {"sql_queries": false},}')
     before = prominence_preferences.inspect(world.root)

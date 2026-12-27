@@ -1215,6 +1215,25 @@ def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: se
     return value
 
 
+def _release_rules_unreadable(vault_root: Path) -> bool:
+    """Whether the rules that decide what this caller may see cannot be read, so that every row reads as withheld.
+
+    It reads no row, so its answer never tells a caller that a hidden one exists.
+    """
+    from .governance import connector_boundary, policy
+    from .governance.principal import effective_principal
+
+    who = effective_principal()
+    try:
+        compiled = policy.load(vault_root)
+        if compiled.blocked or (not who.resolved and not compiled.empty) or access._policy_state(vault_root)[2]:
+            return True
+        connector_boundary.ceiling(vault_root, who, compiled)
+    except connector_boundary.UNDECIDED:
+        return True
+    return False
+
+
 @call_spans.timed("audit.collection_view_corrections")
 def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFinding], str | None]:
     """Held corrections of store collection views (OpenSpec move-structured-collections-to-sqlite §6).
@@ -1229,30 +1248,29 @@ def _check_collection_view_corrections(vault_root: Path) -> tuple[list[AuditFind
         return [], "unknown"
     from .collection_store import edit_back
 
-    return edit_back.attention_findings(vault_root)
+    findings, coverage = edit_back.attention_findings(vault_root)
+    return findings, "unknown" if _release_rules_unreadable(vault_root) else coverage
 
 
 def held_write_problem(diagnostics: Sequence[Mapping[str, Any]], manifest: Any) -> str:
-    """What a refused write failed on: the code, and the field only when the collection declares it.
+    """What a refused write failed on: the first field at fault, when the collection declares it.
 
     A plain-file copy is a page that anyone with the vault can edit, so no other text of it enters the sentence.
+    Inspection of the collection gives the reason code.
     """
-    from . import record_governance
-
-    if not diagnostics or not isinstance(diagnostics[0], Mapping):
-        return ""
-    code, field = str(diagnostics[0].get("code", "")), str(diagnostics[0].get("field", ""))
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code):
-        return "its values did not fit the collection"
-    if code != "SCHEMA_UNKNOWN_FIELD" and field.split(".", 1)[0].split("[", 1)[0] not in manifest.schema.fields:
-        return code
-    return record_governance._diagnostics_summary(diagnostics)[:256]
+    first = diagnostics[0] if diagnostics and isinstance(diagnostics[0], Mapping) else {}
+    field = re.split(r"[.\[]", str(first.get("field", "")), maxsplit=1)[0]
+    return f"the field {field} was not accepted" if field in manifest.schema.fields else "a value was not accepted"
 
 
 def held_write_finding(
-    *, path: str, collection: str, collection_id: str, held_id: str, held_at: str, action: str, problem: str
+    *, path: str, collection: str, collection_id: str, held_id: str, held_at: str | None, action: str, problem: str
 ) -> AuditFinding:
     """One write that a collection refused: it names the saved copy and the field at fault, never a value."""
+    try:
+        dt.datetime.fromisoformat(held_at)
+    except (TypeError, ValueError):
+        held_at = None
     step = {"append": "append", "update": "update of the row, named by its current item_id,"}.get(action)
     return AuditFinding(
         category="held_record_writes", severity="warn", path=path,
@@ -1311,7 +1329,7 @@ def _check_held_record_writes(vault_root: Path) -> tuple[list[AuditFinding], str
             )
             for held in census.candidates
         )
-    return findings, coverage
+    return findings, "unknown" if _release_rules_unreadable(root) else coverage
 
 
 @call_spans.timed("audit.collection_import_gaps")

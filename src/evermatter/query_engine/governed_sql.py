@@ -740,13 +740,13 @@ def _lacking(message: str, wanted: str, found: Catalogue) -> list[str]:
 
     It reads only the columns released to the caller, so a withheld column is told like one never declared.
     """
-    if not message.startswith(_NO_SUCH_COLUMN):
+    if not message.startswith(_NO_SUCH_COLUMN) or "should this be a string literal" in message:
         return []
     named = {alias: name for name, alias in found.titled.items()}
     without = dict.fromkeys(
         relation.alias for relation, _ in found.tables.values()
         if wanted.casefold() not in {column.name.casefold() for column in relation.columns})
-    return [sql_policy.quote(named.get(alias, alias)) for alias in list(without)[:5]]
+    return [sql_policy.quote(named.get(alias) or named.get(f"{alias}:text") or alias) for alias in list(without)[:5]]
 
 
 def _invalid(error: Exception, found: Catalogue, *, saved_on: str | None = None) -> Refusal:

@@ -1660,7 +1660,7 @@ Ownership review SHALL use the project membership rule in `governance-kernel` to
 
 ### Requirement: Refused Records writes are a default attention category
 
-The audit SHALL register a `held_record_writes` category with one finding for each write that a collection refused and kept, until it is finished or discarded. The category SHALL join the default union after `collection_view_corrections` and list only what the audience may read. When an input cannot be read or decided, its coverage SHALL be unknown.
+The audit SHALL register a `held_record_writes` category with one finding for each write that a collection refused and kept, until it is finished or discarded. The category SHALL join the default union after `collection_view_corrections` and list only what the audience may read. When an input cannot be read or decided, its coverage SHALL be unknown, but a hidden refused write SHALL NOT change a restricted caller's answer.
 
 #### Scenario: A refused write appears in the default review
 
@@ -1684,9 +1684,14 @@ The audit SHALL register a `held_record_writes` category with one finding for ea
 - **WHEN** a collection holds a refused write and its release is too large to decide row by row
 - **THEN** the refused write is still listed, or the category's count is unknown
 
+#### Scenario: Access rules that cannot be read
+
+- **WHEN** the rules that decide the release cannot be read
+- **THEN** the category's count is unknown, whether or not a refused write exists
+
 ### Requirement: A refused write's finding says how to finish it
 
-A `held_record_writes` finding SHALL name the saved copy, the collection, the held reference, the attempted action and the failing field, never a value. Its detail SHALL say how to finish that write. It SHALL show text from a saved copy only where that text is a known action, a reason code or a field that the collection declares.
+A `held_record_writes` finding SHALL name the saved copy, the collection, the held reference, the attempted action and the failing field, never a value. Its detail SHALL say how to finish that write. It SHALL show text from a saved copy only where that text is a known action, a time or a field that the collection declares.
 
 #### Scenario: A saved copy that carries other text as its action
 

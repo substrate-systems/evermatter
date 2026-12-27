@@ -1111,45 +1111,59 @@ def _findings(writer, refused):
 
     It decides a manifest and its held rows, each by its key, and never a collection's rows: a collection
     that holds nothing costs nothing, and a release that cannot be decided for every row does not hide a hold.
+
+    The release of a held row comes first. Only a row that the caller may see changes the answer, so a caller
+    from whom content can be withheld never learns that a hidden one exists. The unrestricted owner also hears of
+    a row that nothing could decide.
     """
     from ..audit import AuditFinding, held_write_finding, held_write_problem
+    from ..governance import egress
     from . import capability, governance
 
     kind = "write-refusal" if refused else "view-correction"
-    findings, coverage = [], None
+    failures = (collections.CollectionError, connection.CollectionStoreError, ValueError, TypeError)
+    findings, unknown = [], False
     with writer.read_snapshot():
         operation, conn = writer._operation, writer.connection
+        whole = not egress.caller_restricted(writer.root, principal=operation.who)
         for (cid,) in conn.execute(
                 "SELECT collection_id FROM collections c WHERE EXISTS (SELECT 1 FROM held_candidates h "
                 "WHERE h.collection_id=c.collection_id AND h.kind=?) ORDER BY collection_id", (kind,)).fetchall():
+            connection.track_release_held(conn, cid)
+            undecided, released = operation.undecided, []
             try:
-                if operation.decision(operation.manifest_subject(cid)).level < 6:
-                    continue  # a collection the caller cannot see is absent, not an error
+                if operation.decision(operation.manifest_subject(cid)).level >= 6:
+                    for row in conn.execute(
+                            "SELECT held_id,view_path,code,updated_at,diagnostics_json,candidate_json "
+                            "FROM held_candidates WHERE collection_id=? AND kind=? ORDER BY held_id",
+                            (cid, kind)).fetchall():
+                        try:
+                            subject = writer.handle.release_cache.point(governance.held_identity(cid, row[0]))
+                            if subject is None:
+                                unknown |= whole
+                            elif operation.decision(subject).level >= 6:
+                                released.append(row)
+                        except failures:
+                            unknown |= whole
+            except failures:
+                unknown |= whole
+            unknown |= whole and operation.undecided != undecided
+            if not released:
+                continue
+            try:
                 manifest, _ = writer._collection_manifest(writer._collection_row(cid))
                 served = capability.summary_route_open(writer.root, manifest)
-            except (collections.CollectionError, connection.CollectionStoreError, ValueError):
+            except failures:
                 served = False
             if not served:
-                coverage = "unknown"
+                unknown = True
                 continue
-            connection.track_release_held(conn, cid)
-            for held, path, code, held_at, diagnostics, candidate in conn.execute(
-                    "SELECT held_id,view_path,code,updated_at,diagnostics_json,candidate_json FROM held_candidates "
-                    "WHERE collection_id=? AND kind=? ORDER BY held_id", (cid, kind)).fetchall():
-                try:
-                    subject = writer.handle.release_cache.point(governance.held_identity(cid, held))
-                    released = None if subject is None else operation.decision(subject).level >= 6
-                except (collections.CollectionError, connection.CollectionStoreError, ValueError, TypeError):
-                    released = None
-                if not released:
-                    # A withheld row is absent; one that nothing could decide is not known to be.
-                    coverage = "unknown" if released is None else coverage
-                    continue
+            for held, path, code, held_at, diagnostics, candidate in released:
                 if refused:
                     findings.append(held_write_finding(
                         path=path, collection=manifest.path, collection_id=cid, held_id=held, held_at=held_at,
                         action=json.loads(candidate or "{}").get("action", "update"),
-                        problem=held_write_problem(json.loads(diagnostics or "[]"), manifest) or code,
+                        problem=held_write_problem(json.loads(diagnostics or "[]"), manifest),
                     ))
                     continue
                 findings.append(AuditFinding(
@@ -1157,4 +1171,5 @@ def _findings(writer, refused):
                     detail=f"{code}: an owner edit of a collection view is held for review",
                     meta={"collection_id": cid, "held_id": held, "code": code},
                 ))
-    return findings, coverage
+        unknown |= operation.failed  # the caller's session could not be read, so every row reads as withheld
+    return findings, "unknown" if unknown else None

@@ -622,6 +622,25 @@ def test_a_refused_write_stays_in_review_when_the_rows_cannot_all_be_decided(sto
     assert waiting() == ([], "unknown")
 
 
+def test_a_hidden_refused_write_never_changes_a_restricted_callers_review(store, monkeypatch):
+    """With the collection unserved, "unknown" appeared for a guest only once a refused write existed."""
+    create(store)
+    write_scope(store.root, paths="Records/Work/Held/**")
+    write_rule(store.root, ceiling=0)
+    monkeypatch.setattr(capability, "summary_route_open", lambda root, manifest: False)
+
+    def waiting(principal):
+        with request_scope(principal), preview_store(store.root, store.handle):
+            return edit_back.attention_findings(store.root, refused=True)
+
+    before = waiting(_external())
+    with pytest.raises(collections.CollectionError) as refused:
+        store.append_record(CID, item={"title": "Candidate", "count": "invalid"}, why="capture")
+    assert "/Records/Work/Held/" in refused.value.details["held"]["path"]
+    assert waiting(_external()) == before == ([], None)
+    assert waiting(owner_principal()) == ([], "unknown")
+
+
 def test_the_review_of_refused_writes_never_reads_the_rows_of_a_collection(store, monkeypatch):
     """The default review decided every row of every collection once more, also where nothing was refused."""
     store.create_collection(manifest_path(), manifest_text(), why="create")
