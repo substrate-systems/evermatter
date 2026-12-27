@@ -2,7 +2,7 @@
 
 ### Requirement: Save notices give way to a recall's answer
 
-For the gather offer, a compact recall SHALL say that the review tells how to clear saves. `save_notice` SHALL give a save's title with its reference and refusal, the block each other listed title. A settle step SHALL stand once, with the title or before all saves that share it. For a find or first-half stance line without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
+For the gather offer, a compact recall, except its short sentence on old failures, SHALL say that the review tells how to clear saves. `save_notice` SHALL give a save's title with reference and refusal, the block each other listed title. A settle step SHALL stand once for all its saves. For a find or owed line without room, refusals, then redeem calls and settle steps, then titles SHALL yield. Counts, review route, unknown state and one sentence each on unconfirmed and old saves SHALL stay.
 
 #### Scenario: Many new failures beside a question
 
@@ -36,7 +36,13 @@ For the gather offer, a compact recall SHALL say that the review tells how to cl
 
 - **WHEN** a login has one new failure, and a line of the stance's first half fits only beside a shorter form of the notices
 - **THEN** the reply holds that line beside the longest form that leaves it room
-- **AND** the shorter form costs the reply no rule in force and neither of the first two leads
+- **AND** the shorter form never costs the reply its first lead, and the second lead gives way only to a rule in force
+
+#### Scenario: Forms that hold different parts of the answer
+
+- **WHEN** no form of the notices leaves room for all of the first two leads, the rules in force and the owed lines
+- **THEN** the reply takes the form that holds the first lead, among these the one with the most rules in force, and then the second lead, the stance's first half, the owed profile entries and its later lines, each before the next
+- **AND** no larger reply loses the first lead that a smaller one holds
 
 #### Scenario: The block cannot be read
 
@@ -140,6 +146,47 @@ A login that holds a receipt under an older access identifier outside the scope 
 
 - **WHEN** one sign-in holds as many failed saves as the age read reaches, all past their window
 - **THEN** the notice names the newest ones up to the usual limit, and `unsettled_writes` lists them, with their titles outside a compact recall
+
+### Requirement: A failure stops being announced a week after it failed
+
+The save notice SHALL stop counting and naming a failed or kept save seven days after it failed, and a count that leaves saves out SHALL say "in the last 7 days", or in a cut recall's short sentence "in 7 days". The `unsettled_writes` block SHALL follow the same rule. Only the announcement ends: the save's row, input and review entry stay. A save whose outcome is unknown SHALL stay in the notice. When the notice's bounded read does not reach every save of the registration, it SHALL retire none.
+
+#### Scenario: A failure a week old is no longer announced
+
+- **WHEN** a login's save failed eight days ago and another failed two days ago
+- **THEN** the login's next owner reply counts and names only the newer one
+
+#### Scenario: A retired failure stays in review
+
+- **WHEN** the notice has stopped announcing a failed save
+- **THEN** the save is still listed in review with its input kept
+- **AND** the owner can redeem or dismiss it
+
+#### Scenario: A failure leaves the notice without a store change
+
+- **WHEN** a failed save turns seven days old while no save is written
+- **THEN** the next owner reply no longer counts or names it
+
+#### Scenario: A count that leaves out retired saves says so
+
+- **WHEN** a login holds one failed save two days old and one eight days old
+- **THEN** the notice reads "1 save failed in the last 7 days; see review."
+
+#### Scenario: A backlog beyond the read retires nothing
+
+- **WHEN** one scope of a registration holds more failed saves than the notice's bounded read covers, all older than seven days
+- **AND** another scope of the registration holds one failed save two days old and one eight days old
+- **THEN** the notice counts every one of them and carries no "in the last 7 days"
+
+#### Scenario: An unconfirmed save is never retired
+
+- **WHEN** a save whose outcome is unknown failed thirty days ago
+- **THEN** the notice still counts it as not confirmed
+
+#### Scenario: The short sentence of a cut recall names the seven days in fewer words
+
+- **WHEN** a login holds one failed save two days old and one eight days old, and its recall takes the short sentence on old failures
+- **THEN** the sentence counts one save and says "in 7 days"
 
 ## ADDED Requirements
 

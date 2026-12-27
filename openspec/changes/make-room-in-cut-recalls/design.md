@@ -8,11 +8,11 @@
 
 A caller on Evermatter Cloud gets no `save_notice`. Its counts and names are in the block alone.
 
-**Wish**, in this change: a stance line in the first half of the stance's own bound (item 28 of "The complete order"). The other stance lines and the profile entries are owed lines, but no wishes.
+**Wish**, in this change: a stance line in the first half of the stance's own bound (item 28 of "The complete order"). The other stance lines and the profile entries that the caller does not hold are owed lines, but no wishes. They count after the wishes when the form of the notices is chosen (decision 3).
 
 ## Goals and non-goals
 
-Goals: old failures cost no wish on a full day; no other notice costs a wish while it has a shorter form; nobody loses the news that a save failed or is not confirmed.
+Goals: old failures cost fewer wishes; none on a full day is later work; no other notice costs a wish while it has a shorter form; nobody loses the news that a save failed or is not confirmed.
 
 Non-goals: new words for a state that asks the person or the agent to do something, what counts as failed, how a save is cleared, how long it is named, and the notices of every other reply.
 
@@ -42,11 +42,13 @@ A failure inside its window, an unconfirmed save of any age, a landed save insid
 
 ### 3. A wish makes a shorter form step in
 
-`_finds` compares in this order: a find or a rule at all, as today; then the rules in force, then the first two leads, then the wishes, each before the next and never as one sum; then today's counts. The longest form with the best result is taken. So:
+`_finds` compares in this order: the first lead, the rules in force, the second lead, the wishes, the owed profile entries, the later stance lines, each before the next and never as one sum; then today's counts. The longest form with the best result is taken. So:
 
-- a shorter form steps in for a wish and never costs a rule or one of the first two leads;
+- a shorter form steps in for a wish. It never costs the first lead, and the second lead gives way only to a rule in force;
+- where one form has room for the only lead and another for a rule, the lead decides, as inside the cut. A larger reply so never loses the first lead that a smaller one holds;
+- after the wishes the owed profile entries decide, and then the later stance lines. Without them, two replies with the same leads and wishes would be equal, and the one with more room can hold the rows of a full day in the place of a profile;
 - the form without titles steps in for a wish too. The count, the way to the review and the sentence on unconfirmed saves stay in every form, and "for a find without room, titles yield" holds as before;
-- where no form holds one more wish, rule or first lead than another, the choice is today's. A small reply without room for any of these in another form so behaves as before. Where a small reply has room for a rule in one form and for the only lead in another, the rule decides now, and the count of blocks decided before.
+- where all forms hold the same of these, the choice is today's.
 
 The other choice was to let titles yield only to a find. It keeps more titles and gives back fewer wishes, because the line with the title is the longest part that is left at that level.
 
@@ -72,7 +74,9 @@ The comparison reads each notice back into facts. The short sentence gets a read
 
 | Requirement | This change |
 |---|---|
-| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. |
+| "Save notices give way to a recall's answer" (`settle-saves-in-the-sending-conversation`) | Modified: a wish counts, and the settle step stands once. "Titles SHALL yield" for a find stays. The short sentence on old failures is an exception to the words on how to clear saves: it names the review alone, and the review gives them. |
+| "A failure stops being announced a week after it failed" (`land-every-valid-save`) | Modified: the short sentence says "in 7 days" for "in the last 7 days". What it counts stays. |
+| "A reply with leads holds the first one before the owner's approaches" (`keep-owed-lines-longer-than-later-leads`) | Untouched. It says that "a larger reply SHALL NOT lose the first lead that a smaller one holds", so the first lead stands first in decision 3. |
 | "Every owner reply carries a save notice" (`land-every-valid-save`) | Untouched. The short sentence is the notice, with the notice's own count. |
 | "Two states limit the window" (`settle-saves-…`) | Modified: the route may stand in the sentence. The block keeps the number and the coverage mark that it demands. Where that number would have to stand in the sentence, the whole block stays. |
 | "The day's items shorten for an owed line" (`keep-owed-lines-longer-than-later-leads`) | Modified: the key `durable` does not count in its comparison. |
@@ -89,7 +93,7 @@ The comparison reads each notice back into facts. The short sentence gets a read
 
 - **An agent takes the short sentence for unimportant, or repeats it unasked.** The check with a model covers both (task 5.4).
 - **A title is missing where the person would want it.** In a cut recall the title of a new failure gives way to a wish. The reply to the next save and every recall that is not cut name it, for as long as its window lasts.
-- **Four other open changes hold the same requirements.** Task 6.3 names the order of the archives and who refreshes what.
+- **Five other open changes hold the same requirements.** Task 6.3 names the order of the archives and who refreshes what.
 
 ## Migration
 

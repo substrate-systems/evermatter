@@ -12,7 +12,7 @@ A recall reply has a fixed size. When it is too long, it is cut, and the person'
 ## What Changes
 
 - **Old failures alone take one sentence in a cut recall.** It gives the number, the seven days, the request to mention them only beside a save or if asked, and the call that lists them. It stands in `save_notice`, whose count is the one that keeps to seven days, and `unsettled_writes` keeps its numbers alone. A reply without that notice has the sentence in `unsettled_writes`.
-- **In every other state, today's words stay.** That covers a new failure, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, and a read that did not end. The shorter forms that exist today now step in for a wish too, not only for a find.
+- **In every other state, today's words stay.** That covers a new failure, an unconfirmed save of any age, a landed save inside its window whose follow-up failed, and a read that did not end. The shorter forms that exist today now step in for a wish or another owed line too, not only for a find.
 - **The settle step stands once** before all unconfirmed saves that share it, with a lead-in that it is for each of them. Its words stay.
 - **The key `durable` gets a place in the order of the cut.** It gives way to a wish, a rule in force and the first two leads. It never makes a reply a refusal.
 
@@ -20,6 +20,7 @@ What this costs, on a full day at the default size:
 
 - The third lead, the stance lines after the first half and the owed profile entries go before the key does, so each is missing more often than without the key. When an owed line is missing for that reason, the dates of the day's items can go to bring it back.
 - A new failure or an unconfirmed save loses its title more often in a cut recall, because the title gives way to a wish. The count and the way to the review stay, and the reply to the next save names it.
+- Beside old failures some replies still lack a wish: on a day full of plans, and with a stance of full length on any day. `limits` counts the missing line where the status is not in its shortest form. Later work.
 
 Nothing changes in what clears a save, in the naming window, in the reply to a save, in a recall in full detail or in the review of saves. No setting is added.
 
@@ -28,7 +29,7 @@ Nothing changes in what clears a save, in the naming window, in the reply to a s
 - Specs: `busy-write-intake` (the notices of a recall) and `context-activation` (the saving policy and the order of the cut).
 - Code: `write_intake_recall.py`, `write_intake_notice.py`, the last step of a recall in `command_surface.py`, `recall_fit.py`, and the comparison of two read processes (`read_door_shadow.py`). The native read engine builds neither text.
 - Who reads the fields: agents, and the comparison of two processes. No hook and no shipped skill reads `save_notice` or `unsettled_writes`.
-- `settle-saves-in-the-sending-conversation` holds "Save notices give way to a recall's answer" and four requirements on what the block says after the window. `unify-durable-write-receipts` holds "Other owner logins see only a count of failed saves". This change MODIFIES the six, and each block restates the text of its change.
+- `settle-saves-in-the-sending-conversation` holds "Save notices give way to a recall's answer" and four requirements on what the block says after the window. `unify-durable-write-receipts` holds "Other owner logins see only a count of failed saves", and `land-every-valid-save` holds "A failure stops being announced a week after it failed". This change MODIFIES the seven, and each block restates the text of its change.
 - `keep-owed-lines-longer-than-later-leads` and `keep-an-idea-said-in-passing` hold the five requirements of `context-activation` that this change MODIFIES. This change is built on both.
-- Archive order: this change archives after these four, because a requirement must be in the canonical spec before it can be modified. Its copies are refreshed before that (task 6.3).
+- Archive order: this change archives after these five, because a requirement must be in the canonical spec before it can be modified. Its copies are refreshed before that (task 6.3).
 - The release check of `keep-an-idea-said-in-passing` tests a placement of its sentence. This change moves the sentence, so that check runs on a build that holds both.
