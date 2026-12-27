@@ -68,6 +68,12 @@ The reminder SHALL list the documents that a report names, then other files of r
 
 When no other reminder continues the turn, an own document SHALL wait one cooldown after an own document or a file of the reply was named. It SHALL NOT make a file of a report wait or go unnamed. A former own document that a report names SHALL count as a new file once its content differs from the content that was named.
 
+#### Scenario: A call with many words on a slow drive
+
+- **WHEN** the own calls hold more words than one look can try as folders, and the reply names a new file
+- **THEN** the reminder at that Stop names the file of the reply
+- **AND** later Stops go on with the own calls where the look ended
+
 #### Scenario: A data file beside many notes
 
 - **WHEN** the reply names a data file, and the conversation wrote more new notes than a reminder can show

@@ -1839,7 +1839,10 @@ _VARIABLE = re.compile(
 
 
 def _command_words(command: str) -> list[str]:
-    """What can be a folder or a file in a shell command: each quoted text, and each word between shell marks, in order."""
+    """What can be a folder or a file in a shell command: each quoted text, and each word between shell marks, in order.
+
+    No shell parser: `shlex` refuses a here-document with an apostrophe. These are candidates, and the file system decides.
+    """
     command = _with_variables(command.replace("\\ ", "\0"))  # a folder whose name has a space
     quoted = re.finditer(r"\"([^\"\n]+)\"|'([^'\n]+)'", command)
     plain = re.finditer(r"([^\s\"'`=;&|<>(),]+)()", command)
@@ -1928,15 +1931,22 @@ class _FileCheck:
     permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
     Each step leaves the memory whole, so a look that ends or is killed at any point goes on from the last save."""
 
+    #: Whether the transcript holds the conversation's own calls in the form that `_read_own` knows.
+    _own_calls = True
+
     def __init__(self, transcript: Path, place: Path | None = None) -> None:
         self.transcript, self.session = transcript, transcript.with_suffix("")
         self.place = place or self.session / "evermatter-files.json"
-        self.saved_at, self.stored, self.apart, self.trees, self.left_out, rows = 0.0, b"", {}, {}, {}, []
+        self.saved_at, self.stored, rows = 0.0, b"", []
+        self.apart, self.trees, self.left_out, self.found = {}, {}, {}, {}  # what this look asked the file system
         self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
             *rows, self.memory = json.loads(self.stored)
         self.own = self.memory.setdefault("own", {})  # path to time: what the conversation's own calls name
+        self.calls = self.memory.setdefault("own_calls", [])  # those of the row at which a look ended
+        # An older hook read this far and noted no own calls.
+        self.memory.setdefault("own_read", self.memory["read"].get(transcript.name, 0))
         self.files, self.began = {row["path"]: row for row in rows}, 0.0  # 0: unknown, so no file is older
         with suppress(Exception), open(transcript, "rb") as stream:
             self.began = _row_time(next(row for row in _rows(stream) if "timestamp" in row))
@@ -1949,6 +1959,9 @@ class _FileCheck:
             self._list()
             listed = True
             self._digest()  # first, so that no own document delays a file that a report names
+            if self._own_calls:
+                with suppress(Exception):
+                    self._read_own()
             self._list_own()
             self._digest()
         proofs = self.memory["proofs"]
@@ -2010,8 +2023,8 @@ class _FileCheck:
                                            "words": words, "folders": [], "bare": [], "main": main})
 
     def _read(self, path: Path) -> None:
-        """Note the proofs in the rows that a transcript gained, and what the conversation's own calls name."""
-        marks, documents = [b'"upload"', *map(str.encode, _PROOF_MARKS)], [*map(str.encode, _DOCUMENTS)]
+        """Note the proofs in the rows that a transcript gained."""
+        marks = [b'"upload"', *map(str.encode, _PROOF_MARKS)]
         with open(path, "rb") as stream:
             at = stream.seek(self.memory["read"].get(path.name, 0))
             for line in stream:
@@ -2020,9 +2033,6 @@ class _FileCheck:
                 if any(mark in line for mark in marks):
                     with suppress(Exception):
                         self._note_proofs(json.loads(line))
-                if path == self.transcript and b'"tool_use"' in line and any(map(line.lower().count, documents)):
-                    with suppress(Exception):
-                        self._note_calls(json.loads(line))
                 at = self.memory["read"][path.name] = at + len(line)
                 self._tick()
 
@@ -2037,6 +2047,30 @@ class _FileCheck:
                     self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
 
+    def _read_own(self) -> None:
+        """Take in the documents that the conversation's own calls name, from a position of its own.
+
+        It runs after the reports are listed, and looks up one name per step: a folder can answer slowly, and a call can
+        hold hundreds of words. Such a call delays own documents, never a file that a report names.
+        """
+        documents = [*map(str.encode, _DOCUMENTS)]
+        with open(self.transcript, "rb") as stream:
+            at = stream.seek(self.memory["own_read"])
+            while True:
+                while self.calls:
+                    with suppress(Exception):  # one broken call never hides the others
+                        self._await(self.calls[0])
+                    del self.calls[0]
+                    if len(self.own) > 500:
+                        self._list_own()  # its limit holds for the end of a look, so no call loses its place before
+                if not (line := stream.readline()).endswith(b"\n"):
+                    return  # the end, or a row that the client is still writing
+                if b'"tool_use"' in line and any(map(line.lower().count, documents)):
+                    with suppress(Exception):
+                        self._note_calls(json.loads(line))
+                at = self.memory["own_read"] = at + len(line)
+                self._tick()
+
     def _note_calls(self, row: dict) -> None:
         """Note what each call that names a document can mean."""
         for block in _content_blocks(row.get("message")):
@@ -2049,38 +2083,46 @@ class _FileCheck:
             words = [word for word in words if len(word) <= 4096]
             if documents := _ends(filter(_is_document, words), 100):
                 words = [*documents, *_ends((word for word in words if not _is_document(word)), 400)]
-                self._await(row.get("cwd") or "", _row_time(row) - 0.05, words)  # a file system's clock can be behind
+                self.calls.append({"cwd": row.get("cwd") or "", "words": words, "looked": 0, "folders": [], "beside": [],
+                                   "since": _row_time(row) - 0.05, "tried": 0})  # a file system's clock can be behind
 
-    def _await(self, cwd: str, since: float, words: list[str]) -> None:
+    def _await(self, call: dict) -> None:
         """Wait for each document that one call can mean, from the first call on that names it.
 
         A call can give the folder apart, as in `E=/srv/notes; cat > $E/RESULT.md`, so each name is tried in each folder,
         and so is a path that starts in one, as in `cd /srv/study && cat > notes/RESULT.md`. No path starts in a folder that
-        only a document's own path gives.
+        only a document's own path gives. `call` counts its steps, so that the next look goes on where this one ended.
         """
-        paths, folders, beside, names, below = [], [], [], [], []
-        for word in words:
+        cwd, since, words, folders = call["cwd"], call["since"], call["words"], call["folders"]
+        documents = [word for word in words if _is_document(word)]
+        named = [word for word in documents if "$" not in word and "{" not in word]  # the folder of others is a variable
+        for word in words[call["looked"]:]:
+            self._tick()
             path = _local_path(cwd, word)
             if _is_document(word):
-                names.append(os.path.basename(word))
-                if "$" in word or "{" in word:
-                    continue  # its folder is a variable
-                paths.append(path)
-                if os.path.dirname(word) and not word.startswith(("/", "~")):
-                    below.append(word)
-                path = os.path.dirname(path)
-            if path and os.path.isdir(path):
-                (beside if _is_document(word) else folders).append(path)
-        places = _ends((*folders, *beside), 20)  # a page can link into many folders, so those of the command stand first
-        names, below = _ends(names, 20), _ends(below, 20)
+                path = os.path.dirname(path) if word in named else ""
+            if path and self._is_folder(path):
+                (call["beside"] if _is_document(word) else folders).append(path)
+            call["looked"] += 1
+        paths = [_local_path(cwd, word) for word in named]
+        places = _ends((*folders, *call["beside"]), 20)  # a page can link into many folders, so those of the command stand first
+        names = _ends(map(os.path.basename, documents), 20)
+        below = _ends((word for word in named if os.path.dirname(word) and not word.startswith(("/", "~"))), 20)
         within = {path: os.path.dirname(path) for path in paths}  # a path to the folder that answers for it
         for place in places:
             for path in (_local_path(place, name) for name in ([*names, *below] if place in folders else names)):
                 within.setdefault(path, place if path.startswith(place.rstrip(os.sep) + os.sep) else os.path.dirname(path))
-        for path, folder in within.items():
+        for path, folder in islice(within.items(), call["tried"], None):
+            self._tick()
             # A path that can never count would take the place of one that can.
             if path and not self._is_left_out(folder):
                 self.own[path] = min(since, self.own.pop(path, since))  # the newest stands last
+            call["tried"] += 1
+
+    def _is_folder(self, path: str) -> bool:
+        if path not in self.found:
+            self.found[path] = os.path.isdir(path)
+        return self.found[path]
 
     def _is_left_out(self, folder: str) -> bool:
         if folder not in self.left_out:
@@ -2127,8 +2169,9 @@ class _FileCheck:
 
     def _list_own(self) -> None:
         """List the documents that own calls name and that were created after the call. One that does not exist yet waits: a
-        command can still run in the background. One that is older was only read."""
-        for path, since in [*self.own.items()]:
+        command can still run in the background. One that is older was only read. The newest come first: where each look-up
+        is slow, a look can end before the oldest of those that wait."""
+        for path, since in [*reversed(self.own.items())]:
             self._tick()
             if path not in self.files:
                 try:
@@ -2321,6 +2364,8 @@ class _AntigravityFileCheck(_FileCheck):
     which conversation, and whether it still runs: until its first report, until the client is idle, or until it says
     that it ended all helpers.
     """
+
+    _own_calls = False
 
     def __init__(self, transcript: Path, data: dict) -> None:
         self.conversation, self.cwd = data["rootConversationId"], str(data.get("cwd") or "")
