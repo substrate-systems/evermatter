@@ -1294,7 +1294,8 @@ class NewCollection(Wire):
     """The collection `add_record` creates from the row: its natural key, and the fields that link to a parent."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
-    references: dict[str, str] | None = Field(
+    #: A target is untyped because a parent with several key fields takes an object; its refusal gives that object.
+    references: dict[str, Any] | None = Field(
         default=None,
         description="Field: title or ref of the collection whose row it names, such as {\"recipe\": \"Recipes\"}.")
 
