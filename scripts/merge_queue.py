@@ -954,13 +954,14 @@ def verdict() -> int:
     base = branch.removeprefix(BRANCH_PREFIX).split("-", 1)[0]
     attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     url = f"{os.environ['GITHUB_SERVER_URL']}/{repository()}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    own = (candidate_url(branch), url)  # A member's status names this run by its branch, or by its page after a rerun.
     result = os.environ["RESULT"]
     left = False
     if result == "success" and len(members) > 1:
         # One read shows main and every member. A failed read fails this job, and advance() reruns a run that ended
         # without its verdict.
         main, pulls = open_pulls()
-        mine = [pull for pull in pulls if _is(pull.queue, "pending", TESTING) and pull.queue.target_url in (candidate_url(branch), url)]
+        mine = [pull for pull in pulls if _is(pull.queue, "pending", TESTING) and pull.queue.target_url in own]
         landing = {(pull.number, pull.head) for pull in mine if not pull.draft and pull.checks_passed and armed_on_head(pull)}
         left = not landing.issuperset(members)
     else:
@@ -990,6 +991,10 @@ def verdict() -> int:
         latest = next((status for status in statuses if status["context"] == CONTEXT), None)
         if not (latest and latest["state"] == "pending" and latest["description"].startswith(TESTING)):
             print(f"{head} is not in a queue run; its status stays as it is.", file=sys.stderr)
+            continue
+        # A newer run can test the same head by now. Only a proven failure holds against its status.
+        if state != "failure" and latest.get("target_url") not in own:
+            print(f"{head} is in another queue run; its status stays as it is.", file=sys.stderr)
             continue
         set_status(head, state, description, url)
     wake()

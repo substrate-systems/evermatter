@@ -354,7 +354,7 @@ def test_a_batch_passes_only_while_each_member_can_still_land(monkeypatch, chang
         "draft": replace(second, draft=True),
         "stale arm": replace(second, head_since=NOW),
         "check failed": replace(second, checks_passed=False),
-        "never marked": replace(second, queue=_status("pending", "retest alone: the batch failed twice")),
+        "never marked": replace(second, queue=replace(testing, description="retest alone: the batch failed twice")),
         "in another run": replace(second, queue=replace(testing, target_url=queue.candidate_url(f"{branch}0"))),
     }
     pulls = [first] if change == "closed" else [first, left.get(change, second)]
@@ -362,7 +362,8 @@ def test_a_batch_passes_only_while_each_member_can_still_land(monkeypatch, chang
         f"git/commits/{candidate}": {"tree": {"sha": tree}},
         f"git/refs/heads/{branch}": None,
         **{f"commits/{pull.head}/statuses": [
-            {"context": queue.CONTEXT, "state": pull.queue.state, "description": pull.queue.description},
+            {"context": queue.CONTEXT, "state": pull.queue.state, "description": pull.queue.description,
+             "target_url": pull.queue.target_url},
         ] for pull in pulls if pull.queue},
     }
     posted = []
@@ -381,6 +382,35 @@ def test_a_batch_passes_only_while_each_member_can_still_land(monkeypatch, chang
         # One that left with this run's mark goes back too: a "testing" status that stays would keep the queue busy for hours.
         back = (first, second) if change in ("disabled", "draft", "stale arm", "check failed") else (first,)
         assert posted == [(pull.head, "pending", "queued again: a member left during the run") for pull in back]
+
+
+@pytest.mark.parametrize(("result", "attempt", "written"), [
+    ("success", "1", None),
+    ("failure", "1", None),  # Its rerun request would take the member out of the other run.
+    ("failure", "2", "failed: the queue run failed twice"),
+])
+def test_only_a_proven_failure_holds_against_the_status_of_another_run(monkeypatch, result, attempt, written):
+    main, candidate, head = "a" * 40, "b" * 40, "c" * 40
+    branch = f"merge-queue/{main[:12]}-7"
+    _verdict_env(monkeypatch, branch, candidate, f"retest 1@{head}", result=result, attempt=attempt)
+    responses = {
+        f"git/commits/{candidate}": {"tree": {"sha": "d" * 40}},
+        "git/ref/heads/main": {"object": {"sha": main}},
+        f"commits/{main[:12]}": {"sha": main},
+        f"commits/{head}/statuses": [{
+            "context": queue.CONTEXT, "state": "pending", "description": "testing on main aaaaaaa with #1 #2",
+            "target_url": queue.candidate_url(f"{branch}0"),
+        }],
+        f"git/refs/heads/{branch}": None,
+    }
+    posted = []
+    monkeypatch.setattr(queue, "api", lambda path, **kwargs: responses[path])
+    monkeypatch.setattr(queue, "run_failures", lambda *_: None)
+    monkeypatch.setattr(queue, "set_status", lambda head, state, description, url: posted.append(description))
+    monkeypatch.setattr(queue, "wake", lambda: None)
+
+    assert queue.verdict() == 0
+    assert posted == ([written] if written else [])
 
 
 def test_a_batch_whose_members_cannot_be_read_gets_no_verdict(monkeypatch):
