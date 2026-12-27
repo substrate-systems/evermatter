@@ -230,27 +230,29 @@ def test_a_relationship_that_has_ended_is_saved_with_its_end_in_one_call(build, 
     assert "- until: 2020-12-31" in claim and "- until_precision: year" in claim and "works_at" in claim and "Ida Berg worked at [[" in claim
 
 
-@pytest.mark.parametrize("preview", [False, True])
-def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, vault, preview) -> None:
-    """A second, ended claim would leave the first one current, and readers show the current one."""
+@pytest.mark.parametrize("preview,emptied", [(False, {}), (True, {}), (False, {"tags": []})])
+def test_a_relationship_that_is_already_saved_is_ended_where_it_stands(build, vault, preview, emptied) -> None:
+    """A second, ended claim would leave the first one current, and readers show the current one. The edit keeps what
+    it does not send: an agent that is told only to end the claim does not know what else the claim holds."""
     async def scenario(client):
         await _new_note(client, "Ida Berg")
         await _new_note(client, "Harbour Bakery")
         added = await _call(client, "add_observation", {
             "note": "Ida Berg", "category": "fact", "kind": "claim", "text": "Ida Berg works at [[Harbour Bakery]]",
-            "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
+            "links": [{"relation": "works_at", "page": "Harbour Bakery"}], "tags": ["staffing"], "context": "night shift",
         })
+        assert "unit_id" in added, added
         return await _call(client, "edit_note", {
             "note": "Ida Berg", "why": "She left", "action": "edit_observation", "observation": added["unit_id"],
-            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020", "until": "2020", "preview": preview,
-            "kind": "claim", "links": [{"relation": "works_at", "page": "Harbour Bakery"}],
+            "text": "Ida Berg worked at [[Harbour Bakery]] until 2020", "until": "2020", "preview": preview, **emptied,
         })
 
     ended = _session(build(), scenario)
 
     assert "error" not in ended, ended
     text = _vault_text(vault, "Ida Berg")
-    assert text.count("## Claim") == 1 and text.count("works_at") == 1
+    assert text.count("## Claim") == 1 and text.count("works_at") == 1 and "night shift" in text
+    assert ("staffing" in text) is not bool(emptied)
     assert ("- until: 2020-12-31" in text and "- until_precision: year" in text) is not preview
 
 

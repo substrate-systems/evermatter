@@ -34,16 +34,16 @@ The listed `add_observation` description SHALL tell the client to send `until` w
 
 ### Requirement: A saved relationship is ended where it stands
 
-The listed `edit_note` tool SHALL take `until` with the action `edit_observation`, in every form that `add_observation` takes, and pass it to the same write. The listed `add_observation` description SHALL tell the client to end a claim that already says the relationship still holds with that action, instead of adding a second claim, and to send the claim's kind and links again, because an edit replaces the list of links.
+The listed `edit_note` tool SHALL take `until` with the action `edit_observation`, in every form that `add_observation` takes, and pass it to the same write. The listed `add_observation` description SHALL tell the client to end a claim that already says the relationship still holds with that action, instead of adding a second claim. An edit that sends an end SHALL keep the claim's tags, context and links that it omits, and an empty value SHALL clear them.
 
 #### Scenario: Someone leaves an employer that is on record
 - **WHEN** a page holds a current claim that a person works at a company, and the user says that the person left in 2024
 - **THEN** the description leads the client to edit that claim with `until` set to `2024`
-- **AND** the page then holds one claim with its link, which readers mark as history, and no current claim of the same relationship
+- **AND** the page then holds one claim with its link, tags and context, which readers mark as history, and no current claim of the same relationship
 
 ### Requirement: A past end may be known to less than the day
 
-An `until` on an added or edited observation SHALL accept, besides a full date, a year (`YYYY`, also as a number), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, with its `until_precision`. The write SHALL refuse a period that has not begun or a bound later than tomorrow, and ask for the last day as a full date. It SHALL refuse a claim that its end already makes history while its `as_of` is later than tomorrow.
+An `until` on an added or edited observation SHALL accept, besides a full date, a year (`YYYY`), a month (`YYYY-MM`) or an upper bound (`<=YYYY-MM-DD`). The claim SHALL keep the last day of the period, or the bound, with its `until_precision`. The write SHALL refuse a period that has not begun or a bound later than tomorrow, and ask for the last day as a full date. It SHALL refuse a claim that its end already makes history while its `as_of` is later than tomorrow.
 
 #### Scenario: The relationship ended in the current year
 - **WHEN** a client saves in March 2027 that a person left an organization, with `until` set to `2027`

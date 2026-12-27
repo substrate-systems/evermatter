@@ -1255,7 +1255,7 @@ def test_an_ended_relationship_reads_as_history_in_store_mode(stored, monkeypatc
         assert "error" not in saved, saved
         if known_before:
             saved = _tool(mcp, "edit_note", {
-                "note": person, "why": "She left", "action": "edit_observation", "observation": saved["unit_ref"], **tie, **ended,
+                "note": person, "why": "She left", "action": "edit_observation", "observation": saved["unit_ref"], **ended,
             })
             assert "error" not in saved, saved
         read = _tool(mcp, "read_page", {"page": person, "options": {"unit_ref": saved["unit_ref"]}})

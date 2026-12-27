@@ -573,7 +573,7 @@ operation the home unit's reference and the destination page. See
 
 An update rebuilds the whole unit. `verdict`, `check_by` and `as_of` persist when you omit them, and an empty
 string clears one. The unit id always persists, and metadata rows the tool does not own carry through.
-`tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. A link in
+`tags`, `context` and `links` are replace-on-omit: omitting one clears it, so resend what should stay. An update that sends `until` keeps them. A link in
 a body or in a unit reads and writes as `[[Title]]`, and the vault stores the page's path form. `verdict` is a
 categorical epistemic outcome, a judgment in words and never a confidence score. `inspect_memory(operation="schema.infer",
 arguments={"subject": "categories"})` lists the accepted verdicts under `verdicts`. `add_observation` sets it on
