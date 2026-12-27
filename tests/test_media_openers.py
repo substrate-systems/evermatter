@@ -26,17 +26,20 @@ def _direct_opens(source: str) -> list[int]:
                 package = name.name.split(".")[0]
                 if name.name == "faster_whisper.audio":
                     found.add(node.lineno)
+                elif name.name.startswith("av.container"):
+                    found.add(node.lineno)
                 elif package in names and (name.asname is None or name.name == package):
                     names[package].add(name.asname or package)
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             package, imported = node.module.split(".")[0], {name.name for name in node.names}
-            if (package == "av" and "open" in imported or node.module == "faster_whisper.audio"
+            if (package == "av" and (imported & {"open", "container", "*"} or node.module.startswith("av.container"))
+                    or node.module == "faster_whisper.audio"
                     or package == "faster_whisper" and imported & {"audio", "decode_audio"}):
                 found.add(node.lineno)
     writing = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call) and _writes(node)}
     for node in ast.walk(tree):
         if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and id(node) not in writing
-                and (node.value.id in names["av"] and node.attr == "open"
+                and (node.value.id in names["av"] and node.attr in ("open", "container")
                      or node.value.id in names["faster_whisper"] and node.attr in ("audio", "decode_audio"))):
             found.add(node.lineno)
     return sorted(found)
@@ -57,6 +60,11 @@ def test_no_module_opens_a_media_file_past_the_shared_reader():
     "from av import open",
     "from av import open as open_file",
     "from av.container import open",
+    "import av\nav.container.open(path)",
+    "import av.container as container\ncontainer.open(path)",
+    "from av import container",
+    "from av.container import core",
+    "from av import *",
     "import faster_whisper\nfaster_whisper.decode_audio(path)",
     "import faster_whisper as whisper\nwhisper.audio.decode_audio(path)",
     "import faster_whisper.audio",
