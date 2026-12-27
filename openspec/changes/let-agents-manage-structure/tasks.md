@@ -1,6 +1,6 @@
 # Tasks
 
-Start after `capture-structured-work-automatically` merges. This change builds on its automatic create, `new_fields` and incident-suite harness.
+Start after `capture-structured-work-automatically` merges. Merge after the compiled engine saves its first kind of row, together with the port in section 11. This change builds on its automatic create, `new_fields` and incident-suite harness.
 
 ## 1. The restructure leaf
 
@@ -85,14 +85,16 @@ Each item below MODIFIES a requirement that the parent change adds or rewrites. 
 ## 11. Delivery
 
 - [ ] 11.1 Run the scoped suites while building and the full corpus before review. Run the privacy gate.
-- [ ] 11.2 Deliver in one PR with an independent review. The change touches stored data, so one review pass applies unless the reviewer writes `Risk lens: yes`.
-- [ ] 11.3 After release, run the acceptance check on the installed personal service from a fresh session.
-- [ ] 11.4 Synchronise the deltas into the canonical specs and archive with `openspec archive`, validating before and after.
+- [ ] 11.2 Port to the compiled engine: accept the new store schema, and hand back each write to a retired collection or to one with a retired field, each create and each `new_fields` addition that needs a shape-history entry. Test each with the engine's switches on, on the fixture of 7.2. Repeat the served hold of 7.1 with the engine saving beside it.
+- [ ] 11.3 Deliver in one PR with an independent review. The change touches stored data, so one review pass applies unless the reviewer writes `Risk lens: yes`.
+- [ ] 11.4 After release, run the acceptance check on the installed personal service from a fresh session.
+- [ ] 11.5 Synchronise the deltas into the canonical specs and archive with `openspec archive`, validating before and after.
 
 ## Follow-ups (separate changes)
 
 - Teach the read engine retirement of collections and fields, so that one retired list no longer sends every read to the service.
 - Find a moved row, and its earlier versions, by the key or list that it left. It belongs with the declared links between rows.
+- Three rare undo chains. None loses a row. A list that took rows, was split off, and came back after the undo of that split passes the check for a later merge. A restored list with a new row blocks the undo of its merge, and so of the one before. A restored list keeps the name of its old successor, so a later retirement points there instead of to `restore`.
 - Graph restructuring: entity merge, split and retype, and relation retype, under the same principles. It builds on `promote-referents-without-nudges` and the curation compensation plan.
 - Automatic creation of a Planning collection.
 - Restructures of more than 256 rewritten rows, or of a collection of more than 4,000 rows, as a resumable job: reads serve the prior shape until publish, and writes to that collection refuse `COLLECTION_RESTRUCTURING` with a retry hint. It needs the store changes that design decision 8 names. A set-based publish of every new version and a move of the current-version pointers alone can each exceed the hold budget at the load target, so the publish must run in batches.

@@ -52,4 +52,5 @@ None.
 - Code: `src/evermatter/collection_store/writer.py` and `records.py` (the restructure leaf), `automatic_collection.py` from the parent change (the shared bounds), `plan_memory.py`, `envelope.py`, `operation_entries.py`, `mutation_terminal.py`, `page_names.py`, `governance/egress.py`, `commands.py`, `prominence.py`, `_hooks/evermatter_capture_nudge.py`, and the scaffold under `src/evermatter/_scaffold/_Schema/`.
 - Generated: the skill-contract stamps, the plugin skills, the cloud plugin bundles, and the tool-surface fingerprint.
 - Depends on `capture-structured-work-automatically`, which must merge first. Several of its requirements need a refresh when it archives; `tasks.md` lists them.
+- Merges after the compiled engine saves its first kind of row, together with that engine's port (tasks, section 11), so that no engine meets a structure that it would misread or damage.
 - Evaluation: `benchmarks/membench/outcome/incidents/`.

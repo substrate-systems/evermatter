@@ -729,14 +729,20 @@ def _landed(spec: Mapping[str, Any], mapping: Mapping[str, str]) -> dict[str, An
 def _meaning(declaration: Mapping[str, Any], own: str) -> dict[str, Any]:
     """What a declaration says a stored value means and who may read it. A merge moves values between two fields only
     when these agree: 5 grams folded into a kilogram field would read as 5 kilograms. A reference to the rows of the
-    collection itself (`own`) means the same in both."""
-    spec = collections.parse_field_spec(declaration)
+    collection itself (`own`) means the same in both. An array means what its items mean, and an object what its
+    members mean."""
+    return _spec_meaning(collections.parse_field_spec(declaration), own)
+
+
+def _spec_meaning(spec: collections.FieldSpec, own: str) -> dict[str, Any]:
     reference = spec.references
     return {
         "type": spec.type, "unit": spec.unit, "classification": spec.classification,
         # A value in use that lands in a field set aside leaves every default read, and the reverse brings one back.
         "use": "set aside" if spec.retired else "in use",
         "references": None if reference is None else (reference.collection != own and reference.collection, reference.key),
+        "items": None if spec.items is None else _spec_meaning(spec.items, own),
+        "members": {name: _spec_meaning(member, own) for name, member in spec.properties.items()},
     }
 
 
@@ -763,8 +769,10 @@ def _fold(world: _World, source: str, target: str, mapping, index, step) -> tupl
             continue
         theirs, mine = _meaning(held, target), _meaning(landed, source)
         if differs := next((key for key in mine if theirs[key] != mine[key]), None):
-            # A reference is not spelled out: it can name a collection that the caller cannot read.
-            values = "" if differs == "references" else f" ({theirs[differs] or 'none'} against {mine[differs] or 'none'})"
+            # A reference is not spelled out, on its own or inside another declaration: it can name a collection that
+            # the caller cannot read.
+            nested = isinstance(theirs[differs] or mine[differs], tuple | dict)
+            values = "" if nested else f" ({theirs[differs] or 'none'} against {mine[differs] or 'none'})"
             raise _refused(
                 index, step, f"the target's {to!r} and the collection's {name!r} differ in {differs}{values}, so their "
                 "values do not mean the same", field=to,

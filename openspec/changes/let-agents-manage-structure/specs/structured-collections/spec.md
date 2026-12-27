@@ -14,6 +14,10 @@
 - **WHEN** an agent adds a number field with a unit, undoes that entry and then undoes the undo
 - **THEN** the field is declared again with the same unit
 
+#### Scenario: A list of choices is added and a list of links is not
+- **WHEN** an agent adds an array field whose items are an enum, and then one whose items are links
+- **THEN** the first is added and comes back with its choices after an undo of its undo, and the second is refused and changes nothing
+
 #### Scenario: A reference without its mapped field is refused
 - **WHEN** an agent retires a field that a composite reference in use maps to a key field of its target
 - **THEN** the restructure refuses, names the reference and changes nothing
@@ -45,7 +49,11 @@ Every restructure SHALL also refuse, naming the dependent, when a dependent of t
 - **AND** a read by the source's identity still returns its rows, marked retired
 
 ### Requirement: A merge joins only fields that mean the same
-A merge SHALL refuse, name the field and move nothing, where the two collections declare one field with another type, unit, reference target or protection class, or where one of them has set the field aside and the other has not, because the same stored value would then mean something else, disappear from a default read or come back into one.
+A merge SHALL refuse, name the field and move nothing, where the two collections declare one field with another type, unit, reference target or protection class, also in an array's items or an object's members, or where one of them has set the field aside and the other has not, because the same stored value would then mean something else, disappear from a default read or come back into one.
+
+#### Scenario: Two arrays whose items mean different things are not joined
+- **WHEN** both collections hold a field `parts`, an array of objects whose `code` refers to one list in the first and to another list in the second, and an agent merges them
+- **THEN** the server refuses naming `parts`, and both collections are unchanged
 
 #### Scenario: Two fields in different units are not joined
 - **WHEN** one collection keeps "weight" in grams, another keeps it in kilograms, and a restructure merges them
@@ -167,6 +175,13 @@ A read that starts after a retirement commits SHALL see it, and a reply SHALL no
 - **WHEN** a retirement commits after a read passed the door's first check and before its reply leaves
 - **THEN** the engine's reply is dropped, and the service answers the read
 
+### Requirement: A saver that does not know this structure hands the write back
+A process that saves rows in place of the service SHALL save nothing into a collection that is retired or holds a retired field, and nothing that needs a shape-history entry, unless it applies retirement and writes that entry itself. It SHALL hand each such write to the service, unchanged.
+
+#### Scenario: A write that adds a field goes to the service
+- **WHEN** such a process receives an `add_record` with `new_fields`, or a write to a collection with a retired field
+- **THEN** the service performs the write, and the shape history and the retired values are as if that process did not exist
+
 ### Requirement: A retired collection answers by identity and refuses new rows
 A read of a retired collection by its identity SHALL still answer, marked retired, with its successor when a merge retired it; a merge SHALL record the target's identity as the retired source's `successor`. A new row SHALL be refused with a pointer to the successor, or to `restore` when there is none. A retired collection SHALL keep its title, and `add_record` with `new_collection` naming that title SHALL be refused with a pointer to `restore`.
 
@@ -207,7 +222,7 @@ The inventory SHALL always report the number of retired collections and SHALL li
 - **THEN** the server refuses `AUTOMATIC_RESTRUCTURE_REFUSED` naming the disposition, and nothing changes
 
 ### Requirement: An automatic restructure changes no decision of the user
-No automatic step SHALL change a decision whose recorded origin is `user_choice` or `user_design`, in the called collection or in another one that the steps reach. A collection whose first shape is `user_design` SHALL take no automatic step but an addition, and no automatic merge into it.
+No automatic step SHALL change a decision whose recorded origin is `user_choice` or `user_design`, in the called collection or in another one that the steps reach. A collection whose first shape is `user_design` SHALL take no automatic step but an addition, and no automatic merge into it. A create that the user only approved (`user_choice`) protects its collection as the next requirement says, not its key or field names.
 
 #### Scenario: An automatic step never changes the user's design
 - **WHEN** an agent renames, with `automatic: true`, a field that a `user_design` entry created
@@ -260,7 +275,7 @@ The refusal SHALL say to propose the change in plain words and apply it after th
 - **THEN** one shape-history entry with origin `automatic` holds both `add_field` steps with the unit and the reference target, and its undo sets both fields aside with those declarations and keeps the row's values
 
 ### Requirement: Every change writes one shape-history entry
-Every create, restructure, undo and `new_fields` addition SHALL write one shape-history entry for its collection. The entry SHALL hold the time, the steps, the inverse steps, the `why` and the origin; an undo's entry SHALL also name the entry it undoes. A create's entry is the collection's first: it holds no steps and no inverse, so it has no undo, and the daily automatic-restructure bound does not count it. Every read of an entry SHALL add its undo call, built from the entry's id.
+Every create, restructure, undo and `new_fields` addition SHALL write one shape-history entry for its collection. The entry SHALL hold the time, the steps, the inverse steps, the `why` and the origin; an undo's entry SHALL also name the entry it undoes. A create's entry comes first and holds no steps, so it has no undo and the daily automatic-restructure bound does not count it. Every read of an entry with an inverse SHALL add its undo call.
 
 #### Scenario: A later session sees what changed and how to undo it
 - **WHEN** an agent merges two collections automatically and a fresh session reads the inventory

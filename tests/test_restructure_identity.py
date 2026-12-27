@@ -617,6 +617,41 @@ def test_a_merge_of_two_fields_kept_in_other_units_is_refused_and_moves_nothing(
     assert [(work.rows(), work.manifest()) for work in works] == before
 
 
+ITEMS = "{{type: array, items: {}}}"
+PARTS = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+
+@pytest.mark.parametrize("mine, theirs, differs", [
+    (ITEMS.format(f"{{type: object, properties: {{code: {{type: string, references: {{collection: {PARTS}}}}}}}}}"),
+     ITEMS.format("{type: object, properties: {code: {type: string}}}"), "items"),
+    (ITEMS.format("{type: integer}"), ITEMS.format("{type: string}"), "items"),
+    (ITEMS.format("{type: object, properties: {code: {type: integer}}}"),
+     ITEMS.format("{type: object, properties: {code: {type: string}}}"), "items"),
+    (ITEMS.format("{type: string}"), ITEMS.format("{type: string}"), None),
+], ids=["reference target", "item type", "member type", "same"])
+def test_a_merge_compares_what_the_items_of_an_array_mean(store, mine, theirs, differs):
+    """Defect: only the outer declaration was compared, so codes inside a list became references to rows of another list."""
+    works = []
+    for cid, title, spec in ((PARTS, "Parts", ITEMS.format("{type: string}")), (CID, "Work", mine),
+                             (TARGET, "Estimates", theirs)):
+        text = manifest_text().replace(CID, cid).replace("title: Work\n", f"title: {title}\n").replace(
+            "count: {type: integer}", f"count: {{type: integer}}\n    parts: {spec}")
+        store.create_collection(manifest_path().replace("Work", title), text, why=WHY, scaffold=False)
+        works.append(make_store_work(store, created=False, collection_id=cid))
+    works[1].append({"title": "a", "count": 5})
+    before = [(work.rows(), work.manifest()) for work in works]
+    steps = [{"step": "merge_into", "target": "Estimates"}]
+
+    if differs is None:
+        works[1].restructure(steps=steps)
+        assert len(works[2].rows()) == 1
+        return
+    refused = works[1].refused(steps=steps)
+
+    assert f"differ in {differs}, so their values" in refused["message"] and PARTS not in str(refused)
+    assert [(work.rows(), work.manifest()) for work in works] == before
+
+
 ROADMAP = "7c9d2b1e-4f3a-4e8b-9a6d-1b2c3d4e5f60"
 
 

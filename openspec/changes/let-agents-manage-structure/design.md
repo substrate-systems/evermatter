@@ -31,7 +31,7 @@ Sources, from the primary-source roster's pick-by-problem table, as the parent c
 Goals:
 
 - An agent reshapes a collection on its own when the work needs it, and never loses data doing so.
-- Every change of shape can be undone with one call while the list stays within the size of one call, and a later session can see what changed and why.
+- Every change of shape can be undone with one call while the list stays within the size of one call and later changes that build on it are undone first, and a later session can see what changed and why.
 - What reaches the user names their things in plain words.
 - The agent asks only when a choice is ambiguous and changes what the user gets.
 - A user who wants to design a structure can, and the agent respects that design.
@@ -126,7 +126,7 @@ The inventory always reports how many retired collections exist, and lists them 
 
 Why: retiring costs a flag and a filter. Deleting would make an agent's misjudgement permanent. Permanent deletion stays where it is today, behind its confirmation, and is never automatic.
 
-The read door answers through a separate engine that does not know retirement, and that engine does not check the store's schema version, so a newer schema alone does not stop it. While any collection in the store, or any field of one, is retired, the door therefore hands every read of its four commands to the service, and gives `collection_retired` as the reason. It looks before it asks the engine and once more on the store that the reply is decided over. The look keeps the last answer with the store's head, and reads only the manifests of collections that later commits name. A look that fails hands the read back too. Filtering each reply instead would repeat every rule of retirement in the door, for one reader, until the engine has them.
+The read door answers through a separate engine that does not apply retirement. A check of the store's schema version does not stop it either, because an engine can accept the newer schema before it applies retirement. While any collection in the store, or any field of one, is retired, the door therefore hands every read of its four commands to the service, and gives `collection_retired` as the reason. It looks before it asks the engine and once more on the store that the reply is decided over. The look keeps the last answer with the store's head, and reads only the manifests of collections that later commits name. A look that fails hands the read back too. Filtering each reply instead would repeat every rule of retirement in the door, for one reader, until the engine has them.
 
 ### 4. Automatic restructuring follows the capture setting, within server bounds
 

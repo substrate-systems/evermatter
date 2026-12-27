@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A bounded automatic restructure follows proactive capture
-The `structured-collections` capability defines the automatic-restructure bounds. A Records or Planning `restructure` that the agent starts on its own and that meets every bound SHALL be a `proactive_capture` action and SHALL follow its served disposition. An undo of an automatic restructure SHALL follow the same class.
+The `structured-collections` capability defines the automatic-restructure bounds. A Records or Planning `restructure` that the agent starts on its own and that meets every bound SHALL be a `proactive_capture` action and SHALL follow its served disposition. An undo of an automatic restructure SHALL follow the same class within the same bounds.
 
 #### Scenario: Silent capture applies a bounded restructure without a question
 - **WHEN** `proactive_capture` is `silent` and a later fact needs a new key that every row can hold
