@@ -6782,6 +6782,35 @@ def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monk
     assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
 
 
+@pytest.mark.parametrize("gives_the_name", [False, True], ids=["edit-of-the-later-holder", "second-page-of-the-title"])
+def test_only_a_save_ahead_that_gives_the_name_changes_what_it_means_in_store_mode(queued_fern, gives_the_name):
+    from test_write_intake_page_identity import _EDIT, _FIRST_ID, _PAGE, _SECOND_ID, _TAG, _TITLE, _terminal
+
+    root, draft = queued_fern.root, queued_fern.draft
+    other = "Knowledge Base/Notes/Insights/moss-care.md"
+    commit(root, puts=(write.PagePut(other, draft("Moss care", _SECOND_ID)),))
+    with queued_fern.busy():
+        if gives_the_name:
+            ahead = call(root, "remember", **{**QUOKKA, "title": _TITLE, "slug": "fern-care-new"}, idempotency_key="ahead")
+        else:
+            ahead = call(root, "edit_memory", path=other, why="Say it short", idempotency_key="ahead", operation={
+                "kind": "patch_frontmatter", "field": "summary", "value": "Mist the moss."})
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")
+    if not gives_the_name:  # The title moves to the other page outside the queue.
+        commit(root, puts=(write.PagePut(_PAGE, draft("Fern watering", _FIRST_ID)),
+                           write.PagePut(other, draft(_TITLE, _SECOND_ID))))
+    queued_fern.resume.set()
+    row = _terminal(root, ahead["queued_write"]["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["queued_write"]["ref"])
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    if gives_the_name:  # Two pages hold it, and the save says so.
+        assert (row["state"], row["error"]["code"], tagged) == ("failed", "AMBIGUOUS_REFERENCE", []), row
+    else:
+        assert (row["state"], tagged) == ("applied", [_PAGE]), row
+
+
 def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):
     from test_write_intake_page_identity import _EDIT, _PAGE, _TAG, _TITLE, _terminal
 
