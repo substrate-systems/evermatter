@@ -9294,6 +9294,11 @@ class LeaseManager:
                 nonlocal kwargs
                 wide_hold["timing"] = None
                 prepare = getattr(command, "prepare_arguments", None)
+                if intake_replay is not None:
+                    from .write_intake_bound_target import rebind
+
+                    claim = intake_replay.claim
+                    kwargs = {**kwargs, **rebind(mutation_subject, command, claim.arguments, claim.page_keys)}
                 if prepare is not None:
                     # Replay uses the original request identity and skips binding a changed handle.
                     # A fresh execution resolves handles before either writer guard takes the boundary.

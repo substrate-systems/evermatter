@@ -2442,26 +2442,27 @@ def share_writer_disk_census() -> Iterator[None]:
         _WRITER_CENSUS.reset(token)
 
 
-def current_store_writer_resolver(vault_root: Path) -> vault.WikilinkResolver | None:
+def current_store_writer_resolver(vault_root: Path, *, walk: bool = True) -> vault.WikilinkResolver | None:
     """A detached resolver over the resident corpus of a store-mode vault, else None.
 
     The corpus holds the resolver maps of every page that it parses, and the titles of the other paths
     that a build of the writer's resolver indexes (the store's pages and the files that it does not own),
     and the store-mode proof that the corpus is current (``_store_resident_entry``) needs no walk of the
     stored pages. A miss reads and builds nothing: the caller's own build from the store and the disk
-    handles it.
+    handles it. Without `walk`, the files that the store does not own are not proved current: only the
+    store's pages are.
     """
     request_budget.checkpoint()
     root = Path(vault_root)
     if not corpus_context_cache_enabled():
         return None
-    entry = _store_resident_entry(
-        root,
-        _corpus_cache_key(root),
-        relation_registry.core_registry(),
-        semantic_language_registry.core_registry(),
-        writer_resolver=True,
-    )
+    cache_key = _corpus_cache_key(root)
+    registry, language = relation_registry.core_registry(), semantic_language_registry.core_registry()
+    if walk:
+        entry = _store_resident_entry(root, cache_key, registry, language, writer_resolver=True)
+    else:
+        resident = _resident_corpus_entry(root, cache_key, registry, language)
+        entry = resident[0] if resident is not None else None
     if entry is None:
         return None
     context = entry[1]

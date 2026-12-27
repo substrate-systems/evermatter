@@ -590,6 +590,20 @@ While the switch is off, no Cloud reply promises settlement in Cloud Home and no
 
 The cost: until the switch is on, only a redeem or a supersede closes a Cloud row. Outcome-unknown rows wait for the person. A scope that reaches its cap keeps nothing new until rows close, and stranded scopes can fill the cell total for good (decision 14).
 
+### 20. The page of a queued save
+
+A queued save keeps the caller's words, and a name can move to another page before the replay. So `Admission.run` starts a lookup of the memory reference of each page field before its first wait, and goes on at once. Only an acceptance takes the result, and waits at most 0.2 s for it before the insert opens; the row keeps it beside the arguments (`page_keys`). A save that does not queue never waits: it abandons its lookup, which stops at its next checkpoint. In store mode the title comes from the resident corpus, which every commit advances. The replay hands the leaf that reference in place of the name. It holds no wider boundary for this, and the leaf refuses a page that is gone or withheld as it refuses any such reference.
+
+A lookup has 2 s of its own, longer than any acceptance waits for it. A late reading is never worse than none, because a replay without a binding reads the name later still. Four workers read, and a save that finds 32 lookups open starts none. A lookup waits for what others hold: the short locks, the single coordinator slot, and the first private-path check after a start. A lookup that gives up there reads its page as withheld. When that check takes longer than the 2 s, a save sent in that time keeps ordinary replay.
+
+When a replace retired the bound page and the name left it, the save goes to its successor: a replace carries the page on. While the name still leads to the replaced page, the save goes there, as a save sent at that moment would.
+
+Rejected: keeping only the store's revision at the call and deciding at the replay from `store_audit`. The audit holds paths and hashes, not titles or identities, and an import that rewrites a page in place leaves no history entry, so some cases cannot be decided. File mode has no audit, so the binding would stay for it as a second mechanism.
+
+A name that several pages held on arrival is kept as such, and the replay refuses it: one page may hold the name alone by then, and to take it would be a choice that the caller did not make.
+
+A page with no reference, one whose reference two pages hold, one named by a short id, and a name that could not be read in time keep ordinary replay.
+
 ### Vocabulary
 
 `custody`, `effect`, `target` and `guard` live on operation entries, as data. The JSON-text reading takes its id key from the collection profile's `item_id_property`. Row states, effect kinds, guard readings (`item_ref`, `content_hash`, `as_sent`, `checked`), refusal codes, argument forms and redeem phases are closed protocol values that the intake schema fixes. Coercion reads the declared field type from the collection schema. The change adds no word list, regex or keyed dict of vocabulary to code.

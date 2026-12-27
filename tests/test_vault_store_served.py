@@ -6641,3 +6641,162 @@ def test_a_save_that_outlasts_its_caller_settles_its_receipt_with_the_save_outco
     assert outcome["path"] == page
     assert outcome["after_hash"] and outcome["unit_ref"].startswith("evermatter://")
     assert "_WorkerTerminal" not in json.dumps(outcome)
+
+
+@pytest.fixture
+def queued_fern(stored, monkeypatch):
+    """A served store that holds one fern page, whose saves queue behind a busy boundary until `resume` is set."""
+    from test_write_intake import _Hold
+    from test_write_intake_page_identity import _FIRST_ID, _PAGE, _TITLE, _note
+
+    from evermatter import write_intake
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    monkeypatch.setenv("EVERMATTER_BUSY_INTAKE_AFTER_SECONDS", "0.3")
+
+    def draft(title, identity):
+        return _note(title, identity).replace("type: insight\n", "type: insight\nstatus: draft\n").encode()
+
+    @contextmanager
+    def busy():
+        with monkeypatch.context() as held:
+            held.setattr(get_manager(), "_mutation_timeout_seconds", 0.15)
+            with _Hold(get_manager(), stored):
+                yield
+
+    claim = write_intake._claim_head
+    resume = threading.Event()
+    monkeypatch.setattr(write_intake, "_claim_head", lambda root: claim(root) if resume.is_set() else 0.05)
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(_PAGE, draft(_TITLE, _FIRST_ID)),))
+        write_intake.start(stored)
+        try:
+            assert semantic_contract.publish_store_corpus(stored)  # as a start does
+            yield SimpleNamespace(root=stored, draft=draft, busy=busy, resume=resume)
+        finally:
+            resume.set()
+            write_intake.stop(stored)
+
+
+@pytest.mark.parametrize("saved_since", [False, True], ids=["", "after-another-save"])
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_edit_lands_on_the_page_it_named_in_store_mode(queued_fern, by_title, saved_since):
+    from test_write_intake_page_identity import (
+        _EDIT,
+        _FIRST_ID,
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _TAG,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    if saved_since:
+        call(root, "remember", **QUOKKA)
+    with queued_fern.busy():
+        arguments = {**_EDIT, "path": _TITLE if by_title else _PAGE}
+        queued = call(root, "edit_memory", **arguments, idempotency_key="queued-fern")["queued_write"]
+    replacement = draft(_TITLE, _SECOND_ID)
+    commit(root, puts=(write.PagePut(_PAGE, replacement), write.PagePut(_MOVED, draft("Fern watering", _FIRST_ID))))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert row["state"] == "applied", row
+    with read.snapshot(root) as view:
+        assert view.page(_PAGE).body == replacement
+        assert _TAG.encode() in view.page(_MOVED).body
+
+
+@pytest.mark.parametrize("by_title", [False, True], ids=["path", "title"])
+def test_a_queued_supersede_marks_the_older_note_that_it_named_in_store_mode(queued_fern, by_title):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    with queued_fern.busy():
+        arguments = {**_SUPERSEDE, "old_path": _TITLE if by_title else _PAGE}
+        queued = call(root, "replace_memory", **arguments, idempotency_key="queued-supersede")["queued_write"]
+    with read.snapshot(root) as view:
+        older = view.page(_PAGE).body
+    other = draft(_TITLE, _SECOND_ID)
+    commit(root, puts=(write.PagePut(_PAGE, other), write.PagePut(_MOVED, older)))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert row["state"] == "applied", row
+    with read.snapshot(root) as view:
+        assert view.page(_PAGE).body == other
+        assert b"status: superseded" in view.page(_MOVED).body
+
+
+@pytest.mark.parametrize("on_arrival", [False, True], ids=["title-shared-later", "title-shared-on-arrival"])
+def test_a_queued_supersede_by_title_never_replaces_a_second_page_in_store_mode(queued_fern, on_arrival):
+    from test_write_intake_page_identity import (
+        _MOVED,
+        _PAGE,
+        _SECOND_ID,
+        _SUPERSEDE,
+        _TITLE,
+        _terminal,
+    )
+
+    root, draft = queued_fern.root, queued_fern.draft
+    second = draft(_TITLE, _SECOND_ID)
+    if on_arrival:
+        commit(root, puts=(write.PagePut(_MOVED, second),))
+    with queued_fern.busy():
+        # A save that runs at once refuses a title of two pages itself, so this one waits behind another.
+        assert "queued_write" in call(root, "remember", **QUOKKA, idempotency_key="queued-ahead")
+        queued = call(root, "replace_memory", **_SUPERSEDE, idempotency_key="queued-supersede")["queued_write"]
+    if on_arrival:
+        second = draft("Indoor ferns", _SECOND_ID)
+    commit(root, puts=(write.PagePut(_MOVED, second),))
+    queued_fern.resume.set()
+    row = _terminal(root, queued["ref"])
+    assert row["state"] == ("failed" if on_arrival else "applied"), row
+    if on_arrival:
+        assert row["error"]["code"] == "AMBIGUOUS_REFERENCE"
+    with read.snapshot(root) as view:
+        assert view.page(_MOVED).body == second
+        assert (b"status: superseded" in view.page(_PAGE).body) is not on_arrival
+
+
+def test_saves_that_queue_together_are_all_bound_in_store_mode(queued_fern, monkeypatch):
+    from test_write_intake_page_identity import _EDIT, _FIRST_ID, bound_pages, send_together
+
+    from evermatter import memory_refs, write_intake_bound_target
+
+    root = queued_fern.root
+    monkeypatch.setattr(write_intake_bound_target, "_BIND_SECONDS", 30.0)
+    monkeypatch.setattr(write_intake_bound_target, "_READ_SECONDS", 30.0)
+    with queued_fern.busy():
+        send_together(12, lambda number: call(
+            root, "edit_memory", **{**_EDIT, "why": f"Mark rule {number}"}, idempotency_key=f"queued-fern-{number}"))
+    assert bound_pages(root) == [{"path": memory_refs.memory_ref(_FIRST_ID)}] * 12
+
+
+def test_an_edit_queued_behind_a_replace_lands_on_the_successor_in_store_mode(queued_fern):
+    from test_write_intake_page_identity import _EDIT, _PAGE, _TAG, _TITLE, _terminal
+
+    root = queued_fern.root
+    with queued_fern.busy():
+        replaced = call(
+            root, "replace_memory", old_path=_TITLE, title=_TITLE, idempotency_key="queued-replace",
+            content="# Fern care\n\n## Observations\n\n- [operating constraint] Keep the soil moist.\n",
+        )["queued_write"]
+        edited = call(root, "edit_memory", **_EDIT, idempotency_key="queued-fern")["queued_write"]
+    queued_fern.resume.set()
+    row = _terminal(root, replaced["ref"])
+    assert row["state"] == "applied", row
+    row = _terminal(root, edited["ref"])
+    assert row["state"] == "applied", row
+    rows = store_rows(root, "SELECT path, body FROM store_pages WHERE path LIKE '%/Insights/%'")
+    tagged = [path for path, body in rows if _TAG.encode() in bytes(body)]
+    assert len(tagged) == 1 and tagged[0] != _PAGE, tagged
