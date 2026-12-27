@@ -488,8 +488,9 @@ def test_the_agenda_gives_up_its_rows_only_when_the_turn_would_get_nothing(vault
     packet["agenda"]["today"] = [
         {"title": f"Load kiln {n} and note the shelf order", "in": "Studio plan", "state": "open"} for n in range(16)]
     packet["agenda"]["counts"]["today"] = 17
+    del packet["capture_policy"]["durable"]  # It outlives the count of the follow-ups, and would take its room here.
 
-    reply = json.loads(reply_text(packet, max_chars=2500 + DURABLE_ROOM))
+    reply = json.loads(reply_text(packet, max_chars=2500))
 
     assert reply["turn_slice"]["items"]
     # The sixteen rows that left join the one that the agenda had already cut.

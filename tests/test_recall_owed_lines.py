@@ -837,19 +837,22 @@ def test_the_dates_of_the_day_stay_and_the_key_durable_goes(wishes: tuple[str, .
         dates, lines = _dates_of(reply), len(_stance_of(reply))
         if _durable_of(reply) or lines < len(wishes) or dates == "gone":
             continue
-        assert dates == "whole", size
+        if dates == "short":
+            # They went for a wish: beside them this reply is too long, also without the key.
+            assert recall_fit.text_chars(_with_dates(reply, packet)) > size, size
+            continue
         # Without the dates the key would fit: they did not go for it.
         instead = {**_with_durable(reply, packet), "agenda": _without_dates(reply["agenda"])}
         traded.add(recall_fit.text_chars(instead) + 120 <= size)
     assert True in traded, traded
 
 
-@pytest.mark.parametrize("words, key_in_the_way", ((16, False), (1, True)), ids=("too long without the key", "the key took its room"))
-def test_the_dates_of_the_day_go_for_an_owed_line_beside_the_key_durable(words: int, key_in_the_way: bool) -> None:
+@pytest.mark.parametrize("key_in_the_way", (False, True), ids=("too long without the key", "the key took its room"))
+def test_the_dates_of_the_day_go_for_an_owed_line_beside_the_key_durable(key_in_the_way: bool) -> None:
     """A line after the first half goes before the key does, and the dates go for the line in each case."""
     policy = prominence.capture_policy("silent", "advisory")
     bare = {name: text for name, text in policy.items() if name != prominence.CAPTURE_DURABLE_KEY}
-    blocks = {"stance": _stance(*(f"Wish number {n} for every single chat" + " and every letter" * words + "." for n in range(4)))}
+    blocks = {"stance": _stance(*(f"Wish number {n} for every single chat" + " and every letter" * 16 + "." for n in range(4)))}
     half = 2 * (len(stance.item_line(blocks["stance"]["items"][0])) + 1)
     packet, plain, seen = _busy_day(capture_policy=policy, **blocks), _busy_day(capture_policy=bare, **blocks), 0
     without = dict(_cuts(plain, range(1500, 6000, 10), stance_half=half))
