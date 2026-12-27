@@ -108,8 +108,8 @@ pub struct Silence {
     pages: BTreeSet<String>,
     /// The folders beside those pages that hold further parts and frames of the same original.
     folders: HashSet<String>,
-    /// How the name of a part folder ends. A page below any other dot-named folder is silent.
-    parts: String,
+    /// How the names of a part folder and a frame folder end. A page below any other dot-named folder is silent.
+    own: [String; 2],
     managed: String,
 }
 
@@ -135,14 +135,15 @@ impl Silence {
             let bare = name.rfind('.').filter(|&at| at > 0 && at + 1 < name.len()).map_or(name, |at| &name[..at]);
             folders.insert(format!("{above}{bare}{}", sources.frames));
         }
-        Silence { identities, pages, folders, parts: sources.parts.clone(), managed: managed.to_owned() }
+        let own = [sources.parts.clone(), sources.frames.clone()];
+        Silence { identities, pages, folders, own, managed: managed.to_owned() }
     }
 
     /// Whether the page at `path` is a replaced Source, or a part or a frame of one, or lies below a hidden folder.
     pub fn covers(&self, path: &str) -> bool {
         self.pages.contains(path)
             || path.rsplit_once('/').is_some_and(|(folder, _)| self.folders.contains(folder))
-            || loose::in_hidden(path, &self.parts, &self.managed)
+            || loose::in_hidden(path, self.own.each_ref().map(String::as_str), &self.managed)
     }
 
     /// Refuses a page whose own front matter holds a replaced identity. The rows that name a page by its identity can
@@ -264,6 +265,7 @@ mod tests {
         for (page, folder, is_silent) in [
             ("a/plan.md", "a/.plan.parts", true),
             ("a/plan.md", "a/plan.parts", false),
+            ("a/plan.md", "a/.plan.frames", false),
             ("a/day.MD", "a/day.frames", true),
             ("a/day.MD", "a/day.MD.frames", false),
             ("a/day.MD", "a/.day.MD.parts", true),
@@ -278,11 +280,17 @@ mod tests {
     }
 
     /// An earlier release took the copy that a tool keeps in a folder of its own for a page. Its row stands until a sweep,
-    /// and must neither answer nor take the place of the real page. An extraction's part folder is dot-named as well.
+    /// and must neither answer nor take the place of the real page. The folders of an extraction's parts
+    /// and of a dot-named video's frames are dot-named as well.
     #[test]
     fn an_old_row_below_a_hidden_folder_is_silent_and_a_part_page_speaks() {
         let old = ["Base/Skills/.tool-backups/tides/SKILL.md", "Base/Notes/.parts/odd.md", ".tool-backups/tides.md"];
-        let pages = ["Base/Skills/tides/SKILL.md", "Base/Sources/.scan.pdf.parts/part-02.md", "Base/Notes/.draft.md"];
+        let pages = [
+            "Base/Skills/tides/SKILL.md",
+            "Base/Sources/.scan.pdf.parts/part-02.md",
+            "Base/Notes/.talk.mp4.frames/one.jpg.md",
+            "Base/Notes/.draft.md",
+        ];
         for silence in [silent("a/talk.md"), Silence::of(BTreeSet::new(), Identities::default(), &sources(), "Base")] {
             assert!(old.iter().all(|path| silence.covers(path)));
             assert!(!pages.iter().any(|path| silence.covers(path)));

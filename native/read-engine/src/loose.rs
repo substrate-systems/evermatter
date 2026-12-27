@@ -33,8 +33,8 @@ pub struct Rule<'a> {
     pub layers: &'a [String],
     /// Folder names that no scan enters.
     pub skipped: &'a [String],
-    /// How the name of a part folder ends. No scan enters any other dot-named folder.
-    pub parts: &'a str,
+    /// How the names of a part folder and a frame folder end. No scan enters any other dot-named folder.
+    pub own: [&'a str; 2],
     /// The folders of captured text, by their names below the managed root or the vault root.
     pub append_only: &'a [String],
 }
@@ -75,17 +75,17 @@ static KEPT: Mutex<Option<Arc<Titles>>> = Mutex::new(None);
 /// A file edited twice within the file system's clock tick keeps its signature.
 const TICK: Duration = Duration::from_secs(2);
 
-/// Whether a folder of this name is dot-named and no part folder, whose name ends in `parts`
+/// Whether a folder of this name is dot-named and none of Evermatter's own, whose names end in one of `own`
 /// (`vault.is_hidden_folder_name`). No scan enters one.
-fn hidden(name: &str, parts: &str) -> bool {
-    let page = |rest: &str| rest.strip_suffix(parts).is_some_and(|page| !page.is_empty());
-    name.strip_prefix('.').is_some_and(|rest| !page(rest))
+fn hidden(name: &str, own: [&str; 2]) -> bool {
+    let kept = |rest: &str| own.iter().any(|end| rest.strip_suffix(end).is_some_and(|file| !file.is_empty()));
+    name.strip_prefix('.').is_some_and(|rest| !kept(rest))
 }
 
 /// Whether the file at `path` lies below such a folder (`vault.in_hidden_folder`).
-pub(crate) fn in_hidden(path: &str, parts: &str, managed: &str) -> bool {
+pub(crate) fn in_hidden(path: &str, own: [&str; 2], managed: &str) -> bool {
     let below = path.split_once('/').filter(|(head, _)| *head == managed).map_or(path, |(_, tail)| tail);
-    below.rsplit('/').skip(1).any(|folder| hidden(folder, parts))
+    below.rsplit('/').skip(1).any(|folder| hidden(folder, own))
 }
 
 impl Rule<'_> {
@@ -100,7 +100,7 @@ impl Rule<'_> {
 
     /// Whether no scan enters a folder with this name.
     fn closed(&self, name: &str) -> bool {
-        hidden(name, self.parts) || self.skipped.iter().any(|skipped| skipped == name)
+        hidden(name, self.own) || self.skipped.iter().any(|skipped| skipped == name)
     }
 
     /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree).
@@ -321,6 +321,8 @@ pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
 mod tests {
     use super::*;
 
+    const OWN: [&str; 2] = [".parts", ".frames"];
+
     #[test]
     fn a_loose_part_below_a_dot_named_managed_wrapper_is_found() {
         let rule = Rule {
@@ -328,7 +330,7 @@ mod tests {
             managed: ".brain",
             layers: &[],
             skipped: &[],
-            parts: ".parts",
+            own: OWN,
             append_only: &[],
         };
         let mut read = |folder: &str| {
@@ -354,7 +356,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("evermatter-late-title-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join("quay.md"), "---\ntitle: Old quay\n---\n").unwrap();
-        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], own: OWN, append_only: &[] };
         let read = |deadline| title_of(&rule, "quay.md", None, deadline).map(|kept| kept.map(|kept| kept.title));
         let late = read(Instant::now()).err();
         let title = read(Instant::now() + Duration::from_secs(60)).unwrap();
@@ -372,7 +374,7 @@ mod tests {
         for at in 0..3 {
             fs::write(root.join(format!("Pictures/{at}.png")), "").unwrap();
         }
-        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], parts: ".parts", append_only: &[] };
+        let rule = Rule { root: &root, managed: "Base", layers: &[], skipped: &[], own: OWN, append_only: &[] };
         let later = Instant::now() + Duration::from_secs(60);
         assert_eq!(Files::list(&rule, Instant::now()).err(), Some(Reason::Deadline));
         assert_eq!(Files::list(&rule, later).unwrap().paths().count(), 0);
@@ -388,8 +390,8 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Catches a lookup that keeps an old title after an edit, that misses a row file, a dot-named note or a part of an
-    /// extraction, or that counts the projected file of a stored page or a copy that a tool left in a folder of its own.
+    /// Catches a lookup that keeps an old title after an edit, that misses a row file, a dot-named note, a part of an
+    /// extraction or a frame of a dot-named video, or that counts the projected file of a stored page or a copy that a tool left in a folder of its own.
     #[test]
     fn a_loose_file_is_found_by_the_title_it_has_now() {
         let root = std::env::temp_dir().join(format!("evermatter-loose-{}", std::process::id()));
@@ -404,6 +406,7 @@ mod tests {
         write("Base/Notes/stored.md", "# Stored\n");
         write(".git/x.md", "# Object\n");
         write("Base/Notes/.scan.pdf.parts/part-02.md", "# Scan part\n");
+        write("Base/Notes/.talk.mp4.frames/one.jpg.md", "# Talk frame\n");
         write("Base/Skills/.tool-backups/tides/SKILL.md", "# Backup\n");
         write("Outside/.parts/odd.md", "# Odd\n");
         let (layers, skipped) = (["Base/Records".to_owned()], [".git".to_owned()]);
@@ -412,7 +415,7 @@ mod tests {
             managed: "Base",
             layers: &layers,
             skipped: &skipped,
-            parts: ".parts",
+            own: OWN,
             append_only: &[],
         };
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -420,7 +423,7 @@ mod tests {
             let files = Files::list(&rule, deadline).unwrap();
             (files.titled(&name.to_lowercase(), &|| true).unwrap(), files.filed(name))
         };
-        for title in ["Old quay", "High tide", "Draft", "Scan part"] {
+        for title in ["Old quay", "High tide", "Draft", "Scan part", "Talk frame"] {
             assert_eq!(ask(title), (true, false), "{title}");
         }
         for other in ["Stored", "stored", "Object", "Backup", "Odd", "odd"] {
@@ -443,7 +446,7 @@ mod tests {
             managed: "Base",
             layers: &[],
             skipped: &[],
-            parts: ".parts",
+            own: OWN,
             append_only: &captured,
         };
         let title = |path: &str, header: &str| {
@@ -476,7 +479,7 @@ mod tests {
             managed: "Gro\u{df}e Ablage",
             layers: &layers,
             skipped: &[],
-            parts: ".parts",
+            own: OWN,
             append_only: &captured,
         };
         for (path, authored) in [

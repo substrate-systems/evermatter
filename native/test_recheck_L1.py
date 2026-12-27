@@ -310,8 +310,8 @@ class Mounter:
         for path in found:
             *folders, name = path.split("/")
             dotted = [at for at in folders if at[0] == "."]
-            # No scan enters a hidden folder. A part folder has a dot too, and its pages are read.
-            hidden = any(not at.endswith(".parts") for at in dotted)
+            # No scan enters a hidden folder. A part folder and a frame folder have a dot too, and their pages are read.
+            hidden = any(not at.endswith((".parts", ".frames")) for at in dotted)
             if not name.endswith(".md") or hidden or folders[:1] == ["Knowledge Base"] and not dotted:
                 continue
             # The vault can be mounted within itself, and then its stored pages are files outside the store too.
