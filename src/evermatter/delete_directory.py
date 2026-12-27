@@ -111,7 +111,7 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
     except lifecycle.LifecycleError as error:
         raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
 
-    if (protected := access.writable_reason(vault_root, rel_path)) is not None:
+    if (protected := access.writable_reason_among(vault_root, (rel_path,))) is not None:
         raise DeleteDirectoryError("READONLY_PROTECTED", protected)
     if access.protects_below(vault_root, rel_path):
         raise DeleteDirectoryError(
@@ -395,6 +395,7 @@ def _delete_directory_local(
     )
     inbound_total = 0
     inbound_samples: list[str] = []
+    indexable = access.indexable_filter(vault_root)[1]  # A link from an `excluded` folder is one from no page.
     for md in md_files:
         try:
             md_rel = md.resolve().relative_to(vault_root.resolve()).as_posix()
@@ -404,7 +405,7 @@ def _delete_directory_local(
         # Skip inbound links from inside the doomed tree itself.
         hits = [
             h for h in find_inbound_wikilinks(vault_root, md_rel)
-            if not h.path.startswith(rel_path + "/")
+            if not h.path.startswith(rel_path + "/") and (indexable is None or indexable(h.path))
         ]
         inbound_total += len(hits)
         for h in hits[:2]:

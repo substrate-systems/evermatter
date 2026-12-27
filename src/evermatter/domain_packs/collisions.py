@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import (
+    access,
     context_catalogue,
     find,
     find_corpus,
@@ -111,7 +112,8 @@ class Inventory:
         return (manifest, source) if manifest.collection_id == identity else None
 
     def titled(self, title: str) -> tuple[list[dict[str, str]], bool]:
-        candidates = self.proof.titled_records(title)
+        opened = access.indexable_filter(self.root)[1] or vault.every_page
+        candidates = [row for row in self.proof.titled_records(title) if opened(row[1])]
         matches = {path: {"collection_id": cid, "title": stored_title, "path": path}
                    for cid, path, stored_title in candidates[:_MAX_MATCHES] if cid in self.proof.admitted}
         if self.resolver is None:
@@ -124,7 +126,7 @@ class Inventory:
             complete = complete and len(indexed) <= _MAX_MATCHES
             for candidate in islice(indexed, _MAX_MATCHES):
                 path = candidate.path
-                if candidate.title_key != key or Path(path).name != collections.MANIFEST_FILENAME or path in matches:
+                if candidate.title_key != key or Path(path).name != collections.MANIFEST_FILENAME or path in matches or not opened(path):
                     continue
                 try:
                     manifest, _ = record_memory.collection_manifest(self.root, path)
