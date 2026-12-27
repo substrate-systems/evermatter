@@ -7,7 +7,7 @@ The platform SHALL admit only a hand-started operator Job with production permis
 #### Scenario: Another writer changes the item
 
 - **WHEN** the current item, owned copy set or surviving bindings differ from the approved plan
-- **THEN** apply refuses and names what needs a new plan
+- **THEN** apply refuses and gives a code and the line ids that need a new plan
 
 #### Scenario: A connector attempts removal
 
@@ -64,8 +64,14 @@ The set of an item SHALL be the page that the owner names and every page that be
 
 #### Scenario: A collection was built from the item
 
-- **WHEN** the owner removes the file that a collection's rows were built from, and answers that they go
-- **THEN** no reply returns those rows, and the collection says that its source file is missing
+- **WHEN** the owner removes a file that a collection's rows were imported from, and answers that the collection becomes empty
+- **THEN** no reply, total or summary page returns a value of its rows, and the collection keeps its fields
+- **AND** the owner was told before that rows from other files go too and can be imported again
+
+#### Scenario: Two filings name one page of comments
+
+- **WHEN** the owner removes one of them
+- **THEN** the page of comments stays, and it goes when the last of them is removed
 
 #### Scenario: The owner names a part
 
@@ -220,6 +226,12 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 
 - **WHEN** the owner decides against the removal after a plan
 - **THEN** the request, both parts of the plan and every scratch copy are deleted
+
+#### Scenario: A run stops in the middle
+
+- **WHEN** a step fails after the account was restored to scratch for a comparison
+- **THEN** that restore and every list that the run wrote are deleted
+- **AND** the rollback point stays until the cell is verified, and then goes too
 
 #### Scenario: A scratch copy is left
 
