@@ -88,11 +88,14 @@ _FILE_TICK_SECONDS = 0.01
 #: The code that a refusal's text begins with. What follows it may quote the vault.
 _CODE = re.compile(r"(?:Error calling tool '\w+': )?([A-Z][A-Z0-9_]+)(?::|$)")  # nosemgrep: ep-word-regex -- an error's own form
 #: The refusals of a worker that had no time for the read. Every other refusal is a decision about the read, the caller or
-#: the store, so an engine that answered all the same differs from it. ``QUERY_COST_LIMIT`` is both: Python stops a statement
-#: with it at the time limit and at a bound such as the number of rows, and only the words after the code say which.
+#: the store, so an engine that answered all the same differs from it.
 _NO_TIME = frozenset({  # nosemgrep: ep-word-set -- the product's own error codes
-    "LINK_INDEX_WARMING", "QUERY_BUSY", "QUERY_COST_LIMIT", "QUERY_TIMEOUT", "RETRIEVAL_INDEX_WARMING",
+    "LINK_INDEX_WARMING", "QUERY_BUSY", "QUERY_TIMEOUT", "RETRIEVAL_INDEX_WARMING",
 })
+
+#: The refusal of a caller's statement at Python's time limit, and also past a bound such as the number of rows. The parity
+#: tests hold the engine to those bounds, so here one that answered had the time. Two refusals are compared like any reply.
+_STOPPED = "QUERY_COST_LIMIT"
 
 #: The refusal of a worker whose store has an unfinished change, such as the create of a collection. It counts apart: an
 #: engine that answers in the middle of that change may be wrong.
@@ -465,9 +468,10 @@ class Compared:
     unjudged: bool = field(default=False, compare=False)
 
 
-def _unavailable(ours: Answer) -> Compared | None:
+def _unavailable(ours: Answer, theirs: Answer) -> Compared | None:
     """The verdict on a worker that could not read now: its refusal says nothing to compare with."""
-    verdict = "worker_busy" if ours.refused == _BUSY else "worker_unavailable" if ours.refused in _NO_TIME else None
+    no_time = ours.refused in _NO_TIME or ours.refused == _STOPPED and theirs.refused is None
+    verdict = "worker_busy" if ours.refused == _BUSY else "worker_unavailable" if no_time else None
     return verdict and Compared(verdict, (f"$.refused.{ours.refused}",))
 
 
@@ -629,7 +633,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     events_differ = json.dumps(ours.events) != json.dumps(theirs.events)
     extra_pages = (_beyond([event for _, event in theirs.events], [event for _, event in ours.events], None)
                    if events_differ else [])
-    if unavailable := _unavailable(ours):
+    if unavailable := _unavailable(ours, theirs):
         if not events_differ:
             return unavailable
         # A busy worker gives no oracle for the result, but it does not explain another message.

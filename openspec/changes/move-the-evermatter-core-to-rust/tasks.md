@@ -112,6 +112,8 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Let a complete worker read judge the original packet whole when the worker's first reply was cut short.
   - Proof for both tasks: `tests/test_read_door_judge_parts.py`, and for 5.19 `tests/test_read_door_release_store.py` with a store that the product wrote. For 5.20 also `tests/test_find_referents_envelope.py`.
 - [ ] 5.21 When the counts of 5.6 show that missing lists of titles take too many recalls out of the comparison: bring the worker's list of titles up to date with each commit, as the list of the recall's own pages is already. Measure a save and a recall on a large vault before and after.
+- [ ] 5.22 Ask Python once more also when it no longer holds the marks of a read and its reply shows that it was cut short or had no list of titles. Today such a pair counts as a difference without a second read, because only the marks say so.
+- [ ] 5.23 Decide whether a second read may settle a line that the door's own release alone took out beside a worker that was cut short. Today it counts against the engine at once, also when the cut reply never held that line.
 
 ## 6. Closure
 
