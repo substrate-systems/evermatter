@@ -10,7 +10,7 @@ The supplier's own tool server is the closest existing option. It adds one tool 
 - One reviewed data file says which reads exist and what they cost. A new read or site is an entry in that file and no code.
 - On Cloud, Evermatter pays. Each account has one monthly allowance. The person sets up nothing.
 - On a personal server, the tool is there when the owner has set a supplier key.
-- Where the tool is listed, a save that could keep only the link names it as the next step. The opening instructions stay as they are, so whether a link is saved follows the person's setting for saving, as today.
+- A save that could keep only the link also names this tool, when it is listed and an open read covers the link's site. The advice that such a save gives today stays. The opening instructions stay as they are, so whether a link is saved follows the person's setting for saving, as today.
 - Reads about the supplier account stay closed for good. Guessing age and gender from a photo and finding e-mail addresses stay closed until the privacy page describes them.
 
 ## Capabilities
@@ -25,7 +25,7 @@ None.
 
 ## Impact
 
-One new tool in the tool list, and one more next step in the reply and text of `save_source` where that tool is listed. On Cloud: one more operation for the artifact broker with its gateway grant, a supplier key, a settings file and a small volume for the credit count. The privacy page names the supplier and what it receives before Cloud users get the tool.
+One new tool in the tool list, and one more sentence in the reply of `save_source` for links that the tool can read. On Cloud: one more operation for the artifact broker with its gateway grant, a supplier key, a settings file and a small volume for the credit count. The privacy page names the supplier and what it receives before Cloud users get the tool.
 
 Cost: at most 500 credits for each account and month, at the supplier's price below one US dollar. Credits are bought in packs in advance: 25,000 for 47 US dollars on the supplier's price page of 25 December 2026. The free credits cover the first part of the proof, and the first pack comes before the rest (task 3.3).
 

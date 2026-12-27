@@ -17,8 +17,13 @@ The system SHALL offer one tool that finds reads of public pages from plain word
 
 #### Scenario: A save could keep only the link
 
-- **WHEN** an agent saved a shared link by the person's setting, the site's text could not be read, and this tool is listed
-- **THEN** the reply of the save names this tool as the next step
+- **WHEN** an agent saved a shared link by the person's setting, the site's text could not be read, and an open read of this tool covers the site
+- **THEN** the reply of the save names this tool, beside the advice that it gives today
+
+#### Scenario: The supplier cannot read the site either
+
+- **WHEN** the saved link leads to a news site that no open read covers
+- **THEN** the reply does not name this tool
 
 #### Scenario: The server cannot read public pages
 

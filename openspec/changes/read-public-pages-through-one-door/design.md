@@ -22,9 +22,9 @@ Each reply ends with the exact next call: the next part, which is free, or the n
 - its state (`open` or `closed`) and its price;
 - where its list of items is, which fields of an item are shown first, and which inner list holds the replies to an item;
 - which reply field fills which option of which read, and how the next page is formed (a returned token, or a counted page);
-- options that are always sent, such as the one that asks for a trimmed reply.
+- options that are always sent. The one that asks for a trimmed reply is among them only when a trimmed real reply still holds every mapped value.
 
-A script makes the next version from the supplier's published description, which holds an example reply for each read. It keeps every reviewed entry, proposes the fields of a new one from the example, and marks each new read and each changed price as `closed`. It never opens anything by the shape of a path: an account read and an ordinary page can look the same. A weekly job runs the script and opens a pull request when something changed. The ordinary independent review of that pull request opens an entry, so this is no standing duty for the operator.
+A script makes the next version from the supplier's published description, which holds an example reply for each read. It keeps every reviewed entry, proposes the fields of a new one from the example and from the texts of the options, lists each required option for which it found no source, and marks each new read and each changed price as `closed`. It never opens anything by the shape of a path: an account read and an ordinary page can look the same. A weekly job runs the script and opens a pull request when something changed. The ordinary independent review of that pull request opens an entry, so this is no standing duty for the operator.
 
 A read whose text names no price costs one credit. The script searches the options for price words too. A read that costs more than one credit is closed. An option that costs more, or has no upper limit, is closed too, and its read stays open without it. The reads of the supplier account are closed, and a test fails when one of them is open.
 
@@ -32,13 +32,13 @@ There is no refresh on a running server, because a cell holds no key and could n
 
 ### D3. Finding the read
 
-Words are matched against name, summary and description, and rare words count more. A link in `looking_for` selects its site first, by the hosts in the file together with those of the `link-providers` vocabulary, which knows the short links. No model runs on the server.
+Words are matched against name, summary and description, and rare words count more. A link in `looking_for` selects its site first, by the hosts in the file together with those of the `link-providers` vocabulary, and by the short links that the file adds. No model runs on the server.
 
 ### D4. What comes back
 
 Replies are JSON of any shape. One rule turns them into text, with the fields that the file names for the read.
 
-1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). Whatever the reply holds outside this list follows after it, by the rules for a single thing.
+1. **A list** is shown as numbered items in the order of the site. Each item has the fields that the file names: its text, author, date, counts, public link, and the values that other reads need. The replies to an item follow it, indented. A text over 500 characters is cut there with a visible mark, and the item says how to get all of it (`item`). What the reply holds outside this list, such as the post above its comments, comes first when it is at most 2,000 characters, and otherwise after the list, by the rules for a single thing.
 2. **A single thing**, such as an article, a post or a transcript, is shown whole. Its longest text comes first.
 3. An object becomes lines of `name: value`, and a small object becomes one line.
 4. Left out everywhere are empty values, addresses of pictures and media files, signed addresses, player manifests, the HTML twin of a text, and a second copy of a text. A transcript is shown once, with its times when the reply has them.
@@ -46,7 +46,7 @@ Replies are JSON of any shape. One rule turns them into text, with the fields th
 
 A part holds at most 12,000 characters. It ends between two items, or in a single long text at the end of a sentence or line. An `item` view that is larger than that has parts too.
 
-Two tests hold this for every reply shape that we have. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
+Three tests hold this for every reply shape that we have. Each mapped field is present in at least one item of a real reply, so a value that never arrives is noticed. Each text, each mapped value and each public link of an item is in the list or in the `item` view, except what rule 4 names. And the first part of a list holds at least five items, or all of them.
 
 The reply says when it was read, because a kept reply can be some hours old. Whether an item is pinned, how comments are ordered and whether a date is exact is not known in general. The reply says that it shows the site's order as received, and how many of how many items it holds when the reply says so.
 
@@ -62,7 +62,7 @@ The cell keeps a reply for six hours under the read and its options, as rebuilda
 | Brake | 30 reads at once, then 10 a minute, for each account | "Wait N seconds." |
 | Price of one read | 1 credit; anything that costs more is closed | the cost, before the read |
 | All of Cloud, each day | 2,000 credits, or 50 for each account that has the tool, whichever is more | "Reading public pages is paused until tomorrow." |
-| Balance | a floor of 500 credits | "Reading public pages is paused." |
+| Balance, on Cloud only | a floor of 500 credits | "Reading public pages is paused." |
 
 The numbers are settings. A personal server has the same allowance by default, because the brake alone would let an agent in a loop spend a whole pack within days. Its owner can change it.
 
