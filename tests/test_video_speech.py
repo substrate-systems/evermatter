@@ -8,7 +8,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from test_governance_egress import EXTERNAL, _clear_governance_caches, write_rule, write_scope  # noqa: F401
+from test_governance_egress import (  # noqa: F401
+    EXTERNAL,
+    _clear_governance_caches,
+    write_rule,
+    write_scope,
+)
 
 from evermatter import extraction_parts, media_processing, originals, preserve, video_speech
 from evermatter.governance import egress
