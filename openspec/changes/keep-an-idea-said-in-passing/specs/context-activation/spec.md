@@ -43,13 +43,13 @@ Unless the disposition is `off`, the `capture_policy` block SHALL carry one sent
 
 ### Requirement: Every reply says what may be saved unasked
 
-A default reply to a caller without the current saving policy SHALL carry `capture_policy`, in the longest form that has room: whole, without `rules`, or one sentence each for `disposition` and, except under `off`, `link_acceptance` and `durable`. A shorter form SHALL name full detail only when that holds the whole. The subjects that the owner quieted SHALL come whole. The continuity token SHALL name only a policy that was sent whole. A refusal SHALL carry none.
+A default reply to a caller without the current saving policy SHALL carry `capture_policy`, in the longest form that has room: whole, without `rules`, or one sentence each for `disposition` and, except under `off`, `link_acceptance` and, where it has room, `durable`. A shorter form SHALL name full detail only when that holds the whole. The subjects that the owner quieted SHALL come whole. The continuity token SHALL name only a policy that was sent whole. A refusal SHALL carry none.
 
 #### Scenario: An engine left the policy out
 
 - **WHEN** an agenda takes the room that a packet of 2,500 characters would reserve for the policy
 - **THEN** the reply still holds the disposition with its lead sentence, and the `link_acceptance` disposition with its own
-- **AND** except under `off` it holds the sentence under the key `durable`
+- **AND** except under `off` it holds the sentence under the key `durable`, unless a part that goes after the key needs the room
 
 #### Scenario: The rest comes when there is room
 
