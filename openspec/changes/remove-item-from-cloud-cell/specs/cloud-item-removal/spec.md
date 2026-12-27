@@ -16,17 +16,12 @@ The platform SHALL admit only a hand-started operator Job with production permis
 
 ### Requirement: The request and the answers lie in the account
 
-The account holder SHALL name the item, the recipients and the answers in a note of their own account. The operator SHALL get the reference of that note and no title, path or word of the item. The approval SHALL be the digest of the plan with its answers, sent from the mail address of the account. Apply SHALL wait 24 hours after it with an older second factor and seven days without one, and the account's address SHALL hear of the approval.
+The account holder SHALL name the item, the recipients and the answers in a note of their own account. The operator SHALL get the reference of that note and no title, path or word of the item. The approval SHALL be the digest of the plan with its answers, sent from the mail address of the account.
 
 #### Scenario: Somebody holds only the mailbox
 
 - **WHEN** a request comes from the account's mail address and the account has no request note
 - **THEN** the plan stops, and nothing about the account is answered
-
-#### Scenario: Somebody who holds the mailbox signs in too
-
-- **WHEN** the account has no second factor and an approval arrives
-- **THEN** the account holder has seven days in which deleting the request note, or a mail, stops the run
 
 #### Scenario: An assistant writes the note
 
@@ -42,6 +37,20 @@ The account holder SHALL name the item, the recipients and the answers in a note
 
 - **WHEN** a new copy shares the phrases of a group that the owner answered
 - **THEN** the next plan shows the group as open, with the new place marked
+
+### Requirement: An approval waits before the item goes
+
+Apply SHALL wait once in a case, from the first approval: 24 hours with a second factor that is at least seven days older than the request, and otherwise seven days. The account's address SHALL hear of each approval.
+
+#### Scenario: Somebody who holds the mailbox signs in too
+
+- **WHEN** the account has no second factor, or one added in the seven days before the request, and an approval arrives
+- **THEN** the account holder has seven days in which deleting the request note, or a mail, stops the run
+
+#### Scenario: A page changes during the wait
+
+- **WHEN** a listed place changed after the first approval
+- **THEN** the last plan shows that line as open, and after its answer and approval apply starts without a second wait
 
 ### Requirement: Only the account holder can read the words of the plan
 
@@ -278,7 +287,7 @@ The run SHALL name each copy that it makes, delete it at a named step and verify
 
 ### Requirement: The account holder hears what is gone and what is not
 
-Acceptance SHALL be the time at which the approved digest is recorded. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
+Acceptance SHALL be the time at which apply starts, after the wait. The account holder SHALL hear what is gone, where the item's name or shared words stay readable, which voice profiles were kept, that earlier restore points are gone, and the latest expiry date. The case SHALL close only after verified absence.
 
 #### Scenario: A record still names the item
 
