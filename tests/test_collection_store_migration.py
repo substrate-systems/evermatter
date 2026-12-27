@@ -907,7 +907,7 @@ def test_a_file_write_after_prepare_is_imported_at_apply(env, capsys):
 
 def live_write(root):
     """A governed write beside a running migration: like every write, it rewrites the activity log."""
-    assert vault.write_log_entry(root, date_iso="2026-10-02", op="create",
+    assert vault.write_log_entry(root, date_iso="2026-10-02", op="create_file",
                                  rel_path_no_ext="Knowledge Base/Notes/Ping", body="a write beside the proof") is None
 
 

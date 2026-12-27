@@ -1822,7 +1822,7 @@ def test_native_attempt_stopped_before_first_install_retries_once(
     assert artifact.read_bytes() == b"Bytes of stopped.bin."
     assert sorted(path.name for path in artifact.parent.iterdir()) == sorted({artifact.name, companion.name})
     log_after = (vault / "Knowledge Base/log.md").read_text(encoding="utf-8")
-    entry = f"preserve | {companion.relative_to(vault / 'Knowledge Base').with_suffix('').as_posix()}\n"
+    entry = f"preserve | ./{companion.relative_to(vault).with_suffix('').as_posix()}\n"
     assert log_after.count(entry) - log_before.count(entry) == 1
 
 

@@ -427,7 +427,7 @@ def test_three_recaps_keep_one_page_and_two_history_entries(
         assert len(_history_files(vault)) == 2
         # Each recap reaches the log as a new page did before the page was revised in place.
         log = (vault / "Knowledge Base/log.md").read_text(encoding="utf-8")
-        assert log.count(f"add | {path.removeprefix('Knowledge Base/').removesuffix('.md')}") == 3
+        assert log.count(f"add | ./{path.removesuffix('.md')}") == 3
         # Newest entry first: the second recap's page, then the first recap's.
         assert _prior_summaries(vault, path) == [f"summary: {summaries[1]}", f"summary: {summaries[0]}"]
 
@@ -498,7 +498,7 @@ def test_an_activated_vault_records_and_revises_a_recap_whose_capture_left_the_r
     link = f"[[{path.removesuffix('.md')}]]"
     assert link in (vault / "Knowledge Base/Sources/index.md").read_text(encoding="utf-8")
     log = (vault / "Knowledge Base/log.md").read_text(encoding="utf-8")
-    assert log.count(f"add | {path.removeprefix('Knowledge Base/').removesuffix('.md')}") == 2
+    assert log.count(f"add | ./{path.removesuffix('.md')}") == 2
 
 
 def test_a_revision_whose_index_moved_before_its_commit_answers_busy(

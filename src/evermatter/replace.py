@@ -28,7 +28,6 @@ from typing import Any
 
 from . import (
     access,
-    indexes,
     lifecycle_statuses,
     memory_refs,
     obsidian_links,
@@ -48,7 +47,6 @@ from .kbdir import (
     kb_page_target,
     managed_form,
     managed_join,
-    managed_relative,
     managed_root,
     managed_root_label,
     resolve_stored_page_target,
@@ -72,6 +70,7 @@ from .vault import (
     kept_name_refusal,
     parse_frontmatter,
     plan_log_writes,
+    prepend_log_entry,
     render_frontmatter_document,
     render_wikilink_target,
     rotate_log_if_needed,
@@ -484,15 +483,7 @@ def _mark_superseded(text: str, rel_new_no_ext: str, date_iso: str) -> str:
 def _prepend_replace_log_entry(
     text: str, *, date_iso: str, rel_new_no_ext: str, body: str
 ) -> str:
-    title = managed_relative(rel_new_no_ext)
-    new_entry = f"## [{date_iso}] replace | {title}\n\n{body}\n"
-    if new_entry in text:
-        return text
-    sep_idx = text.find(indexes.LOG_SEPARATOR)
-    if sep_idx == -1:
-        return text.rstrip() + "\n\n" + new_entry + "\n"
-    insertion_point = sep_idx + len(indexes.LOG_SEPARATOR)
-    return text[:insertion_point] + "\n" + new_entry + "\n" + text[insertion_point:]
+    return prepend_log_entry(text, date_iso=date_iso, op="replace", rel_path_no_ext=rel_new_no_ext, body=body)
 
 
 def _stale_predecessor(rel_old_with_ext: str) -> ReplaceError:

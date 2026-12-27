@@ -6605,6 +6605,70 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
             "lists_all": scopes is None}
 
 
+def accepted_saves(vault_root: Path, principal: RequestPrincipal, start: float, end: float) -> dict[str, Any]:
+    """The calling app's saves accepted from `start` to `end` that failed, wait or are not confirmed, as counts.
+
+    `passed_over` holds the failures that the intake marked as followed by a later save of their target: no record
+    says whether that save holds what the failed one carried. A landed save whose follow-up failed is in no group,
+    and neither is a failure whose own call landed later. The app is the caller's login with the other logins of its
+    client. `state` reads as in `caller_saves`.
+    """
+    from . import write_intake_notice
+
+    own = _unsettled_scopes(principal)
+    if own is None:
+        return {"state": "withheld"}
+    counts = dict.fromkeys(("failed", "passed_over", "waiting", "unconfirmed"), 0)
+    try:
+        with _receipt_list_reader(vault_root, principal, counts=True) as conn:
+            if not write_intake_access.indexed(conn):
+                if (drainer := drainer_for(vault_root)) is not None:
+                    drainer.mark_scope_index_needed()
+                return {"state": "unknown"}
+            group = _accepted_group_sql(conn)
+            for low, high in write_intake_notice._ranges(own):  # noqa: SLF001
+                for name, count in conn.execute(
+                    f"SELECT {group} AS name, COUNT(*) FROM intake_scoped_receipts AS scope_row JOIN intake USING (seq) "
+                    "WHERE scope_row.receipt_scope >= ? AND scope_row.receipt_scope < ? "
+                    "AND intake.accepted_at >= ? AND intake.accepted_at < ? GROUP BY name HAVING name IS NOT NULL",
+                    (low, high, start, end),
+                ):
+                    counts[name] += count
+    except FileNotFoundError:
+        pass  # No store yet: nothing was ever queued or kept here.
+    except (_ScopedRetryUnavailable, _ReceiptUnavailable):
+        return {"state": "unknown"}
+    except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
+        log.warning("write intake could not count the saves of the asked days", exc_info=True)
+        return {"state": "unknown"}
+    return {"state": "ready", **counts}
+
+
+def _accepted_group_sql(conn: sqlite3.Connection) -> str:
+    """The group of `accepted_saves` that an `intake` row belongs to, NULL for none.
+
+    A queued save (`kept_custody` 0) is superseded when its own call landed, and a kept refusal then has the
+    `settled_by_resend` mark. Every other superseded row gave way to a later save of its target, also one that an
+    agent settled so (`settled`). A store that never held such a row lacks these columns.
+    """
+    from .write_intake_kept import KEPT, REDEEMING
+
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
+    superseded, later, custody = (
+        f"intake.{name}" if name in columns else fallback
+        for name, fallback in (("superseded_at", "NULL"), ("later_save_at", "NULL"), ("kept_custody", "0"))
+    )
+    own_call = ("json_extract(intake.outcome, '$.settled_by_resend') IS NOT NULL OR "
+                f"({custody} = 0 AND json_extract(intake.outcome, '$.settled') IS NULL)")
+    waiting = ", ".join(f"'{state}'" for state in (*_OPEN_STATES, REDEEMING))
+    return (f"CASE WHEN intake.state IN ({waiting}) THEN 'waiting' "
+            f"WHEN intake.state NOT IN ('{FAILED}', '{KEPT}') "
+            f"OR (intake.state = '{FAILED}' AND intake.error_code IS '{write_intake_access.CONFIRMED_CLEANUP}') THEN NULL "
+            f"WHEN {write_intake_access.unresolved_effect_sql('intake')} THEN 'unconfirmed' "
+            f"WHEN {superseded} IS NOT NULL THEN CASE WHEN {own_call} THEN NULL ELSE 'passed_over' END "
+            f"WHEN {later} IS NOT NULL THEN 'passed_over' ELSE 'failed' END")
+
+
 # The lowest open `seq` of each open state is one seek on `intake_state`, whatever the queue's length.
 _OLDEST_OPEN_SQL = (
     "SELECT MIN(accepted_at) FROM intake WHERE seq IN ("

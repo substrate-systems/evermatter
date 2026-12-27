@@ -992,6 +992,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "inspect_saved_days": (None, (_row("on_day", "read_memory"),)),
     "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
     "inspect_capture_erasure_policy": (None, (_row("erasure_policy", "read_memory"),)),
     "reserve_source_capture": (None, (_row("reserve_capture", "reserve_capture", verb="saved"),)),
@@ -1494,6 +1495,8 @@ def register_operations(command: str, parameters: Iterable[Any] | None = None) -
         if any(p.name == "response_detail" for p in parameters) and variants[0].effect == "write":
             tool_arguments += ("response_detail",)
         aliases = (("unit_kind", "kind"),) if command == "observe_memory" else (("file_kind", "kind"),) if command == "manage_memory_file" else ()
+        if command == "inspect_saved_days":
+            aliases = (("from", "from_day"), ("to", "to_day"))  # `from` is no name for a parameter in Python.
         specs.append(RenderingSpec(name, variants[0].effect, title,
                                    description + " Select one operation.kind.", tool_arguments, aliases))
     capture_write = _REMAINING.get(command, ())[2:] == (True,)
