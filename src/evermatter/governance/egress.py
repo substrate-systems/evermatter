@@ -1433,8 +1433,9 @@ def direct_text_references_verdict(
             if lookup.state == working_set_runtime.LOOKUP_STALE:
                 return TEXT_LOOKUP_STALE
             # With no live registry or index, as in every stored vault, no build can help, so that refusal is
-            # permanent. A name that nothing can place withholds nothing from a caller that may see every page.
-            if caller_restricted(root, principal=who):
+            # permanent. A name that nothing can place withholds nothing from an owner whom no rule names.
+            if (caller_restricted(root, principal=who)
+                    or any(rule.audience == OWNER_AUDIENCE for rule in policy.rules)):
                 return TEXT_REFUSED
             names.clear()
     if names:
@@ -5129,7 +5130,7 @@ class _HeldRead:
         )
         if identity is None:
             return None
-        # The restriction of the caller changes the unit that is decided (`_unit_verdict`), and no part of the identity names it.
+        # The restriction of the caller changes the unit that is decided (`_unit_verdict`).
         named = f"{_frozen_release_identity(identity)}\0{int(caller_restricted(root, principal=who))}"
         return cls(root, units, held, hashlib.sha256(named.encode()).hexdigest(), membership_module.subject_inputs(root, policy))
 
