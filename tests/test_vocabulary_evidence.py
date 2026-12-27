@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -195,6 +196,10 @@ def test_each_continuation_leaves_the_service_as_it_was_issued() -> None:
     for reply in (types, relations):
         assert scrubber.scrub_value(reply) == (reply, False)
         assert scrubber.scrub_json_text(json.dumps(reply))[1] is False
+    for listed in (types["extensions"], relations["extensions"], relations["observations"]):
+        # The release before counts the padding with the separators, so the cursor keeps its own.
+        token = listed["continuation"]
+        assert json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
 
 
 def test_relation_observation_continuation_binds_projection_generation() -> None:

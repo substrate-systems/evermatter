@@ -392,7 +392,7 @@ def _encode_continuation(
         ),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
-    return scrubber.in_segments(base64.urlsafe_b64encode(raw).decode().rstrip("="))
+    return scrubber.in_segments(base64.urlsafe_b64encode(raw).decode())
 
 
 def _decode_continuation(

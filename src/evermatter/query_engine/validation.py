@@ -236,6 +236,15 @@ def _bounded_json(value: Any, at: str) -> None:
         _fail("QUERY_INPUT_LIMIT", at, f"at most {LIMITS['query_bytes'] // 1024} KiB")
 
 
+def _without_cursor_separators(query: Any) -> Any:
+    """The query as its size counts: the `~` signs that the service put into a cursor take no room from the caller."""
+    page = query.get("page") if isinstance(query, dict) else None
+    after = page.get("after") if isinstance(page, dict) else None
+    if not isinstance(after, str) or len(after) > LIMITS["query_bytes"]:
+        return query
+    return {**query, "page": {**page, "after": after.replace("~", "")}}
+
+
 def _instant(value: Any, at: str) -> str:
     try:
         return parse_instant(value).isoformat()
@@ -671,7 +680,7 @@ def normalize_query(
     Normalized logical intent must still pass trusted admission before execution.
     """
     try:
-        _bounded_json(query, "query")
+        _bounded_json(_without_cursor_separators(query), "query")
         raw = _object(query, "", _KEYS, {"version"})
         if type(raw["version"]) is not int or raw["version"] != 1:
             _fail("QUERY_VERSION_UNSUPPORTED", "version", "query version 1", {"1"})
