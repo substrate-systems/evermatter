@@ -57,8 +57,7 @@ jobs:
           fetch-tags: true
           persist-credentials: false
       - name: Install the registry lookup's one dependency
-        run: |
-          python3 -m pip install --user --require-hashes --only-binary :all: -r infra/scripts/release-packaging.txt
+        run: python3 -m pip install --user -r infra/scripts/release-packaging.txt
       - name: Set the cell image and wait for the canary
         env:
           GH_TOKEN: ${{ github.token }}

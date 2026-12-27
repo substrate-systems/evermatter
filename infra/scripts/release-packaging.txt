@@ -1,2 +1,5 @@
 # The filename parser of the release scripts: the version and the wheel that uv.lock pins.
+# pip reads these two options from here, so each job installs this file by the same rules.
+--require-hashes
+--only-binary :all:
 packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e
