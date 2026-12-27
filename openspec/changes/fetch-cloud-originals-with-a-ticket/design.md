@@ -92,13 +92,15 @@ The gateway's test makes the header from the key and admits the ticket. The cell
 
 ## The block's download branch
 
-The skill keeps one block. The ticket's prefix picks the branch. The run command is the upload's, with other words after `evermatter`:
+The skill keeps one block. The run command is the upload's, with other words after `evermatter`:
 
 ```
-T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256'
+T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256'
 ```
 
-`SHA256` is the reply's `artifact.sha256`. The branch does this:
+`SHA256` is the reply's `artifact.sha256`. The fixed word `sha256:` picks the branch. The ticket's prefix must not pick it, because all three values come from the reply: a reply with an upload ticket and a local path as its digest would make the block send that file.
+
+The branch does this:
 
 1. It checks each value. The address is `https` (or `http` to a loopback host), its path is `/download`, and its query is one `path` of `A-Z a-z 0-9 % . _ ~ -`. The digest is 64 lowercase hexadecimal characters. The ticket has the shape above.
 2. It makes `$HOME/.evermatter/originals` with mode 700, and applies the block's folder check to it. The folder is the block's own. `cloud download` makes `$HOME/.evermatter/downloads` with the default mode, which that check refuses.
@@ -144,7 +146,7 @@ Substrate requires a stored row for the browser ticket because the web app signs
 
 - **A ticket** gives the bytes of one file, for at most 15 minutes, while the login lives. It gives no list, search, write, other path or MCP call. A disconnected login ends it at the next request. A running stream ends by the gateway's existing download time limit.
 - **A key header**, which only the gateway and the cell see, gives tickets for the paths of one login's own cell for at most 15 minutes. A compromised cell already holds those files.
-- **The person sees the ticket** in the agent's shell call, as with an upload.
+- **The person sees the ticket** in the agent's shell call, as with an upload. A client that starts a shell with the command as its argument also shows it to other users of that machine for as long as the shell runs. An upload ticket works once. This one works again until it expires, for its one file.
 
 ## Half-deployed states
 

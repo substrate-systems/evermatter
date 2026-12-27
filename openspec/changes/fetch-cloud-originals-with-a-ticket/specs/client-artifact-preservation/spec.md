@@ -41,12 +41,17 @@ A cell SHALL omit `fetch` when the ticket key is absent, malformed, expired or f
 
 ### Requirement: The packaged block fetches a Cloud original
 
-The packaged block SHALL fetch one file when its ticket is an agent ticket. It SHALL send the ticket only in the `Authorization` header of one `GET`, and SHALL follow no redirect. It SHALL keep the file only when its SHA-256 equals the digest that the agent took from the reply, and SHALL delete every other result. A download SHALL keep no record, take no lock and send no part: the requirements on those cover uploads only.
+The packaged block SHALL fetch one file when its command carries the fixed fetch word, and only then. No value of a reply SHALL make the fetch command send a file. It SHALL send the ticket only in the `Authorization` header of one `GET`, and SHALL follow no redirect. It SHALL keep the file only when its SHA-256 equals the digest that the agent took from the reply, and SHALL delete every other result. A download SHALL keep no record, take no lock and send no part: the requirements on those cover uploads only.
 
 #### Scenario: A good download
 
 - **WHEN** the block runs with a reply's address, ticket and digest
 - **THEN** it prints the kept file's path, size and SHA-256, and exits 0
+
+#### Scenario: A reply that asks the fetch command to send a file
+
+- **WHEN** the fetch command carries an upload address, an upload ticket and a local path in the place of the digest
+- **THEN** the block sends nothing and exits 2
 
 #### Scenario: A changed or cut file
 

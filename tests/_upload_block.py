@@ -21,7 +21,7 @@ from evermatter import package_skills, upload_block, upload_sessions
 SOURCE = package_skills._SKILL_SRC / "references" / "upload-block.md"
 #: The words the two run commands carry where an agent puts the reply's values.
 URL_WORD, TICKET_WORD, FILE_WORD = "'URL'", "'TICKET'", "'/absolute/path/of/the/file'"
-SHA256_WORD = "'SHA256'"
+SHA256_WORD = "'sha256:SHA256'"
 
 
 def built(change: tuple[str, str] | None = None) -> str:
@@ -126,7 +126,7 @@ class Sandbox:
         if not self.block_file.exists():
             self.install()
         command = fetch_command(self.markdown)
-        for word, value in ((URL_WORD, url), (TICKET_WORD, ticket), (SHA256_WORD, sha256)):
+        for word, value in ((URL_WORD, url), (TICKET_WORD, ticket), (SHA256_WORD, f"sha256:{sha256}")):
             assert command.count(word) == 1
             command = command.replace(word, shlex.quote(value))
         return self.run(command, **how)

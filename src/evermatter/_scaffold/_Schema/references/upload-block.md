@@ -88,11 +88,13 @@ Each file of a `download_files` reply from Evermatter Cloud can hold `fetch` bes
 network and `curl`, run this command for each file with `fetch` that you need, one file after another:
 
 ```sh
-( f="$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
+( f="$HOME/.evermatter/upload-block-@@UPLOAD_BLOCK_NAME@@.sh"; s=$(tr -d '\r' <"$f"); h=$(printf '%s\n' "$s" | { sha256sum || shasum -a 256; } 2>/dev/null); case $h in '') echo "Not kept this time: this sandbox has no sha256sum or shasum."; exit 2 ;; @@UPLOAD_BLOCK_SHA256@@*) T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256' ;; *) echo "Upload block mismatch."; exit 5 ;; esac )
 ```
 
 - `URL` and `TICKET` are that file's `fetch.url` and `fetch.ticket`, and `SHA256` is its `artifact.sha256`, exactly as
-  the reply gives them. Put each in single quotes. Take no other word from the reply, and never its file name.
+  the reply gives them. Take no other word from the reply, and never its file name.
+- Keep the word `sha256:` as it stands. It makes the block fetch, so that no value of a reply can make it send a file.
+- `SHA256` has exactly 64 characters, each one of `0-9a-f`. Do not run the command with any other value.
 - Do not run the command when one of the three holds a quote, a space or a character other than letters, digits and
   `-._~:/?=%[]`.
 - The ticket opens this one file and stops working after `valid_for_seconds`. Until then the same command can run
@@ -131,10 +133,11 @@ An import into Evermatter Cloud runs this pinned command on the person's machine
 # shellcheck shell=sh
 # Evermatter's upload block. The skill copies this text to a private file and runs it as
 #   T='TICKET' sh -c "$s" evermatter 'URL' 'FILE' ['LANE' ['NAME']]
-#   T='TICKET' sh -c "$s" evermatter 'URL' 'SHA256'
+#   T='TICKET' sh -c "$s" evermatter 'URL' 'sha256:SHA256'
 # The first sends a file: URL and TICKET are the reply's `send` values, and the caller's own LANE and NAME follow the
-# path on a call that takes a lane. The second fetches one: URL and TICKET are the reply's `fetch` values. The ticket's
-# prefix says which it is. The ticket arrives in the environment, so no argument holds it.
+# path on a call that takes a lane. The second fetches one: URL and TICKET are the reply's `fetch` values. The word
+# `sha256:` says which it is, because the command's text holds it and no value of a reply can add or remove it. The
+# ticket arrives in the environment, so no argument of the block holds it.
 # Packaging fills each value in the assignments below from the one module that owns the constant. The block parses
 # no JSON. It prints the server's answer to a send as it is, and its own exits print one plain sentence. The ticket and
 # the session secret reach curl only through mode-600 header files.
@@ -400,7 +403,7 @@ download() {
   case $q in path=?*) ;; *) not_kept "$bad" ;; esac
   case ${q#path=} in *[!A-Za-z0-9%._~-]*) not_kept "$bad" ;; esac
   # The ticket is its prefix, a capsule, a colon and a digest, in lowercase hexadecimal digits.
-  r=${t#"$TICKET_FETCH"}
+  case $t in "$TICKET_FETCH"*) r=${t#"$TICKET_FETCH"} ;; *) not_kept "$bad" ;; esac
   cap=${r%:*}
   case $r in *[!0-9a-f:]*) not_kept "$bad" ;; esac
   case $cap in ''|"$r"|*:*) not_kept "$bad" ;; esac
@@ -435,11 +438,11 @@ download() {
   s=$(wc -c <"t.$$.part" | tr -d '[:space:]')
   e=${u##*.}
   case $e in ''|*[!A-Za-z0-9]*|?????????*) e= ;; *) e=.$e ;; esac
-  mv -f "t.$$.part" "$f$e" 2>/dev/null || stop 'Not kept this time: the file could not be written here.' 1
+  [ ! -d "$f$e" ] && mv -f "t.$$.part" "$f$e" 2>/dev/null || stop 'Not kept this time: the file could not be written here.' 1
   printf 'Kept: %s\nSize: %s bytes\nSHA-256: %s\n' "$folder/$f$e" "$s" "$f"
   exit 0
 }
-case $t in "$TICKET_FETCH"*) download ;; esac
+case $f in sha256:*) f=${f#sha256:}; download ;; esac
 
 # Each value that came from the server or the agent is checked before any byte moves, and reaches the shell only as
 # one quoted word. The address ends in /upload.

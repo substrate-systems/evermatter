@@ -33,7 +33,7 @@ from _upload_block import (
     run_command,
 )
 
-from evermatter import package_skills, upload_block
+from evermatter import cloud_origin, package_skills, upload_block, upload_handoff
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "infra/contracts/cloud-download-ticket-v1.json").read_text(encoding="utf-8"))
@@ -65,6 +65,8 @@ def _gateway(status=200, body=DATA, *, cut=False, location=None):
             self.end_headers()
             self.wfile.write(body[:len(body) // 2] if cut else body)
             self.close_connection = True
+
+        do_POST = do_GET  # noqa: N815 - the handler's own name; a file that the block sends is noted too
 
         def log_message(self, *args):
             pass
@@ -288,6 +290,35 @@ def test_a_value_with_shell_syntax_sends_nothing(tmp_path, monkeypatch, shell, v
 
 def _capsule_and_mac() -> tuple[str, str]:
     return tuple(TICKET.removeprefix(CONTRACT["ticket_prefix"]).split(":"))
+
+
+def _upload_tickets() -> list[str]:
+    """One well-formed ticket of each upload format."""
+    nonce = "a" * upload_handoff.NONCE_CHARS
+    return [
+        f"{upload_handoff.TOKEN_PREFIX}{nonce}", f"{upload_handoff.RESUMABLE_PREFIX}{nonce}",
+        f"{cloud_origin.TOKEN_PREFIX}ab:{nonce}", f"{cloud_origin.RESUMABLE_TOKEN_PREFIX}ab:{nonce}",
+    ]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_no_reply_makes_the_fetch_command_send_a_local_file(tmp_path, monkeypatch, shell):
+    """All three values come from the reply, so a hostile one can hold an upload ticket and a local path as its digest."""
+    sandbox = Sandbox(tmp_path, shell)
+    sandbox.install()
+    monkeypatch.chdir(tmp_path)
+    secret = tmp_path / "id_ed25519"
+    secret.write_bytes(b"an invented private key")
+    before = _tree(tmp_path)
+    with _gateway() as gateway:
+        for ticket in [*_upload_tickets(), TICKET]:
+            for path in (str(secret), secret.name, DIGEST):
+                for url in (f"{gateway.base}/upload", _address(gateway.base)):
+                    if (ticket, path, url) == (TICKET, DIGEST, _address(gateway.base)):
+                        continue  # the one good request
+                    rc, output = sandbox.fetch(url, ticket, path)
+                    assert (rc, output.splitlines()) == (STOPPED, [NOT_VALID]), (url, ticket, path, output)
+        assert gateway.seen == [] and _tree(tmp_path) == before
 
 
 @pytest.mark.parametrize("shell", SHELLS)
