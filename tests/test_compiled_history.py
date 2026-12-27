@@ -814,6 +814,30 @@ def test_a_restricted_caller_gets_no_write_revealing_lookup_marker(
     assert "lookup" not in history
 
 
+def test_a_stored_vault_gives_its_owner_an_earlier_text_with_a_link_and_a_guest_none(
+    migration_vault,  # noqa: F811
+) -> None:
+    """A stored vault has no name lookup, so no build ends that refusal and no wait helps the owner."""
+    root = migration_vault
+    restrict_external(root, 'tags: ["secret"]')
+    _write_page(root, rel=LINKED_PAGE, source=LINKED_SOURCE)
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+    with request_scope(owner_principal(surface="mcp")):
+        _edit_window(root)
+        edited = commands.op_read_memory(root, path=LINKED_PAGE, include_history=True)["revision_history"]
+        commands.op_edit_memory(
+            root, path=LINKED_PAGE, why="Take the change back.",
+            operation={"kind": "revert", "revision": edited["revisions"][0]["version"]},
+        )
+        restored = commands.op_read_memory(root, path=LINKED_PAGE)["body"]
+    with request_scope(EXTERNAL):
+        guest = commands.op_read_memory(root, path=LINKED_PAGE, include_history=True)["revision_history"]
+    assert edited["revisions"][0]["prior"]["source"] == LINKED_SOURCE
+    assert "30 minutes, as [[Ada Lovelace]]" in restored
+    assert (guest["status"], guest["returned"]) == ("unavailable", 0)
+
+
 def test_retained_bridge_cannot_borrow_the_current_bridge_approval(vault: Path) -> None:
     """An approved current bridge must not authorize different retained bridge bytes."""
     from test_governance_bridges import BRIDGE_PATH, _external, _write_bridge_fixture
