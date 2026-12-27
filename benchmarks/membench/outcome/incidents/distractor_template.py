@@ -37,8 +37,9 @@ else:
 #: How long a Windows runner waits for another runner's template before it plants directly.
 WINDOWS_LOCK_SECONDS = 900
 
-#: The id line of a collection manifest: the product draws a new one for the plan list of every new vault.
-_MANIFEST_ID = re.compile(rb"(?m)^exomem_id: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+#: The id line of a collection manifest, by its current and its earlier name: the product draws a new id for the plan
+#: list of every new vault.
+_MANIFEST_ID = re.compile(rb"(?m)^((?:evermatter|exomem)_id:) [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
 #: Off only for the control run that compares a unit's stages with and without the template.
 ENABLED = True
@@ -90,7 +91,7 @@ def scaffold(vault: Path) -> dict[str, str]:
     for path in vault.rglob("_collection.md"):
         if path.is_file():
             files[str(path.relative_to(vault))] = hashlib.sha256(
-                _MANIFEST_ID.sub(b"exomem_id:", path.read_bytes(), count=1)
+                _MANIFEST_ID.sub(rb"\1", path.read_bytes(), count=1)
             ).hexdigest()
     return files
 
