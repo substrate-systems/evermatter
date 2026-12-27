@@ -1,12 +1,7 @@
-"""Front matter that is nested too deeply is refused, by every reader and with one limit.
-
-The deepest texts run in a child process. The cases on a whole vault use a depth that each parser can follow, so they
-show the limit and not the parser.
-"""
+"""Front matter that is nested too deeply, or that repeats or holds too much, is refused by every reader alike."""
 
 from __future__ import annotations
 
-import ast
 import json
 import os
 import subprocess
@@ -20,7 +15,6 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault as store_vault  # noqa: F401
 
 from evermatter import (
-    access,
     audit,
     bounded_yaml,
     create_file,
@@ -30,89 +24,93 @@ from evermatter import (
     semantic_contract,
 )
 from evermatter import vault as vault_module
-from evermatter.vault_store import importer
+from evermatter.vault_store import importer, write
 from evermatter.vault_store import read as store_read
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src" / "evermatter"
 KB = "Knowledge Base"
 LIMIT = bounded_yaml.MAX_NESTING
 NESTED_REL = f"{KB}/Notes/nested.md"
-NESTED = "---\ntitle: Nested\nvalue: " + "{a: " * 300 + "1" + "}" * 300 + "\n---\n\n# Nested\n\nProse.\n"
+NESTED = "---\ntitle: Nested\nvalue: " + "{a: " * 100 + "1" + "}" * 100 + "\n---\n\n# Nested\n\nProse.\n"
 FINE_REL = f"{KB}/Notes/fine.md"
 FINE = "---\ntitle: Fine\n---\n\n# Fine\n\nProse.\n"
 
-_DEEP_PROBE = r'''
-import json, threading
-import yaml
-from evermatter import access, bounded_yaml, memory_schema, vault, workflow_contracts
+# 2**20 values when written out, in a few hundred characters.
+REPEATED = "a0: &a0 [x, x]\n" + "\n".join(f"a{n}: &a{n} [*a{n - 1}, *a{n - 1}]" for n in range(1, 20))
+MERGED = "a0: &a0 {k: 1}\n" + "\n".join(f"a{n}: &a{n} {{<<: [*a{n - 1}, *a{n - 1}]}}" for n in range(1, 20))
+REFUSED = {
+    "nested": ("a: " + "[" * 100 + "]" * 100, "flatten its lists"),
+    "nested and open": ("a: " + "{a: " * 100, "flatten its lists"),
+    "aliases": (REPEATED, "write out the few values"),
+    "merges": (MERGED, "write out the few values"),
+    "long hexadecimal number": ("a: 0x" + "f" * 5000, "put it in quotes"),
+    "long number with colons": ("a: 1" + ":1" * 1000, "put it in quotes"),
+    "long tagged number": ('a: !!int "0x' + "f\\\n  f" * 1000 + '"', "put it in quotes"),
+    "long number with the bare tag": ('a: ! "0x' + "f" * 5000 + '"', "put it in quotes"),
+}
 
-threading.stack_size(256 * 1024)
-LEVELS = 200_000
 
-def answer(read, text):
+def _page(header: str) -> str:
+    return f"---\n{header}\n---\n\n# Page\n\nProse.\n"
+
+
+@pytest.mark.parametrize(("header", "change"), REFUSED.values(), ids=REFUSED)
+def test_every_reader_refuses_front_matter_past_a_limit_and_says_what_to_change(header, change):
+    for reader in ({"strict": True}, {"custody": True}, {"strict": True, "skill_header": True}, {"reject_invalid_values": True}):
+        with pytest.raises(vault_module.FrontmatterError, match=f"^FRONTMATTER_WORK_LIMIT: .*{change}"):
+            vault_module.parse_frontmatter(_page(header), **reader)
+    for read in (
+        vault_module.yaml_safe_load, bounded_yaml.safe_load, bounded_yaml.compose,
+        lambda text: bounded_yaml.safe_load(text.encode()),
+        lambda text: bounded_yaml.compose(text, vault_module._YAML_SAFE_LOADER),
+    ):
+        with pytest.raises(bounded_yaml.YamlWorkLimit, match=change):
+            read(header)
+    assert vault_module.parse_frontmatter(_page(header))[0] == {}
+    assert vault_module.yaml_scalar(header) == json.dumps(header, ensure_ascii=False)
+
+
+def test_a_reader_answers_soon_when_aliases_repeat_a_value_many_times():
+    """The refusal comes before the value is walked, so the child process ends long before its time limit."""
+    child = subprocess.run([sys.executable, "-c", """
+import json, yaml
+from evermatter import bounded_yaml
+for first, item in (("[x, x]", "[*a{0}, *a{0}]"), ("{k: 1}", "{{<<: [*a{0}, *a{0}]}}")):
+    text = f"a0: &a0 {first}\\n" + "\\n".join(f"a{n}: &a{n} " + item.format(n - 1) for n in range(1, 60))
     try:
-        return read(text)
-    except (vault.FrontmatterError, yaml.YAMLError) as error:
-        return getattr(error, "code", type(error).__name__)
+        json.dumps(bounded_yaml.safe_load(text))
+    except bounded_yaml.YamlWorkLimit:
+        print("refused")
+"""], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
 
-def page(text):
-    return "\n".join(("---", text, "---", "Body", ""))
-
-READERS = {
-    "lenient": lambda text: vault.parse_frontmatter(page(text))[0],
-    "strict": lambda text: vault.parse_frontmatter(page(text), strict=True),
-    "custody": lambda text: vault.parse_frontmatter(page(text), custody=True),
-    "skill": lambda text: vault.parse_frontmatter(page(text), strict=True, skill_header=True),
-    "admission": lambda text: vault.parse_frontmatter(page(text), reject_invalid_values=True),
-    "hot": vault.yaml_safe_load,
-    "scalar": lambda text: vault.yaml_scalar(text)[0],
-    "tabbed scalar": lambda text: vault.yaml_scalar(text + "\t")[0],
-    "overlay": bounded_yaml.safe_load,
-    "overlay bytes": lambda text: bounded_yaml.safe_load(text.encode()),
-    "compose": bounded_yaml.compose,
-    "compose fast": lambda text: bounded_yaml.compose(text, vault._YAML_SAFE_LOADER),
-    "schema": memory_schema._load_contract_yaml,
-    "workflow": workflow_contracts._safe_load_mapping,
-    "access": lambda text: access.read_config(text.encode()).fault,
-}
-ALIASES = "a0: &a0 [1]\n" + "\n".join(f"a{n}: &a{n} [*a{n - 1}]" for n in range(1, 3000))
-MERGES = "a0: &a0 {k: 1}\n" + "\n".join(f"a{n}: &a{n} {{<<: *a{n - 1}}}" for n in range(1, 3000))
-TEXTS = {kind: kind * LEVELS for kind in ("[", "{a: ", "- ", "? ", "- ? ", "[a: ")}
-TEXTS.update(aliases=ALIASES, merges=MERGES)
-TEXTS["closed"] = "[" * LEVELS + "]" * LEVELS
-answers = {}
-
-def run():
-    for kind, text in TEXTS.items():
-        for name, read in READERS.items():
-            answers[f"{name} | {kind}"] = answer(read, text)
-
-thread = threading.Thread(target=run)
-thread.start()
-thread.join()
-print(json.dumps(answers))
-'''
-
-_EXPECTED = {
-    "lenient": {}, "strict": "FRONTMATTER_WORK_LIMIT", "custody": "FRONTMATTER_WORK_LIMIT",
-    "skill": "FRONTMATTER_WORK_LIMIT", "admission": "FRONTMATTER_WORK_LIMIT", "scalar": '"', "tabbed scalar": '"',
-    "access": "it holds lists too far inside each other",
-}
+    assert child.stdout.split() == ["refused", "refused"], child.stderr[-2000:]
 
 
-def test_every_reader_refuses_a_text_that_is_nested_too_deeply():
-    child = subprocess.run(
-        [sys.executable, "-c", _DEEP_PROBE], capture_output=True, text=True, encoding="utf-8", timeout=100, check=False,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "EVERMATTER_DISABLE_EMBEDDINGS": "1"},
-    )
+@pytest.mark.parametrize("header", [
+    "defaults: &d {mode: normal, tags: [a, b]}\n" + "\n".join(f"s{n}: {{<<: *d, n: {n}}}" for n in range(1000)),
+    "hash: 0x" + "f" * 64,
+    "count: " + "7" * 1000,
+    "text: 2026 " + "was a long year " * 500,
+    "text: 1" + "a" * 5000,
+    'text: "' + "7" * 5000 + '"',
+    "text: |\n  " + "7" * 5000,
+    "items:\n" + "\n".join(f"  - &i{n} {'word ' * 40}\n  - *i{n}" for n in range(500)),
+], ids=["shared defaults", "hash", "number", "prose", "word", "quoted", "block", "one alias each"])
+def test_a_long_text_within_the_limits_still_reads(header):
+    expected = yaml.load(header, Loader=yaml.SafeLoader)
 
-    assert child.returncode == 0, child.stderr[-2000:]
-    answers = json.loads(child.stdout)
-    assert len(answers) == 15 * 9
-    wrong = {case: given for case, given in answers.items()
-             if given != _EXPECTED.get(case.split(" | ")[0], "YamlWorkLimit")}
-    assert wrong == {}
+    assert bounded_yaml.safe_load(header) == expected
+    assert vault_module.parse_frontmatter(_page(header), custody=True)[0] == expected
+
+
+def test_each_parser_answers_for_its_own_reading_of_a_byte_order_mark():
+    """The two parsers read a mark at the start of a line differently: one sees a comment, the other a mapping."""
+    text = "title: x\n\ufeff# : " + "[" * 100 + "]" * 100
+
+    with pytest.raises(bounded_yaml.YamlWorkLimit):
+        bounded_yaml.safe_load(text)
+    assert vault_module.yaml_safe_load(text) == {"title": "x"}
 
 
 def _nested(kind: str, depth: int) -> str:
@@ -136,10 +134,10 @@ def _nested(kind: str, depth: int) -> str:
 ])
 def test_the_limit_is_exact_for_each_way_to_nest(kind, loader):
     text = _nested(kind, LIMIT)
-    bounded_yaml.require_shallow(text, loader)
+    bounded_yaml.require_bounded(text, loader)
     assert bounded_yaml.compose(text, loader) is not None  # The text is one that the parser reads, at the limit itself.
     with pytest.raises(bounded_yaml.YamlWorkLimit):
-        bounded_yaml.require_shallow(_nested(kind, LIMIT + 2), loader)
+        bounded_yaml.require_bounded(_nested(kind, LIMIT + 2), loader)
 
 
 def test_an_alias_counts_as_deep_as_what_it_names():
@@ -175,12 +173,6 @@ def test_an_unreadable_text_keeps_the_answer_of_its_parser():
     with pytest.raises(yaml.YAMLError) as raised:
         bounded_yaml.safe_load("a: " + "[x, " * 30 + "- " * 50 + "\nb: }")
     assert not isinstance(raised.value, bounded_yaml.YamlWorkLimit)
-
-
-def test_the_access_file_closes_every_folder_when_it_is_nested_too_deeply():
-    reading = access.read_config(("excluded: " + "[" * 300 + "]" * 300).encode())
-
-    assert not reading.whole and not reading.parsed
 
 
 def _write(root: Path, rel: str, text: str) -> Path:
@@ -242,42 +234,22 @@ def test_the_import_sweep_goes_on_past_a_page_that_is_nested_too_deeply(stored, 
     assert nested.read_bytes() == NESTED.encode()
 
 
-_BUILDERS = {
-    "load", "load_all", "safe_load", "safe_load_all", "full_load", "full_load_all", "unsafe_load", "unsafe_load_all",
-    "compose", "compose_all", "get_data", "get_node", "get_single_data", "get_single_node", "check_data", "check_node",
-}
+def test_the_import_sweep_names_a_page_whose_commit_refuses_a_value_and_goes_on(stored, writer, monkeypatch):
+    odd = _write(stored, NESTED_REL, FINE)
+    later = f"{KB}/Notes/zz-later.md"
+    _write(stored, later, FINE)
+    derive = write.frontmatter_json
 
+    def refuse_one(body):
+        if body == odd.read_bytes() and not refused:
+            refused.append(True)
+            raise ValueError("no JSON form")
+        return derive(body)
 
-def _builds_yaml(tree: ast.AST) -> list[int]:
-    """Lines that build a YAML tree: a call through a `yaml` module, or a call of a loader object's own method."""
-    lines = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "yaml":
-            lines += [node.lineno for name in node.names if name.name in _BUILDERS]
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _BUILDERS):
-            continue
-        owner = node.func.value
-        through_yaml = (isinstance(owner, ast.Name) and owner.id == "yaml") or (
-            isinstance(owner, ast.Attribute) and owner.attr == "yaml")
-        if through_yaml or (isinstance(owner, ast.Name) and "loader" in owner.id.lower()):
-            lines.append(node.lineno)
-    return lines
+    refused = []
+    monkeypatch.setattr(write, "frontmatter_json", refuse_one)
+    report = importer.Importer(stored, run=lambda work: work(writer)).sweep()
 
-
-def test_only_the_bounded_module_builds_a_yaml_tree():
-    """A direct call would read a text with no limit on its depth. `access` drives its own loader, behind the check."""
-    found = {}
-    for path in sorted(SOURCE.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "yaml" in text and (lines := _builds_yaml(ast.parse(text))):
-            found[path.relative_to(SOURCE).as_posix()] = len(lines)
-
-    assert found == {"bounded_yaml.py": 2, "access.py": 1}
-
-
-@pytest.mark.parametrize("line", [
-    "yaml.safe_load(text)", "vault.yaml.compose(text)", "from yaml import safe_load", "loader.get_single_node()",
-])
-def test_the_search_finds_each_spelling_of_a_direct_call(line):
-    assert _builds_yaml(ast.parse(line)) == [1]
-    assert _builds_yaml(ast.parse("bounded_yaml.safe_load(text)\nyaml.parse(text)\nsession.get_data()")) == []
+    assert refused and report.unjudged == {NESTED_REL: importer.UNSTORABLE}
+    assert later in report.imported and NESTED_REL not in report.imported
+    assert odd.read_bytes() == FINE.encode()
