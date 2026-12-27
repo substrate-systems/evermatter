@@ -32,8 +32,8 @@ Reads 2 adds one: the pack of a `deep` search, which the door makes with the wor
 
 None of them ranks or chooses, and only `released` and `tombstones` decide a release. Where the facts leave room for a decision, the engine refuses, and the door's release step decides again on the finished reply. Each one moves into the core before Python's core paths retire.
 
-One block needs a list that Python still makes: `relevant_due_refs` in `recall_context`. The worker computes which items are due, and the door holds a copy of its list (D10, *Recall state*). The worker receives no question about due items during a recall.
-- The engine asks the door once for each recall, with all reached pages in one frame, and the door answers from its copy.
+One block needs a list that Python still makes: `relevant_due_refs` in `recall_context`. The worker computes which items are due, and a separate door holds a copy of its list (D10, *Recall state*).
+- The engine asks the serving process once for each recall, with all reached pages in one frame. A separate door answers from its copy. A cell's worker answers from its own published list.
 - The wait has its own limit. When it ends without an answer, Python serves the whole recall under the refusal `due_rows_late`. The reply never leaves the block out on its own, because a missing block reads as "nothing is due".
 - The answer carries the commit that the due list covers. When a later commit touches what the list is made from, the engine refuses with `due_state_behind`.
 - The engine's status counts the questions, the late answers and the time they take, so that the shadow shows their cost.
