@@ -115,7 +115,7 @@ A page or file in a folder that `_access.yaml` excludes SHALL go with its Source
 
 ### Requirement: No reply tells what a closed folder holds
 
-A reply SHALL give no path, no old name and no count from a closed folder. This holds for the plan, for each answer while the work runs and after it, and for a refusal. While a folder is closed, no reply of `sources.remove` SHALL say "The Source is removed." for the whole vault.
+A reply of `sources.remove` SHALL give no path, no old name and no count from a closed folder. This holds for the plan, for each answer while the work runs and after it, and for a refusal. While a folder is closed, no reply of `sources.remove` SHALL say "The Source is removed." for the whole vault.
 
 #### Scenario: The old name of a page in a closed folder
 - **WHEN** a removal took a page, its folder is closed, and the owner asks for the page by its old path or reference
