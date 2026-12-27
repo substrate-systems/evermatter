@@ -13,6 +13,8 @@ import json
 import re
 import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,8 @@ from test_write_intake_notice import (
 from evermatter import (
     auth_sessions,
     cloud_cell,
+    command_surface,
+    connector_profiles,
     disk_report,
     lexstore,
     recall_fit,
@@ -85,15 +89,50 @@ def _call(server, vault: Path, who, tool: str, **arguments: Any) -> dict[str, An
     return json.loads(sent.content[0].text)
 
 
+@contextmanager
+def _each_room_fitted_once() -> Iterator[None]:
+    """A recall in here is fitted once for each room, and is the reply that wins when every form is tried."""
+    fit, send = recall_fit.fit, write_intake_recall.RecallNotices.send
+    asked, limits, sent = [], [], []
+
+    def fitting(released, added, limit, **options):
+        asked[:] = (released, added), options
+        limits.append(limit)
+        return fit(released, added, limit, **options)
+
+    def sending(self, reply, form):
+        def limit(level: int) -> int:
+            return limits[0] + self.room(write_intake_recall.WHOLE) - self.room(level)
+
+        every = [fit(*asked[0], limit(level), **asked[1]) for level in write_intake_recall.LEVELS]
+        best = max(range(len(every)), key=lambda level: command_surface._finds(every[level]))  # noqa: SLF001
+        sent.append((form, json.dumps(reply)) == (best, json.dumps(every[best].reply)))
+        return send(self, reply, form)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(recall_fit, "fit", fitting)
+        patch.setattr(write_intake_recall.RecallNotices, "send", sending)
+        yield
+    assert len(limits) == len(set(limits)), "a fit ran again for the same room"
+    assert all(sent), "another form lets the reply hold more"
+
+
 def _recall(server, vault: Path, who, packet: dict[str, Any], **arguments: Any) -> dict[str, Any]:
     """The server's recall reply for a released `packet`, beside the saves of `who`."""
-    with pytest.MonkeyPatch.context() as patch:
+    with _each_room_fitted_once(), pytest.MonkeyPatch.context() as patch:
         patch.setattr(writer_lease, "invoke_command", lambda *args, **kwargs: write_intake.with_unsettled_writes(
             vault, copy.deepcopy(packet)))
         reply = _call(server, vault, who, "recall_context", turn=fits.TURN, **arguments)
-    assert recall_fit.text_chars(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
+    assert _counted(reply) <= arguments.get("max_chars", working_set.DEFAULT_BUDGET_CHARS), _sizes(reply)
     _assert_saves_cut_out(reply)
     return reply
+
+
+def _counted(reply: dict[str, Any]) -> int:
+    """The characters of `reply` that count in the caller's size: the names of other skills stand beside it, bounded."""
+    beside = fits._beside_names(reply)  # noqa: SLF001
+    assert beside <= connector_profiles.SKILL_NAMES_CHARS + 400  # the names, and the block with its note around them
+    return recall_fit.text_chars(reply) - beside
 
 
 def _assert_saves_cut_out(reply: dict[str, Any]) -> None:
@@ -476,19 +515,26 @@ def test_a_cloud_recall_without_a_notice_names_its_saves_in_the_block(
     _end_every_grace(vault)
     monkeypatch.setattr(cloud_cell, "cloud_mode_enabled", lambda *_args: True)
     monkeypatch.setattr(write_intake_notice, "caller_counts", lambda *_args: None)
+    # The subject is what fits, so a busy machine's clock must not leave the saves out of the reply.
+    monkeypatch.setattr(write_intake, "_UNSETTLED_READ_SECONDS", 5.0)
 
-    roomy = _recall(server, vault, who, fits._small())  # noqa: SLF001
+    roomy = _recall(server, vault, who, fits._small(agenda=None))  # noqa: SLF001
+    close = _recall(server, vault, who, fits._small())  # noqa: SLF001
     for number in range(5):
         _keep_as(vault, who, LONG.format(number), unknown=True)
     _end_every_grace(vault)
     tight = _recall(server, vault, who, fits._packet())  # noqa: SLF001
 
-    assert "save_notice" not in roomy and "save_notice" not in tight
+    assert not any("save_notice" in reply for reply in (roomy, close, tight))
     saves = {save["title"]: save for save in roomy["unsettled_writes"]["saves"]}
     assert "'done' is not one of the declared values" in saves["Fresh notes"]["refusal"]
     assert saves["Maybe lost notes"]["committed"] is None and saves["Maybe lost notes"]["next_step"]
+    # With the agenda too, the refusal and the last lead do not both fit: the refusal gives way, and only that.
+    assert len(close["task_context"]["candidates"]) == len(fits._small()["task_context"]["candidates"])  # noqa: SLF001
+    given = {save["title"]: save for save in close["unsettled_writes"]["saves"]}
+    assert given == {title: {key: value for key, value in save.items() if key != "refusal"} for title, save in saves.items()}
     assert tight["task_context"]["candidates"]
-    for reply in (roomy, tight):
+    for reply in (roomy, close, tight):
         summary = reply["unsettled_writes"]["summary"]
         assert "Check a save that is not confirmed with " in summary and REVIEW in summary
         # A Cloud caller cannot dismiss a save, so neither the offer nor the sentence in its place is there.
@@ -554,7 +600,7 @@ def test_a_compiled_recall_beside_kept_and_older_failed_saves_returns_what_the_t
 
     assert "error" not in reply, reply["error"]
     assert reply["task_context"]["candidates"]
-    assert recall_fit.text_chars(reply) <= working_set.DEFAULT_BUDGET_CHARS
+    assert _counted(reply) <= working_set.DEFAULT_BUDGET_CHARS
     assert reply["unsettled_writes"]["kept"] == 4 and reply["save_notice"].startswith("7 saves failed; ")
 
 
