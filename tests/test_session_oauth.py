@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import inspect
 import json
+import socket
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ from fastmcp.server.auth.oauth_proxy.models import (
     ClientCode,
     OAuthTransaction,
 )
+from fastmcp.server.auth.ssrf import SSRFError, SSRFFetchError, SSRFFetchResponse
 from fastmcp.server.http import set_http_request
 from key_value.aio.stores.memory import MemoryStore
 from mcp.server.auth.provider import AuthorizationCode, TokenError
@@ -36,7 +39,10 @@ from evermatter.auth_sessions import (
     SessionIdentity,
     SessionStoreUnavailable,
 )
-from evermatter.session_oauth import EvermatterSessionOAuthProxy
+from evermatter.session_oauth import (
+    CLIENT_DOCUMENT_KEEP_SECONDS,
+    EvermatterSessionOAuthProxy,
+)
 
 
 def test_fastmcp_private_adapter_contract_is_pinned() -> None:
@@ -1318,3 +1324,173 @@ async def test_a_rest_key_on_another_path_is_not_logged_as_a_rejected_session(
     assert not any("outcome=rejected" in message for _, message in rest_lines)
     assert ("INFO", "event=credential_presented outcome=rejected") in mcp_lines
     assert not any(rest_key in message for _, message in rest_lines + mcp_lines)
+
+
+_APP = "https://client.example/oauth/client.json"
+
+
+class _DocumentHost:
+    """Stands in for the network under FastMCP's document reader."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, cache_control: str = "max-age=300") -> None:
+        self.cache_control = cache_control
+        self.failure: BaseException | None = None
+        self.stalled = False
+        self.reads = 0
+        monkeypatch.setattr("fastmcp.server.auth.cimd.ssrf_safe_fetch_response", self.read)
+
+    async def read(self, url: str, **_: Any) -> SSRFFetchResponse:
+        self.reads += 1
+        if self.stalled:
+            await asyncio.sleep(60)
+        if self.failure is not None:
+            raise self.failure
+        body = {
+            "client_id": url,
+            "client_name": "Example app",
+            "redirect_uris": ["http://127.0.0.1/callback"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "token_endpoint_auth_method": "none",
+        }
+        return SSRFFetchResponse(
+            content=json.dumps(body).encode(),
+            status_code=200,
+            headers={"cache-control": self.cache_control},
+        )
+
+
+def _failed_lookup() -> SSRFError:
+    error = SSRFError("DNS resolution failed for client.example")
+    error.__cause__ = socket.gaierror(-3, "Temporary failure in name resolution")
+    return error
+
+
+def _shift_clock(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    real = time.time
+    monkeypatch.setattr("time.time", lambda: real() + seconds)
+
+
+async def _renew(proxy: EvermatterSessionOAuthProxy, authority: FakeAuthority) -> httpx.Response:
+    _, _, refresh = await authority.issue_offline(
+        client_id=_APP,
+        scopes=["offline_access", "exomem:read"],
+        identity=SessionIdentity(github_user_id=123456, github_login="person"),
+    )
+    app = Starlette(routes=proxy.get_routes("/mcp"), middleware=proxy.get_middleware())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://memory.example"
+    ) as client:
+        return await client.post(
+            "/token",
+            data={"grant_type": "refresh_token", "client_id": _APP, "refresh_token": refresh},
+        )
+
+
+_OUT_OF_REACH = [
+    pytest.param(lambda: SSRFFetchError(f"Timeout fetching {_APP}"), id="timeout"),
+    pytest.param(lambda: SSRFFetchError(f"Overall timeout exceeded: {_APP}"), id="overall-timeout"),
+    pytest.param(lambda: SSRFFetchError(f"Error fetching {_APP}: connection reset"), id="lost-connection"),
+    pytest.param(lambda: SSRFFetchError(f"HTTP 503 fetching {_APP}"), id="host-down"),
+    pytest.param(lambda: SSRFFetchError(f"HTTP 429 fetching {_APP}"), id="host-busy"),
+    pytest.param(_failed_lookup, id="name-lookup"),
+]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", _OUT_OF_REACH)
+async def test_a_renewal_uses_the_kept_app_document_while_its_host_is_out_of_reach(
+    monkeypatch: pytest.MonkeyPatch, failure: Any
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, 3600)
+    host.failure = failure()
+    response = await _renew(proxy, authority)
+
+    assert host.reads > 1
+    assert response.status_code == 200, response.text
+    assert response.json()["refresh_token"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", _OUT_OF_REACH)
+async def test_an_app_without_a_kept_document_is_told_to_retry_and_never_that_it_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, failure: Any
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    host.failure = failure()
+    authority = FakeAuthority()
+
+    response = await _renew(_proxy(authority=authority), authority)
+
+    assert response.status_code == 503
+    assert response.json()["error"] == "temporarily_unavailable"
+    assert response.headers["retry-after"] == "5"
+    assert authority.rotate_calls == []
+
+
+@pytest.mark.anyio
+async def test_a_renewal_does_not_wait_long_for_a_document_that_does_not_arrive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("evermatter.session_oauth.CLIENT_DOCUMENT_REFRESH_WAIT_SECONDS", 0.05)
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, 3600)
+    host.stalled = True
+    async with asyncio.timeout(20):
+        response = await _renew(proxy, authority)
+
+    assert response.status_code == 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("cache_control", "seconds"),
+    [("max-age=300", 300 + CLIENT_DOCUMENT_KEEP_SECONDS + 60), ("no-cache", 3600), ("no-store", 1)],
+)
+async def test_a_kept_document_ends_with_its_time_and_follows_the_hosts_cache_rules(
+    monkeypatch: pytest.MonkeyPatch, cache_control: str, seconds: int
+) -> None:
+    host = _DocumentHost(monkeypatch, cache_control)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, seconds)
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+
+    assert (await _renew(proxy, authority)).status_code == 503
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_a_withdrawn_document_ends_the_app_and_its_kept_copy(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    host = _DocumentHost(monkeypatch)
+    authority = FakeAuthority()
+    proxy = _proxy(authority=authority)
+    assert (await _renew(proxy, authority)).status_code == 200
+
+    _shift_clock(monkeypatch, 3600)
+    host.failure = SSRFFetchError(f"HTTP {status} fetching {_APP}")
+    refused = await _renew(proxy, authority)
+    assert (refused.status_code, refused.json()["error"]) == (401, "invalid_client")
+
+    host.failure = SSRFFetchError(f"Timeout fetching {_APP}")
+    assert (await _renew(proxy, authority)).status_code == 503
+
+
+def test_the_failure_texts_this_file_sorts_are_the_ones_fastmcp_writes() -> None:
+    from fastmcp.server.auth import ssrf
+
+    source = inspect.getsource(ssrf.ssrf_safe_fetch_response)
+    for text in ('f"HTTP {response.status_code} fetching {url}"', 'f"Response too large: '):
+        assert text in source
