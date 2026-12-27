@@ -78,10 +78,10 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_state.py`, and `test_what_is_due_since_a_moment_is_in_the_recall_right_after` in `native/test_read_door_recall.py`.
 - [x] 5.3 Serve the owner's recalls through the door, and tell a caller each thing once.
   - Proof: `tests/test_read_door_recall.py`. `test_a_session_is_told_each_thing_once_with_and_without_the_door` in `native/test_read_door_recall.py` plays one session with the worker alone and with the door.
-- [x] 5.4 Compare recalls in shadow, and name each part that the shadow leaves out.
-  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 5.4 Compare once-only recall decisions from the same conversation state. Check the proposal, claim, and fitted reply without recording a replay.
+  - Proof: `tests/test_read_door_judge_parts.py`, `tests/test_read_door_recall.py`, and the session sequence in `native/test_read_door_recall.py`.
 - [ ] 5.5 Serve what the hook of a coding agent asks over REST: its recalls (`/api/recall_context`) and its searches (`/api/search_memory`). The recalls are done: the door has a route and a switch of their own for them (`activate_context_rest`, off by default), and the judge reads their replies. The searches stay with Python until the engine answers one over REST and the door has a route for them; the shadow counts them as `surface`.
-- [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Turn recalls on when the command has the three results.
+- [ ] 5.6 Run the shadow on the installed service, and check the time limit as in 4.4. Read the counts by reason of one day of shadow first: they show whether the limit of one in ten without a full comparison can be reached, and which reason stands in the way. Turn recalls on when the command has the three results.
 - [ ] 5.7 Give the engine a timed series of its own in `latency-measurements.yml`, for page reads, records queries, searches and recalls, and run `native/test_recall_day_time.py` there. This comes before `on` is the default of any read command.
 - [ ] 5.8 After the first release with recalls: have the worker send the English word sets of `recall/anaphora.rs` and the due-word pattern of `recall/units/session.rs` in the frame. The engine repeats Python's lists there, so a changed list has two places.
 - [ ] 5.9 Before Python's core paths retire: port each form of the four commands that goes back to Python today, or take it out of the command by a decision of its own. The reason in the status stands in brackets.
@@ -98,7 +98,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 5.10 Before any command is turned on: bring a walk for the private files that a name change crossed forward by the log of name changes, in place of a third walk that holds every change back. That walk stays for what the log cannot explain (design D10, *Serving*).
 - [x] 5.11 Before any command is turned on: give the second look at a wrong served reply a place in the door that no copy and no rehearsal can take. It waits there for up to five seconds (design D10).
 - [ ] 5.12 Before any command is turned on: read the memory of the door's Python process on the installed service, after a day of the shadow, against its limit (`EVERMATTER_READ_DOOR_MEMORY_MB`). Raise the limit or keep less when the door comes near it (design D10).
-- [x] 5.13 Before reads of records are turned on in a vault that is its own root folder: measure them there. The engine lists no folder of such a vault, so the door lists the whole vault for each read (design D10). Measured through the real service on a made-up vault of that layout: with no rule, with a deleted page, and with a deleted page and a rule; for records with and without a column whose name marks free text, because such a column makes the release step list the vault once more. A counter in the door's process showed each listing. The door served every read within the time set for this task.
+- [x] 5.13 Before reads of records are turned on in a vault that is its own root folder: measure them there. The engine lists no folder of such a vault, so the door lists the whole vault for each read (design D10). Measured through the real service on a made-up vault of that layout: with no rule, with a deleted page, and with a deleted page and a rule; for records with and without a column whose name marks free text, because such a column made the release step list the vault once more. A counter in the door's process showed each listing. The door served every read within the time set for this task. Today it does not make that second listing: a reply with text in such a column goes to the worker (`names_unlisted`, 5.9), and the door serves the rows without.
 - [x] 5.14 Before any command is turned on: log a private folder before it is made, so that a list of the private files made meanwhile has it (design D10).
 - [x] 5.15 Before searches are turned on: rank the pages by their words on the text index alone, and read only the rows of the best pages. Reading one row for each hit takes seconds when the rows are not in memory.
 - [x] 5.16 Before recalls are turned on: the same for the ranking of a recall in a vault without access rules (`recall/reach.rs`). Both rankings share one loop (`search::lexical::best_first`).
@@ -107,6 +107,13 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `test_a_wrong_word_beside_what_a_summary_says_of_saves_is_a_difference` and the tests after it in
     `tests/test_read_door_shadow.py`.
 - [ ] 5.18 Decide together in Python and Rust how to read a legal child table when its row schema requires a cell that no column shows. Python can withhold the collection because the projected row lacks the required cell.
+
+- [ ] 5.19 Check the release records for each search and recall page before filtering. Keep withholding evidence even when Python cannot answer.
+- [ ] 5.20 Compare retained entries, fit evidence, receipts, and logged scores. Let a complete worker read judge the original packet whole when the worker's first reply was cut short.
+  - Proof for both tasks: `tests/test_read_door_judge_parts.py`, and for 5.19 `tests/test_read_door_release_store.py` with a store that the product wrote. For 5.20 also `tests/test_find_referents_envelope.py`.
+- [ ] 5.21 When the counts of 5.6 show that missing lists of titles take too many recalls out of the comparison: bring the worker's list of titles up to date with each commit, as the list of the recall's own pages is already. Measure a save and a recall on a large vault before and after.
+- [ ] 5.22 Ask Python once more also when it no longer holds the marks of a read and its reply shows that it was cut short or had no list of titles. Today such a pair counts as a difference without a second read, because only the marks say so.
+- [ ] 5.23 Decide whether a second read may settle a line that the door's own release alone took out beside a worker that was cut short. Today it counts against the engine at once, also when the cut reply never held that line.
 
 ## 6. Closure
 
