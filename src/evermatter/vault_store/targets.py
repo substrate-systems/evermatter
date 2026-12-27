@@ -86,8 +86,8 @@ class InboundCheck(NamedTuple):
     unimported: list[vault.InboundLink]
     bound: frozenset[str]
     #: The links that the calling restricted writer may count and name, read through its governed
-    #: views (``released_inbound``) at the same snapshot; None where the caller keeps the per-link
-    #: filter: the owner, a file outside the store's rows, or a view that does not decide by page.
+    #: views (``released_inbound``) or its own release view at the same snapshot; None where the caller
+    #: keeps the per-link filter: the owner, and a check read without ``governed``.
     released: list[vault.InboundLink] | None = None
 
 
@@ -112,7 +112,9 @@ def inbound_links(
     With ``governed``, a restricted caller whose governed views decide by page also gets ``released``:
     its owned linking pages come from ``released_inbound`` at the same snapshot, as in a vault without
     its withheld pages, so no owned link is decided one by one. ``bound`` stays the owner-wide set,
-    because the commit compares it with every row. Pass it only when the caller's own release view
+    because the commit compares it with every row. A restricted caller without such views, a bound writer
+    among them, gets ``released`` from the same rows filtered by its own view, so the commit names the
+    links that its preview named. Pass it only when the caller's own release view
     (``egress.restricted_release_filter``) is the one that decides the links, never another principal's.
     """
     from ..governance import egress
@@ -131,13 +133,15 @@ def inbound_links(
     released: dict[str, list[vault.InboundLink]] | None = None
     with ExitStack() as scope:
         # `governed_reads` is False for the owner, a file-mode vault, a bound writer and while admission rows are
-        # behind (D9): those keep the per-link filter of `visible_links`.
-        visible = egress.restricted_release_filter(root) if governed else None
+        # behind (D9). A bound store filters the owner too, who keeps the per-link filter of `visible_links`.
+        visible = egress.restricted_release_filter(root) if governed and egress.caller_restricted(root) else None
         governed = visible is not None and scope.enter_context(governed_reads(root))
         view = scope.enter_context(read.snapshot(root))
         links = vault.store_inbound_wikilinks(view.connection, targets)
-        if governed:
-            released = vault.store_inbound_wikilinks(view.connection, targets, visible, governed_root=root)
+        if visible is not None:
+            released = vault.store_inbound_wikilinks(
+                view.connection, targets, visible, governed_root=root if governed else None,
+            )
         # The rows answer for each stored page, so the walk leaves out their files unstatted: it
         # lists only what the store holds no page for.
         held = view.page_paths()
@@ -148,30 +152,43 @@ def inbound_links(
             )
         }
         derived = vault.store_inbound_sources(view.connection, candidates)
+    # The files are read with no store view held open; only a link in another letter case opens one again.
+    scanned = _unread_links(root, {rel: path for rel, path in candidates.items() if rel not in derived})
+    spelled = {vault._inbound_bucket_key(link[2]) for found in scanned.values() for link in found} - reached.keys()
+    case_reached = vault.case_reached(root, targets, spelled, None)
+    case_shown = case_reached if released is None else vault.case_reached(root, targets, spelled, visible)
     bound = {rel: frozenset(link.path for link in links[rel]) for rel in targets}
-    for source, path in candidates.items():
-        if source in derived:
-            continue
+    for source, found in scanned.items():
         owned = ownership.classify(source) is ownership.Ownership.PAGE
+        # A file outside the store's rows keeps its own release check (D9): one decision for each such file.
+        shown = released is not None and not owned and visible(source)
+        for line, context, target in found:
+            key = vault._inbound_bucket_key(target)
+            link = vault.InboundLink(source, line, context, target)
+            for rel in (*reached.get(key, ()), *case_reached.get(key, ())):
+                if rel != source:
+                    (unimported if owned else links)[rel].append(link)
+            for rel in (*reached.get(key, ()), *case_shown.get(key, ())) if shown else ():
+                if rel != source:
+                    released[rel].append(link)
+    return {
+        rel: InboundCheck(links[rel], unimported[rel], bound[rel], None if released is None else released[rel])
+        for rel in targets
+    }
+
+
+def _unread_links(root: Path, paths: Mapping[str, Path]) -> dict[str, list[tuple[int, str, str]]]:
+    """The links of each file that the store holds no rows for, read off the disk; an unreadable file is absent."""
+    found: dict[str, list[tuple[int, str, str]]] = {}
+    for source, path in paths.items():
         try:
             # The descriptor read refuses a symlink, which a file swapped after the walk could be;
             # `read_guarded_text` would look for the file in the store instead.
             raw, _guard = vault._read_bounded_guarded_snapshot(root, source, path.lstat().st_size)
         except (OSError, vault.PathGuardError):
             continue
-        # A file outside the store's rows keeps its own release check (D9): one decision for each such file.
-        shown = released is not None and not owned and visible(source)
-        for line, context, target in vault._scan_wikilinks(raw.decode("utf-8", errors="replace")):
-            for rel in reached.get(vault._inbound_bucket_key(target), ()):
-                if rel != source:
-                    link = vault.InboundLink(source, line, context, target)
-                    (unimported if owned else links)[rel].append(link)
-                    if shown:
-                        released[rel].append(link)
-    return {
-        rel: InboundCheck(links[rel], unimported[rel], bound[rel], None if released is None else released[rel])
-        for rel in targets
-    }
+        found[source] = list(vault._scan_wikilinks(raw.decode("utf-8", errors="replace")))
+    return found
 
 
 def visible_links(

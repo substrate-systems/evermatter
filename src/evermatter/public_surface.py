@@ -268,9 +268,10 @@ class PublicSurface:
                     command_name, leaf = tool.translate(wire, _CONTEXT)
                 except Refusal as refusal:
                     selected = _selected_call(tool, wire, commands, translate=False)
-                    raise OpError(refusal.code, f"{name}: {refusal.message}",
-                                  details={"candidates": list(refusal.candidates)} if refusal.candidates else None,
-                                  ) from None
+                    refused = OpError(refusal.code, f"{name}: {refusal.message}",
+                                      details={"candidates": list(refusal.candidates)} if refusal.candidates else None)
+                    refused.missing_fields = refusal.missing
+                    raise refused from None
                 command = resolve_command(command_name, commands)
                 if command is None:
                     raise OpError("INVALID_OPERATION", f"{name} is not available on this server.")
@@ -521,6 +522,21 @@ class PublicSurface:
         return None
 
 
+def spelled(command: Any, arguments: Mapping[str, Any]) -> tuple[str | None, dict[str, Any]]:
+    """The public tool and its arguments that carry this call of the command's leaf, or None where no tool does.
+
+    An argument at the leaf's default is left out, because a caller of the tool would not have sent it. The one that
+    selects the operation stays, because the tool is found by it.
+    """
+    defaults = {name: field.default for name, field in inspect.signature(command.leaf).parameters.items()}
+    defaults.pop(getattr(_ops_of(command.name), "selector", None), None)
+    given = {name: value for name, value in arguments.items() if name not in defaults or value != defaults[name]}
+    try:
+        return public_surface().spell(command.name, given)
+    except ValueError:
+        return None, {}
+
+
 def _ops_of(command: str):
     return operation_entries.register_operations(command)
 
@@ -556,7 +572,7 @@ def _selected_call(
     """The grouped command and leaf fields that a refused typed call selects, or None when its route is unclear.
 
     A call the wire model refused is first read by the tool's own translation, which is pure: it names the route
-    the call selects or raises, and a raise falls back to the route the call's implied wire values select.
+    the call selects or raises, and a raise falls back to the tool's reading of a refused call.
     """
     from .command_surface import resolve_command
 
@@ -568,24 +584,26 @@ def _selected_call(
         else:
             command = resolve_command(command_name, commands)
             return None if command is None else (command, leaf)
-    route = tool.selected_route(call)
-    command = None if route is None else resolve_command(route.command, commands)
-    return None if command is None else (command, tool.leaf_spelling(route, call))
+    selected = tool.refused_call(call)
+    command = None if selected is None else resolve_command(selected[0], commands)
+    return None if command is None else (command, selected[1])
 
 
 def _carry_save(error: Exception, command: Any, leaf: dict[str, Any], carried: Mapping[str, Any]) -> None:
     """Carry a refused covered save's grouped command, so its refusal is authorized and then kept.
 
     `RenderedRefusalMiddleware` answers it after authorization and hands it to the write-intake seam's exit
-    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal.
+    writer (`write_intake_kept.keep_exit`). A call that is no covered save keeps today's early refusal, and so does
+    a preview, which saves nothing.
     """
-    from .commands import save_custody
+    from .commands import invocation_previews_write, save_custody
 
     try:
-        custody = save_custody(command, leaf)
+        previews = leaf.get("validate_only") is True or invocation_previews_write(command, leaf)
+        saves = not previews and save_custody(command, leaf) is not None
     except Exception:  # noqa: BLE001 - an unreadable refused call keeps today's early refusal
-        custody = None
-    if custody is None:
+        saves = False
+    if not saves:
         return
     operations = operation_entries.register_operations(command.name)
     selector = operations.selector if operations is not None else None
